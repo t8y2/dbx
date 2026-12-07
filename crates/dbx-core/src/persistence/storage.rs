@@ -298,6 +298,68 @@ pub struct Storage {
     credential_reset_confirmation: Arc<Mutex<Option<credential_reset::Confirmation>>>,
 }
 
+struct SavedConnectionSnapshot {
+    id: String,
+    json: String,
+    state: super::connection_edits::EditStorageState,
+    version: Option<super::connection_edits::EditVersion>,
+}
+
+struct LegacyConnectionRepair {
+    snapshot: SavedConnectionSnapshot,
+    json: Option<String>,
+    secrets: std::collections::BTreeMap<String, String>,
+}
+
+struct HydratedSavedConnection {
+    response: dbx_types::models::connection::ConnectionResponse,
+    json: Option<String>,
+    secrets: std::collections::BTreeMap<String, String>,
+}
+
+struct ConnectionSecretReader<'a> {
+    storage: &'a Storage,
+    snapshot: &'a SavedConnectionSnapshot,
+    repairs: std::collections::BTreeMap<String, String>,
+}
+
+impl ConnectionSecretReader<'_> {
+    fn get(&mut self, key: &str) -> Result<Option<String>, String> {
+        let Some((_, plaintext, encrypted)) = self.snapshot.state.secrets.iter().find(|(name, _, _)| name == key)
+        else {
+            return Ok(None);
+        };
+        if let Some(encrypted) = encrypted.as_deref().filter(|value| !value.is_empty()) {
+            return self.storage.secret_codec(false)?.decrypt(&self.snapshot.id, key, encrypted).map(Some);
+        }
+        if plaintext.is_empty() {
+            return Ok(None);
+        }
+        self.repairs.insert(key.to_string(), plaintext.clone());
+        Ok(Some(plaintext.clone()))
+    }
+
+    fn remove_prefix(&mut self, prefix: &str) {
+        for (key, _, _) in &self.snapshot.state.secrets {
+            if key.starts_with(prefix) {
+                self.repairs.insert(key.clone(), String::new());
+            }
+        }
+    }
+
+    fn plugin_secrets(&mut self) -> Result<HashMap<String, String>, String> {
+        let mut secrets = HashMap::new();
+        let snapshot = self.snapshot;
+        for (name, _, _) in &snapshot.state.secrets {
+            if let Some(key) = name.strip_prefix(PLUGIN_CONNECTION_SECRET_PREFIX) {
+                let value = self.get(name)?.unwrap_or_default();
+                secrets.insert(key.to_owned(), value);
+            }
+        }
+        Ok(secrets)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct TunnelProfileSaveSnapshot {
     pub profiles: Vec<TransportLayerConfig>,
@@ -7603,42 +7665,6 @@ fn persist_connection_in_tx(
     Ok(())
 }
 
-async fn load_plugin_connection_secrets(
-    storage: &Storage,
-    connection_id: &str,
-) -> Result<HashMap<String, String>, String> {
-    let connection_id = connection_id.to_string();
-    let secret_storage = storage.clone();
-    storage
-        .with_conn(move |conn| {
-            let like = format!("{PLUGIN_CONNECTION_SECRET_PREFIX}%");
-            let mut statement = conn
-                .prepare(
-                    "SELECT key, secret, secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key LIKE ?2",
-                )
-                .map_err(|error| error.to_string())?;
-            let rows = statement
-                .query_map(params![connection_id, like], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
-                })
-                .map_err(|error| error.to_string())?;
-            let mut secrets = HashMap::new();
-            for row in rows {
-                let (key, secret, encrypted) = row.map_err(|error| error.to_string())?;
-                let secret = encrypted
-                    .filter(|value| !value.is_empty())
-                    .map(|value| secret_storage.secret_codec(false)?.decrypt(&connection_id, &key, &value))
-                    .transpose()?
-                    .unwrap_or(secret);
-                if let Some(key) = key.strip_prefix(PLUGIN_CONNECTION_SECRET_PREFIX) {
-                    secrets.insert(key.to_string(), secret);
-                }
-            }
-            Ok(secrets)
-        })
-        .await
-}
-
 fn insert_connection_copy_next_to_source(entries: &mut Vec<serde_json::Value>, source_id: &str, copy_id: &str) -> bool {
     let mut index = 0;
     while index < entries.len() {
@@ -8999,174 +9025,196 @@ impl Storage {
         &self,
         with_edit_version: bool,
     ) -> Result<Vec<dbx_types::models::connection::ConnectionResponse>, String> {
-        use super::connection_edits;
-        use dbx_types::models::connection::ConnectionResponse;
-
-        let rows = self
-            .with_conn(move |conn| {
-                let tx = conn.transaction().map_err(|error| error.to_string())?;
-                let rows = {
-                    let mut stmt = tx.prepare("SELECT id, config_json FROM connections").map_err(|e| e.to_string())?;
-                    let rows = stmt
-                        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-                        .map_err(|e| e.to_string())?;
-                    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
-                };
-                let settings = with_edit_version.then(|| connection_edits::read_editor_settings(&tx)).transpose()?;
-                let rows = rows
-                    .into_iter()
-                    .map(|(id, raw)| {
-                        let version = match &settings {
-                            Some(settings)
-                                if serde_json::from_str::<serde_json::Value>(&raw)
-                                    .is_ok_and(|value| value.is_object()) =>
-                            {
-                                Some(connection_edits::edit_version(&tx, settings, &id, &raw)?)
-                            }
-                            _ => None,
-                        };
-                        Ok((id, raw, version))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                tx.commit().map_err(|error| error.to_string())?;
-                Ok(rows)
-            })
-            .await?;
-
-        let mut configs = Vec::new();
-        for (id, json, version) in rows {
-            let mut config: ConnectionConfig = match serde_json::from_str(&json) {
-                Ok(config) => config,
-                Err(error) => {
-                    warn!("Skipping unreadable saved connection '{}': {}", id, error);
+        // Repairs may change the encrypted envelope. Issue edit revisions only
+        // from a snapshot in which no further repair is needed.
+        for _ in 0..3 {
+            let snapshots = self.read_saved_connection_snapshots(with_edit_version).await?;
+            let mut configs = Vec::new();
+            let mut repairs = Vec::new();
+            for snapshot in snapshots {
+                let Some(HydratedSavedConnection { response, json, secrets }) =
+                    self.hydrate_saved_connection(&snapshot)?
+                else {
                     continue;
-                }
-            };
-            if config.db_type != DatabaseType::Redis || config.save_password {
-                config.password = self.get_secret(&id, "password").await?.unwrap_or_default();
-            }
-            config.url_params = self.get_secret(&id, URL_PARAMS_SECRET_KEY).await?.or(config.url_params);
-            for index in 0..config.transport_layers.len() {
-                let layer_for_key = config.transport_layers[index].clone();
-                match &mut config.transport_layers[index] {
-                    TransportLayerConfig::Ssh(ssh) => {
-                        ssh.password = self
-                            .get_secret(&id, &transport_layer_ssh_password_key(index, &layer_for_key))
-                            .await?
-                            .or(match &layer_for_key {
-                                TransportLayerConfig::Ssh(layer) if layer.id == "legacy" => {
-                                    self.get_secret(&id, "ssh_password").await?
-                                }
-                                TransportLayerConfig::Ssh(layer) => {
-                                    self.get_secret(&id, &ssh_tunnel_password_key(index, layer)).await?
-                                }
-                                TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
-                            })
-                            .unwrap_or_default();
-                        ssh.key_passphrase = self
-                            .get_secret(&id, &transport_layer_ssh_key_passphrase_key(index, &layer_for_key))
-                            .await?
-                            .or(match &layer_for_key {
-                                TransportLayerConfig::Ssh(layer) if layer.id == "legacy" => {
-                                    self.get_secret(&id, "ssh_key_passphrase").await?
-                                }
-                                TransportLayerConfig::Ssh(layer) => {
-                                    self.get_secret(&id, &ssh_tunnel_key_passphrase_key(index, layer)).await?
-                                }
-                                TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
-                            })
-                            .unwrap_or_default();
-                    }
-                    TransportLayerConfig::Proxy(proxy) => {
-                        proxy.password = self
-                            .get_secret(&id, &transport_layer_proxy_password_key(index, &layer_for_key))
-                            .await?
-                            .or(match &layer_for_key {
-                                TransportLayerConfig::Proxy(layer) if layer.id == "legacy-proxy" => {
-                                    self.get_secret(&id, "proxy_password").await?
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                    }
-                    TransportLayerConfig::HttpTunnel(http) => {
-                        http.token = self
-                            .get_secret(&id, &transport_layer_http_tunnel_token_key(index, &layer_for_key))
-                            .await?
-                            .unwrap_or_default();
-                    }
+                };
+                configs.push(response);
+                if json.is_some() || !secrets.is_empty() {
+                    repairs.push(LegacyConnectionRepair { snapshot, json, secrets });
                 }
             }
-            if !crate::connection_secrets::redis_sentinel_password_is_transient(&config) {
-                config.redis_sentinel_password =
-                    self.get_secret(&id, "redis_sentinel_password").await?.unwrap_or_default();
+            if repairs.is_empty() {
+                return Ok(configs);
             }
-            crate::connection_secrets::clear_redis_transient_credentials(&mut config);
-            config.connection_string = self.get_secret(&id, "connection_string").await?;
-            config.init_script = self.get_secret(&id, "init_script").await?;
-            let stored_plugin_secrets = load_plugin_connection_secrets(self, &id).await?;
-            if !stored_plugin_secrets.is_empty() {
-                config.connection_secrets = stored_plugin_secrets;
-            }
-            let needs_rocketmq_rewrite = normalize_rocketmq_credentials(&mut config);
-            let needs_mq_auth_rewrite = self.hydrate_mq_auth_secrets(&id, &mut config).await?;
-            let needs_mqtt_auth_rewrite = self.hydrate_mqtt_auth_secret(&id, &mut config).await?;
-            let needs_mq_token_signing_rewrite = self.hydrate_mq_token_signing_secret(&id, &mut config).await?;
-            let needs_nacos_auth_rewrite = self.hydrate_nacos_auth_secret(&id, &mut config).await?;
-            let needs_cassandra_tls_rewrite = self.hydrate_cassandra_tls_secrets(&id, &mut config).await?;
-            let needs_salesforce_auth_rewrite = self.hydrate_salesforce_auth_secrets(&id, &mut config).await?;
-            let mut needs_plugin_secret_rewrite = false;
-            let plugin_secret_keys = config.connection_secrets.keys().cloned().collect::<Vec<_>>();
-            for key in plugin_secret_keys {
-                let storage_key = plugin_connection_secret_key(&key)?;
-                let current = config.connection_secrets.get(&key).cloned().unwrap_or_default();
-                if current.is_empty() {
-                    if let Some(secret) = self.get_secret(&id, &storage_key).await? {
-                        config.connection_secrets.insert(key, secret);
-                    }
-                } else {
-                    self.set_secret(&id, &storage_key, &current).await?;
-                    needs_plugin_secret_rewrite = true;
-                }
-            }
-            let needs_external_secret_rewrite = needs_rocketmq_rewrite
-                || needs_mq_auth_rewrite
-                || needs_mqtt_auth_rewrite
-                || needs_mq_token_signing_rewrite
-                || needs_nacos_auth_rewrite
-                || needs_cassandra_tls_rewrite
-                || needs_salesforce_auth_rewrite
-                || needs_plugin_secret_rewrite;
-            if needs_external_secret_rewrite {
-                // `config` is hydrated above, so always use the canonical
-                // full scrubber before persisting it again. Otherwise a
-                // plugin-secret rewrite could write the decrypted password,
-                // SSH credentials, or connection string back to config_json.
-                let sanitized = sanitized_connection_config(&config);
-                let sanitized_json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
-                let update_id = id.clone();
-                self.with_conn(move |conn| {
-                    conn.execute(
-                        "UPDATE connections SET config_json = ?1 WHERE id = ?2 AND config_json = ?3",
-                        params![sanitized_json, update_id, json],
-                    )
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-                })
-                .await?;
-            }
-            let response = ConnectionResponse::from_config(config.canonicalized());
-            configs.push(match version {
-                Some(version) => response.with_edit_version(version.revision, version.inheritance),
-                None => response,
-            });
+            self.repair_saved_connections(repairs).await?;
         }
-        Ok(configs)
+        Err("The saved connections changed while loading. Reload and try again.".to_string())
     }
 
-    async fn hydrate_mq_auth_secrets(
+    async fn read_saved_connection_snapshots(
         &self,
-        connection_id: &str,
+        with_edit_version: bool,
+    ) -> Result<Vec<SavedConnectionSnapshot>, String> {
+        use super::connection_edits;
+
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let rows = {
+                let mut stmt =
+                    tx.prepare("SELECT id, config_json FROM connections").map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(|error| error.to_string())?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())?
+            };
+            let settings = with_edit_version.then(|| connection_edits::read_editor_settings(&tx)).transpose()?;
+            let mut snapshots = Vec::with_capacity(rows.len());
+            for (id, json) in rows {
+                let state = connection_edits::read_edit_storage_state(&tx, &id)?;
+                let version = match &settings {
+                    Some(settings)
+                        if serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| value.is_object()) =>
+                    {
+                        Some(connection_edits::edit_version_from_state(settings, &id, &json, &state)?)
+                    }
+                    _ => None,
+                };
+                snapshots.push(SavedConnectionSnapshot { id, json, state, version });
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(snapshots)
+        })
+        .await
+    }
+
+    fn hydrate_saved_connection(
+        &self,
+        snapshot: &SavedConnectionSnapshot,
+    ) -> Result<Option<HydratedSavedConnection>, String> {
+        use dbx_types::models::connection::ConnectionResponse;
+
+        let mut config: ConnectionConfig = match serde_json::from_str(&snapshot.json) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!("Skipping unreadable saved connection '{}': {}", snapshot.id, error);
+                return Ok(None);
+            }
+        };
+        let mut secrets = ConnectionSecretReader { storage: self, snapshot, repairs: Default::default() };
+        if config.db_type != DatabaseType::Redis || config.save_password {
+            config.password = secrets.get("password")?.unwrap_or_default();
+        }
+        config.url_params = secrets.get(URL_PARAMS_SECRET_KEY)?.or(config.url_params);
+        for index in 0..config.transport_layers.len() {
+            let layer_for_key = config.transport_layers[index].clone();
+            match &mut config.transport_layers[index] {
+                TransportLayerConfig::Ssh(ssh) => {
+                    ssh.password = secrets
+                        .get(&transport_layer_ssh_password_key(index, &layer_for_key))?
+                        .or(match &layer_for_key {
+                            TransportLayerConfig::Ssh(layer) if layer.id == "legacy" => secrets.get("ssh_password")?,
+                            TransportLayerConfig::Ssh(layer) => secrets.get(&ssh_tunnel_password_key(index, layer))?,
+                            TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
+                        })
+                        .unwrap_or_default();
+                    ssh.key_passphrase = secrets
+                        .get(&transport_layer_ssh_key_passphrase_key(index, &layer_for_key))?
+                        .or(match &layer_for_key {
+                            TransportLayerConfig::Ssh(layer) if layer.id == "legacy" => {
+                                secrets.get("ssh_key_passphrase")?
+                            }
+                            TransportLayerConfig::Ssh(layer) => {
+                                secrets.get(&ssh_tunnel_key_passphrase_key(index, layer))?
+                            }
+                            TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
+                        })
+                        .unwrap_or_default();
+                }
+                TransportLayerConfig::Proxy(proxy) => {
+                    proxy.password = secrets
+                        .get(&transport_layer_proxy_password_key(index, &layer_for_key))?
+                        .or(match &layer_for_key {
+                            TransportLayerConfig::Proxy(layer) if layer.id == "legacy-proxy" => {
+                                secrets.get("proxy_password")?
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                }
+                TransportLayerConfig::HttpTunnel(http) => {
+                    http.token =
+                        secrets.get(&transport_layer_http_tunnel_token_key(index, &layer_for_key))?.unwrap_or_default();
+                }
+            }
+        }
+        if !crate::connection_secrets::redis_sentinel_password_is_transient(&config) {
+            config.redis_sentinel_password = secrets.get("redis_sentinel_password")?.unwrap_or_default();
+        }
+        crate::connection_secrets::clear_redis_transient_credentials(&mut config);
+        config.connection_string = secrets.get("connection_string")?;
+        config.init_script = secrets.get("init_script")?;
+        let stored_plugin_secrets = secrets.plugin_secrets()?;
+        let migrate_inline_plugin_secrets = stored_plugin_secrets.is_empty();
+        if !migrate_inline_plugin_secrets {
+            config.connection_secrets = stored_plugin_secrets;
+        }
+        let mut needs_rewrite = normalize_rocketmq_credentials(&mut config);
+        needs_rewrite |= Self::hydrate_mq_auth_secrets(&mut secrets, &mut config)?;
+        needs_rewrite |= Self::hydrate_mqtt_auth_secret(&mut secrets, &mut config)?;
+        needs_rewrite |= Self::hydrate_mq_token_signing_secret(&mut secrets, &mut config)?;
+        needs_rewrite |= Self::hydrate_nacos_auth_secret(&mut secrets, &mut config)?;
+        needs_rewrite |= Self::hydrate_cassandra_tls_secrets(&mut secrets, &mut config)?;
+        needs_rewrite |= Self::hydrate_salesforce_auth_secrets(&mut secrets, &mut config)?;
+        for (key, secret) in &config.connection_secrets {
+            let storage_key = plugin_connection_secret_key(key)?;
+            if migrate_inline_plugin_secrets && !secret.is_empty() {
+                secrets.repairs.insert(storage_key, secret.clone());
+                needs_rewrite = true;
+            }
+        }
+        // Keep already encrypted credentials untouched. Inline legacy values
+        // need the same full scrubber as ordinary connection saves.
+        let json = needs_rewrite
+            .then(|| serde_json::to_string(&sanitized_connection_config(&config)).map_err(|error| error.to_string()))
+            .transpose()?
+            .filter(|json| json != &snapshot.json);
+        let response = ConnectionResponse::from_config(config.canonicalized());
+        let response = match &snapshot.version {
+            Some(version) => response.with_edit_version(version.revision.clone(), version.inheritance),
+            None => response,
+        };
+        Ok(Some(HydratedSavedConnection { response, json, secrets: secrets.repairs }))
+    }
+
+    async fn repair_saved_connections(&self, repairs: Vec<LegacyConnectionRepair>) -> Result<(), String> {
+        use super::connection_edits;
+
+        let needs_key = repairs.iter().any(|repair| repair.secrets.values().any(|secret| !secret.is_empty()));
+        let codec = self.secret_codec_for_write(needs_key).await?;
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            for repair in repairs {
+                let SavedConnectionSnapshot { id, json, state, .. } = repair.snapshot;
+                if connection_edits::load_row(&tx, &id)?.as_deref() != Some(json.as_str())
+                    || connection_edits::read_edit_storage_state(&tx, &id)? != state
+                {
+                    continue;
+                }
+                for (key, secret) in repair.secrets {
+                    persist_secret_in_tx(&tx, &codec, &id, &key, &secret)?;
+                }
+                if let Some(json) = repair.json {
+                    tx.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", (&json, &id))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn hydrate_mq_auth_secrets(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if is_rocketmq_connection(config) && !config.save_password {
@@ -9175,16 +9223,7 @@ impl Storage {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|password| !password.is_empty());
             scrub_mq_auth_secrets(config);
-            let connection_id = connection_id.to_string();
-            self.with_conn(move |conn| {
-                conn.execute(
-                    "DELETE FROM connection_secrets WHERE connection_id = ?1 AND key LIKE ?2",
-                    params![connection_id, format!("{MQ_AUTH_SECRET_PREFIX}%")],
-                )
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            })
-            .await?;
+            secrets.remove_prefix(MQ_AUTH_SECRET_PREFIX);
             return Ok(had_inline);
         }
         if config.db_type != DatabaseType::MessageQueue {
@@ -9195,25 +9234,20 @@ impl Storage {
         };
 
         let needs_rewrite = match mq_auth_kind(auth) {
-            Some("token") => hydrate_mq_json_secret(self, connection_id, MQ_AUTH_TOKEN_KEY, auth, "token").await?,
-            Some("basic") => {
-                hydrate_mq_json_secret(self, connection_id, MQ_AUTH_PASSWORD_KEY, auth, "password").await?
-            }
+            Some("token") => hydrate_mq_json_secret(secrets, MQ_AUTH_TOKEN_KEY, auth, "token")?,
+            Some("basic") => hydrate_mq_json_secret(secrets, MQ_AUTH_PASSWORD_KEY, auth, "password")?,
             Some(kind) if is_api_key_auth_kind(kind) => {
-                hydrate_mq_json_secret(self, connection_id, MQ_AUTH_API_KEY_VALUE_KEY, auth, "value").await?
+                hydrate_mq_json_secret(secrets, MQ_AUTH_API_KEY_VALUE_KEY, auth, "value")?
             }
-            Some("oauth2") => {
-                hydrate_mq_json_secret(self, connection_id, MQ_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret").await?
-            }
+            Some("oauth2") => hydrate_mq_json_secret(secrets, MQ_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret")?,
             _ => false,
         };
 
         Ok(needs_rewrite)
     }
 
-    async fn hydrate_mqtt_auth_secret(
-        &self,
-        connection_id: &str,
+    fn hydrate_mqtt_auth_secret(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if config.db_type != DatabaseType::Mqtt {
@@ -9228,12 +9262,11 @@ impl Storage {
         if !mqtt_auth_kind_carries_password(auth) {
             return Ok(false);
         }
-        hydrate_mq_json_secret(self, connection_id, MQTT_AUTH_PASSWORD_KEY, auth, "password").await
+        hydrate_mq_json_secret(secrets, MQTT_AUTH_PASSWORD_KEY, auth, "password")
     }
 
-    async fn hydrate_mq_token_signing_secret(
-        &self,
-        connection_id: &str,
+    fn hydrate_mq_token_signing_secret(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if config.db_type != DatabaseType::MessageQueue {
@@ -9243,12 +9276,11 @@ impl Storage {
             return Ok(false);
         };
 
-        hydrate_mq_json_secret(self, connection_id, MQ_TOKEN_SIGNING_KEY, signing, "key").await
+        hydrate_mq_json_secret(secrets, MQ_TOKEN_SIGNING_KEY, signing, "key")
     }
 
-    async fn hydrate_nacos_auth_secret(
-        &self,
-        connection_id: &str,
+    fn hydrate_nacos_auth_secret(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if config.db_type != DatabaseType::Nacos {
@@ -9265,40 +9297,25 @@ impl Storage {
                 .is_some_and(|password| !password.is_empty());
             scrub_nacos_auth_secrets(config);
 
-            let connection_id = connection_id.to_string();
-            let key_prefix = format!("{NACOS_AUTH_SECRET_PREFIX}%");
-            self.with_conn(move |conn| {
-                conn.execute(
-                    "DELETE FROM connection_secrets WHERE connection_id = ?1 AND key LIKE ?2",
-                    params![connection_id, key_prefix],
-                )
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            })
-            .await?;
-
+            secrets.remove_prefix(NACOS_AUTH_SECRET_PREFIX);
             return Ok(primary_needs_rewrite || console_needs_rewrite);
         }
         let mut rewritten = false;
         if let Some(auth) = nacos_auth_object_mut(config.external_config.as_mut()) {
             if auth.get("kind").and_then(serde_json::Value::as_str) == Some("usernamePassword") {
-                rewritten |=
-                    hydrate_mq_json_secret(self, connection_id, NACOS_AUTH_PASSWORD_KEY, auth, "password").await?;
+                rewritten |= hydrate_mq_json_secret(secrets, NACOS_AUTH_PASSWORD_KEY, auth, "password")?;
             }
         }
         if let Some(auth) = nacos_console_auth_object_mut(config.external_config.as_mut()) {
             if auth.get("kind").and_then(serde_json::Value::as_str) == Some("usernamePassword") {
-                rewritten |=
-                    hydrate_mq_json_secret(self, connection_id, NACOS_RNACOS_CONSOLE_PASSWORD_KEY, auth, "password")
-                        .await?;
+                rewritten |= hydrate_mq_json_secret(secrets, NACOS_RNACOS_CONSOLE_PASSWORD_KEY, auth, "password")?;
             }
         }
         Ok(rewritten)
     }
 
-    async fn hydrate_cassandra_tls_secrets(
-        &self,
-        connection_id: &str,
+    fn hydrate_cassandra_tls_secrets(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if config.db_type != DatabaseType::Cassandra {
@@ -9308,17 +9325,14 @@ impl Storage {
             return Ok(false);
         };
         let truststore_rewrite =
-            hydrate_mq_json_secret(self, connection_id, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, tls, "truststore_password")
-                .await?;
+            hydrate_mq_json_secret(secrets, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, tls, "truststore_password")?;
         let keystore_rewrite =
-            hydrate_mq_json_secret(self, connection_id, CASSANDRA_KEYSTORE_PASSWORD_KEY, tls, "keystore_password")
-                .await?;
+            hydrate_mq_json_secret(secrets, CASSANDRA_KEYSTORE_PASSWORD_KEY, tls, "keystore_password")?;
         Ok(truststore_rewrite || keystore_rewrite)
     }
 
-    async fn hydrate_salesforce_auth_secrets(
-        &self,
-        connection_id: &str,
+    fn hydrate_salesforce_auth_secrets(
+        secrets: &mut ConnectionSecretReader<'_>,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
         if config.db_type != DatabaseType::Salesforce {
@@ -9328,13 +9342,10 @@ impl Storage {
             return Ok(false);
         };
         let client_secret_rewrite =
-            hydrate_mq_json_secret(self, connection_id, SALESFORCE_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret")
-                .await?;
+            hydrate_mq_json_secret(secrets, SALESFORCE_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret")?;
         let refresh_token_rewrite =
-            hydrate_mq_json_secret(self, connection_id, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, auth, "refreshToken")
-                .await?;
-        let password_rewrite =
-            hydrate_mq_json_secret(self, connection_id, SALESFORCE_AUTH_PASSWORD_KEY, auth, "password").await?;
+            hydrate_mq_json_secret(secrets, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, auth, "refreshToken")?;
+        let password_rewrite = hydrate_mq_json_secret(secrets, SALESFORCE_AUTH_PASSWORD_KEY, auth, "password")?;
         Ok(client_secret_rewrite || refresh_token_rewrite || password_rewrite)
     }
 }
@@ -11441,17 +11452,16 @@ fn persist_json_secret_if_present_in_tx(
     Ok(())
 }
 
-async fn hydrate_mq_json_secret(
-    storage: &Storage,
-    connection_id: &str,
+fn hydrate_mq_json_secret(
+    secrets: &mut ConnectionSecretReader<'_>,
     key: &str,
     auth: &mut serde_json::Map<String, serde_json::Value>,
     field: &str,
 ) -> Result<bool, String> {
     if let Some(secret) = auth.get(field).and_then(serde_json::Value::as_str).filter(|secret| !secret.is_empty()) {
-        storage.set_secret(connection_id, key, secret).await?;
+        secrets.repairs.insert(key.to_owned(), secret.to_owned());
         Ok(true)
-    } else if let Some(secret) = storage.get_secret(connection_id, key).await? {
+    } else if let Some(secret) = secrets.get(key)? {
         auth.insert(field.to_string(), serde_json::Value::String(secret));
         Ok(false)
     } else {
@@ -14247,7 +14257,9 @@ mod tests {
             .unwrap()
             .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
         assert!(storage.secret_codec(false).is_err());
-        assert!(super::load_plugin_connection_secrets(&storage, "conn").await.unwrap().is_empty());
+        let fixture = plain_connection("conn", "");
+        storage.save_connections(&[fixture]).await.unwrap();
+        assert!(storage.load_connections_for_edit().await.unwrap()[0].config.connection_secrets.is_empty());
         let codec = super::SecretCodec::new([7; 32]);
         let key = format!("{PLUGIN_CONNECTION_SECRET_PREFIX}token");
         let encrypted = codec.encrypt("conn", &key, "secret").unwrap();
@@ -14261,7 +14273,115 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(super::load_plugin_connection_secrets(&storage, "conn").await.is_err());
+        assert!(storage.load_connections_for_edit().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn saved_connection_snapshot_keeps_the_host_and_password_from_the_same_revision() {
+        use dbx_types::models::connection::ConnectionSaveConditions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.db");
+        let first = crate::persistence::test_storage::open(&path).await.unwrap();
+        let second = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut old = plain_connection("fixture", "");
+        old.host = "first.example.test".into();
+        first.save_connections(&[old.clone()]).await.unwrap();
+        first.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO connection_secrets (connection_id, key, secret) VALUES ('fixture', 'password', 'old-fixture')",
+                [],
+            ).map(|_| ()).map_err(|error| error.to_string())
+        }).await.unwrap();
+        let snapshot = first.read_saved_connection_snapshots(true).await.unwrap().remove(0);
+
+        let mut new = old;
+        new.host = "second.example.test".into();
+        new.password = "new-fixture".into();
+        second.save_connections(std::slice::from_ref(&new)).await.unwrap();
+        let old = first.hydrate_saved_connection(&snapshot).unwrap().unwrap();
+        assert_eq!(old.response.config.host, "first.example.test");
+        assert_eq!(old.response.config.password, "old-fixture");
+        assert_eq!(old.secrets.get("password").map(String::as_str), Some("old-fixture"));
+        first
+            .repair_saved_connections(vec![super::LegacyConnectionRepair {
+                snapshot,
+                json: old.json,
+                secrets: old.secrets,
+            }])
+            .await
+            .unwrap();
+
+        let stale = ConnectionSaveConditions {
+            updates: [("fixture".into(), old.response.edit_revision)].into(),
+            ..Default::default()
+        };
+        let error =
+            first.save_connection_batch(&[old.response.config], None, &[], &[], Some(&stale), false).await.unwrap_err();
+        assert_eq!(error, super::CONNECTION_EDIT_CONFLICT);
+        let readback = second.load_connections_for_edit().await.unwrap().remove(0).config;
+        assert_eq!(readback.host, new.host);
+        assert_eq!(readback.password, new.password);
+    }
+
+    #[tokio::test]
+    async fn first_edit_after_plaintext_connection_repair_uses_the_committed_revision() {
+        use dbx_types::models::connection::ConnectionSaveConditions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        storage.save_connections(&[plain_connection("legacy", "")]).await.unwrap();
+        storage.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO connection_secrets (connection_id, key, secret) VALUES ('legacy', 'password', 'legacy-fixture')",
+                [],
+            ).map(|_| ()).map_err(|error| error.to_string())
+        }).await.unwrap();
+        let opened = storage.load_connections_for_edit().await.unwrap().remove(0);
+        assert_eq!(opened.config.password, "legacy-fixture");
+        let stored = storage.read_saved_connection_snapshots(true).await.unwrap().remove(0).state.secrets;
+        assert_eq!(stored[0].1, "");
+        assert!(stored[0].2.as_ref().is_some_and(|envelope| !envelope.is_empty()));
+        let expected = ConnectionSaveConditions {
+            updates: [("legacy".into(), opened.edit_revision)].into(),
+            ..Default::default()
+        };
+        let mut renamed = opened.config;
+        renamed.name = "Renamed legacy connection".into();
+        storage.save_connection_batch(&[renamed], None, &[], &[], Some(&expected), false).await.unwrap();
+        let actual = storage.load_connections_for_edit().await.unwrap().remove(0).config;
+        assert_eq!(actual.name, "Renamed legacy connection");
+        assert_eq!(actual.password, "legacy-fixture");
+    }
+
+    #[tokio::test]
+    async fn reading_encrypted_plugin_credentials_keeps_guarded_rename_available() {
+        use dbx_types::models::connection::ConnectionSaveConditions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let mut fixture = plain_connection("fixture-plugin", "");
+        fixture.db_type = DatabaseType::Plugin;
+        fixture.plugin_id = Some("example.plugin".into());
+        fixture.plugin_connection_provider = Some("example.connection".into());
+        fixture.connection_secrets.insert("api_token".into(), "fixture-token".into());
+        storage.save_connections(&[fixture]).await.unwrap();
+        let before = storage.read_saved_connection_snapshots(true).await.unwrap().remove(0);
+        let opened = storage.load_connections_for_edit().await.unwrap().remove(0);
+        let after = storage.read_saved_connection_snapshots(true).await.unwrap().remove(0);
+        assert!(before.state == after.state);
+        assert_eq!(opened.edit_revision, before.version.map(|version| version.revision));
+        let expected = ConnectionSaveConditions {
+            updates: [("fixture-plugin".into(), opened.edit_revision)].into(),
+            ..Default::default()
+        };
+        let mut renamed = opened.config;
+        renamed.name = "Renamed plugin connection".into();
+        let saved = storage.save_connection_batch(&[renamed], None, &[], &[], Some(&expected), false).await.unwrap();
+        let loaded = storage.load_connections_for_edit().await.unwrap().remove(0);
+        assert_eq!(loaded.edit_revision, saved[0].edit_revision);
+        assert_eq!(loaded.config.name, "Renamed plugin connection");
+        assert_eq!(loaded.config.connection_secrets["api_token"], "fixture-token");
     }
 
     #[tokio::test]

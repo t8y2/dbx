@@ -2476,7 +2476,7 @@ for line in sys.stdin:
         let mut replacement = opened.config.clone();
         replacement.host = "latest.example.test".into();
         replacement.password = "fixture-two".into();
-        save("window-b", vec![replacement], update(&opened, original_flags)).await.unwrap();
+        let _ = save("window-b", vec![replacement], update(&opened, original_flags)).await.unwrap();
         let mut stale = opened.config.clone();
         stale.name = "Stale rename".into();
         let error =
@@ -2487,7 +2487,7 @@ for line in sys.stdin:
         let opened = opened.remove(0);
         let mut fresh_password = opened.config.clone();
         fresh_password.password = "fixture-three".into();
-        save("window-b", vec![fresh_password], update(&opened, original_flags)).await.unwrap();
+        let _ = save("window-b", vec![fresh_password], update(&opened, original_flags)).await.unwrap();
         let error = save("window-a", vec![opened.config.clone()], update(&opened, original_flags)).await.unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
 

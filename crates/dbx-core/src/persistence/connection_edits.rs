@@ -55,6 +55,13 @@ pub(super) struct EditVersion {
     pub inheritance: Option<ConnectionTimeoutInheritance>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct EditStorageState {
+    pub(super) generation: String,
+    pub(super) manages_inheritance: bool,
+    pub(super) secrets: Vec<(String, String, Option<String>)>,
+}
+
 pub(super) fn read_editor_settings(conn: &Connection) -> Result<Map<String, Value>, String> {
     let raw: Option<String> = conn
         .query_row("SELECT value_json FROM app_state WHERE key = ?1", [APP_STATE_EDITOR_SETTINGS_KEY], |row| row.get(0))
@@ -186,6 +193,11 @@ pub(super) fn edit_version(
     id: &str,
     raw: &str,
 ) -> Result<EditVersion, String> {
+    let state = read_edit_storage_state(conn, id)?;
+    edit_version_from_state(settings, id, raw, &state)
+}
+
+pub(super) fn read_edit_storage_state(conn: &Connection, id: &str) -> Result<EditStorageState, String> {
     let mut statement = conn
         .prepare("SELECT key, secret, secret_enc FROM connection_secrets WHERE connection_id = ?1 ORDER BY key")
         .map_err(|error| error.to_string())?;
@@ -197,15 +209,24 @@ pub(super) fn edit_version(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
 
-    let (generation, managed): (String, bool) = conn
+    let (generation, manages_inheritance) = conn
         .query_row(
             "SELECT generation, manages_timeout_inheritance FROM connection_edit_lifetimes WHERE connection_id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| error.to_string())?;
+    Ok(EditStorageState { generation, manages_inheritance, secrets })
+}
+
+pub(super) fn edit_version_from_state(
+    settings: &Map<String, Value>,
+    id: &str,
+    raw: &str,
+    state: &EditStorageState,
+) -> Result<EditVersion, String> {
     let flags = inherits(settings, id);
-    let inheritance = managed.then(|| ConnectionTimeoutInheritance {
+    let inheritance = state.manages_inheritance.then(|| ConnectionTimeoutInheritance {
         connect_timeout_inherit: flags[0],
         query_timeout_inherit: flags[1],
         write_timeout_inherit: flags[2],
@@ -222,7 +243,7 @@ pub(super) fn edit_version(
     if target.get("db_type").and_then(Value::as_str) == Some("oracle")
         && target.get("oracle_connection_type").and_then(Value::as_str) != Some("tns")
         && target.get("connection_string").and_then(Value::as_str).is_none_or(|url| url.trim().is_empty())
-        && !secrets.iter().any(|(key, _, _)| key == "connection_string")
+        && !state.secrets.iter().any(|(key, _, _)| key == "connection_string")
     {
         target.remove("oracle_connection_type");
     }
@@ -238,7 +259,8 @@ pub(super) fn edit_version(
         key
     });
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("valid connection edit key");
-    let proof = serde_json::to_vec(&(id, generation, target, secrets, flags)).map_err(|error| error.to_string())?;
+    let proof = serde_json::to_vec(&(id, &state.generation, target, &state.secrets, flags))
+        .map_err(|error| error.to_string())?;
     mac.update(&proof);
     Ok(EditVersion { revision: format!("{:x}", mac.finalize().into_bytes()), inheritance })
 }

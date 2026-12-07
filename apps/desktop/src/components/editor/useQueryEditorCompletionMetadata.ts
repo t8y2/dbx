@@ -14,6 +14,7 @@ import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/
 import { isSchemaAware, isSingleDatabase, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
 import { metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { usesLocalOnlyEditorCompletionMetadata, usesOnDemandOnlyEditorColumnMetadata } from "@/lib/metadata/completionMetadataPolicy";
+import { COMPLETION_TABLE_PREFETCH_LIMIT } from "@/lib/metadata/completionCachePersistence";
 import * as api from "@/lib/backend/api";
 import { isSqlVirtualTableReference } from "@/lib/sql/semantic/diagnostics";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
@@ -267,6 +268,20 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const exactKey = completionCacheKey(table, scope);
     const exact = cachedColumnsByTable.get(exactKey);
     if (exact) return exact;
+    // Background revalidation writes into the connection store's completion
+    // index. Use it when this editor tab has no local array yet, so another
+    // tab's refresh can seed this one without an extra round trip.
+    if (props.connectionId && props.database != null) {
+      const target = completionMetadataTarget(table, scope);
+      if (target) {
+        const indexed = connectionStore.lookupLocalCompletionColumns(props.connectionId, target.database, table.name, target.schema, target.catalog, completionColumnRequestContext(table));
+        if (indexed.length > 0) {
+          cachedColumnsByTable.set(exactKey, indexed);
+          loadedColumnsByTable.add(exactKey.toLowerCase());
+          return indexed;
+        }
+      }
+    }
     if (props.databaseType !== "dameng" || table.nameQuoted || table.schemaQuoted) return undefined;
     const normalizedExactKey = exactKey.toLowerCase();
     for (const [key, columns] of cachedColumnsByTable.entries()) {
@@ -597,16 +612,44 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
    */
   async function prefetchCompletionTables(): Promise<void> {
     if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata()) return;
+    const connectionId = props.connectionId;
+    const database = props.database;
+    const schema = props.schema;
+    const catalog = props.catalog;
     const generation = completionCacheGeneration;
+    const requestRevision = typeof connectionStore.completionCacheRevision === "function" ? connectionStore.completionCacheRevision(connectionId, database) : 0;
     try {
-      const tables = await connectionStore.listCompletionTables(props.connectionId, props.database, "", Math.max(MAX_COMPLETION_TABLES, 500), undefined, false, props.schema, props.catalog, { activateConnection: false });
+      // Start the remote refresh immediately; the persisted snapshot is only a
+      // local accelerator and must never delay the first table lookup. Hydrate
+      // it while the remote request is in flight, then merge both.
+      const persistedPromise = typeof connectionStore.loadPersistedCompletionTables === "function" ? connectionStore.loadPersistedCompletionTables(connectionId, database, schema, catalog).catch(() => null) : Promise.resolve(null);
+      const tablesPromise = connectionStore.listCompletionTables(connectionId, database, "", COMPLETION_TABLE_PREFETCH_LIMIT, undefined, false, schema, catalog, { activateConnection: false }).catch(() => [] as SqlCompletionTable[]);
+      const persisted = await persistedPromise;
       if (generation !== completionCacheGeneration) return;
+      if (persisted?.tables.length) {
+        const scopedTables = persisted.tables.map((table) => ({
+          ...table,
+          catalog: table.catalog ?? catalog,
+          database: table.database ?? database,
+        }));
+        cachedTables = mergeCompletionTables(cachedTables, scopedTables);
+      }
+      const tables = await tablesPromise;
+      const revisionChanged = typeof connectionStore.completionCacheRevision === "function" && requestRevision !== connectionStore.completionCacheRevision(connectionId, database);
+      if (generation !== completionCacheGeneration || revisionChanged) return;
+      if (tables.length === 0) return;
       const scopedTables = tables.map((table) => ({
         ...table,
-        catalog: table.catalog ?? props.catalog,
-        database: table.database ?? props.database,
+        catalog: table.catalog ?? catalog,
+        database: table.database ?? database,
       }));
       cachedTables = mergeCompletionTables(cachedTables, scopedTables);
+      if (typeof connectionStore.savePersistedCompletionTables === "function") {
+        // Keep the same 500-row prefetch page as before this PR. The wide
+        // 20k fetch would make every cold open pull much more metadata on the
+        // high-latency links this cache is meant to help.
+        connectionStore.savePersistedCompletionTables(connectionId, database, schema, catalog, scopedTables, tables.length < COMPLETION_TABLE_PREFETCH_LIMIT);
+      }
     } catch {
       // Completion will retry on demand; prefetch is only an optimization.
     }

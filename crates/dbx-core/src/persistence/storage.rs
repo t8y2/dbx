@@ -9761,6 +9761,9 @@ fn schema_cache_owner(cache_key: &str) -> &str {
     let mut parts = cache_key.split(':');
     match (parts.next(), parts.next(), parts.next()) {
         (Some("object-ddl" | "object-meta"), Some("v1"), Some(owner)) => owner,
+        // Persistent completion metadata is scoped per connection so one
+        // large connection cannot evict every other connection's cache.
+        (Some("dbx"), Some("completion-v1"), Some(owner)) => owner,
         _ => "",
     }
 }
@@ -15456,6 +15459,14 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings { show_tray_icon: false, ..DesktopSettings::default() }
         );
+    }
+
+    #[test]
+    fn schema_cache_owner_recognizes_completion_keys() {
+        assert_eq!(super::schema_cache_owner("object-ddl:v1:conn-a:db:public:users::TABLE:"), "conn-a");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-b:db:tables::"), "conn-b");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-c:db:columns:::users:q00"), "conn-c");
+        assert_eq!(super::schema_cache_owner("dbx:quick-open-metadata-v1:conn-d:"), "");
     }
 
     #[test]

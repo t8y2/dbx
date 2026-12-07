@@ -3055,6 +3055,16 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
+// A restored query tab can mount before its connection is live; prefetching
+// then only reads the persisted snapshot. Refresh the full table list once the
+// connection is actually available so the persistent cache is populated too.
+watch(
+  () => !!props.connectionId && connectionStore.connectedIds.has(props.connectionId),
+  (connected) => {
+    if (connected) prefetchCompletionTablesIfEnabled();
+  },
+);
+
 watch([() => props.clientSessionId, () => props.completionContextVersion], () => {
   completion.invalidateRequests();
   refreshCompletionCache();

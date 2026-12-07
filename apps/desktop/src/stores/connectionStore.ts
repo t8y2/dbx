@@ -252,6 +252,29 @@ import { clearMetadataRuntimeCacheForConnection, clearMetadataRuntimeCacheForDat
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { retryCompletionMetadata } from "@/lib/metadata/completionMetadataRetry";
+import {
+  COMPLETION_COLUMNS_PERSIST_MAX,
+  COMPLETION_TABLE_PERSIST_MAX,
+  completionCachePrefixForConnection,
+  completionCachePrefixForDatabase,
+  completionColumnsCacheKey,
+  completionColumnsCacheKeyPrefix,
+  completionTablesCacheKey,
+  decodeCompletionColumnsCache,
+  decodeCompletionTablesCache,
+  decodeMongoCompletionCollectionsCache,
+  decodeMongoCompletionFieldsCache,
+  decodeMongoCompletionIndexesCache,
+  encodeCompletionColumnsCache,
+  encodeCompletionTablesCache,
+  encodeMongoCompletionCollectionsCache,
+  encodeMongoCompletionFieldsCache,
+  encodeMongoCompletionIndexesCache,
+  mongoCompletionCollectionsCacheKey,
+  mongoCompletionFieldsCacheKey,
+  mongoCompletionIndexesCacheKey,
+  type PersistedCompletionTables,
+} from "@/lib/metadata/completionCachePersistence";
 import { buildCustomTypeTreeChildren } from "@/lib/sidebar/customTypeTree";
 import { TreeNodeLoadRegistry, type TreeNodeLoadHandle } from "@/lib/metadata/treeNodeLoadHandle";
 import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
@@ -686,6 +709,20 @@ export const useConnectionStore = defineStore("connection", () => {
   const completionColumnPrefixIndex = new Map<string, { touched: number; columns: SqlCompletionColumn[]; complete: boolean }>();
   const completionForeignKeyIndex = new Map<string, { touched: number; foreignKeys: SqlCompletionForeignKey[] }>();
   const completionInFlight = new Map<string, Promise<unknown>>();
+  // Persistent completion reads are memoized for the session. A miss is cached
+  // too, otherwise every keystroke would reread SQLite for a table that has
+  // never been fetched; the next remote save replaces the memoized payload.
+  const persistedCompletionTablesMemo = new Map<string, PersistedCompletionTables | null>();
+  const persistedCompletionTablesInFlight = new Map<string, Promise<PersistedCompletionTables | null>>();
+  const persistedCompletionColumnsInFlight = new Map<string, Promise<SqlCompletionColumn[]>>();
+  const PERSISTED_COMPLETION_TABLES_MEMO_MAX = 32;
+  // A persisted column/Mongo snapshot is served immediately and revalidated in
+  // the background once per session, so an external ALTER or a newly added
+  // field is picked up without making every popup wait for the network.
+  const completionColumnsRevalidation = new Set<string>();
+  const mongoCompletionCollectionsRevalidation = new Set<string>();
+  const mongoCompletionFieldsRevalidation = new Set<string>();
+  const mongoCompletionIndexesRevalidation = new Set<string>();
   const completionCacheRevisions = ref<Record<string, number>>({});
   const completionMetadataLimiter = new MetadataTaskLimiter(COMPLETION_METADATA_CONCURRENCY, (event) => {
     console.debug("[DBX][completion-metadata:limit]", event);
@@ -5230,7 +5267,7 @@ export const useConnectionStore = defineStore("connection", () => {
     completionCacheRevisions.value[key] = (completionCacheRevisions.value[key] ?? 0) + 1;
   }
 
-  function invalidateCompletionCache(connectionId: string, database?: string) {
+  function invalidateCompletionCache(connectionId: string, database?: string, options: { preservePersisted?: boolean } = {}) {
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
     if (database == null) delete completionDatabasesCache.value[connectionId];
@@ -5308,6 +5345,41 @@ export const useConnectionStore = defineStore("connection", () => {
     for (const key of completionInFlight.keys()) {
       if (key.startsWith(cachePrefix)) completionInFlight.delete(key);
     }
+    for (const key of completionColumnsRevalidation) {
+      if (key.startsWith(cachePrefix)) completionColumnsRevalidation.delete(key);
+    }
+    for (const seen of [mongoCompletionCollectionsRevalidation, mongoCompletionFieldsRevalidation, mongoCompletionIndexesRevalidation]) {
+      for (const key of seen) {
+        if (key.startsWith(cachePrefix)) seen.delete(key);
+      }
+    }
+    if (!options.preservePersisted) {
+      const persistedPrefix = database == null ? completionCachePrefixForConnection(connectionId) : completionCachePrefixForDatabase(connectionId, database);
+      clearPersistedCompletionMemoPrefix(persistedPrefix);
+      void deleteSchemaCachePrefixBestEffort(persistedPrefix);
+    }
+  }
+
+  function rememberPersistedCompletionTables(key: string, value: PersistedCompletionTables | null): void {
+    persistedCompletionTablesMemo.delete(key);
+    persistedCompletionTablesMemo.set(key, value);
+    while (persistedCompletionTablesMemo.size > PERSISTED_COMPLETION_TABLES_MEMO_MAX) {
+      const oldest = persistedCompletionTablesMemo.keys().next().value;
+      if (oldest === undefined) break;
+      persistedCompletionTablesMemo.delete(oldest);
+    }
+  }
+
+  function clearPersistedCompletionMemoPrefix(prefix: string): void {
+    for (const key of persistedCompletionTablesMemo.keys()) {
+      if (key.startsWith(prefix)) persistedCompletionTablesMemo.delete(key);
+    }
+    for (const key of persistedCompletionTablesInFlight.keys()) {
+      if (key.startsWith(prefix)) persistedCompletionTablesInFlight.delete(key);
+    }
+    for (const key of persistedCompletionColumnsInFlight.keys()) {
+      if (key.startsWith(prefix)) persistedCompletionColumnsInFlight.delete(key);
+    }
   }
 
   async function deleteSchemaCachePrefixBestEffort(prefix: string): Promise<void> {
@@ -5332,6 +5404,9 @@ export const useConnectionStore = defineStore("connection", () => {
           // Cache cleanup is best effort; the connection has already been removed.
         }
         await deleteSchemaCachePrefixBestEffort(quickOpenMetadataCacheKey(connectionId));
+        const completionPrefix = completionCachePrefixForConnection(connectionId);
+        clearPersistedCompletionMemoPrefix(completionPrefix);
+        await deleteSchemaCachePrefixBestEffort(completionPrefix);
       }),
     );
   }
@@ -6259,7 +6334,9 @@ export const useConnectionStore = defineStore("connection", () => {
     clearConnectionHealthCheck(connectionId);
     clearConnectionPrewarmState(connectionId);
     if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-    invalidateCompletionCache(connectionId);
+    // A cancelled/failed attempt is not a schema change; keep the persisted
+    // completion snapshot so the next connect can render it immediately.
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
     cancelObjectDdlLoadsForConnection(connectionId);
     cancelObjectMetadataLoadsForConnection(connectionId);
     await disconnectRequest;
@@ -6476,7 +6553,9 @@ export const useConnectionStore = defineStore("connection", () => {
     if (activeConnectionId.value === connectionId) {
       activeConnectionId.value = null;
     }
-    invalidateCompletionCache(connectionId);
+    // Match the schema snapshot: the persistent completion cache is exactly the
+    // metadata that must survive a disconnect/restart.
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
     invalidateObjectBrowserRowsCache({ connectionId });
     await invalidateSidebarTableSearchIndexesForConnection(connectionId, { preservePersisted: true });
     if (!isExpectedConfigCurrent()) return;
@@ -6595,7 +6674,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.children = [];
       clearLoadedChildrenCache(node.id);
     }
-    invalidateCompletionCache(connectionId, database);
+    invalidateCompletionCache(connectionId, database, { preservePersisted: true });
     clearSidebarStorageCaches(connectionId, database);
     invalidateObjectBrowserRowsCache({ connectionId, database });
     // 数据库级生命周期边界：与连接级断开一致，数据标签页的元数据 freshness
@@ -10206,6 +10285,11 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   const COMPLETION_CACHE_MAX = 50;
+  // Column metadata is the expensive part of completion on a remote database:
+  // keep a wider working set than the small table/object caches. The persistent
+  // layer below is still the authoritative fallback when an entry is evicted.
+  const COMPLETION_COLUMN_CACHE_MAX = 500;
+  const COMPLETION_TABLE_CACHE_MAX = 200;
 
   function evictOldestCacheEntries(cache: Record<string, unknown>, max: number) {
     const keys = Object.keys(cache);
@@ -10297,6 +10381,19 @@ export const useConnectionStore = defineStore("connection", () => {
       completionColumnPrefixIndex.delete(key);
       removed++;
     }
+    // A table-level DDL invalidates the revalidation marker as well: the next
+    // persisted read should be allowed to refresh its snapshot once.
+    completionColumnsRevalidation.clear();
+    mongoCompletionCollectionsRevalidation.clear();
+    mongoCompletionFieldsRevalidation.clear();
+    mongoCompletionIndexesRevalidation.clear();
+    const persistedPrefix = completionColumnsCacheKeyPrefix(connectionId, database, tableName, schema, catalog);
+    for (const key of persistedCompletionColumnsInFlight.keys()) {
+      if (key.startsWith(persistedPrefix)) persistedCompletionColumnsInFlight.delete(key);
+    }
+    void deleteSchemaCachePrefixBestEffort(persistedPrefix);
+    void deleteSchemaCachePrefixBestEffort(mongoCompletionFieldsCacheKey(connectionId, database, tableName));
+    void deleteSchemaCachePrefixBestEffort(mongoCompletionIndexesCacheKey(connectionId, database, tableName));
     return removed;
   }
 
@@ -10343,6 +10440,186 @@ export const useConnectionStore = defineStore("connection", () => {
     });
     completionInFlight.set(key, promise);
     return promise;
+  }
+
+  function completionConnectionFingerprint(connectionId: string): string {
+    const config = getConfig(connectionId);
+    return config ? connectionConfigFingerprint(config) : "";
+  }
+
+  async function loadSchemaCacheOptional<T>(cacheKey: string): Promise<T | null> {
+    let method: unknown;
+    try {
+      // Vitest module mocks throw on missing exports; production bundles simply
+      // expose undefined here. Keep the read optional either way.
+      method = (api as unknown as Record<string, unknown>).loadSchemaCache;
+    } catch {
+      return null;
+    }
+    if (typeof method !== "function") return null;
+    // A cold web backend can take longer than the editor's first keystroke.
+    // Completion is always allowed to fall back to the network, so bound the
+    // disk/HTTP read instead of letting a stuck cache block the popup.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const read = (method as (key: string) => Promise<T | null>)(cacheKey);
+      return await Promise.race([
+        read.catch(() => null),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 150);
+        }),
+      ]);
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  function saveSchemaCacheOptional(cacheKey: string, payload: unknown): void {
+    let method: unknown;
+    try {
+      method = (api as unknown as Record<string, unknown>).saveSchemaCache;
+    } catch {
+      return;
+    }
+    if (typeof method !== "function") return;
+    void (method as (key: string, value: unknown) => Promise<void>)(cacheKey, payload).catch(() => undefined);
+  }
+
+  async function loadPersistedCompletionTables(connectionId: string, database: string, schema?: string, catalog?: string): Promise<PersistedCompletionTables | null> {
+    const cacheKey = completionTablesCacheKey(connectionId, database, schema, catalog);
+    if (persistedCompletionTablesMemo.has(cacheKey)) return persistedCompletionTablesMemo.get(cacheKey) ?? null;
+    const existing = persistedCompletionTablesInFlight.get(cacheKey);
+    if (existing) return existing;
+    const requestRevision = completionCacheRevision(connectionId, database);
+    const promise = (async () => {
+      const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
+      if (requestRevision !== completionCacheRevision(connectionId, database)) return null;
+      const decoded = decodeCompletionTablesCache(payload);
+      const fingerprint = completionConnectionFingerprint(connectionId);
+      if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint) {
+        rememberPersistedCompletionTables(cacheKey, null);
+        return null;
+      }
+      indexCompletionTables(connectionId, database, schema, decoded.tables, catalog);
+      rememberPersistedCompletionTables(cacheKey, decoded);
+      return decoded;
+    })().finally(() => {
+      if (persistedCompletionTablesInFlight.get(cacheKey) === promise) persistedCompletionTablesInFlight.delete(cacheKey);
+    });
+    persistedCompletionTablesInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  function savePersistedCompletionTables(connectionId: string, database: string, schema: string | undefined, catalog: string | undefined, tables: readonly SqlCompletionTable[], complete: boolean): void {
+    if (tables.length === 0 || tables.length > COMPLETION_TABLE_PERSIST_MAX) return;
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!fingerprint) return;
+    const cacheKey = completionTablesCacheKey(connectionId, database, schema, catalog);
+    const payload = encodeCompletionTablesCache(fingerprint, tables, complete);
+    rememberPersistedCompletionTables(cacheKey, payload);
+    saveSchemaCacheOptional(cacheKey, payload);
+  }
+
+  async function loadPersistedCompletionColumns(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): Promise<SqlCompletionColumn[]> {
+    const local = lookupLocalCompletionColumns(connectionId, database, table, schema, catalog, context);
+    if (local.length > 0) return local;
+    const cacheKey = completionColumnsCacheKey(connectionId, database, table, schema, catalog, context);
+    const existing = persistedCompletionColumnsInFlight.get(cacheKey);
+    if (existing) return existing;
+    const requestRevision = completionCacheRevision(connectionId, database);
+    const promise = (async () => {
+      const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
+      if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
+      const decoded = decodeCompletionColumnsCache(payload);
+      const fingerprint = completionConnectionFingerprint(connectionId);
+      if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint || decoded.columns.length === 0) return [];
+      indexCompletionColumns(connectionId, database, table, schema, decoded.columns, catalog, context);
+      return decoded.columns;
+    })().finally(() => {
+      if (persistedCompletionColumnsInFlight.get(cacheKey) === promise) persistedCompletionColumnsInFlight.delete(cacheKey);
+    });
+    persistedCompletionColumnsInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  function savePersistedCompletionColumns(connectionId: string, database: string, table: string, schema: string | undefined, catalog: string | undefined, columns: readonly SqlCompletionColumn[], context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): void {
+    if (columns.length === 0 || columns.length > COMPLETION_COLUMNS_PERSIST_MAX) return;
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!fingerprint) return;
+    const cacheKey = completionColumnsCacheKey(connectionId, database, table, schema, catalog, context);
+    saveSchemaCacheOptional(cacheKey, encodeCompletionColumnsCache(fingerprint, table, schema, catalog, columns));
+  }
+
+  function scheduleCompletionColumnsRevalidation(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): void {
+    if (!connectedIds.value.has(connectionId)) return;
+    const key = completionColumnsKey(connectionId, database, table, schema, catalog, context);
+    if (completionColumnsRevalidation.has(key)) return;
+    completionColumnsRevalidation.add(key);
+    void listCompletionColumns(connectionId, database, table, schema, context, catalog, { forceRefresh: true }).catch(() => undefined);
+  }
+
+  function scheduleMongoCompletionRevalidation(kind: "collections" | "fields" | "indexes", connectionId: string, database: string, collection: string, cacheKey: string): void {
+    if (!connectedIds.value.has(connectionId)) return;
+    const seen = kind === "collections" ? mongoCompletionCollectionsRevalidation : kind === "fields" ? mongoCompletionFieldsRevalidation : mongoCompletionIndexesRevalidation;
+    if (seen.has(cacheKey)) return;
+    seen.add(cacheKey);
+    const refresh =
+      kind === "collections"
+        ? listMongoCompletionCollections(connectionId, database, { forceRefresh: true })
+        : kind === "fields"
+          ? listMongoCompletionFields(connectionId, database, collection, { forceRefresh: true })
+          : listMongoCompletionIndexes(connectionId, database, collection, { forceRefresh: true });
+    void refresh.catch(() => undefined);
+  }
+
+  async function loadPersistedMongoCompletionCollections(connectionId: string, database: string): Promise<string[]> {
+    const cacheKey = mongoCompletionCollectionsCacheKey(connectionId, database);
+    const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
+    const decoded = decodeMongoCompletionCollectionsCache(payload);
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint) return [];
+    return decoded.collections;
+  }
+
+  function savePersistedMongoCompletionCollections(connectionId: string, database: string, collections: readonly string[]): void {
+    if (collections.length === 0) return;
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!fingerprint) return;
+    saveSchemaCacheOptional(mongoCompletionCollectionsCacheKey(connectionId, database), encodeMongoCompletionCollectionsCache(fingerprint, collections));
+  }
+
+  async function loadPersistedMongoCompletionFields(connectionId: string, database: string, collection: string): Promise<MongoCompletionField[]> {
+    const cacheKey = mongoCompletionFieldsCacheKey(connectionId, database, collection);
+    const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
+    const decoded = decodeMongoCompletionFieldsCache(payload);
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint || decoded.collection !== collection) return [];
+    return decoded.fields;
+  }
+
+  function savePersistedMongoCompletionFields(connectionId: string, database: string, collection: string, fields: readonly MongoCompletionField[]): void {
+    if (fields.length === 0) return;
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!fingerprint) return;
+    saveSchemaCacheOptional(mongoCompletionFieldsCacheKey(connectionId, database, collection), encodeMongoCompletionFieldsCache(fingerprint, collection, fields));
+  }
+
+  async function loadPersistedMongoCompletionIndexes(connectionId: string, database: string, collection: string): Promise<MongoCompletionIndex[]> {
+    const cacheKey = mongoCompletionIndexesCacheKey(connectionId, database, collection);
+    const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
+    const decoded = decodeMongoCompletionIndexesCache(payload);
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint || decoded.collection !== collection) return [];
+    return decoded.indexes;
+  }
+
+  function savePersistedMongoCompletionIndexes(connectionId: string, database: string, collection: string, indexes: readonly MongoCompletionIndex[]): void {
+    if (indexes.length === 0) return;
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    if (!fingerprint) return;
+    saveSchemaCacheOptional(mongoCompletionIndexesCacheKey(connectionId, database, collection), encodeMongoCompletionIndexesCache(fingerprint, collection, indexes));
   }
 
   function completionAssistantRequestKey(request: CompletionAssistantRequest): string {
@@ -10847,13 +11124,25 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function indexCompletionColumns(connectionId: string, database: string, table: string, schema: string | undefined, columns: SqlCompletionColumn[], catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }) {
-    touchCompletionIndex(completionColumnIndex, completionColumnsKey(connectionId, database, table, schema, catalog, context), {
-      columns,
-    });
+    touchCompletionIndex(
+      completionColumnIndex,
+      completionColumnsKey(connectionId, database, table, schema, catalog, context),
+      {
+        columns,
+      },
+      COMPLETION_COLUMN_CACHE_MAX,
+    );
+    // A refreshed full list supersedes every prefix slice derived from the old
+    // one. Without this, a background revalidation would update the full list
+    // while the prefix path kept returning the previous columns.
+    const prefixMarker = `${completionColumnsKey(connectionId, database, table, schema, catalog, context)}:prefix:`;
+    for (const key of completionColumnPrefixIndex.keys()) {
+      if (key.startsWith(prefixMarker)) completionColumnPrefixIndex.delete(key);
+    }
   }
 
   function indexCompletionColumnPrefix(connectionId: string, database: string, table: string, schema: string | undefined, prefix: string, columns: SqlCompletionColumn[], complete: boolean, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }) {
-    touchCompletionIndex(completionColumnPrefixIndex, completionColumnPrefixKey(connectionId, database, table, schema, prefix, catalog, context), { columns, complete });
+    touchCompletionIndex(completionColumnPrefixIndex, completionColumnPrefixKey(connectionId, database, table, schema, prefix, catalog, context), { columns, complete }, COMPLETION_COLUMN_CACHE_MAX);
   }
 
   function sqlCompletionForeignKeys(foreignKeys: ForeignKeyInfo[]): SqlCompletionForeignKey[] {
@@ -10976,8 +11265,33 @@ export const useConnectionStore = defineStore("connection", () => {
     const completionTable = table;
     const completionSchema = schema?.trim() || (databaseType === "mysql" ? database : undefined);
     const cacheKey = completionColumnPrefixKey(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
-    const cached = completionColumnPrefixEntry(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
-    if (cached) return cached.columns;
+    // Prefer a complete/full column list; it is authoritative and cheap to
+    // filter locally. MySQL stores the full list without a schema
+    // (database == schema), while this prefix path uses the database name, so
+    // try both scopes before falling back to a prefix-only cache.
+    let fullColumnsSchema = completionSchema;
+    let fullColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, context);
+    if (fullColumns.length === 0 && completionSchema !== schema?.trim()) {
+      fullColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, schema, catalog, context);
+      fullColumnsSchema = schema;
+    }
+    if (fullColumns.length > 0) {
+      const normalized = normalizedPrefix.toLowerCase();
+      const filtered = fullColumns.filter((column) => column.name.toLowerCase().startsWith(normalized) || Boolean(column.comment?.toLowerCase().startsWith(normalized)));
+      if (filtered.length > 0) {
+        scheduleCompletionColumnsRevalidation(connectionId, database, completionTable, fullColumnsSchema, catalog, context);
+        indexCompletionColumnPrefix(connectionId, database, completionTable, completionSchema, normalizedPrefix, filtered, true, catalog, context);
+        return filtered;
+      }
+      const cached = completionColumnPrefixEntry(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
+      if (cached?.columns.length) return cached.columns;
+      // A complete local list with no match can still be stale after an
+      // external ALTER. Fall through to the server rather than hiding a new
+      // column for the lifetime of the cache.
+    } else {
+      const cached = completionColumnPrefixEntry(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
+      if (cached) return cached.columns;
+    }
     const requestRevision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(
       `column-prefix:${requestRevision}:${cacheKey}`,
@@ -11161,25 +11475,46 @@ export const useConnectionStore = defineStore("connection", () => {
     });
   }
 
-  async function listMongoCompletionCollections(connectionId: string, database: string): Promise<string[]> {
+  async function listMongoCompletionCollections(connectionId: string, database: string, options: { forceRefresh?: boolean } = {}): Promise<string[]> {
     if (!database) return [];
     const cacheKey = `${connectionId}:${database}`;
-    const cached = mongoCompletionCollectionsCache.value[cacheKey];
-    if (cached) return cached;
+    if (!options.forceRefresh) {
+      const cached = mongoCompletionCollectionsCache.value[cacheKey];
+      if (cached) return cached;
+      const persisted = await loadPersistedMongoCompletionCollections(connectionId, database);
+      if (persisted.length > 0) {
+        mongoCompletionCollectionsCache.value[cacheKey] = persisted;
+        evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_COLUMN_CACHE_MAX);
+        scheduleMongoCompletionRevalidation("collections", connectionId, database, "", cacheKey);
+        return persisted;
+      }
+    }
     return withCompletionInFlight(`${cacheKey}:mongo-collections`, async () => {
       await ensureConnected(connectionId);
       const collections = sortSidebarNames((await api.mongoListCollections(connectionId, database)).map((c) => c.name));
-      mongoCompletionCollectionsCache.value[cacheKey] = collections;
-      evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_CACHE_MAX);
+      if (collections.length > 0 || !options.forceRefresh) {
+        mongoCompletionCollectionsCache.value[cacheKey] = collections;
+        evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_COLUMN_CACHE_MAX);
+      }
+      if (collections.length > 0) savePersistedMongoCompletionCollections(connectionId, database, collections);
       return collections;
     });
   }
 
-  async function listMongoCompletionFields(connectionId: string, database: string, collection: string): Promise<MongoCompletionField[]> {
+  async function listMongoCompletionFields(connectionId: string, database: string, collection: string, options: { forceRefresh?: boolean } = {}): Promise<MongoCompletionField[]> {
     if (!database || !collection) return [];
     const cacheKey = `${connectionId}:${database}:${collection}`;
-    const cached = mongoCompletionFieldsCache.value[cacheKey];
-    if (cached) return cached;
+    if (!options.forceRefresh) {
+      const cached = mongoCompletionFieldsCache.value[cacheKey];
+      if (cached) return cached;
+      const persisted = await loadPersistedMongoCompletionFields(connectionId, database, collection);
+      if (persisted.length > 0) {
+        mongoCompletionFieldsCache.value[cacheKey] = persisted;
+        evictOldestCacheEntries(mongoCompletionFieldsCache.value, COMPLETION_COLUMN_CACHE_MAX);
+        scheduleMongoCompletionRevalidation("fields", connectionId, database, collection, cacheKey);
+        return persisted;
+      }
+    }
     return withCompletionInFlight(`${cacheKey}:mongo-fields`, async () => {
       await ensureConnected(connectionId);
       let result;
@@ -11191,17 +11526,29 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       const sampled = result.extended_documents?.length === result.documents.length ? result.extended_documents : result.documents;
       const fields = inferMongoCompletionFields(sampled ?? []);
-      mongoCompletionFieldsCache.value[cacheKey] = fields;
-      evictOldestCacheEntries(mongoCompletionFieldsCache.value, COMPLETION_CACHE_MAX);
+      if (fields.length > 0 || !options.forceRefresh) {
+        mongoCompletionFieldsCache.value[cacheKey] = fields;
+        evictOldestCacheEntries(mongoCompletionFieldsCache.value, COMPLETION_COLUMN_CACHE_MAX);
+      }
+      if (fields.length > 0) savePersistedMongoCompletionFields(connectionId, database, collection, fields);
       return fields;
     });
   }
 
-  async function listMongoCompletionIndexes(connectionId: string, database: string, collection: string): Promise<MongoCompletionIndex[]> {
+  async function listMongoCompletionIndexes(connectionId: string, database: string, collection: string, options: { forceRefresh?: boolean } = {}): Promise<MongoCompletionIndex[]> {
     if (!database || !collection) return [];
     const cacheKey = `${connectionId}:${database}:${collection}`;
-    const cached = mongoCompletionIndexesCache.value[cacheKey];
-    if (cached) return cached;
+    if (!options.forceRefresh) {
+      const cached = mongoCompletionIndexesCache.value[cacheKey];
+      if (cached) return cached;
+      const persisted = await loadPersistedMongoCompletionIndexes(connectionId, database, collection);
+      if (persisted.length > 0) {
+        mongoCompletionIndexesCache.value[cacheKey] = persisted;
+        evictOldestCacheEntries(mongoCompletionIndexesCache.value, COMPLETION_COLUMN_CACHE_MAX);
+        scheduleMongoCompletionRevalidation("indexes", connectionId, database, collection, cacheKey);
+        return persisted;
+      }
+    }
     return withCompletionInFlight(`${cacheKey}:mongo-indexes`, async () => {
       await ensureConnected(connectionId);
       const specs = (await api.mongoListIndexSpecs(connectionId, database, collection)) ?? [];
@@ -11209,8 +11556,11 @@ export const useConnectionStore = defineStore("connection", () => {
         name: spec.name,
         keyPattern: formatMongoIndexKeyPattern(spec.keys),
       }));
-      mongoCompletionIndexesCache.value[cacheKey] = indexes;
-      evictOldestCacheEntries(mongoCompletionIndexesCache.value, COMPLETION_CACHE_MAX);
+      if (indexes.length > 0 || !options.forceRefresh) {
+        mongoCompletionIndexesCache.value[cacheKey] = indexes;
+        evictOldestCacheEntries(mongoCompletionIndexesCache.value, COMPLETION_COLUMN_CACHE_MAX);
+      }
+      if (indexes.length > 0) savePersistedMongoCompletionIndexes(connectionId, database, collection, indexes);
       return indexes;
     });
   }
@@ -11445,7 +11795,7 @@ export const useConnectionStore = defineStore("connection", () => {
             if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
             completionTablesCache.value[cacheKey] = limitedTables;
             indexCompletionTables(connectionId, database, undefined, limitedTables, catalog);
-            evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
+            evictOldestCacheEntries(completionTablesCache.value, COMPLETION_TABLE_CACHE_MAX);
             return completionTablesCache.value[cacheKey];
           }
 
@@ -11459,7 +11809,7 @@ export const useConnectionStore = defineStore("connection", () => {
           if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
           completionTablesCache.value[cacheKey] = scopedTables;
           indexCompletionTables(connectionId, database, undefined, completionTablesCache.value[cacheKey], catalog);
-          evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
+          evictOldestCacheEntries(completionTablesCache.value, COMPLETION_TABLE_CACHE_MAX);
           return completionTablesCache.value[cacheKey];
         }
 
@@ -11487,7 +11837,7 @@ export const useConnectionStore = defineStore("connection", () => {
         const matches = leadingMatches.length > 0 ? dedupeCompletionTables([...leadingMatches, ...broadMatches]) : broadMatches;
         completionTablesCache.value[cacheKey] = limit ? matches.slice(0, limit) : matches;
         indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
-        evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
+        evictOldestCacheEntries(completionTablesCache.value, COMPLETION_TABLE_CACHE_MAX);
         return completionTablesCache.value[cacheKey];
       },
       { scope: completionLimiterScope(connectionId, database), kind: "tables" },
@@ -11705,7 +12055,7 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string,
     context?: { clientSessionId?: string; version?: number; tableQuoted?: boolean; schemaQuoted?: boolean; currentSchema?: string },
     catalog?: string,
-    options: { activateConnection?: boolean; requireComplete?: boolean } = {},
+    options: { activateConnection?: boolean; requireComplete?: boolean; forceRefresh?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
     if (options.activateConnection === false && !connectedIds.value.has(connectionId)) {
       if (options.requireComplete) throw new Error("Connection closed while loading columns");
@@ -11738,15 +12088,29 @@ export const useConnectionStore = defineStore("connection", () => {
     const currentSchema = effectiveDbType === "oceanbase-oracle" && usesCurrentSchema ? context?.currentSchema : undefined;
     const contextCacheScope = currentSchema ? `:current=${JSON.stringify(currentSchema)}` : "";
     const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}`;
-    if (!completionColumnsCache.value[cacheKey]) {
+    let loadedFromRemote = false;
+    if (options.forceRefresh || !completionColumnsCache.value[cacheKey]) {
+      if (!options.forceRefresh && !options.requireComplete && !usesCurrentSchema) {
+        // A persisted list is enough to render the popup. Do not touch the
+        // network (or require a live connection) for metadata we already have.
+        // Revalidate it once per session in the background so an external
+        // ALTER is not hidden for the lifetime of the 24h snapshot.
+        const persistedColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, context);
+        if (persistedColumns.length > 0) {
+          scheduleCompletionColumnsRevalidation(connectionId, database, completionTable, completionSchema, catalog, context);
+          return persistedColumns;
+        }
+      }
+      if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return [];
       const requestRevision = completionCacheRevision(connectionId, database);
       const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped">(
         `${cacheKey}:columns`,
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
-          // The completion assistant limits wide tables to 500 candidates.
-          if (!options.requireComplete && !usesCurrentSchema && !catalog) {
+          // The completion assistant limits wide tables to 500 candidates, so a
+          // forced/revalidating fetch uses the canonical column query instead.
+          if (!options.requireComplete && !options.forceRefresh && !usesCurrentSchema && !catalog) {
             try {
               const assistantColumns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
               if (assistantColumns.length > 0) {
@@ -11764,7 +12128,8 @@ export const useConnectionStore = defineStore("connection", () => {
                 }));
                 if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
                 completionColumnsCache.value[cacheKey] = columns;
-                evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_CACHE_MAX);
+                loadedFromRemote = true;
+                evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);
                 return "cached";
               }
             } catch {
@@ -11778,13 +12143,14 @@ export const useConnectionStore = defineStore("connection", () => {
           if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
           if (columns.length === 0) return "empty";
           completionColumnsCache.value[cacheKey] = columns;
-          evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_CACHE_MAX);
+          loadedFromRemote = true;
+          evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);
           return "cached";
         },
         { scope: completionLimiterScope(connectionId, database), kind: "columns" },
       );
       if (!completionColumnsCache.value[cacheKey]) {
-        if (outcome === "stale" && options.activateConnection !== false) {
+        if (outcome === "stale" && options.activateConnection !== false && !options.forceRefresh) {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
         }
         if (options.requireComplete) throw new Error("Connection metadata changed while loading columns");
@@ -11800,7 +12166,10 @@ export const useConnectionStore = defineStore("connection", () => {
       isNullable: column.is_nullable,
       comment: column.comment,
     }));
-    if (!usesCurrentSchema) indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);
+    if (!usesCurrentSchema) {
+      indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);
+      if (loadedFromRemote) savePersistedCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, columns, context);
+    }
     return columns;
   }
 
@@ -13342,6 +13711,8 @@ export const useConnectionStore = defineStore("connection", () => {
     loadPartitions,
     loadSubpartitions,
     listCompletionTables,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
     listCompletionObjects,
     listCompletionColumns,
     listCompletionColumnsByPrefix,

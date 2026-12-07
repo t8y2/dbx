@@ -237,6 +237,7 @@ import type {
   TransferRequest,
   TransferProgress,
   TransferOwnershipPreview,
+  TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
   TableImportPreview,
   TableImportRequest,
@@ -3662,6 +3663,10 @@ export async function previewTableImportFile(fileOrPath: string | File | TableIm
   });
   if (!res.ok) throw await backendResponseError(res);
   return res.json();
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return post("/api/import/create-table-sql", request);
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {

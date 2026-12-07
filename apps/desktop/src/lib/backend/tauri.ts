@@ -6584,6 +6584,14 @@ export interface TableImportPreviewRequest {
   previewLimit?: number | null;
 }
 
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
+}
+
 export interface TableImportPreview {
   fileName: string;
   filePath: string;
@@ -6672,6 +6680,10 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {

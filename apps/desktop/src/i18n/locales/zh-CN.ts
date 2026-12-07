@@ -9618,6 +9618,8 @@ export default withEnglishFallback({
     sourceColumn: "来源字段",
     targetColumn: "目标字段",
     targetDataType: "目标类型",
+    previewCreateTableSql: "预览建表 SQL",
+    copyCreateTableSql: "复制 SQL",
     createColumns: "将创建的字段",
     skipColumn: "跳过",
     mapByPosition: "按顺序映射",

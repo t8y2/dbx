@@ -9661,6 +9661,8 @@ export default {
     sourceColumn: "Source",
     targetColumn: "Target",
     targetDataType: "Type",
+    previewCreateTableSql: "Preview CREATE TABLE SQL",
+    copyCreateTableSql: "Copy SQL",
     createColumns: "Columns to create",
     skipColumn: "Skip",
     mapByPosition: "Map by Position",

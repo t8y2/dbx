@@ -372,6 +372,16 @@ pub enum TableImportConflictPolicy {
     UpdateExisting,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportCreateTablePreviewRequest {
+    pub connection_id: String,
+    pub schema: String,
+    pub table: String,
+    pub source_columns: Vec<String>,
+    pub mappings: Vec<TableImportColumnMapping>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableImportRequest {
@@ -6069,6 +6079,33 @@ fn jdbc_import_identifier_quote(config: &ConnectionConfig) -> Option<&'static st
 
 async fn import_target_identifier_quote(state: &AppState, connection_id: &str) -> Option<&'static str> {
     state.configs.read().await.get(connection_id).and_then(jdbc_import_identifier_quote)
+}
+
+pub async fn preview_table_import_create_sql(
+    state: &AppState,
+    request: TableImportCreateTablePreviewRequest,
+) -> Result<String, String> {
+    let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
+    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+
+    // The wizard requires explicit target types before review. No source rows
+    // are needed to generate the same DDL the import will execute.
+    for mapping in &request.mappings {
+        if mapping.target_data_type.is_none() {
+            return Err(format!("Target data type cannot be empty: {}", mapping.target_column));
+        }
+    }
+    let sample =
+        ParsedImportFile { columns: request.source_columns, rows: Vec::new(), total_rows: 0, effective_encoding: None };
+    build_import_create_table_plan_with_identifier_quote(
+        &sample,
+        &request.mappings,
+        &request.table,
+        &request.schema,
+        &db_type,
+        identifier_quote,
+    )
+    .map(|plan| plan.sql)
 }
 
 fn import_error_message(request: &TableImportRequest, rows_imported: usize, error: impl AsRef<str>) -> String {

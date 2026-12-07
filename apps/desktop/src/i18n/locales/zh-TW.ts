@@ -7456,6 +7456,8 @@ export default withEnglishFallback({
     sourceColumn: "來源欄位",
     targetColumn: "目標欄位",
     targetDataType: "目標類型",
+    previewCreateTableSql: "預覽建表 SQL",
+    copyCreateTableSql: "複製 SQL",
     createColumns: "將建立的欄位",
     skipColumn: "跳過",
     mapByPosition: "依順序映射",

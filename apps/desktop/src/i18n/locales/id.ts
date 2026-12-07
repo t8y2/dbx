@@ -1828,6 +1828,9 @@ export default withEnglishFallback({
     connectCancelled: "Koneksi dibatalkan",
     sshTotpCancelled: "Entri kode sekali pakai dibatalkan",
     sshLocalPortBindFailed: "Port lokal {port} sedang digunakan atau tidak tersedia ({error}). Tutup program yang memakainya atau pilih port lokal lain.",
+    jdbcCompatibilityPluginUpdateRequired: "Harap perbarui plugin DBX JDBC di manajer driver sebelum menggunakan runtime kompatibel JDBC ini.",
+    jdbcOptionalRuntime: "Runtime opsional:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (build kompatibel DBX)",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -10685,6 +10688,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migrasi penyimpanan driver gagal: {error}",
     driverStoreDirDialogTitle: "Pilih {target}",
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
+    importCompatibilityZip: "Impor ZIP driver kompatibel yang telah diverifikasi",
+    compatibilityPluginRequired: "Harap perbarui plugin JDBC ke versi yang mendukung isolasi classpath eksternal terlebih dahulu, lalu impor ZIP kompatibel. Impor offline tidak akan memperbarui plugin secara otomatis.",
+    compatibilityBuildHint: "Cocok untuk Phoenix 5.0 / HBase 2.0. Dibangun oleh DBX, bukan distribusi resmi Apache.",
   },
   databaseExport: {
     title: "Ekspor Database",

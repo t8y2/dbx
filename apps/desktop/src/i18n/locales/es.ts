@@ -2463,6 +2463,9 @@ export default withEnglishFallback({
       apply: "Aplicar",
     },
     polarDbPostgresPickerHint: "Si utiliza PolarDB PostgreSQL, seleccione PostgreSQL.",
+    jdbcCompatibilityPluginUpdateRequired: "Actualice el complemento DBX JDBC en el administrador de controladores antes de utilizar este entorno de ejecución compatible con JDBC.",
+    jdbcOptionalRuntime: "Entorno de ejecución opcional:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (compilación compatible con DBX)",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",
@@ -11754,6 +11757,9 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Actualización masiva cancelada ({count} controladores interrumpidos)",
     cancelInstall: "Cancelar instalación",
     cancelUpgradeAll: "Cancelar actualización masiva",
+    importCompatibilityZip: "Importar ZIP de controlador compatible verificado",
+    compatibilityPluginRequired: "Actualice primero el plugin JDBC a una versión que admita el aislamiento de classpath externo y, después, importe el ZIP compatible. La importación sin conexión no actualiza el plugin automáticamente.",
+    compatibilityBuildHint: "Compatible con Phoenix 5.0 / HBase 2.0. Compilado por DBX; no es una distribución oficial de Apache.",
   },
   databaseExport: {
     title: "Exportar base de datos",

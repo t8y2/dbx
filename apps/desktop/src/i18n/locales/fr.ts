@@ -5628,6 +5628,7 @@ export default withEnglishFallback({
     renameDatabaseMysqlUnsupportedObjects: 'La base de données "{name}" contient {objects}. MySQL ne peut déplacer que des tables entre bases de données ; migrez ou supprimez d\'abord ces objets, puis renommez.',
     renameSchema: "Renommer le schéma",
     renameSchemaCloseTabs: "Fermez les onglets ouverts de ce schéma avant de le renommer.",
+    renameSchemaTargetChanged: "La connexion ou le schéma a changé. Rouvrez l’option Renommer le schéma depuis la barre latérale.",
     renameSchemaInvalidName: "Utilisez au plus 63 octets. Un nom de schéma ne peut pas commencer par pg_ ni contenir de caractère nul.",
     renameSchemaRefreshFailed: "Le schéma a été renommé, mais la barre latérale n'a pas pu être actualisée. Actualisez-la manuellement. {message}",
     separateDdlIndexes: "Séparer les index",

@@ -4057,6 +4057,7 @@ export default withEnglishFallback({
     renameObject: "Yeniden Adlandır",
     renameSchema: "Şemayı yeniden adlandır",
     renameSchemaCloseTabs: "Yeniden adlandırmadan önce bu şemanın açık sekmelerini kapatın.",
+    renameSchemaTargetChanged: "Bağlantı veya şema değişti. Kenar çubuğundan Şemayı yeniden adlandır seçeneğini tekrar açın.",
     renameSchemaInvalidName: "En fazla 63 bayt kullanın. Şema adı pg_ ile başlayamaz veya boş karakter içeremez.",
     renameSchemaRefreshFailed: "Şema yeniden adlandırıldı, ancak kenar çubuğu yenilenemedi. Elle yenileyin. {message}",
     renameObjectTitle: "Nesneyi Yeniden Adlandır",

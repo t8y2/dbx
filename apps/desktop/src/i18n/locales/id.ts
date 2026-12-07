@@ -4411,6 +4411,7 @@ export default withEnglishFallback({
     renameObject: "Ganti Nama",
     renameSchema: "Ubah nama skema",
     renameSchemaCloseTabs: "Tutup tab terbuka untuk skema ini sebelum mengubah namanya.",
+    renameSchemaTargetChanged: "Koneksi atau skema telah berubah. Buka kembali Ubah nama skema dari bilah sisi.",
     renameSchemaInvalidName: "Gunakan hingga 63 bita. Nama skema tidak boleh diawali pg_ atau berisi karakter nol.",
     renameSchemaRefreshFailed: "Nama skema sudah diubah, tetapi bilah samping tidak dapat disegarkan. Segarkan secara manual. {message}",
     renameObjectTitle: "Ganti Nama Objek",

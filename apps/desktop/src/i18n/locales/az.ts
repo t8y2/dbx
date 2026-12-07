@@ -4082,6 +4082,7 @@ export default withEnglishFallback({
     renameObject: "Adını dəyiş",
     renameSchema: "Sxemin adını dəyiş",
     renameSchemaCloseTabs: "Sxemin adını dəyişməzdən əvvəl onun açıq vərəqlərini bağlayın.",
+    renameSchemaTargetChanged: "Bağlantı və ya sxem dəyişib. Yan paneldə sxemin adını dəyişmək seçimini yenidən açın.",
     renameSchemaInvalidName: "Ən çox 63 bayt istifadə edin. Sxem adı pg_ ilə başlaya və ya sıfır simvolu ehtiva edə bilməz.",
     renameSchemaRefreshFailed: "Sxemin adı dəyişdirildi, lakin yan panel yenilənə bilmədi. Paneli əl ilə yeniləyin. {message}",
     renameObjectTitle: "Obyektin adını dəyiş",

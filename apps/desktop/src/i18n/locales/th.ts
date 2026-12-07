@@ -5494,6 +5494,7 @@ export default withEnglishFallback({
     renameObject: "เปลี่ยนชื่อ",
     renameSchema: "เปลี่ยนชื่อสคีมา",
     renameSchemaCloseTabs: "ปิดแท็บของสคีมานี้ที่เปิดอยู่ก่อนเปลี่ยนชื่อ",
+    renameSchemaTargetChanged: "การเชื่อมต่อหรือสคีมาเปลี่ยนไปแล้ว ให้เปิดเมนูเปลี่ยนชื่อสคีมาจากแถบด้านข้างอีกครั้ง",
     renameSchemaInvalidName: "ชื่อสคีมาต้องไม่เกิน 63 ไบต์ และต้องไม่ขึ้นต้นด้วย pg_ หรือมีอักขระนัล",
     renameSchemaRefreshFailed: "เปลี่ยนชื่อสคีมาแล้ว แต่ไม่สามารถรีเฟรชแถบด้านข้างได้ โปรดรีเฟรชด้วยตนเอง {message}",
     renameObjectTitle: "เปลี่ยนชื่อ Object",

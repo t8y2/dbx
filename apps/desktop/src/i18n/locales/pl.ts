@@ -4462,6 +4462,7 @@ export default withEnglishFallback({
     renameObject: "Zmień nazwę",
     renameSchema: "Zmień nazwę schematu",
     renameSchemaCloseTabs: "Zamknij otwarte karty tego schematu przed zmianą jego nazwy.",
+    renameSchemaTargetChanged: "Połączenie lub schemat uległy zmianie. Otwórz ponownie opcję Zmień nazwę schematu z paska bocznego.",
     renameSchemaInvalidName: "Użyj maksymalnie 63 bajtów. Nazwa schematu nie może zaczynać się od pg_ ani zawierać znaku pustego.",
     renameSchemaRefreshFailed: "Nazwa schematu została zmieniona, ale nie udało się odświeżyć panelu bocznego. Odśwież go ręcznie. {message}",
     renameObjectTitle: "Zmień nazwę obiektu",

@@ -53,4 +53,28 @@ describe("casedKeywordBefore", () => {
   it("returns null for empty text", () => {
     expect(casedKeywordBefore("", "mysql", "upper")).toBeNull();
   });
+
+  it("does not recase END used as an identifier", () => {
+    // END is non-reserved in the MySQL family: `from end` names a table, and a
+    // `lower_case_table_names=0` server treats `END` as a different table.
+    expect(casedKeywordBefore("select * from end", "mysql", "upper")).toBeNull();
+    expect(casedKeywordBefore("create table end", "mysql", "upper")).toBeNull();
+  });
+
+  it("still recases the END that closes a CASE", () => {
+    const text = "select case when a then b end";
+    const from = text.lastIndexOf("end");
+    expect(casedKeywordBefore(text, "mysql", "upper")).toEqual({ from, to: from + 3, insert: "END" });
+  });
+
+  it("classifies with the just-typed character as context", () => {
+    const text = "create table t (status set";
+    const from = text.lastIndexOf("set");
+    // Without the `(` the lexer reads the SET clause keyword…
+    expect(casedKeywordBefore(text, "mysql", "upper")).toEqual({ from, to: from + 3, insert: "SET" });
+    // …and with it, MySQL's post-processing knows this is the SET data type.
+    expect(casedKeywordBefore(text, "mysql", "upper", "(")).toBeNull();
+    // A SET statement still converts.
+    expect(casedKeywordBefore("set", "mysql", "upper", " ")).toEqual({ from: 0, to: 3, insert: "SET" });
+  });
 });

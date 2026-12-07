@@ -37,9 +37,9 @@ vi.mock("@/lib/sql/layout/internals", async (importOriginal) => {
 const pendingSelect = { word: "select", wordFrom: 0, wordEnd: 6, trigger: " ", dialect: "mysql", databaseType: "mysql", mode: "upper" } satisfies PendingKeywordCase;
 
 /** The pending entry a trigger on the trailing `word ` (space already in `doc`) would capture. */
-function pendingFor(doc: string, word = "select", mode: SqlKeywordCaseMode = "upper", dialect: SqlFormatDialect = "mysql", databaseType: DatabaseType = "mysql"): PendingKeywordCase {
+function pendingFor(doc: string, word = "select", mode: SqlKeywordCaseMode = "upper", dialect: SqlFormatDialect = "mysql", databaseType: DatabaseType = "mysql", trigger = " "): PendingKeywordCase {
   const wordFrom = doc.lastIndexOf(word);
-  return { word, wordFrom, wordEnd: wordFrom + word.length, trigger: " ", dialect, databaseType, mode };
+  return { word, wordFrom, wordEnd: wordFrom + word.length, trigger, dialect, databaseType, mode };
 }
 
 function createView(pendings: PendingKeywordCase[]) {
@@ -193,6 +193,22 @@ describe("typing-time keyword case while the preload is still pending", () => {
     // Same fallback when the nested comment sits between the word and its dot.
     const nestedAfter = "end /* outer /* inner */ tail */ .col";
     expect(deferredKeywordReplacement(EditorState.create({ doc: nestedAfter }), pendingFor("end ", "end", "upper", "postgres", "postgres"))).toBeNull();
+  });
+
+  it("keeps non-reserved keywords that name objects", async () => {
+    gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
+
+    // END is non-reserved in MySQL: without a CASE it is a table name.
+    const tableDoc = "select * from end ";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: tableDoc }), pendingFor(tableDoc, "end"))).toBeNull();
+    // A CASE closer still converts.
+    const caseDoc = "select case when a then b end ";
+    const caseEnd = caseDoc.lastIndexOf("end");
+    expect(deferredKeywordReplacement(EditorState.create({ doc: caseDoc }), pendingFor(caseDoc, "end"))).toEqual({ from: caseEnd, to: caseEnd + 3, insert: "END" });
+
+    // The typed `(` makes MySQL's `set` the data type, not the SET keyword.
+    const setDoc = "CREATE TABLE t (status set(";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: setDoc }), pendingFor(setDoc, "set", "upper", "mysql", "mysql", "("))).toBeNull();
   });
 
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {

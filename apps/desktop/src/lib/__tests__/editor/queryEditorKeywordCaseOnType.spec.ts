@@ -186,6 +186,24 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createState("select"), "x").doc.toString()).toBe("selectx");
   });
 
+  it("does not recase a non-reserved keyword used as an identifier", () => {
+    // MySQL's END is non-reserved: `from end` names a table, and a case-sensitive
+    // `lower_case_table_names=0` server would look for a different table after
+    // the rewrite.
+    expect(typeText(createState("select * from end"), " ").doc.toString()).toBe("select * from end ");
+    expect(typeText(createState("create table end (id int)", {}, 16), " ").doc.toString()).toBe("create table end  (id int)");
+    // The closer of a CASE is still a keyword.
+    expect(typeText(createState("select case when a then b end"), " ").doc.toString()).toBe("select case when a then b END ");
+  });
+
+  it("classifies with the just-typed character as context", () => {
+    // The `(` makes MySQL's `set` the SET data type; the formatter leaves data
+    // types to dataTypeCase, so the typing path must not rewrite it either.
+    expect(typeText(createState("CREATE TABLE t (status set"), "(").doc.toString()).toBe("CREATE TABLE t (status set(");
+    // A real SET statement still converts.
+    expect(typeText(createState("set"), " ").doc.toString()).toBe("SET ");
+  });
+
   it("re-cases only the last word of a multi-word clause", () => {
     expect(typeText(createState("select a from t group by"), " ").doc.toString()).toBe("select a from t group BY ");
   });

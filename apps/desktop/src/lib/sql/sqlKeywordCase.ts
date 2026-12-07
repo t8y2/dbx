@@ -124,8 +124,8 @@ export interface SqlKeywordWordReplacement {
 }
 
 /**
- * Replacement for the keyword word that ends `text`, or `null` when the trailing
- * token is not a keyword or already has the requested case.
+ * Replacement for the keyword word that ends `text`, or `null` when the token
+ * ending at the caret is not a keyword or already has the requested case.
  *
  * Same lexer and token-type set as {@link loadSqlKeywordSpans}, so a keyword
  * re-cased while typing always agrees with what a later format would produce.
@@ -134,12 +134,23 @@ export interface SqlKeywordWordReplacement {
  * phrase such as `GROUP BY` has already had its earlier words converted at
  * their own boundaries while the user typed them.
  *
+ * `followingText` is the character(s) just typed after the caret. Dialect
+ * post-processing reads the token *after* the word — MySQL's `SET` is a
+ * data type only in front of `(`, and the formatter reclassifies it there — so
+ * the classification must see the trigger the user typed or it would rewrite
+ * a data type the formatter leaves alone.
+ *
+ * `END` is a non-reserved word in the MySQL family (`select * from end` names a
+ * table) while the lexer marks every END as a keyword, so it only converts when
+ * it closes a `CASE`; a stored-routine `BEGIN … END` block is a deliberate,
+ * harmless miss rather than a wrong rewrite of the block's closer.
+ *
  * Synchronous by design (typing path). When the formatter engine has not been
  * imported yet this warms the cache and returns `null`; the typing-path caller
  * then classifies that one keystroke from the editor's syntax tree instead of
  * waiting on the import (see queryEditorKeywordCaseOnType.ts).
  */
-export function casedKeywordBefore(text: string, dialect: SqlFormatDialect, mode: SqlKeywordCaseMode): SqlKeywordWordReplacement | null {
+export function casedKeywordBefore(text: string, dialect: SqlFormatDialect, mode: SqlKeywordCaseMode, followingText = ""): SqlKeywordWordReplacement | null {
   if (!text) return null;
   const language = formatterLanguageForDialect(dialect);
   if (!language) return null;
@@ -156,18 +167,53 @@ export function casedKeywordBefore(text: string, dialect: SqlFormatDialect, mode
   const paramTypes = language === "postgresql" ? POSTGRES_BACKTICK_PARAM_TYPES : {};
   let tokens;
   try {
-    tokens = engine.createDialect(dialectOptions).tokenizer.tokenize(text, paramTypes);
+    tokens = engine.createDialect(dialectOptions).tokenizer.tokenize(text + followingText, paramTypes);
   } catch {
     return null;
   }
 
-  const last = tokens[tokens.length - 1];
-  if (!last || !KEYWORD_TOKEN_TYPES.has(last.type as string)) return null;
-  if (last.start + last.raw.length !== text.length) return null;
+  // The token the typed character terminates — not necessarily the last token,
+  // because `followingText` adds the character(s) after it as context.
+  const caretIndex = tokens.findIndex((token) => token.start + token.raw.length === text.length);
+  if (caretIndex < 0) return null;
+  const caretToken = tokens[caretIndex]!;
+  if (!KEYWORD_TOKEN_TYPES.has(caretToken.type as string)) return null;
+  if (caretToken.type === "END" && !closesCase(tokens, caretIndex)) return null;
 
-  const word = /[\p{L}\p{N}_$#]+$/u.exec(last.raw)?.[0];
+  const word = /[\p{L}\p{N}_$#]+$/u.exec(caretToken.raw)?.[0];
   if (!word) return null;
   const cased = mode === "upper" ? word.toUpperCase() : word.toLowerCase();
   if (cased === word) return null;
   return { from: text.length - word.length, to: text.length, insert: cased };
+}
+
+/** The tokenizer fields the keyword decision reads. */
+interface KeywordCaseToken {
+  readonly type: string;
+  readonly raw: string;
+  readonly start: number;
+}
+
+/**
+ * Whether the END token at `index` closes a CASE expression.
+ *
+ * The lexer is context-free and types every END as a keyword, but END is a
+ * non-reserved word in the MySQL family — `select * from end` names a table
+ * that would break on a case-sensitive `lower_case_table_names=0` server.
+ * Counting the CASE/END balance backwards is the one grammar fact the token
+ * stream can answer; an END with no open CASE (a routine block's closer) is a
+ * deliberate, harmless miss rather than a wrong rewrite.
+ */
+function closesCase(tokens: readonly KeywordCaseToken[], index: number): boolean {
+  let openCases = 0;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const type = tokens[cursor]!.type as string;
+    if (type === "END") {
+      openCases += 1;
+    } else if (type === "CASE") {
+      if (openCases === 0) return true;
+      openCases -= 1;
+    }
+  }
+  return false;
 }

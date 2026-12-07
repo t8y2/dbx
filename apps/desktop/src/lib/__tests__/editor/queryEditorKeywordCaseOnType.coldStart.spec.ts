@@ -45,5 +45,8 @@ describe("typing-time keyword case before the formatter engine loads", () => {
     // tree keeps a comment-separated segment outside the CompositeIdentifier.
     expect(typeSpace(createColdState("t./* c */select")).doc.toString()).toBe("t./* c */select ");
     expect(typeSpace(createColdState("t. /* c */ select")).doc.toString()).toBe("t. /* c */ select ");
+    // END is non-reserved in the MySQL family; the tree cannot tell a CASE
+    // closer from a table name, so the cold start leaves it for the engine.
+    expect(typeSpace(createColdState("select * from end")).doc.toString()).toBe("select * from end ");
   });
 });

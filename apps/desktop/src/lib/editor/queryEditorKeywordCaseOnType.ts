@@ -356,6 +356,11 @@ export function casedKeywordFromSyntaxTree(state: EditorState, wordFrom: number,
   // The resolved leaf must be exactly the word being finished (`select` in
   // `select(1)` is the same leaf; a neighbouring keyword must not be recased).
   if (!word || state.sliceDoc(token.from, token.to).toLowerCase() !== word.toLowerCase()) return null;
+  // Every END is a Keyword node, but END is non-reserved in the MySQL family;
+  // only the engine-backed classifier can tell a CASE closer from a table name
+  // (see casedKeywordBefore's closesCase). Declining here parks the word in the
+  // pending queue, which re-runs it once the engine is loaded.
+  if (word.toLowerCase() === "end") return null;
   const cased = mode === "upper" ? word.toUpperCase() : word.toLowerCase();
   if (cased === word) return null;
   return { from: wordFrom, to: wordEnd, insert: cased };
@@ -427,7 +432,7 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     // The formatter's own keyword lists are authoritative. Until their lazy
     // import resolves, the syntax tree answers instead, so the first keyword
     // after a cold start still converts (see casedKeywordFromSyntaxTree).
-    const engineReplacement = casedKeywordBefore(windowText, options.dialect(), mode);
+    const engineReplacement = casedKeywordBefore(windowText, options.dialect(), mode, typed);
     let replacement: KeywordReplacement | null = engineReplacement && { from: window.from + engineReplacement.from, to: window.from + engineReplacement.to, insert: engineReplacement.insert };
     if (!replacement && loadedSqlFormatterEngine() === null) {
       replacement = casedKeywordFromSyntaxTree(state, wordFrom, wordEnd, mode);
@@ -482,7 +487,7 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
   if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), afterWordTo < window.to, pending.databaseType, pending.dialect)) return null;
 
-  const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode);
+  const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode, pending.trigger);
   return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };
 }
 

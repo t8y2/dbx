@@ -16,6 +16,7 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: vi.fn().mockResolvedValue(undefined),
     getConfig: () => ({ id: "pg", name: "PostgreSQL", db_type: "postgres", database: "app", query_timeout_secs: 30 }),
+    connectionStateRevision: () => 0,
     lookupLocalCompletionTables: () => [],
     recordConnectionLostError: vi.fn(),
   }),

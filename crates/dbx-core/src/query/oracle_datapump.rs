@@ -465,60 +465,6 @@ fn datapump_table_selection(database: &str, tables: &[String], importing: bool) 
     Ok(names)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        datapump_job_progress, datapump_table_selection, snapshot_progress, validate_datapump_scope,
-        OracleDatapumpTaskRequest,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn datapump_checks_table_owners_before_calling_older_agents() {
-        assert_eq!(
-            datapump_table_selection("SCOTT", &["EMP".into(), "SCOTT.DEPT".into()], true).unwrap(),
-            ["SCOTT.EMP", "SCOTT.DEPT"],
-        );
-        assert!(datapump_table_selection("SCOTT", &["EMP".into(), "OTHER.DEPT".into()], true).is_err());
-        assert!(datapump_table_selection("", &["EMP".into(), "OTHER.DEPT".into()], false).is_err());
-        assert!(datapump_table_selection("", &["EMP".into()], true).is_err());
-        assert!(datapump_table_selection("", &["EMP".into()], false).is_ok());
-    }
-
-    #[test]
-    fn datapump_success_requires_explicit_completion() {
-        assert!(snapshot_progress("task", json!({ "state": "succeeded" })).is_none());
-        let done = snapshot_progress("task", json!({ "state": "succeeded", "jobState": "COMPLETED" })).unwrap();
-        assert_eq!(done.status, "Done");
-    }
-
-    #[test]
-    fn datapump_legacy_cancellation_requires_a_database_stop_receipt() {
-        let status = json!({ "operationId": "A", "state": "cancelled", "jobState": "EXECUTING" });
-        assert!(datapump_job_progress("task", "A", false, status.clone()).is_none());
-        assert_eq!(datapump_job_progress("task", "A", true, status.clone()).unwrap().status, "Cancelled");
-        assert!(datapump_job_progress("task", "B", true, status).is_none());
-        let stopped = json!({ "operationId": "A", "state": "cancelled", "jobState": "STOPPED" });
-        assert_eq!(datapump_job_progress("task", "A", false, stopped).unwrap().status, "Cancelled");
-    }
-
-    #[test]
-    fn datapump_validates_remap_before_contacting_the_agent() {
-        let mut request: OracleDatapumpTaskRequest = serde_json::from_value(json!({
-            "taskId": "task", "connectionId": "oracle", "kind": "import", "mode": "schema",
-            "directory": "DP", "dumpfile": "backup.dmp", "schemas": ["SCOTT"],
-            "remapSchemaFrom": "SCOTT", "remapSchemaTo": "TARGET",
-        }))
-        .unwrap();
-        assert_eq!(validate_datapump_scope(&request, &[]), Ok(()));
-        request.remap_schema_from = Some("OTHER".into());
-        assert!(validate_datapump_scope(&request, &[]).is_err());
-        request.remap_schema_from = Some("SCOTT".into());
-        request.schemas.push("OTHER".into());
-        assert!(validate_datapump_scope(&request, &[]).is_err());
-    }
-}
-
 /// 在 agent 上执行一条 DDL/单行查询并取第一个单元格。
 /// DDL（CREATE/DROP DIRECTORY）走与列表相同的 execute_query 通道，
 /// 不新增 agent 协议方法。
@@ -679,4 +625,58 @@ pub async fn list_oracle_datapump_directories(
         }
     }
     Ok(directories)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        datapump_job_progress, datapump_table_selection, snapshot_progress, validate_datapump_scope,
+        OracleDatapumpTaskRequest,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn datapump_checks_table_owners_before_calling_older_agents() {
+        assert_eq!(
+            datapump_table_selection("SCOTT", &["EMP".into(), "SCOTT.DEPT".into()], true).unwrap(),
+            ["SCOTT.EMP", "SCOTT.DEPT"],
+        );
+        assert!(datapump_table_selection("SCOTT", &["EMP".into(), "OTHER.DEPT".into()], true).is_err());
+        assert!(datapump_table_selection("", &["EMP".into(), "OTHER.DEPT".into()], false).is_err());
+        assert!(datapump_table_selection("", &["EMP".into()], true).is_err());
+        assert!(datapump_table_selection("", &["EMP".into()], false).is_ok());
+    }
+
+    #[test]
+    fn datapump_success_requires_explicit_completion() {
+        assert!(snapshot_progress("task", json!({ "state": "succeeded" })).is_none());
+        let done = snapshot_progress("task", json!({ "state": "succeeded", "jobState": "COMPLETED" })).unwrap();
+        assert_eq!(done.status, "Done");
+    }
+
+    #[test]
+    fn datapump_legacy_cancellation_requires_a_database_stop_receipt() {
+        let status = json!({ "operationId": "A", "state": "cancelled", "jobState": "EXECUTING" });
+        assert!(datapump_job_progress("task", "A", false, status.clone()).is_none());
+        assert_eq!(datapump_job_progress("task", "A", true, status.clone()).unwrap().status, "Cancelled");
+        assert!(datapump_job_progress("task", "B", true, status).is_none());
+        let stopped = json!({ "operationId": "A", "state": "cancelled", "jobState": "STOPPED" });
+        assert_eq!(datapump_job_progress("task", "A", false, stopped).unwrap().status, "Cancelled");
+    }
+
+    #[test]
+    fn datapump_validates_remap_before_contacting_the_agent() {
+        let mut request: OracleDatapumpTaskRequest = serde_json::from_value(json!({
+            "taskId": "task", "connectionId": "oracle", "kind": "import", "mode": "schema",
+            "directory": "DP", "dumpfile": "backup.dmp", "schemas": ["SCOTT"],
+            "remapSchemaFrom": "SCOTT", "remapSchemaTo": "TARGET",
+        }))
+        .unwrap();
+        assert_eq!(validate_datapump_scope(&request, &[]), Ok(()));
+        request.remap_schema_from = Some("OTHER".into());
+        assert!(validate_datapump_scope(&request, &[]).is_err());
+        request.remap_schema_from = Some("SCOTT".into());
+        request.schemas.push("OTHER".into());
+        assert!(validate_datapump_scope(&request, &[]).is_err());
+    }
 }

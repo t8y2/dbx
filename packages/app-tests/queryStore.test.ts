@@ -5116,6 +5116,12 @@ test.each([
   { snapshot: "a saved page from a replaced connection", cacheKey: undefined, replacedEndpoint: true },
   { snapshot: "an Oracle page loses its snapshot", cacheKey: "missing-oracle-table-page", replacedEndpoint: false, oracleSql: oracleReportUsersPageSql },
   { snapshot: "the first Oracle page loses its snapshot", cacheKey: "missing-oracle-first-page", replacedEndpoint: false, oracleSql: 'SELECT * FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', offset: 0 },
+  {
+    snapshot: "an Oracle page with quoted columns and LOB projections loses its snapshot",
+    cacheKey: "missing-oracle-projection-page",
+    replacedEndpoint: false,
+    oracleSql: `SELECT "__DBX_ROWID", "ID, CODE", "Has""Quote", "NOTES", "__DBX_LARGE_VALUE_BYTES_T_3" FROM (SELECT dbx_inner.*, ROWNUM AS "__dbx_row_num" FROM (SELECT ROWIDTOCHAR(t.ROWID) AS "__DBX_ROWID", "ID, CODE", "Has""Quote", DBMS_LOB.SUBSTR("NOTES", 50, 1) AS "NOTES", 'T:49:' || DBMS_LOB.GETLENGTH("NOTES") AS "__DBX_LARGE_VALUE_BYTES_T_3" FROM "REPORT"."USERS" t) dbx_inner WHERE ROWNUM <= 100) WHERE "__dbx_row_num" > 50`,
+  },
 ])("refreshing an evicted table after $snapshot", async ({ cacheKey, replacedEndpoint, oracleSql, offset = 50 }) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
@@ -5196,7 +5202,16 @@ test.each([
     bareSql: "SELECT * FROM USERS LIMIT 50 OFFSET 50;",
     qualifiedSql: oracleReportUsersPageSql,
   },
-])("only explicit $connection.db_type table refresh rebuilds a bare saved name in the original schema", async ({ connection, database, schema, tableName, bareSql, qualifiedSql }) => {
+  {
+    connection: { ...oracleConn("conn-1"), username: "APP", default_schema: "APP" },
+    database: "REPORT",
+    schema: "REPORT",
+    tableName: "USERS",
+    bareSql: "SELECT * FROM USERS OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;",
+    qualifiedSql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT "APP".READ_USER("ID")'),
+    rejectedBuilderSql: true,
+  },
+])("only explicit $connection.db_type table refresh rebuilds a bare saved name in the original schema", async ({ connection, database, schema, tableName, bareSql, qualifiedSql, rejectedBuilderSql }) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -5234,10 +5249,16 @@ test.each([
     await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
     assert.deepEqual(
       requests.map(({ url }) => url),
-      ["/api/query/build-table-select-sql", "/api/query/execute-multi"],
+      rejectedBuilderSql ? ["/api/query/build-table-select-sql"] : ["/api/query/build-table-select-sql", "/api/query/execute-multi"],
     );
     const build = requests[0]?.body.options;
     assert.deepEqual({ database: build.database, schema: build.schema, tableName: build.tableName, limit: build.limit, offset: build.offset }, { database, schema, tableName, limit: 50, offset: 50 });
+    if (rejectedBuilderSql) {
+      assert.equal(tab.resultEvicted, true);
+      assert.equal(tab.isExecuting, false);
+      assert.equal(tab.resultSqlUnavailable, true);
+      return;
+    }
     assert.equal(requests[1]?.body.sql, qualifiedSql);
     assert.equal(requests[1]?.body.schema, undefined);
     assert.equal(requests[1]?.body.maxRows, 50);
@@ -5251,7 +5272,14 @@ test.each([
 
 test.each([
   { name: "MySQL uses the original database and page", connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 }, schema: undefined, sql: "SELECT * FROM `users` LIMIT 50 OFFSET 50;", probeSql: "SELECT * FROM `users` LIMIT 51 OFFSET 50;" },
-  { name: "SQL Server uses the original database and page", connection: sqlServerConn("sqlserver-1"), schema: "private", sql: "SELECT * FROM [db].[private].[users] ORDER BY [id] OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;" },
+  {
+    name: "MySQL keeps an explicitly qualified table from another database",
+    connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 },
+    schema: "archive",
+    sql: "SELECT * FROM `archive`.`users` LIMIT 50 OFFSET 50;",
+    probeSql: "SELECT * FROM `archive`.`users` LIMIT 51 OFFSET 50;",
+  },
+  { name: "SQL Server uses the original database and page", connection: sqlServerConn("sqlserver-1"), schema: "private", sql: "SELECT * FROM [db].[private].[users] ORDER BY (SELECT NULL) OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;" },
   {
     name: "MySQL skips dispatch when the target changes during pagination planning",
     connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 },
@@ -5319,7 +5347,22 @@ test.each([
   { name: "a table page containing a write", sql: 'SELECT * INTO "public"."copy" FROM "public"."users";' },
   { name: "an Oracle table page with no known owner", sql: "SELECT * FROM USERS;", unknownOracleOwner: true },
   { name: "an Oracle table page whose SQL guesses its owner from the database", sql: 'SELECT * FROM "ORCLPDB1"."USERS";', unknownOracleOwner: true },
-])("an explicit refresh does not execute $name", async ({ sql, database, missingSql, unknownOracleOwner }) => {
+  { name: "a subquery in the first Oracle page projection", sql: 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N" FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', oracle: true },
+  { name: "a subquery in the outer Oracle offset projection", sql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N"'), oracle: true },
+  { name: "an extra source in the numbered Oracle projection", sql: oracleReportUsersPageSql.replace('ROWNUM AS "__dbx_row_num"', 'ROWNUM AS "__dbx_row_num", (SELECT COUNT(*) FROM "APP"."USERS") AS "N"'), oracle: true },
+  { name: "a function in the outer Oracle page projection", sql: 'SELECT UPPER("NAME") FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', oracle: true },
+  { name: "a function in the outer Oracle offset projection", sql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT UPPER("NAME")'), oracle: true },
+  { name: "a subquery in an unwrapped Oracle table projection", sql: 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N" FROM "REPORT"."USERS"', oracle: true },
+  { name: "a subquery in the innermost Oracle table predicate", sql: oracleReportUsersPageSql.replace('FROM "REPORT"."USERS")', 'FROM "REPORT"."USERS" WHERE EXISTS (SELECT 1 FROM "APP"."USERS"))'), oracle: true },
+  { name: "a routine in an unwrapped Oracle table query", sql: 'SELECT APP.READ_USER("ID") FROM "REPORT"."USERS"', oracle: true },
+  { name: "a bare routine in an unwrapped Oracle table query", sql: 'SELECT READ_USER("ID") FROM "REPORT"."USERS"', oracle: true },
+  { name: "an Oracle table query using a database link", sql: 'SELECT * FROM "REPORT"."USERS"@REMOTE', oracle: true },
+  { name: "a PostgreSQL join outside the table", sql: 'SELECT * FROM "public"."users" JOIN "public"."orders" ON TRUE;' },
+  { name: "a PostgreSQL union outside the table", sql: 'SELECT * FROM "public"."users" UNION ALL SELECT * FROM "public"."orders";' },
+  { name: "a bare MySQL name for a table in another database", sql: "SELECT * FROM `users`;", mysqlSchema: "archive" },
+  { name: "an executable MySQL comment that adds a source", sql: "SELECT /*!50000 (SELECT COUNT(*) FROM `archive`.`users`), */ * FROM `users`;", mysqlSchema: "db" },
+  { name: "a MySQL executable comment after the saved statement", sql: "SELECT * FROM `users`; /*!50000 SELECT * FROM `archive`.`users` */", mysqlSchema: "db" },
+])("an explicit refresh does not execute $name", async ({ sql, database, missingSql, unknownOracleOwner, oracle, mysqlSchema }) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -5327,8 +5370,9 @@ test.each([
   const originalFetch = globalThis.fetch;
   const requests: string[] = [];
 
-  connectionStore.addEphemeralConnection(unknownOracleOwner ? { ...oracleConn("conn-1"), username: "APP" } : conn("conn-1"));
-  const tabId = unknownOracleOwner ? store.createTab("conn-1", "ORCLPDB1", "USERS", "data") : store.createTab("conn-1", "db", "users", "data", "public");
+  const config = oracle || unknownOracleOwner ? { ...oracleConn("conn-1"), username: "APP" } : mysqlSchema ? { ...conn("conn-1"), db_type: "mysql" as const, port: 3306 } : conn("conn-1");
+  connectionStore.addEphemeralConnection(config);
+  const tabId = unknownOracleOwner ? store.createTab("conn-1", "ORCLPDB1", "USERS", "data") : oracle ? store.createTab("conn-1", "REPORT", "USERS", "data", "REPORT") : store.createTab("conn-1", "db", "users", "data", mysqlSchema ?? "public");
   const tab = store.tabs.find((item) => item.id === tabId);
   assert.ok(tab);
   tab.lastExecutedSql = sql;

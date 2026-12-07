@@ -13415,24 +13415,56 @@ export const useQueryStore = defineStore("query", () => {
       const open = from >= 0 ? tokens[from + 1] : undefined;
       if (open?.kind !== "punctuation" || open.text !== "(") return;
       const close = tokens.find((token) => token.span.start > open.span.start && token.depth === depth && token.kind === "punctuation" && token.text === ")");
-      return close ? { open: open.span, close: close.span } : undefined;
+      return close ? { from, open: open.span, close: close.span } : undefined;
     };
     const page = pageBody(0);
-    if (!page) return model.rowSources;
+    if (!page) return model;
+
+    const projection = tokens.slice(1, page.from);
+    const selectsStar = projection.length === 1 && projection[0]?.text === "*";
+    const selectsColumns = projection.length % 2 === 1 && projection.every((token, index) => (index % 2 === 0 ? token.kind === "quoted_identifier" && token.quote === '"' && token.closed : token.text === ","));
+    if (tokens[0]?.normalized !== "select" || (!selectsStar && !selectsColumns)) return;
 
     // The table-select builder generates an aliasless ROWNUM view on these dialects.
     // Match both wrappers exactly before looking at the table inside them.
     const predicate = sql.slice(page.close.end).trim();
     if (/^WHERE\s+ROWNUM\s*<=\s*\d+;?$/i.test(predicate)) {
-      return buildSqlSemanticModel(sql.slice(page.open.end, page.close.start), 0, { databaseType: model.databaseType }).rowSources;
+      return buildSqlSemanticModel(sql.slice(page.open.end, page.close.start), 0, { databaseType: model.databaseType });
     }
-    if (!/^WHERE\s+"__dbx_row_num"\s*>\s*\d+;?$/i.test(predicate)) return [];
+    if (!/^WHERE\s+"__dbx_row_num"\s*>\s*\d+;?$/i.test(predicate)) return;
     const inner = pageBody(1);
-    if (!inner || inner.open.start <= page.open.start || inner.close.end > page.close.start) return [];
+    if (!inner || inner.open.start <= page.open.start || inner.close.end > page.close.start) return;
     const numberedProjection = sql.slice(page.open.end, inner.open.start).trim();
     const upperBound = sql.slice(inner.close.end, page.close.start).trim();
-    if (!/^SELECT\s+dbx_inner\.\*,\s+ROWNUM\s+AS\s+"__dbx_row_num"\s+FROM$/i.test(numberedProjection) || !/^dbx_inner\s+WHERE\s+ROWNUM\s*<=\s*\d+$/i.test(upperBound)) return [];
-    return buildSqlSemanticModel(sql.slice(inner.open.end, inner.close.start), 0, { databaseType: model.databaseType }).rowSources;
+    if (!/^SELECT\s+dbx_inner\.\*,\s+ROWNUM\s+AS\s+"__dbx_row_num"\s+FROM$/i.test(numberedProjection) || !/^dbx_inner\s+WHERE\s+ROWNUM\s*<=\s*\d+$/i.test(upperBound)) return;
+    return buildSqlSemanticModel(sql.slice(inner.open.end, inner.close.start), 0, { databaseType: model.databaseType });
+  }
+
+  function isSingleTablePageRead(model: ReturnType<typeof buildSqlSemanticModel>, databaseType: DatabaseType): boolean {
+    const tokens = model.tokens.filter((token) => token.kind !== "comment");
+    if (tokens[0]?.normalized !== "select") return false;
+    const groupingWords = new Set(["select", "where", "and", "or", "not", "in", "any", "all", "by", "over", "when", "then", "else", "top", "as", "between"]);
+    const builtins = new Set(["lower", "upper", "trim", "coalesce", "cast", "length"]);
+    const previewFunctions: Partial<Record<DatabaseType, string[]>> = {
+      mysql: ["left", "concat"],
+      postgres: ["left", "substring", "octet_length"],
+      db2: ["substr"],
+      oracle: ["rowidtochar", "rawtohex"],
+      "oceanbase-oracle": ["rowidtochar", "rawtohex"],
+    };
+    return tokens.every((token, index) => {
+      if ((token.kind === "word" || token.kind === "operator") && token.text.includes("@")) return false;
+      if (token.kind === "word" && token.normalized === "select" && index > 0) {
+        // SQL Server's generated OFFSET form uses an inert order when no column is selected.
+        return databaseType === "sqlserver" && tokens[index - 3]?.normalized === "order" && tokens[index - 2]?.normalized === "by" && tokens[index - 1]?.text === "(" && tokens[index + 1]?.normalized === "null" && tokens[index + 2]?.text === ")";
+      }
+      if ((token.kind !== "word" && token.kind !== "quoted_identifier") || tokens[index + 1]?.kind !== "punctuation" || tokens[index + 1]?.text !== "(") return true;
+      if (token.kind !== "word") return false;
+      if (tokens[index - 1]?.text !== ".") return groupingWords.has(token.normalized) || builtins.has(token.normalized) || previewFunctions[databaseType]?.includes(token.normalized) === true;
+      // The Oracle LOB projection emitted by the builder is the only qualified routine it needs.
+      const packageToken = tokens[index - 2];
+      return databaseType === "oracle" && tokens[index - 3]?.text !== "." && packageToken?.kind === "word" && packageToken.normalized === "dbms_lob" && (token.normalized === "substr" || token.normalized === "getlength");
+    });
   }
 
   function dataTabSqlRestoreAction(tab: QueryTab, sql: string, connection: ConnectionConfig): "replay" | "refresh" | undefined {
@@ -13444,9 +13476,11 @@ export const useQueryStore = defineStore("query", () => {
     const [statement] = statements;
     if (statements.length !== 1 || statement?.risk !== "read" || statement.firstKeyword !== "select") return;
     const model = buildSqlSemanticModel(sql, 0, { databaseType });
-    // Some drivers page an ordinary table SELECT through a derived table.
-    let sources = selectLimitStyleForDatabase(databaseType) === "rownum" ? rownumTablePageSource(model) : model.rowSources;
-    while (sources.length === 1 && sources[0]?.kind === "subquery") sources = sources[0].bodySources ?? [];
+    const tail = sql.slice(model.statement.span.end).trim();
+    if ((tail && tail !== ";") || model.tokens.some((token) => token.closed === false || (token.kind === "comment" && /^\/\*(?:M)?!/i.test(token.text)))) return;
+    const sourceModel = selectLimitStyleForDatabase(databaseType) === "rownum" ? rownumTablePageSource(model) : model;
+    if (!sourceModel || !isSingleTablePageRead(sourceModel, databaseType)) return;
+    const sources = sourceModel.rowSources;
     const [source] = sources;
     if (sources.length !== 1 || source?.kind !== "table" || source.name !== table.tableName || source.qualifierParts.length > 2) return;
     const qualifier = source.metadataTarget?.schema;
@@ -13459,6 +13493,7 @@ export const useQueryStore = defineStore("query", () => {
       // A database label or default login does not bind the owner of a bare SQL identifier.
       if (executionSchema !== tableSchema) return "refresh";
     }
+    if (!qualifier && !schemaAware && tableSchema !== tab.database) return;
     return "replay";
   }
 
@@ -13542,7 +13577,8 @@ export const useQueryStore = defineStore("query", () => {
         return;
       }
       if (action === "refresh") {
-        await refreshDataTabInternal(tab.id, { restore: { ownsTarget, validatesSql: (refreshedSql) => dataTabSqlRestoreAction(tab, refreshedSql, connection) === "replay" } });
+        const restored = await refreshDataTabInternal(tab.id, { restore: { ownsTarget, validatesSql: (refreshedSql) => dataTabSqlRestoreAction(tab, refreshedSql, connection) === "replay" } });
+        if (!restored && tab.resultEvicted && ownsTarget()) markResultSqlUnavailable(tab);
         return;
       }
       await executeTabSql(tab.id, sql, {

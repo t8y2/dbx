@@ -111,7 +111,7 @@ import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
 import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
-import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, isSchemaAware, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
@@ -163,6 +163,7 @@ import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { selectLimitStyleForDatabase } from "@/lib/sql/sqlDialectSelectLimit";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
@@ -13406,6 +13407,34 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
+  function rownumTablePageSource(model: ReturnType<typeof buildSqlSemanticModel>) {
+    const { sql } = model;
+    const tokens = model.tokens.filter((token) => token.kind !== "comment");
+    const pageBody = (depth: number) => {
+      const from = tokens.findIndex((token) => token.depth === depth && token.kind === "word" && token.normalized === "from");
+      const open = from >= 0 ? tokens[from + 1] : undefined;
+      if (open?.kind !== "punctuation" || open.text !== "(") return;
+      const close = tokens.find((token) => token.span.start > open.span.start && token.depth === depth && token.kind === "punctuation" && token.text === ")");
+      return close ? { open: open.span, close: close.span } : undefined;
+    };
+    const page = pageBody(0);
+    if (!page) return model.rowSources;
+
+    // The table-select builder generates an aliasless ROWNUM view on these dialects.
+    // Match both wrappers exactly before looking at the table inside them.
+    const predicate = sql.slice(page.close.end).trim();
+    if (/^WHERE\s+ROWNUM\s*<=\s*\d+;?$/i.test(predicate)) {
+      return buildSqlSemanticModel(sql.slice(page.open.end, page.close.start), 0, { databaseType: model.databaseType }).rowSources;
+    }
+    if (!/^WHERE\s+"__dbx_row_num"\s*>\s*\d+;?$/i.test(predicate)) return [];
+    const inner = pageBody(1);
+    if (!inner || inner.open.start <= page.open.start || inner.close.end > page.close.start) return [];
+    const numberedProjection = sql.slice(page.open.end, inner.open.start).trim();
+    const upperBound = sql.slice(inner.close.end, page.close.start).trim();
+    if (!/^SELECT\s+dbx_inner\.\*,\s+ROWNUM\s+AS\s+"__dbx_row_num"\s+FROM$/i.test(numberedProjection) || !/^dbx_inner\s+WHERE\s+ROWNUM\s*<=\s*\d+$/i.test(upperBound)) return [];
+    return buildSqlSemanticModel(sql.slice(inner.open.end, inner.close.start), 0, { databaseType: model.databaseType }).rowSources;
+  }
+
   function dataTabSqlRestoreAction(tab: QueryTab, sql: string, connection: ConnectionConfig): "replay" | "refresh" | undefined {
     const table = tableMetaForDataTab(tab);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
@@ -13414,19 +13443,21 @@ export const useQueryStore = defineStore("query", () => {
     const { statements } = classifySqlRisk(sql, { dialect: databaseType });
     const [statement] = statements;
     if (statements.length !== 1 || statement?.risk !== "read" || statement.firstKeyword !== "select") return;
-    const { rowSources } = buildSqlSemanticModel(sql, 0, { databaseType });
+    const model = buildSqlSemanticModel(sql, 0, { databaseType });
     // Some drivers page an ordinary table SELECT through a derived table.
-    let sources = rowSources;
+    let sources = selectLimitStyleForDatabase(databaseType) === "rownum" ? rownumTablePageSource(model) : model.rowSources;
     while (sources.length === 1 && sources[0]?.kind === "subquery") sources = sources[0].bodySources ?? [];
     const [source] = sources;
     if (sources.length !== 1 || source?.kind !== "table" || source.name !== table.tableName || source.qualifierParts.length > 2) return;
     const qualifier = source.metadataTarget?.schema;
     const database = source.metadataTarget?.database;
-    if ((qualifier && qualifier !== (table.schema || table.database)) || (database && database !== (table.catalog || table.database))) return;
-    if (!qualifier && usesTreeSchemaMode(databaseType)) {
+    const schemaAware = isSchemaAware(databaseType);
+    const tableSchema = table.schema || (schemaAware ? undefined : table.database);
+    if ((schemaAware && !tableSchema) || (qualifier && qualifier !== tableSchema) || (database && database !== (table.catalog || table.database))) return;
+    if (!qualifier && schemaAware) {
       const executionSchema = connectionQueryExecutionSchema(connection, tab.database, tab.schema, true);
-      // The table tree's schema does not constrain a bare name on engines such as PostgreSQL.
-      if (!table.schema || executionSchema !== table.schema) return table.schema ? "refresh" : undefined;
+      // A database label or default login does not bind the owner of a bare SQL identifier.
+      if (executionSchema !== tableSchema) return "refresh";
     }
     return "replay";
   }

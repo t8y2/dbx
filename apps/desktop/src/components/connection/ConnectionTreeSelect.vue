@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import type { HTMLAttributes } from "vue";
-import { Check, ChevronDown, ChevronRight, Folder, Search } from "@lucide/vue";
+import { Check, ChevronDown, ChevronRight, Search } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import ConnectionIcon from "@/components/icons/ConnectionIcon.vue";
 import { buildConnectionPickerRows, connectionPickerSelectableRows } from "@/lib/connection/connectionPickerTree";
+import { resolveConnectionGroupIconAppearance } from "@/lib/sidebar/connectionGroupAppearance";
 import { cn } from "@/lib/common/utils";
 import { hexToRgba } from "@/lib/common/color";
 import type { ConnectionConfig, SidebarLayout } from "@/types/database";
@@ -216,7 +217,7 @@ defineExpose({
               >
                 <ChevronDown v-if="!row.collapsed" class="h-3 w-3 shrink-0" />
                 <ChevronRight v-else class="h-3 w-3 shrink-0" />
-                <Folder class="h-3.5 w-3.5 shrink-0" />
+                <component :is="resolveConnectionGroupIconAppearance(row.icon, row.color, !row.collapsed, { defaultColorClass: '' }).icon" class="h-3.5 w-3.5 shrink-0" :style="resolveConnectionGroupIconAppearance(row.icon, row.color, !row.collapsed, { defaultColorClass: '' }).colorStyle" />
                 <span class="truncate">{{ row.label }}</span>
               </button>
               <button

@@ -1,6 +1,7 @@
 import type { ConnectionConfig, ConnectionGroup, SidebarLayout, SidebarOrderEntry, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { orderPinnedTreeNodes } from "@/lib/app/pinnedItems";
+import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupAppearance";
 
 export function emptyLayout(): SidebarLayout {
   return { groups: [], order: [] };
@@ -264,14 +265,17 @@ export function buildTreeNodesFromLayout(layout: SidebarLayout, connections: Con
 
       const group = groupMap.get(entry.id);
       if (!group) continue;
+      const groupColor = normalizeConnectionGroupColor(group.color);
+      const groupIcon = normalizeConnectionGroupIcon(group.icon);
       nodes.push({
         id: group.id,
         label: group.name,
         type: "connection-group",
-        ...(group.color ? { sidebarColor: group.color } : {}),
+        ...(groupColor ? { sidebarColor: groupColor } : {}),
+        ...(groupIcon ? { sidebarIcon: groupIcon } : {}),
         pinned: pinnedIds.has(group.id),
         isExpanded: !group.collapsed,
-        children: orderPinnedTreeNodes(build(entryChildren(entry), group.color || inheritedColor)),
+        children: orderPinnedTreeNodes(build(entryChildren(entry), groupColor || inheritedColor)),
       });
     }
     return nodes;
@@ -549,11 +553,42 @@ export function createGroup(layout: SidebarLayout, name: string, parentGroupId?:
   };
 }
 
+export interface ConnectionGroupUpdatePatch {
+  name?: string;
+  color?: string | null;
+  icon?: string | null;
+}
+
 export function renameGroup(layout: SidebarLayout, groupId: string, name: string): SidebarLayout {
   return {
     ...layout,
     groups: layout.groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
   };
+}
+
+export function updateGroup(layout: SidebarLayout, groupId: string, patch: ConnectionGroupUpdatePatch): SidebarLayout {
+  let changed = false;
+  const groups = layout.groups.map((group) => {
+    if (group.id !== groupId) return group;
+
+    const nextName = patch.name !== undefined ? patch.name.trim() || group.name : group.name;
+    const nextColor = patch.color !== undefined ? normalizeConnectionGroupColor(patch.color) : normalizeConnectionGroupColor(group.color);
+    const nextIcon = patch.icon !== undefined ? normalizeConnectionGroupIcon(patch.icon) : normalizeConnectionGroupIcon(group.icon);
+
+    if (nextName === group.name && nextColor === group.color && nextIcon === group.icon) {
+      return group;
+    }
+
+    changed = true;
+    const updated: ConnectionGroup = { ...group, name: nextName };
+    if (nextColor) updated.color = nextColor;
+    else delete updated.color;
+    if (nextIcon) updated.icon = nextIcon;
+    else delete updated.icon;
+    return updated;
+  });
+
+  return changed ? { ...layout, groups } : layout;
 }
 
 export function connectionIdsInGroups(layout: SidebarLayout, groupIds: Iterable<string>): string[] {

@@ -102,6 +102,7 @@ import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as o
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
+import { resolveConnectionGroupIconAppearance } from "@/lib/sidebar/connectionGroupAppearance";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -278,12 +279,14 @@ function externalTableKind(node: TreeNode): string | undefined {
   return kind === "FOREIGN TABLE" || kind === "EXTERNAL TABLE" ? kind : undefined;
 }
 
-function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
+function getIconInfo(node: TreeNode): { icon: any; colorClass: string; colorStyle?: Record<string, string>; iconKey?: string } | null {
   switch (node.type) {
     case "connection":
       return null;
-    case "connection-group":
-      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-amber-500" };
+    case "connection-group": {
+      const appearance = resolveConnectionGroupIconAppearance(node.sidebarIcon, node.sidebarColor, !!node.isExpanded);
+      return { icon: appearance.icon, colorClass: appearance.colorClass, colorStyle: appearance.colorStyle, iconKey: appearance.iconKey };
+    }
     case "table-vgroup":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-emerald-500" };
     case "database":
@@ -1030,9 +1033,12 @@ const isConnectionReadonly = computed(() => activeNode.value.type === "connectio
 
 const databaseOpenVisual = computed(() => {
   const databaseOpen = isSidebarDatabaseOpenForVisual(activeNode.value, connectionStore.isTreeNodeChildrenLoaded, queryStore.openDatabaseKeys);
-  const infoClass = getIconInfo(activeNode.value)?.colorClass;
+  const iconInfo = getIconInfo(activeNode.value);
   return {
-    iconClass: activeNode.value.type !== "database" || databaseOpen ? infoClass : "text-muted-foreground/65",
+    icon: iconInfo?.icon || Database,
+    iconClass: activeNode.value.type !== "database" || databaseOpen ? iconInfo?.colorClass : "text-muted-foreground/65",
+    iconStyle: iconInfo?.colorStyle,
+    iconKey: iconInfo?.iconKey,
     showsIndicator: databaseOpen,
   };
 });
@@ -1788,7 +1794,15 @@ function onKeydown(event: KeyboardEvent) {
           <ConnectionBadgeIcon v-if="node.type === 'connection' && connectionIconStyle === 'badge'" :connection="iconConnection" :connected="isConnectionConnected" />
           <ConnectionIcon v-else-if="node.type === 'connection'" :connection="iconConnection" class="h-3.5 w-3.5 shrink-0" :class="node.connectionId && !isConnectionConnected ? 'saturate-50 opacity-70' : ''" />
           <Loader2 v-else-if="node.type === 'load-more' && node.isLoading" class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-          <component v-else :is="getIconInfo(node)?.icon || Database" class="size-full shrink-0" :class="databaseOpenVisual.iconClass" />
+          <component
+            v-else
+            :is="databaseOpenVisual.icon"
+            class="size-full shrink-0"
+            :class="databaseOpenVisual.iconClass"
+            :style="databaseOpenVisual.iconStyle"
+            :data-connection-group-icon="node.type === 'connection-group' ? databaseOpenVisual.iconKey : undefined"
+            :data-connection-group-color="node.type === 'connection-group' && databaseOpenVisual.iconStyle?.color ? databaseOpenVisual.iconStyle.color : undefined"
+          />
           <CircleX v-if="node.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
           <span
             v-if="isDisabledTrigger"

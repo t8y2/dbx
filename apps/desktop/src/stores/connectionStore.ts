@@ -19,6 +19,7 @@ import type {
   CompletionAssistantRequest,
   CompletionAssistantResponse,
   ConnectionConfig,
+  ConnectionGroup,
   ConnectionIdleClosedEvent,
   ConnectionLivenessMessage,
   DatabaseType,
@@ -66,6 +67,7 @@ import {
   findConnectionLocation,
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
+  updateGroup as updateGroupOp,
   deleteGroups as deleteGroupsOp,
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
@@ -80,6 +82,7 @@ import {
   connectionGroupIdForSelection,
   connectionSidebarSearchAliases,
   findEntryParentGroupId,
+  type ConnectionGroupUpdatePatch,
   type DropPosition,
   type ReorderEntriesOptions,
 } from "@/lib/sidebar/sidebarLayout";
@@ -13331,12 +13334,19 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild(result.layout);
       return result.groupId;
     },
+    getConnectionGroup(groupId: string): ConnectionGroup | undefined {
+      return sidebarLayout.value.groups.find((group) => group.id === groupId);
+    },
     renameConnectionGroup(groupId: string, name: string) {
       updateLayoutAndRebuild(renameGroupOp(sidebarLayout.value, groupId, name));
     },
+    updateConnectionGroup(groupId: string, patch: ConnectionGroupUpdatePatch) {
+      const nextLayout = updateGroupOp(sidebarLayout.value, groupId, patch);
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
+    },
     setConnectionGroupColor(groupId: string, color: string) {
-      const layout = sidebarLayout.value;
-      updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
+      const nextLayout = updateGroupOp(sidebarLayout.value, groupId, { color });
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
     },
     async deleteConnectionGroup(groupId: string) {
       await removeConnectionGroups([groupId]);

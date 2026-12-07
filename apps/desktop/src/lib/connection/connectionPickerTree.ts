@@ -1,4 +1,5 @@
 import type { SidebarLayout, SidebarOrderEntry } from "@/types/database";
+import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupAppearance";
 
 export interface ConnectionPickerConnection {
   id: string;
@@ -15,6 +16,10 @@ export interface ConnectionPickerRow {
   depth: number;
   /** Only meaningful for group rows: whether the group is currently collapsed. */
   collapsed: boolean;
+  /** Optional normalized custom color for group rows. */
+  color?: string;
+  /** Optional normalized custom icon preset key for group rows. */
+  icon?: string;
 }
 
 function groupEntryChildren(entry: Extract<SidebarOrderEntry, { type: "group" }>): SidebarOrderEntry[] {
@@ -67,7 +72,21 @@ export function buildConnectionPickerRows(layout: SidebarLayout, connections: re
         if (!group) continue;
         const childRows = visitSearch(groupEntryChildren(entry), depth + 1, [...groupPath, group.name]);
         if (childRows.length === 0) continue;
-        result.push({ key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed: false }, ...childRows);
+        const groupColor = normalizeConnectionGroupColor(group.color);
+        const groupIcon = normalizeConnectionGroupIcon(group.icon);
+        result.push(
+          {
+            key: `group:${group.id}`,
+            kind: "group",
+            id: group.id,
+            label: group.name,
+            depth,
+            collapsed: false,
+            ...(groupColor ? { color: groupColor } : {}),
+            ...(groupIcon ? { icon: groupIcon } : {}),
+          },
+          ...childRows,
+        );
       }
       return result;
     };
@@ -111,7 +130,18 @@ export function buildConnectionPickerRows(layout: SidebarLayout, connections: re
       // caller passes a filtered list such as transfer-capable connections).
       if (!subtreeHasConnection(groupEntryChildren(entry))) continue;
       const collapsed = collapsedGroupIds.has(group.id);
-      rows.push({ key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed });
+      const groupColor = normalizeConnectionGroupColor(group.color);
+      const groupIcon = normalizeConnectionGroupIcon(group.icon);
+      rows.push({
+        key: `group:${group.id}`,
+        kind: "group",
+        id: group.id,
+        label: group.name,
+        depth,
+        collapsed,
+        ...(groupColor ? { color: groupColor } : {}),
+        ...(groupIcon ? { icon: groupIcon } : {}),
+      });
       if (!collapsed) visitTree(groupEntryChildren(entry), depth + 1);
     }
   };

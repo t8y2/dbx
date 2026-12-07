@@ -1786,8 +1786,9 @@ async function checkAllUpdates() {
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
   try {
-    // A user-triggered check must replace any in-flight background snapshot that may predate the update.
-    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ silent: true }), componentUpdates.refresh({ force: true })]);
+    // A user-triggered check must replace any in-flight background snapshot that may predate the update,
+    // and must keep running even when the toolbar update entry is hidden (without forcing the modal open).
+    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ openDialog: false }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));

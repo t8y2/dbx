@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from "vue";
-import { uiScrollBehavior } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -234,7 +233,7 @@ function scrollPaneToLine(pane: HTMLDivElement | undefined, lineNumber: number |
   const rowRect = row.getBoundingClientRect();
   pane.scrollTo({
     top: Math.max(0, pane.scrollTop + rowRect.top - paneRect.top - pane.clientHeight / 2 + rowRect.height / 2),
-    behavior: uiScrollBehavior.value,
+    behavior: "smooth",
   });
 }
 

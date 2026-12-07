@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, nextTick, onBeforeUnmount, watch } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
@@ -537,13 +536,7 @@ defineExpose({
 </script>
 
 <template>
-  <Transition
-    :css="uiMotionEnabled"
-    enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]"
-    leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]"
-    enter-from-class="opacity-0 -translate-y-1"
-    leave-to-class="opacity-0 -translate-y-1"
-  >
+  <Transition enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]" leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]" enter-from-class="opacity-0 -translate-y-1" leave-to-class="opacity-0 -translate-y-1">
     <div
       v-if="searchVisible"
       class="editor-search-panel isolate flex flex-col gap-1 border-border bg-popover p-1.5 text-popover-foreground"

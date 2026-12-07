@@ -2257,16 +2257,6 @@ pub fn run() {
         // through this scheme; see plugin_ui_protocol.rs.
         .register_asynchronous_uri_scheme_protocol(plugin_ui_protocol::PLUGIN_UI_SCHEME, plugin_ui_protocol::handle);
 
-    let builder = if let Some(scope) = data_dir_resolution.appearance_storage_scope(&instance_secret) {
-        builder.plugin(
-            tauri::plugin::Builder::<_, ()>::new("dbx-appearance-profile")
-                .js_init_script(format!("window.__DBX_APPEARANCE_SCOPE__ = '{scope}';"))
-                .build(),
-        )
-    } else {
-        builder
-    };
-
     let builder = if should_enable_single_instance(cfg!(debug_assertions)) {
         builder.plugin(tauri_plugin_single_instance::Builder::new().secret(instance_secret).callback(|app, args, cwd| {
             let app_open_requested = args.iter().any(|arg| commands::deep_link::is_app_open_deep_link(arg));

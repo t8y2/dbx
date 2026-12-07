@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Search, X, RefreshCw, Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -74,7 +74,7 @@ const overviewHasContent = computed(() => overviewCategories.value.some((categor
 const collapsedOverviewCategories = ref(new Set<McpCapabilityCategoryId>());
 const builtinFilter = ref("");
 const pluginFilter = ref("");
-const pendingToolNavigation = shallowRef<{ toolName: string; abort: AbortController; resolve: (row: HTMLElement | null) => void } | null>(null);
+const pendingToolNavigation = ref<{ toolName: string } | null>(null);
 const filteredCategories = computed(() => {
   const query = builtinFilter.value.trim().toLocaleLowerCase();
   if (!query) return categories.value;
@@ -103,9 +103,9 @@ function focusSearch() {
   rootElement.value?.querySelector?.<HTMLInputElement>("[data-mcp-global-search]")?.focus();
 }
 
-function revealSearchTarget(target?: McpCapabilityNavigationTarget): Promise<HTMLElement | null> {
+function revealSearchTarget(target?: McpCapabilityNavigationTarget) {
   pendingToolNavigation.value = null;
-  if (!target) return Promise.resolve(null);
+  if (!target) return;
   builtinFilter.value = "";
   pluginFilter.value = "";
   batchChanged.value = false;
@@ -113,23 +113,8 @@ function revealSearchTarget(target?: McpCapabilityNavigationTarget): Promise<HTM
     ...initialMcpCapabilityBrowserState(),
     ...(target.kind === "advanced" ? { selected: "advanced" as const } : { search: target.toolName }),
   };
-  if (target.kind === "advanced") return nextTick(() => rootElement.value?.querySelector<HTMLElement>("[data-mcp-plugin-tool-entries]") ?? null);
-  return new Promise((resolve) => {
-    pendingToolNavigation.value = { toolName: target.toolName, abort: new AbortController(), resolve };
-  });
+  pendingToolNavigation.value = target.kind === "tool" ? { toolName: target.toolName } : null;
 }
-
-watch(
-  pendingToolNavigation,
-  (_next, previous) => {
-    previous?.abort.abort();
-    previous?.resolve(null);
-  },
-  { flush: "sync" },
-);
-onBeforeUnmount(() => {
-  pendingToolNavigation.value = null;
-});
 
 // A settings result can arrive before the catalog. Keep the exact-name search
 // visible during loading/errors, then reveal the tool without changing grants.
@@ -138,10 +123,7 @@ watch(
   async ([target, catalog, loading, loadError], _previous, onCleanup) => {
     if (!target || !catalog || loading || loadError) return;
     const toolset = catalog.toolsets.find((entry) => entry.tools.some((tool) => tool.name === target.toolName));
-    if (!toolset) {
-      pendingToolNavigation.value = null;
-      return;
-    }
+    if (!toolset) return;
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
@@ -149,9 +131,7 @@ watch(
     state.value = { ...state.value, selected: mcpCapabilityCategoryId(toolset.id), search: "", onlyEnabled: false, viewMode: "manage" };
     await nextTick();
     if (cancelled || pendingToolNavigation.value !== target) return;
-    const row = await builtinPanel.value?.revealToolRow(toolset.id, target.toolName, target.abort.signal);
-    if (cancelled || pendingToolNavigation.value !== target) return;
-    target.resolve(row ?? null);
+    builtinPanel.value?.openDetail(toolset.id, "tools", target.toolName);
     pendingToolNavigation.value = null;
   },
   { flush: "post" },
@@ -625,12 +605,12 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
   line-height: 1.2;
   letter-spacing: 0.015em;
   color: var(--foreground);
-  font-size: calc(0.6875rem * var(--dbx-text-scale, 1));
+  font-size: 11px;
   font-weight: 650;
 }
 .mcp-nav-section-count {
   color: var(--muted-foreground);
-  font-size: calc(0.625rem * var(--dbx-text-scale, 1));
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -703,7 +683,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
   border-radius: var(--radius-sm);
   padding: 6px 8px;
   text-align: left;
-  font-size: var(--text-xs);
+  font-size: 12px;
   line-height: 1.25;
   transition:
     background-color 140ms ease,

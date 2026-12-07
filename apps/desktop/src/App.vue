@@ -44,7 +44,6 @@ import { useToast } from "@/composables/useToast";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useAppUpdater";
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
@@ -388,7 +387,6 @@ const {
   checkingUpdates,
   updateInfo,
   visibleUpdateInfo,
-  appUpdateCheckOutcome,
   updateCheckMessage,
   updateCheckFailed,
   showUpdateDialog,
@@ -1784,7 +1782,7 @@ async function checkAllUpdates() {
   const startedAt = Date.now();
   try {
     // A user-triggered check must replace any in-flight background snapshot that may predate the update.
-    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ silent: true, force: true }), componentUpdates.refresh({ force: true })]);
+    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ silent: true }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -2615,7 +2613,7 @@ async function notifyNewSqlLibrarySaved(origin: { x: number; y: number } | null)
 
   const target = document.querySelector<HTMLElement>("[data-sql-library-trigger]");
   const destination = elementCenter(target);
-  if (!origin || !destination || !uiMotionEnabled.value) {
+  if (!origin || !destination || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     sqlLibrarySaveFeedbackId.value += 1;
     return;
   }
@@ -2638,10 +2636,6 @@ function finishSqlLibraryFlyAnimation(animationId: number) {
   sqlLibraryFlyAnimation.value = null;
   sqlLibrarySaveFeedbackId.value += 1;
 }
-
-watch(uiMotionEnabled, (active) => {
-  if (!active && sqlLibraryFlyAnimation.value) finishSqlLibraryFlyAnimation(sqlLibraryFlyAnimation.value.id);
-});
 
 function closePendingSavedTab() {
   if (!pendingSaveAndCloseTabId.value) return;
@@ -6056,10 +6050,9 @@ onUnmounted(() => {
                   :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
                   :app-update-available="hasUpdateAvailable"
                   :app-update-version="updateInfo?.latest_version"
-                  :update-check-outcomes="{ ...componentUpdates.checkOutcomes.value, app: appUpdateCheckOutcome }"
-                  :driver-update-count="componentUpdates.driverUpdateCount.value"
-                  :jdbc-update-available="componentUpdates.jdbcUpdateAvailable.value"
-                  :mcp-update-available="componentUpdates.mcpUpdateAvailable.value"
+                  :driver-update-count="toolbarDriverUpdateCount"
+                  :jdbc-update-available="toolbarJdbcUpdateAvailable"
+                  :mcp-update-available="toolbarMcpUpdateAvailable"
                   :plugin-update-count="componentUpdates.pluginUpdateCount.value"
                   class="flex-1 min-h-0"
                   @update:open="(open: boolean) => (open ? activateSettingsPage() : finishCloseSettingsPage())"

@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ChevronsRight,
   DatabaseZap,
-  Ellipsis,
   FilePlus2,
   FolderOpen,
   Moon,
@@ -144,9 +142,6 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
-const compactWebToolbarWidth = 760;
-const compactWebToolbar = ref(!isDesktop && window.innerWidth <= compactWebToolbarWidth);
-const showPrimaryLabels = computed(() => toolbarItems.value.showPrimaryLabels && !compactWebToolbar.value);
 const workspaceWindowCaption = computed(() => {
   if (!isDesktop) return "";
   if (props.workspaceWindowLabel === "main") return t("contextMenu.mainWindow");
@@ -231,13 +226,13 @@ watch(
   },
 );
 
-watch([sqlLibrarySaveFeedbackActive, uiMotionEnabled], async ([active, motion], [wasActive]) => {
+watch(sqlLibrarySaveFeedbackActive, async (active) => {
   await nextTick();
   const path = sqlLibraryIconPathRef.value;
   const animation = active ? sqlLibraryMorphToCheckRef.value : sqlLibraryMorphToBookmarkRef.value;
   const destination = active ? SQL_LIBRARY_CHECK_PATH : SQL_LIBRARY_BOOKMARK_PATH;
   if (!path) return;
-  if (!motion || active === wasActive || !animation?.beginElement) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !animation?.beginElement) {
     path.setAttribute("d", destination);
     return;
   }
@@ -276,7 +271,7 @@ function onToolbarDblClick(e: MouseEvent) {
 }
 
 const toolbarEl = ref<HTMLElement>();
-const newConnectionIconEl = shallowRef<HTMLElement>();
+const newConnectionLabelEl = shallowRef<HTMLElement>();
 const toolbarCollapsed = ref(false);
 let primaryToolbarExpandedRequiredWidth: number | null = null;
 const pluginCenterGroup = shallowRef<HTMLElement | null>(null);
@@ -286,9 +281,7 @@ const shouldReserveTrafficLightInset = computed(() => shouldReserveMacTrafficLig
 function checkToolbarWidth() {
   const el = toolbarEl.value;
   if (!el) return;
-  const width = el.clientWidth;
-  if (!isDesktop && width > 0) compactWebToolbar.value = width <= compactWebToolbarWidth;
-  if (toolbarCollapsed.value && primaryToolbarExpandedRequiredWidth !== null && width >= primaryToolbarExpandedRequiredWidth + rightToolbarLabelsRestoreSlack) {
+  if (toolbarCollapsed.value && primaryToolbarExpandedRequiredWidth !== null && el.clientWidth >= primaryToolbarExpandedRequiredWidth + rightToolbarLabelsRestoreSlack) {
     toolbarCollapsed.value = false;
     primaryToolbarExpandedRequiredWidth = null;
   }
@@ -471,11 +464,11 @@ function applyMeasuredRightOverflow(copy: HTMLElement, count: number) {
   if (!needsMore) more?.remove();
   else if (!more) {
     const trigger = document.createElement("button");
-    trigger.className = toolbarDropdownTriggerClass.value;
-    const icon = document.createElement("span");
-    if (showPrimaryLabels.value) trigger.textContent = t("common.more");
-    icon.className = showPrimaryLabels.value ? "size-3 shrink-0" : toolbarMoreIconClass;
-    trigger.appendChild(icon);
+    trigger.className = toolbarDropdownTriggerClass;
+    trigger.textContent = t("common.more");
+    const chevron = document.createElement("span");
+    Object.assign(chevron.style, { width: "12px", height: "12px", flexShrink: "0" });
+    trigger.appendChild(chevron);
     copy.insertBefore(trigger, copy.querySelector("[data-toolbar-workspace-spacer]"));
   }
 }
@@ -630,7 +623,7 @@ function scheduleTrafficLightSync() {
 async function syncTrafficLightsToToolbar() {
   if (!shouldReserveTrafficLightInset.value) return;
   const toolbarRect = toolbarEl.value?.getBoundingClientRect();
-  const targetEl = newConnectionIconEl.value;
+  const targetEl = newConnectionLabelEl.value;
   const targetRect = targetEl?.getBoundingClientRect();
   if (!toolbarRect || !targetRect) return;
   const targetCenterY = targetRect.top - toolbarRect.top + targetRect.height / 2;
@@ -669,7 +662,6 @@ function resetToolbarMeasurement() {
 watch(measuredTrafficLightInset, resetRightToolbarMeasurement);
 watch(collapsibleRightItemDefs, resetToolbarMeasurement, { flush: "post" });
 watch(toolbarItems, resetToolbarMeasurement, { deep: true, flush: "post" });
-watch(compactWebToolbar, resetToolbarMeasurement, { flush: "post" });
 watch(() => [workspaceWindowMenuVisible.value, workspaceWindowCaption.value, props.hasUpdateAvailable, props.showLogout, showAlwaysOnTopButton.value, isAlwaysOnTop.value, props.canNewQuery, props.hasClosedTabs, props.agentDriverUpdateCount], resetToolbarMeasurement, { flush: "post" });
 watch(
   showRightToolbarLabels,
@@ -890,15 +882,9 @@ function isRightItemVisible(key: string) {
   return !overflowedRightKeys.value.has(key);
 }
 
-const toolbarPrimaryButtonSize = computed(() => (showPrimaryLabels.value ? "sm" : "icon"));
-const toolbarPrimaryButtonClass = computed(() => (showPrimaryLabels.value ? "h-8 px-2 text-xs gap-1 leading-none" : "toolbar-action-button relative size-8 shrink-0 p-0"));
-const toolbarTextLabelClass = "inline-flex translate-y-px items-center leading-none";
-const toolbarMoreIconClass = "size-4 shrink-0";
-const toolbarDropdownTriggerClass = computed(() =>
-  showPrimaryLabels.value
-    ? "app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0"
-    : "app-toolbar-more toolbar-action-button inline-flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring transition-colors",
-);
+const toolbarTextButtonClass = "h-8 px-2 text-xs gap-1 leading-none";
+const toolbarTextLabelClass = ["inline-flex translate-y-px items-center leading-none", !isDesktop && "max-[760px]:sr-only"];
+const toolbarDropdownTriggerClass = `app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0`;
 const toolbarStyle = computed(() => {
   if (!shouldReserveTrafficLightInset.value) return undefined;
   return {
@@ -906,8 +892,8 @@ const toolbarStyle = computed(() => {
   };
 });
 
-function setNewConnectionIconEl(el: unknown): void {
-  newConnectionIconEl.value = (el as HTMLElement | null) ?? undefined;
+function setNewConnectionLabelEl(el: unknown): void {
+  newConnectionLabelEl.value = (el as HTMLElement | null) ?? undefined;
 }
 function setPluginCenterGroup(el: unknown): void {
   pluginCenterGroup.value = el as HTMLElement | null;
@@ -946,75 +932,35 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <TooltipContent>{{ sidebarExpandTooltip }}</TooltipContent>
     </Tooltip>
     <template v-for="{ key: toolbarKey, menuAction } in primaryToolbarEntries" :key="toolbarKey">
-      <Button
-        data-toolbar-item="newConnection"
-        v-if="toolbarKey === 'newConnection' && toolbarItems.newConnection !== false"
-        type="button"
-        variant="ghost"
-        :size="toolbarPrimaryButtonSize"
-        :class="toolbarPrimaryButtonClass"
-        :aria-label="t('toolbar.newConnection')"
-        :title="t('toolbar.newConnection')"
-        @click="emit('new-connection')"
-      >
-        <span :ref="setNewConnectionIconEl" class="inline-flex items-center" aria-hidden="true">
+      <Button data-toolbar-item="newConnection" v-if="toolbarKey === 'newConnection' && toolbarItems.newConnection !== false" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
+        <span class="inline-flex items-center gap-1">
           <DatabaseZap class="h-3.5 w-3.5" />
+          <span :ref="setNewConnectionLabelEl" :class="toolbarTextLabelClass">{{ t("toolbar.newConnection") }}</span>
         </span>
-        <span v-if="showPrimaryLabels" :class="toolbarTextLabelClass">{{ t("toolbar.newConnection") }}</span>
       </Button>
       <Tooltip v-if="toolbarKey === 'newQuery' && toolbarItems.newQuery !== false && canNewQuery">
         <TooltipTrigger as-child>
-          <Button data-toolbar-item="newQuery" type="button" variant="ghost" :size="toolbarPrimaryButtonSize" :class="toolbarPrimaryButtonClass" :aria-label="t('toolbar.newQuery')" @click="emit('new-query')">
-            <FilePlus2 class="h-3.5 w-3.5" aria-hidden="true" />
-            <span v-if="showPrimaryLabels" :class="toolbarTextLabelClass">{{ t("toolbar.newQuery") }}</span>
+          <Button data-toolbar-item="newQuery" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-query')">
+            <FilePlus2 class="h-3.5 w-3.5" />
+            <span :class="toolbarTextLabelClass">{{ t("toolbar.newQuery") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ newQueryTooltip }}</TooltipContent>
       </Tooltip>
-      <Button
-        data-toolbar-item="dataTransfer"
-        v-if="toolbarKey === 'dataTransfer' && !toolbarCollapsed && toolbarItems.dataTransfer"
-        type="button"
-        variant="ghost"
-        :size="toolbarPrimaryButtonSize"
-        :class="toolbarPrimaryButtonClass"
-        :aria-label="t('transfer.dataTransfer')"
-        :title="t('transfer.dataTransfer')"
-        @click="emit('open-transfer')"
-        :disabled="!hasConnections"
-      >
-        <ArrowLeftRight class="h-3.5 w-3.5" aria-hidden="true" />
-        <span v-if="showPrimaryLabels" :class="toolbarTextLabelClass">{{ t("transfer.dataTransfer") }}</span>
+      <Button data-toolbar-item="dataTransfer" v-if="toolbarKey === 'dataTransfer' && !toolbarCollapsed && toolbarItems.dataTransfer" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('open-transfer')" :disabled="!hasConnections">
+        <ArrowLeftRight class="h-3.5 w-3.5" />
+        <span :class="toolbarTextLabelClass">{{ t("transfer.dataTransfer") }}</span>
       </Button>
-      <Button
-        data-toolbar-item="driverManager"
-        v-if="toolbarKey === 'driverManager' && !toolbarCollapsed && toolbarItems.driverManager"
-        type="button"
-        variant="ghost"
-        :size="toolbarPrimaryButtonSize"
-        :class="[toolbarPrimaryButtonClass, { 'bg-accent': showDriverStore }]"
-        :aria-label="t('toolbar.driverManager')"
-        :title="t('toolbar.driverManager')"
-        @click="emit('open-driver-store')"
-      >
-        <Package class="h-3.5 w-3.5" aria-hidden="true" />
-        <span v-if="showPrimaryLabels" :class="toolbarTextLabelClass">{{ t("toolbar.driverManager") }}</span>
+      <Button data-toolbar-item="driverManager" v-if="toolbarKey === 'driverManager' && !toolbarCollapsed && toolbarItems.driverManager" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'bg-accent': showDriverStore }]" @click="emit('open-driver-store')">
+        <Package class="h-3.5 w-3.5" />
+        <span :class="toolbarTextLabelClass">{{ t("toolbar.driverManager") }}</span>
         <!-- 小圆点仅提示"有可更新驱动"，具体数量交给对话框内标签页红点展示，避免工具栏长期挂红数字。 -->
-        <span v-if="agentDriverUpdateCount > 0" class="inline-block h-2 w-2 rounded-full bg-red-500" :class="showPrimaryLabels ? 'ml-0.5' : 'absolute right-1 top-1'" :aria-label="t('toolbar.updatableDriverCount')" :title="t('toolbar.updatableDriverCount')" />
+        <span v-if="agentDriverUpdateCount > 0" class="ml-0.5 inline-block h-2 w-2 rounded-full bg-red-500" :aria-label="t('toolbar.updatableDriverCount')" :title="t('toolbar.updatableDriverCount')" />
       </Button>
       <div data-toolbar-item="pluginCenter" v-if="toolbarKey === 'pluginCenter' && !toolbarCollapsed && (toolbarItems.pluginCenter || showPluginCenterShortcuts)" :ref="setPluginCenterGroup" class="flex shrink-0 items-center rounded-md" :class="{ 'bg-accent': showPluginCenter }">
-        <Button
-          v-if="toolbarItems.pluginCenter"
-          type="button"
-          variant="ghost"
-          :size="toolbarPrimaryButtonSize"
-          :class="[toolbarPrimaryButtonClass, { 'rounded-r-none': showPluginCenterShortcuts }]"
-          :aria-label="t('toolbar.pluginCenter')"
-          :title="t('toolbar.pluginCenter')"
-          @click="emit('open-plugin-center')"
-        >
-          <PlugZap class="h-3.5 w-3.5" aria-hidden="true" />
-          <span v-if="showPrimaryLabels" :class="toolbarTextLabelClass">{{ t("toolbar.pluginCenter") }}</span>
+        <Button v-if="toolbarItems.pluginCenter" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'rounded-r-none': showPluginCenterShortcuts }]" @click="emit('open-plugin-center')">
+          <PlugZap class="h-3.5 w-3.5" />
+          <span :class="toolbarTextLabelClass">{{ t("toolbar.pluginCenter") }}</span>
         </Button>
         <PluginShortcutToolbar v-if="showPluginCenterShortcuts" dropdown-only :menu-anchor="pluginCenterGroup" @layout-change="handlePluginToolbarLayout" />
       </div>
@@ -1028,13 +974,10 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       model-value=""
       :items="toolbarCollapsed ? collapsedItems : moreItems"
       :aria-label="t('common.more')"
-      :trigger-title="t('common.more')"
       :trigger-label="t('common.more')"
-      :trigger-icon="showPrimaryLabels ? undefined : Ellipsis"
-      :trigger-icon-class="toolbarMoreIconClass"
       :trigger-class="toolbarDropdownTriggerClass"
-      :show-trigger-label="showPrimaryLabels"
-      :show-chevron="showPrimaryLabels"
+      :show-trigger-label="true"
+      :show-chevron="true"
       check-position="none"
       align="start"
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
@@ -1159,8 +1102,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
               >
                 <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />
                 <path :ref="setSqlLibraryIconPathRef" :d="SQL_LIBRARY_BOOKMARK_PATH">
-                  <animate v-if="uiMotionEnabled" :ref="setSqlLibraryMorphToCheckRef" attributeName="d" :values="`${SQL_LIBRARY_BOOKMARK_PATH};${SQL_LIBRARY_CHECK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
-                  <animate v-if="uiMotionEnabled" :ref="setSqlLibraryMorphToBookmarkRef" attributeName="d" :values="`${SQL_LIBRARY_CHECK_PATH};${SQL_LIBRARY_BOOKMARK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
+                  <animate :ref="setSqlLibraryMorphToCheckRef" attributeName="d" :values="`${SQL_LIBRARY_BOOKMARK_PATH};${SQL_LIBRARY_CHECK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
+                  <animate :ref="setSqlLibraryMorphToBookmarkRef" attributeName="d" :values="`${SQL_LIBRARY_CHECK_PATH};${SQL_LIBRARY_BOOKMARK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
                 </path>
               </svg>
               <span v-if="showSqlLibrary" class="toolbar-panel-status" aria-hidden="true" />

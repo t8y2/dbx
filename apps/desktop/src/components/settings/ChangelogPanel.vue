@@ -5,7 +5,6 @@ import { ChevronDown, CloudDownload, ExternalLink, Loader2, RefreshCw, Tag } fro
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { HelpTooltip } from "@/components/ui/tooltip";
 import { currentLocale } from "@/i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
@@ -31,11 +30,9 @@ const { t, locale } = useI18n();
 withDefaults(
   defineProps<{
     checkingUpdates?: boolean;
-    showCheckUpdates?: boolean;
   }>(),
   {
     checkingUpdates: false,
-    showCheckUpdates: true,
   },
 );
 
@@ -212,12 +209,12 @@ watch(changelogLang, (lang) => {
 <template>
   <div class="rounded-lg border p-4">
     <div class="settings-about-section-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="settings-field-label">
+      <div class="min-w-0 space-y-1">
         <Label>{{ t("settings.changelogTitle") }}</Label>
-        <HelpTooltip :label="t('settings.changelogTitle')">{{ t("settings.changelogDescription") }}</HelpTooltip>
+        <p class="text-sm text-muted-foreground">{{ t("settings.changelogDescription") }}</p>
       </div>
       <div class="settings-about-section-actions flex shrink-0 flex-wrap items-center gap-2">
-        <Button v-if="showCheckUpdates" type="button" variant="outline" size="sm" :disabled="checkingUpdates" @click="emit('check-updates')">
+        <Button type="button" variant="outline" size="sm" :disabled="checkingUpdates" @click="emit('check-updates')">
           <Loader2 v-if="checkingUpdates" class="mr-1 h-3.5 w-3.5 animate-spin" />
           <CloudDownload v-else class="mr-1 h-3.5 w-3.5" />
           {{ t("updates.check") }}
@@ -240,7 +237,13 @@ watch(changelogLang, (lang) => {
 
     <div v-else-if="error && !entries.length" class="mt-4 space-y-3">
       <p class="text-sm text-destructive">{{ t("settings.changelogLoadFailed") }}</p>
-      <Button type="button" variant="outline" size="sm" @click="load(true)">{{ t("settings.changelogRetry") }}</Button>
+      <div class="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" @click="load(true)">{{ t("settings.changelogRetry") }}</Button>
+        <Button type="button" variant="outline" size="sm" @click="openExternalUrl(changelogWebsiteUrl(changelogLang))">
+          <ExternalLink class="mr-1 h-3.5 w-3.5" />
+          {{ t("settings.changelogOpenWebsite") }}
+        </Button>
+      </div>
     </div>
 
     <p v-else-if="!entries.length" class="mt-4 text-sm text-muted-foreground">{{ t("settings.changelogEmpty") }}</p>

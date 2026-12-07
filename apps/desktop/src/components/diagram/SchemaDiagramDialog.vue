@@ -5,7 +5,6 @@ const diagramNamespaceSnapshots = new Map<string, { databases: string[]; schemas
 
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -86,15 +85,7 @@ const open = defineModel<boolean>("open", { default: false });
 const store = useConnectionStore();
 const graphStore = useGraphStore();
 const layerStore = useLayerStore();
-const { nodes, edges, applyNodeChanges, applyEdgeChanges, setNodes, setEdges, zoomIn: vfZoomIn, zoomOut: vfZoomOut, fitView, getViewport, setViewport, d3Zoom } = useVueFlow();
-
-watch(
-  [d3Zoom, uiMotionEnabled],
-  ([zoom, active]) => {
-    zoom?.duration(active ? 250 : 0);
-  },
-  { immediate: true },
-);
+const { nodes, edges, applyNodeChanges, applyEdgeChanges, setNodes, setEdges, zoomIn: vfZoomIn, zoomOut: vfZoomOut, fitView, getViewport, setViewport } = useVueFlow();
 
 const diagramPaneRef = ref<HTMLElement | null>(null);
 const engineeringViewportRef = ref<HTMLElement | null>(null);
@@ -386,13 +377,12 @@ const focusedRoots = computed(() => {
 });
 const diagramMode = ref<"table" | "engineering">("table");
 
-const diagramMotion = computed(() => ({ duration: uiMotionEnabled.value ? 150 : 0 }));
-const fitViewOptions = computed(() => ({ padding: 0.15, minZoom: 0.05, maxZoom: 2, ...diagramMotion.value }));
+const FIT_VIEW_OPTIONS = { padding: 0.15, duration: 150, minZoom: 0.05, maxZoom: 2 } as const;
 
 /** Vue Flow fitView — no-op in engineering mode (Vue Flow unmounted). */
 function fitDiagramView() {
   if (diagramMode.value !== "table") return;
-  void fitView({ ...fitViewOptions.value });
+  void fitView({ ...FIT_VIEW_OPTIONS });
 }
 
 async function setDiagramMode(mode: "table" | "engineering") {
@@ -771,7 +761,7 @@ async function handleFocusLayer(layerId: string) {
   if (diagramMode.value !== "table") return;
   await nextTick();
   const nodeIds = [layerId, ...layer.tableNames];
-  void fitView({ nodes: nodeIds, ...fitViewOptions.value });
+  void fitView({ nodes: nodeIds, ...FIT_VIEW_OPTIONS });
 }
 
 async function handleLayerLayoutModeChanged(payload: { layerId: string; layoutMode: LayerLayoutMode }) {
@@ -2032,12 +2022,12 @@ async function initialize() {
 
 function zoomIn() {
   if (diagramMode.value !== "table") return;
-  vfZoomIn(diagramMotion.value);
+  vfZoomIn({ duration: 150 });
 }
 
 function zoomOut() {
   if (diagramMode.value !== "table") return;
-  vfZoomOut(diagramMotion.value);
+  vfZoomOut({ duration: 150 });
 }
 
 const isFullscreen = ref(false);
@@ -2101,7 +2091,7 @@ async function restoreDiagramViewport() {
   const viewport = viewportBeforeFullscreen;
   viewportBeforeFullscreen = null;
   if (!viewport || diagramMode.value !== "table") return;
-  await setViewport(viewport, diagramMotion.value);
+  await setViewport(viewport, { duration: 150 });
 }
 
 async function syncFullscreenLayout() {

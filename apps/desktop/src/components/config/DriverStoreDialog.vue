@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, watch, nextTick } from "vue";
-import { uiScrollBehavior } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { Activity, ExternalLink, Cpu, FolderOpen, FolderSync, MemoryStick, Search, Square, Trash2, Download, RotateCcw, Loader2, RefreshCw, Check, FileArchive, FileUp, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -1086,7 +1085,7 @@ watch(
     }
     highlightedFocusKey.value = key;
     await nextTick();
-    document.querySelector(`[data-driver-store-focus="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center", behavior: uiScrollBehavior.value });
+    document.querySelector(`[data-driver-store-focus="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     clearTimeout(focusHighlightTimer);
     focusHighlightTimer = setTimeout(() => {
       if (highlightedFocusKey.value === key) highlightedFocusKey.value = null;

@@ -1371,7 +1371,6 @@ export interface EditorSettings {
 }
 
 export interface ToolbarItems {
-  showPrimaryLabels: boolean;
   newConnection: boolean;
   newQuery: boolean;
   openSql: boolean;
@@ -1405,7 +1404,6 @@ export interface ToolbarItems {
 }
 
 export const DEFAULT_TOOLBAR_ITEMS: ToolbarItems = {
-  showPrimaryLabels: false,
   newConnection: true,
   newQuery: true,
   openSql: true,
@@ -2225,7 +2223,6 @@ function normalizeToolbarItems(items: Partial<ToolbarItems> | undefined): Toolba
   const defaults = DEFAULT_TOOLBAR_ITEMS;
   if (!items || typeof items !== "object") return { ...defaults };
   return {
-    showPrimaryLabels: items.showPrimaryLabels === true,
     newConnection: items.newConnection ?? defaults.newConnection,
     newQuery: items.newQuery ?? defaults.newQuery,
     openSql: items.openSql ?? defaults.openSql,

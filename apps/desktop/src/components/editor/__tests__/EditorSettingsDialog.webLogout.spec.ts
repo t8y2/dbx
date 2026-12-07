@@ -128,7 +128,7 @@ describe("EditorSettingsDialog web logout", () => {
     await Promise.resolve();
 
     const buttons = Array.from(host.querySelectorAll("button"));
-    const logoutBtn = buttons.find((btn) => btn.textContent?.trim() === "auth.logout" && !btn.hasAttribute("aria-describedby"));
+    const logoutBtn = buttons.find((btn) => btn.textContent?.includes("auth.logout"));
     expect(logoutBtn).toBeDefined();
 
     logoutBtn?.click();

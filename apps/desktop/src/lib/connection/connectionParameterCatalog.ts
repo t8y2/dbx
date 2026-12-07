@@ -106,7 +106,7 @@ export function connectionParameterCatalog(context: ConnectionParameterContext):
     case "sqlserver":
       return context.driver_profile?.includes("legacy")
         ? []
-        : [param("sqlserverEncryption", "enum", "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。", { choices: ["disabled"], aliases: ["encrypt"], managedBy: "tls" })];
+        : [param("encrypt", "boolean", "Require encryption in DBX's native SQL Server driver. Omit to use automatic negotiation.", "控制 DBX 原生 SQL Server 驱动是否要求加密。省略时使用自动模式。", { aliases: ["sqlserverEncryption"], managedBy: "tls" })];
     case "redis":
       return [param("insecure", "boolean", "Disable verification of the TLS certificate.", "禁用 TLS 证书验证。", { aliases: ["tls_insecure", "accept_invalid_certs"], managedBy: "tls" })];
     case "sqlite":

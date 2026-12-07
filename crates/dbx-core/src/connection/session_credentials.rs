@@ -121,15 +121,16 @@ impl SessionCredentialStore {
     /// 显式触发（"断开并忘记本次密码"）。这样连接成功后以空密码 config 建池
     /// 不会误清已记录的凭据。
     pub fn set(&self, owner_scope: &str, connection_id: &str, password: &str) -> Option<SessionCredentialWriteToken> {
-        if password.is_empty() {
-            return None;
-        }
+        (!password.is_empty()).then(|| self.set_provided(owner_scope, connection_id, password))
+    }
+
+    pub fn set_provided(&self, owner_scope: &str, connection_id: &str, password: &str) -> SessionCredentialWriteToken {
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
         state.next_generation = state.next_generation.checked_add(1).expect("session credential generation overflow");
         let key = CredentialKey::new(owner_scope, connection_id);
         let generation = state.next_generation;
         state.credentials.insert(key.clone(), SessionCredential { password: password.to_string(), generation });
-        Some(SessionCredentialWriteToken { key, generation })
+        SessionCredentialWriteToken { key, generation }
     }
 
     /// 读取某个 owner 作用域下的本次运行期临时密码；不存在则返回 `None`。
@@ -152,7 +153,20 @@ impl SessionCredentialStore {
         purpose: &str,
         password: &str,
     ) -> Option<PurposeSessionCredentialWriteToken> {
-        if purpose.is_empty() || password.is_empty() {
+        if password.is_empty() {
+            return None;
+        }
+        self.set_provided_for_purpose(owner_scope, connection_id, purpose, password)
+    }
+
+    pub fn set_provided_for_purpose(
+        &self,
+        owner_scope: &str,
+        connection_id: &str,
+        purpose: &str,
+        password: &str,
+    ) -> Option<PurposeSessionCredentialWriteToken> {
+        if purpose.is_empty() {
             return None;
         }
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
@@ -183,6 +197,26 @@ impl SessionCredentialStore {
         state.purpose_credentials.retain(|key, _| {
             key.credential.owner_scope != owner_scope || key.credential.connection_id != connection_id
         });
+    }
+
+    /// Capture an existing credential without copying the password into a close request.
+    pub fn current_write_token(&self, owner_scope: &str, connection_id: &str) -> Option<SessionCredentialWriteToken> {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        let key = CredentialKey::new(owner_scope, connection_id);
+        let generation = state.credentials.get(&key)?.generation;
+        Some(SessionCredentialWriteToken { key, generation })
+    }
+
+    pub fn current_purpose_write_token(
+        &self,
+        owner_scope: &str,
+        connection_id: &str,
+        purpose: &str,
+    ) -> Option<PurposeSessionCredentialWriteToken> {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        let key = PurposeCredentialKey::new(owner_scope, connection_id, purpose);
+        let generation = state.purpose_credentials.get(&key)?.generation;
+        Some(PurposeSessionCredentialWriteToken { key, generation })
     }
 
     /// 仅当指定写入仍是当前值时删除，用于连接失败回滚，避免旧 attempt 删除更新密码。
@@ -226,6 +260,19 @@ impl SessionCredentialStore {
         state
             .pool_credential_owners
             .retain(|pool_key, _| pool_key != connection_id && !pool_key.starts_with(&pool_prefix));
+    }
+
+    pub(crate) fn clear_redis_groups(&self, connection_id: &str, data: bool, sentinel: bool) {
+        let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+        if data {
+            state.credentials.retain(|key, _| key.connection_id != connection_id);
+        }
+        if sentinel {
+            state.purpose_credentials.retain(|key, _| {
+                key.credential.connection_id != connection_id
+                    || key.purpose != super::connection_secrets::REDIS_SENTINEL_PASSWORD_KEY
+            });
+        }
     }
 
     /// 清空全部会话凭据（桌面端退出前兜底；Web 全实例重置）。

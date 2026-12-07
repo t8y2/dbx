@@ -74,7 +74,7 @@ describe("connectionStore Redis database aliases", () => {
     expect(store.getRedisDatabaseAlias("redis-1", 3)).toBe("orders");
     expect(store.connectedIds.has("redis-1")).toBe(true);
     expect(store.treeNodes[0].children?.[0].label).toBe("db3 · orders (12)");
-    expect(saveConnections).toHaveBeenLastCalledWith([
+    expect(saveConnections.mock.lastCall?.[0]).toEqual([
       expect.objectContaining({
         id: "redis-1",
         redis_database_aliases: { "3": "orders" },
@@ -108,7 +108,7 @@ describe("connectionStore Redis database aliases", () => {
 
     expect(store.getRedisDatabaseAlias("redis-1", 3)).toBeUndefined();
     expect(store.treeNodes[0].children?.[0].label).toBe("db3 (12)");
-    expect(saveConnections).toHaveBeenLastCalledWith([
+    expect(saveConnections.mock.lastCall?.[0]).toEqual([
       expect.objectContaining({
         id: "redis-1",
         redis_database_aliases: undefined,
@@ -140,7 +140,7 @@ describe("connectionStore Redis database aliases", () => {
 
     expect(store.getRedisDatabaseAlias("redis-1", 3)).toBe("orders");
     expect(store.connections[0]).toEqual(expect.objectContaining({ password: "one-time-secret", redis_database_aliases: { "3": "orders" } }));
-    expect(saveConnections).toHaveBeenLastCalledWith([]);
+    expect(saveConnections).not.toHaveBeenCalled();
   });
 
   it("preserves pinned state and order for redis databases with aliases after reconnecting", async () => {

@@ -127,6 +127,7 @@ async function invokeBackend<T>(command: string, args?: Record<string, unknown>)
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -185,7 +186,7 @@ import type {
   TransactionLog,
   ExternalSqlFileVersion,
 } from "@/types/database";
-import { isTauriCommandUnavailable, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
+import { isTauriCommandUnavailable, normalizeConnectionConnectResult, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import type { CollectionInfo } from "@/types/database";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
@@ -1903,8 +1904,17 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return invokeBackend("salesforce_current_user", { connectionId });
 }
 
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
-  return invokeBackend("connect_db", { config, clientAttempt });
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<string> {
+  return invokeBackend("connect_db", { config, clientAttempt, automatic });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<ConnectionConnectResult> {
+  try {
+    return normalizeConnectionConnectResult(await invokeBackend("connect_db_with_info", { config, clientAttempt, automatic }), config);
+  } catch (error) {
+    if (!isTauriCommandUnavailable(error, "connect_db_with_info")) throw error;
+    return { id: await connectDb(config, clientAttempt, automatic) };
+  }
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -1941,8 +1951,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
-  return invokeBackend("disconnect_db", { connectionId, clientAttempt });
+export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }): Promise<void> {
+  return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...(userClose ? { userClose } : {}) });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -2350,6 +2360,7 @@ export async function executeMulti(
     preserveExplicitTransaction?: boolean;
     /** Oracle SQL editor: fail a statement whose PL/SQL object stays INVALID. */
     reportCompilationErrors?: boolean;
+    passwordChangeReceipt?: string;
   },
 ): Promise<QueryResult[]> {
   const diagnosticsEnabled = isDebugLoggingEnabled();
@@ -3296,8 +3307,8 @@ export async function exportDocsHtml(filePath: string, snapshot: SchemaSnapshot,
   return invoke("docs_export_html", { filePath, snapshot, annotations, lang });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
-  return invoke("save_connections", { configs, removedIds });
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").ConnectionSaveResult> {
+  return invoke("save_connections", { configs, removedIds, options });
 }
 
 export async function loadConnections(legacySidebarShowUserAdmin?: boolean): Promise<ConnectionConfig[]> {

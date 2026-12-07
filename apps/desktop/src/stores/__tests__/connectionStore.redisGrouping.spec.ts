@@ -17,7 +17,7 @@ it("persists presentation without reconnecting and keeps old config after failur
   store.addEphemeralConnection({ id: "group-test", name: "Redis", db_type: "redis", host: "localhost", port: 6379, username: "", password: "" });
   const config = { ...defaultRedisKeyGrouping(), enabled: true };
   await store.updateRedisKeyGrouping("group-test", config);
-  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ redis_key_grouping: config })]);
+  expect(saveConnections.mock.lastCall?.[0]).toEqual([expect.objectContaining({ redis_key_grouping: config })]);
   expect(store.connectedIds.has("group-test")).toBe(true);
   saveConnections.mockRejectedValueOnce(new Error("disk full"));
   await expect(store.updateRedisKeyGrouping("group-test", { ...config, enabled: false })).rejects.toThrow("disk full");

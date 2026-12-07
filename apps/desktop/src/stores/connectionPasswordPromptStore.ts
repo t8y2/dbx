@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 export interface ConnectionPasswordPromptRequest {
   connectionId: string;
   connectionName: string;
+  remember?: "redis-credentials" | "hidden";
 }
 
 export interface ConnectionPasswordPromptResult {

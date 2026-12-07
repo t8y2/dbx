@@ -411,6 +411,8 @@ jobs:
       contents: read
     env:
       CARGO_INCREMENTAL: "0"
+      # Bound compiler and LLVM codegen concurrency on the hosted Windows runner.
+      CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the

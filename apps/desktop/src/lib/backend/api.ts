@@ -78,6 +78,16 @@ export const salesforceOauthRefresh = forward("salesforceOauthRefresh");
 export const salesforceOauthPasswordLogin = forward("salesforceOauthPasswordLogin");
 export const salesforceCurrentUser = forward("salesforceCurrentUser");
 export const connectDb = forward("connectDb");
+export const connectDbWithInfo = forward("connectDbWithInfo");
+export async function reserveWebConnectionAttempt(connectionId: string): Promise<string | undefined> {
+  return (await import("@/lib/backend/http")).reserveWebConnectionAttempt(connectionId);
+}
+export async function webConnectionAttemptStatus(connectionId: string): Promise<{ open: boolean; attempt?: string } | undefined> {
+  return (await import("@/lib/backend/http")).webConnectionAttemptStatus(connectionId);
+}
+export async function closeWebConnectionAttempt(connectionId: string, attempt: string, forgetSessionCredential: boolean): Promise<boolean> {
+  return (await import("@/lib/backend/http")).closeWebConnectionAttempt(connectionId, attempt, forgetSessionCredential);
+}
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");

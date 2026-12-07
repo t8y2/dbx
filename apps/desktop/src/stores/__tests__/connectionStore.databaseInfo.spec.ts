@@ -205,7 +205,7 @@ describe("connectionStore database info", () => {
 
     await store.updateConnection({ ...config, note: "Production reporting" });
 
-    expect(saveConnections).toHaveBeenLastCalledWith([expect.objectContaining({ id: config.id, note: "Production reporting" })]);
+    expect(saveConnections.mock.lastCall?.[0]).toEqual([expect.objectContaining({ id: config.id, note: "Production reporting" })]);
     expect(store.getConfig(config.id)?.note).toBe("Production reporting");
     expect(store.connectedIds.has(config.id)).toBe(true);
     expect(store.treeNodes[0].comment).toBe("Production reporting");

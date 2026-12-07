@@ -3961,6 +3961,8 @@ export default withEnglishFallback({
     editTabGroup: "Sekme Grubunu Düzenle",
     resetTabGroup: "Sekme Grubunu Sıfırla",
     closeTabGroup: "Sekme Grubunu Kapat",
+    closeOtherTabGroups: "Diğer Sekme Gruplarını Kapat",
+    closeOtherTabsInGroup: "Bu Gruptaki Diğer Sekmeleri Kapat",
     closeFixedTab: "Sabit Sekmeyi Kapat",
     closeLeftTabs: "Soldaki Sekmeleri Kapat",
     closeRightTabs: "Sağdaki Sekmeleri Kapat",

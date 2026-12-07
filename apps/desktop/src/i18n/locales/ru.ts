@@ -5217,6 +5217,8 @@ export default withEnglishFallback({
     editTabGroup: "Изменить группу вкладок",
     resetTabGroup: "Сбросить группу вкладок",
     closeTabGroup: "Закрыть группу вкладок",
+    closeOtherTabGroups: "Закрыть другие группы вкладок",
+    closeOtherTabsInGroup: "Закрыть другие вкладки в группе",
     closeFixedTab: "Закрыть закреплённую вкладку",
     closeLeftTabs: "Закрыть вкладки слева",
     closeRightTabs: "Закрыть вкладки справа",

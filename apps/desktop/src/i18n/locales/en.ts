@@ -5567,6 +5567,8 @@ export default {
     editTabGroup: "Edit Tab Group",
     resetTabGroup: "Reset Tab Group",
     closeTabGroup: "Close Tab Group",
+    closeOtherTabGroups: "Close Other Tab Groups",
+    closeOtherTabsInGroup: "Close Other Tabs in Group",
     closeFixedTab: "Close Fixed Tab",
     closeLeftTabs: "Close Tabs to the Left",
     closeRightTabs: "Close Tabs to the Right",

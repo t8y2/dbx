@@ -5441,6 +5441,8 @@ export default withEnglishFallback({
     editTabGroup: "タブグループを編集",
     resetTabGroup: "タブグループをリセット",
     closeTabGroup: "このグループのタブを閉じる",
+    closeOtherTabGroups: "他のグループのタブを閉じる",
+    closeOtherTabsInGroup: "このグループの他のタブを閉じる",
     closeFixedTab: "固定タブを閉じる",
     closeOtherTabs: "他のタブを閉じる",
     closeOtherRegularTabs: "他の通常タブを閉じる",

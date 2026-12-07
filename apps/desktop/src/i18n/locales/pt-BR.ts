@@ -5274,6 +5274,8 @@ export default withEnglishFallback({
     editTabGroup: "Editar grupo de abas",
     resetTabGroup: "Redefinir grupo de abas",
     closeTabGroup: "Fechar Grupo de Abas",
+    closeOtherTabGroups: "Fechar Outros Grupos de Abas",
+    closeOtherTabsInGroup: "Fechar Outras Abas do Grupo",
     closeFixedTab: "Fechar Aba Fixa",
     closeOtherTabs: "Fechar Outras Abas",
     closeOtherRegularTabs: "Fechar Outras Abas Normais",

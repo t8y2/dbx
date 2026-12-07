@@ -5095,11 +5095,99 @@ test("reloading an evicted data tab preserves its saved pagination", async () =>
   try {
     await store.reloadEvictedTab(tabId);
 
+    assert.equal(executeBody.sql, 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;');
     assert.equal(executeBody.maxRows, 50);
     assert.equal(executeBody.fetchSize, 50);
     assert.equal(tab.resultPageLimit, 50);
     assert.equal(tab.resultPageOffset, 50);
     assert.equal(tab.resultEvicted, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("an evicted table with a missing snapshot waits for explicit refresh", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const executions: { database: string; maxRows: number; fetchSize: number }[] = [];
+
+  connectionStore.addEphemeralConnection(conn("conn-1"));
+  const tabId = store.createTab("conn-1", "db", "users", "data", "public");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  tab.resultInputSql = 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;';
+  tab.resultExecutionTarget = { connectionId: "conn-1", database: "db" };
+  tab.resultCacheKey = "missing-table-page";
+  tab.resultPageLimit = 50;
+  tab.resultPageOffset = 50;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    if (String(input) === "/api/query/execute-multi") {
+      executions.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[51]], affected_rows: 0, execution_time_ms: 1 }]), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    assert.equal(tab.resultCacheState, "missing");
+    assert.equal(executions.length, 0);
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      executions.map(({ database, maxRows, fetchSize }) => ({ database, maxRows, fetchSize })),
+      [{ database: "db", maxRows: 50, fetchSize: 50 }],
+    );
+    assert.deepEqual(tab.result?.rows, [[51]]);
+    assert.equal(tab.resultPageOffset, 50);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test.each([
+  { name: "an empty table page" },
+  { name: "a table page with incomplete saved SQL", sql: 'SELECT * FROM "public"."users"', missingSql: true },
+  { name: "a table page for another schema", sql: 'SELECT * FROM "other"."users";' },
+  { name: "a table page for another database", sql: 'SELECT * FROM "public"."users";', database: "other" },
+  { name: "a table page containing a write", sql: 'SELECT * INTO "public"."copy" FROM "public"."users";' },
+])("an explicit refresh does not execute $name", async ({ sql, database, missingSql }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+
+  connectionStore.addEphemeralConnection(conn("conn-1"));
+  const tabId = store.createTab("conn-1", "db", "users", "data", "public");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  tab.lastExecutedSql = sql;
+  tab.resultSqlRecovery = missingSql ? { lastExecutedSql: null } : undefined;
+  tab.resultExecutionTarget = database ? { connectionId: "conn-1", database } : undefined;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    requests.push(String(input));
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(requests, []);
+    assert.equal(tab.resultEvicted, true);
+    assert.equal(tab.resultSqlUnavailable, true);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

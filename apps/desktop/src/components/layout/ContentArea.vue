@@ -1897,6 +1897,10 @@ function refreshQueryEditorCompletionCache(): boolean {
 }
 
 function reloadUnavailableDataTab() {
+  if (props.activeTab.resultEvicted) {
+    void queryStore.reloadEvictedTab(props.activeTab.id, { reexecuteOnMissing: true });
+    return;
+  }
   const { whereInput, orderBy } = restoredDataTabReloadFilters(props.activeTab);
   emit("reload", props.activeTab.id, undefined, undefined, whereInput, orderBy);
 }
@@ -1905,7 +1909,7 @@ watch(
   () => props.activeTab.id,
   () => {
     if (!settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
-    if (canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
+    if (!props.activeTab.resultEvicted && canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
   },
   { immediate: true },
 );

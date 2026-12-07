@@ -162,6 +162,7 @@ import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStat
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
+import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
@@ -13388,6 +13389,29 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
+  function canReloadDataTabSql(tab: QueryTab, sql: string, connection: ConnectionConfig, savedTarget?: MultiDbExecutionTarget): boolean {
+    const table = tableMetaForDataTab(tab);
+    const databaseType = effectiveDatabaseTypeForConnection(connection);
+    if (!table || !databaseType) return false;
+    if (savedTarget) {
+      const schema = connectionQueryExecutionSchema(connection, tab.database, tab.schema, true);
+      if (savedTarget.connectionId !== tab.connectionId || savedTarget.database !== tab.database || savedTarget.catalog !== tab.tableMeta?.catalog || savedTarget.schema !== schema) return false;
+    }
+
+    const { statements } = classifySqlRisk(sql, { dialect: databaseType });
+    const [statement] = statements;
+    if (statements.length !== 1 || statement?.risk !== "read" || statement.firstKeyword !== "select") return false;
+    const { rowSources } = buildSqlSemanticModel(sql, 0, { databaseType });
+    // Some drivers page an ordinary table SELECT through a derived table.
+    let sources = rowSources;
+    while (sources.length === 1 && sources[0]?.kind === "subquery") sources = sources[0].bodySources ?? [];
+    const [source] = sources;
+    if (sources.length !== 1 || source?.kind !== "table" || source.name !== table.tableName || source.qualifierParts.length > 2) return false;
+    const qualifier = source.metadataTarget?.schema;
+    const database = source.metadataTarget?.database;
+    return (!qualifier || qualifier === (table.schema || table.database)) && (!database || database === (table.catalog || table.database));
+  }
+
   async function reloadEvictedTab(id: string, { reexecuteOnMissing = false }: { reexecuteOnMissing?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || !tab.resultEvicted) return;
@@ -13429,9 +13453,29 @@ export const useQueryStore = defineStore("query", () => {
       if (restoreCachedResultPayload(tab, snapshot)) return;
     }
     tab.resultCacheState = "missing";
-    if (!reexecuteOnMissing) return;
+    // A table page without a cache key can be restored on activation. A lost snapshot
+    // with a key waits for an explicit refresh, as do all evicted query results.
+    if (!reexecuteOnMissing && (tab.mode !== "data" || cacheKey)) return;
     const source = run ? await recoverResultSql(run) : await recoverResultSql(tab);
     if (!isCurrent()) return;
+    if (tab.mode === "data") {
+      const lastExecutedSql = source && "lastExecutedSql" in source ? source.lastExecutedSql : undefined;
+      const sql = source?.resultInputSql ?? lastExecutedSql ?? source?.resultBaseSql;
+      const connection = connStore.getConfig(tab.connectionId);
+      if (!sql?.trim() || !connection || !canReloadDataTabSql(tab, sql, connection, source?.resultExecutionTarget)) {
+        if (reexecuteOnMissing) markResultSqlUnavailable(tab);
+        return;
+      }
+      await executeTabSql(tab.id, sql, {
+        resultBaseSql: source?.resultBaseSql ?? sql,
+        resultSortedSql: source?.resultSortedSql,
+        pagination: {
+          limit: tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
+          offset: tab.resultPageOffset ?? 0,
+        },
+      });
+      return;
+    }
     const sql = source?.resultInputSql;
     const executionTarget = source?.resultExecutionTarget;
     const effectiveSql = source?.resultExecutedSql;
@@ -13453,13 +13497,6 @@ export const useQueryStore = defineStore("query", () => {
       refreshActiveResultRun: !!run,
       executionTarget,
       expectedResultExecution: { sql: effectiveSql, plan, metadataSql: source.resultReplayMetadataSql, pageSql: source.resultPageSql, countSql: source.resultCountSql, runId: run?.id, targetIdentity },
-      pagination:
-        tab.mode === "data"
-          ? {
-              limit: tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
-              offset: tab.resultPageOffset ?? 0,
-            }
-          : undefined,
     });
   }
 

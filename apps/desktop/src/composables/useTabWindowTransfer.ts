@@ -2,6 +2,7 @@ import { computed, onMounted, onUnmounted, ref, watch, type InjectionKey } from 
 import { useI18n } from "vue-i18n";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { resolveWindowContext } from "@/lib/app/windowContext";
 import { tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import { uuid } from "@/lib/common/utils";
@@ -63,6 +64,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   const { t } = useI18n();
   const queryStore = useQueryStore();
   const settingsStore = useSettingsStore();
+  const windowContext = resolveWindowContext();
   let cleanupSourceDrag: (() => void) | undefined;
   const crossWindowTabDragPreviewEnabled = computed(() => settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
   function tabTitleText(tab: QueryTab) {
@@ -71,7 +73,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
 
   // Tauri resolves the permanent label asynchronously. A per-WebView fallback
   // keeps early drags from mistaking two newly opened windows for the same one.
-  const currentWindowLabel = ref(`dbx-webview-${Math.random().toString(36).slice(2)}`);
+  const currentWindowLabel = ref(windowContext.kind === "detached-tab" ? windowContext.windowLabel : `dbx-webview-${Math.random().toString(36).slice(2)}`);
   const nativeTabDrag = ref<{ payload: TabWindowTransferPayload } | null>(null);
   const otherTabWindows = ref<TabWindowTarget[]>([]);
   let windowListRevision = 0;
@@ -192,6 +194,13 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     releaseWindowDragSelection = undefined;
   });
   onMounted(() => {
+    if (isTauriRuntime())
+      void listenForTabWindowInfoRequest(handleIncomingTabWindowInfoRequest)
+        .then((unlisten) => {
+          if (tabWindowInfoListenerUnmounted) unlisten();
+          else removeTabWindowInfoRequestListener = unlisten;
+        })
+        .catch((error) => console.warn("[DBX][tab-window-info-request:listen:error]", error));
     let hadContent = false;
     watch(
       () => [queryStore.isOpenTabsLoaded, queryStore.tabs.length, options.canCloseEmptyWindow?.() !== false, currentWindowLabel.value] as const,
@@ -246,12 +255,6 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
         else removeTabWindowTransferListener = unlisten;
       })
       .catch((error) => console.warn("[DBX][tab-window-transfer:listen:error]", error));
-    void listenForTabWindowInfoRequest(handleIncomingTabWindowInfoRequest)
-      .then((unlisten) => {
-        if (tabWindowInfoListenerUnmounted) unlisten();
-        else removeTabWindowInfoRequestListener = unlisten;
-      })
-      .catch((error) => console.warn("[DBX][tab-window-info-request:listen:error]", error));
     void listenForTabWindowInfoResponse(handleIncomingTabWindowInfoResponse)
       .then((unlisten) => {
         if (tabWindowInfoListenerUnmounted) unlisten();
@@ -621,10 +624,12 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
 
   function handleIncomingTabWindowInfoRequest(payload: TabWindowInfoRequest) {
     if (payload.sourceWindowLabel === currentWindowLabel.value) return;
+    const tabsAreLoaded = windowContext.kind === "detached-tab" ? queryStore.tabs.some((tab) => tab.id === windowContext.tabId) : queryStore.isOpenTabsLoaded;
     void sendTabWindowInfoResponse(payload.sourceWindowLabel, {
       requestId: payload.requestId,
       windowLabel: currentWindowLabel.value,
       activeTabTitle: activeTabWindowTitle(),
+      ...(payload.schemaScope && tabsAreLoaded ? { schemaInUse: queryStore.schemaIsInUse(payload.schemaScope) } : {}),
     });
   }
 

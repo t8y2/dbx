@@ -11,8 +11,10 @@ import {
   listenForTabWindowTransfer,
   listenForTabWindowInfoRequest,
   listenForTabWindowInfoResponse,
+  otherTabWindowsMayUseSchema,
   storeDetachedTabTransfer,
   tabWindowTransferEntries,
+  type TabWindowInfoRequest,
   type TabWindowTransferPayload,
 } from "@/lib/tabs/tabWindowTransfer";
 import type { QueryTab } from "@/types/database";
@@ -21,13 +23,17 @@ const bridge = vi.hoisted(() => ({
   listen: vi.fn(async (_event: string, _handler: (event: { payload: unknown }) => void) => () => {}),
   invoke: vi.fn(async (_command: string, _args: unknown) => null),
   emit: vi.fn(async (_event: string, _label: string) => {}),
+  emitTo: vi.fn(async (_target: { label: string }, _event: string, _payload: TabWindowInfoRequest) => {}),
+  getAllWindows: vi.fn(async () => [{ label: "main" }, { label: "dbx-tab-query" }, { label: "detached-tab-table" }, { label: "dbx-tab-drag-preview" }, { label: "settings" }]),
   created: vi.fn(),
   monitor: vi.fn(),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ emit: bridge.emit }));
+vi.mock("@tauri-apps/api/event", () => ({ emit: bridge.emit, emitTo: bridge.emitTo }));
 vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ label: "main" }),
+  getAllWindows: bridge.getAllWindows,
   cursorPosition: async () => ({ x: 2980, y: 1800 }),
   monitorFromPoint: bridge.monitor,
   currentMonitor: async () => null,
@@ -67,6 +73,7 @@ afterEach(() => {
   window.sessionStorage.clear();
   bridge.invoke.mockReset();
   bridge.emit.mockClear();
+  bridge.emitTo.mockReset();
   bridge.created.mockClear();
 });
 
@@ -117,6 +124,52 @@ describe("window transfer event routing", () => {
     window.history.replaceState(null, "", `/?dbxTransfer=${transfer.transferId}`);
     expect((await consumeDetachedTabTransfer())?.transferId).toBe(transfer.transferId);
     expect(bridge.invoke).toHaveBeenCalledWith("load_detached_tab_handoff", { tabId: `dbx-tab-window-transfer:${transfer.transferId}` });
+  });
+});
+
+describe("schema checks in other windows", () => {
+  const scope = { connectionId: "pg", database: "app", schema: "public" };
+
+  it.each([true, false, undefined])("blocks unless each workspace confirms the schema is clear (%j)", async (schemaInUse) => {
+    const unlisten = vi.fn();
+    bridge.listen.mockImplementationOnce(async (_event, handler) => {
+      bridge.emitTo.mockImplementation(async ({ label }, _event, request) => {
+        const reply = { requestId: request.requestId, windowLabel: label, activeTabTitle: "Query" };
+        handler({ payload: { ...reply, requestId: "different-request", schemaInUse: true } });
+        handler({ payload: { ...reply, schemaInUse: label === "detached-tab-table" ? schemaInUse : false } });
+      });
+      return unlisten;
+    });
+
+    expect(await otherTabWindowsMayUseSchema(scope)).toBe(schemaInUse !== false);
+    expect(bridge.emitTo.mock.calls.map(([target]) => target.label)).toEqual(["dbx-tab-query", "detached-tab-table"]);
+    expect(bridge.emitTo).toHaveBeenCalledWith({ kind: "WebviewWindow", label: "dbx-tab-query" }, "dbx:tab-window-info-request", expect.objectContaining({ sourceWindowLabel: "main", schemaScope: scope }));
+    expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks when a new workspace opens while previous windows are replying", async () => {
+    bridge.getAllWindows.mockResolvedValueOnce([{ label: "main" }, { label: "dbx-tab-query" }]);
+    bridge.listen.mockImplementationOnce(async (_event, handler) => {
+      bridge.emitTo.mockImplementation(async ({ label }, _name, request) => handler({ payload: { requestId: request.requestId, windowLabel: label, schemaInUse: false } }));
+      return () => {};
+    });
+    // The default second enumeration includes a new detached table window.
+    expect(await otherTabWindowsMayUseSchema(scope)).toBe(true);
+  });
+
+  it("blocks when a live workspace does not reply and removes its listener", async () => {
+    vi.useFakeTimers();
+    const unlisten = vi.fn();
+    try {
+      bridge.listen.mockResolvedValueOnce(unlisten);
+      const usage = otherTabWindowsMayUseSchema(scope);
+      await vi.waitFor(() => expect(bridge.emitTo).toHaveBeenCalledTimes(2));
+      await vi.runAllTimersAsync();
+      expect(await usage).toBe(true);
+      expect(unlisten).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

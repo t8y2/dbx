@@ -62,7 +62,7 @@ import {
   type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
-import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
+import { isDetachedTabWindow, tabsUseSchema, type TabSchemaScope } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
@@ -2050,6 +2050,10 @@ export const useQueryStore = defineStore("query", () => {
   async function cancelMultiDbExecutionScope(scopeId: string): Promise<void> {
     const workers = [...(multiDbExecutionWorkerScopes.get(scopeId) ?? [])];
     await Promise.all(workers.map((workerId) => cancelTabExecution(workerId)));
+  }
+
+  function schemaIsInUse(scope: TabSchemaScope): boolean {
+    return tabsUseSchema(tabs.value, scope) || tabsUseSchema([...multiDbExecutionWorkers.values()], scope);
   }
 
   async function refreshLoadedMongoIndexesAfterMutation(connectionId: string, database: string, collection: string, traceId: string) {
@@ -12940,6 +12944,7 @@ export const useQueryStore = defineStore("query", () => {
     captureMultiDbExecutionWorkerResult,
     removeMultiDbExecutionWorker,
     cancelMultiDbExecutionScope,
+    schemaIsInUse,
     sortTabResultLocally,
     explainTabSql,
     cancelTabExecution,

@@ -95,6 +95,7 @@ import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
 import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "@/lib/history/tableMutationHistory";
 import { useQueryStore } from "@/stores/queryStore";
+import { otherTabWindowsMayUseSchema } from "@/lib/tabs/tabWindowTransfer";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -110,7 +111,8 @@ import * as api from "@/lib/backend/api";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
-import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { connectionUsesVisibleSchemaFilter } from "@/lib/database/visibleDatabases";
+import { canRenamePostgresSchema as postgresSchemaCanBeRenamed, postgresScopeRenameTargets } from "@/lib/sidebar/postgresSchemaRenameTarget";
 import { canTreeNodeExpand, canTreeNodePin, canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -4369,9 +4371,7 @@ const canRenameObject = computed(() => {
 });
 
 function canRenamePostgresSchema(node: TreeNode): boolean {
-  if (node.type !== "schema" || !node.connectionId || !node.database || !node.schema) return false;
-  const config = connectionStore.getConfig(node.connectionId);
-  return config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres") && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
+  return postgresSchemaCanBeRenamed(node, node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined);
 }
 
 function isValidPostgresSchemaRenameName(name: string): boolean {
@@ -4876,21 +4876,20 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 
   const { connectionId, database, schema, catalog } = node;
-  function ensureSchemaTabsAreClosed() {
-    if (queryStore.tabs.some((tab) => tab.connectionId === connectionId && tab.database === database && tab.schema === schema)) {
+  const scope = { connectionId, database, schema };
+  async function ensureSchemaTabsAreClosed() {
+    if (queryStore.schemaIsInUse(scope) || (await otherTabWindowsMayUseSchema(scope)) || queryStore.schemaIsInUse(scope)) {
       throw new Error(t("contextMenu.renameSchemaCloseTabs"));
     }
   }
 
   viewRenameExecuting.value = true;
   try {
-    ensureSchemaTabsAreClosed();
+    await ensureSchemaTabsAreClosed();
     await connectionStore.ensureConnected(connectionId);
     const sql = buildRenamePostgresSchemaSql(schema, newName);
-    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
-      database,
-      schema: "",
-      beforeExecute: async () => ensureSchemaTabsAreClosed(),
+    const executed = await executeTreeNodeSqlWithProductionGuard({ connectionId, database }, sql, {
+      beforeExecute: ensureSchemaTabsAreClosed,
     });
     if (executed === undefined) return;
   } catch (error) {
@@ -8407,7 +8406,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "contextMenu.createSchema", label: t("contextMenu.createSchema"), action: openCreateSchemaDialog, icon: Plus });
     }
     if (canRenamePostgresSchema(node)) {
-      items.push({ sidebarActionId: "contextMenu.renameSchema", label: t("contextMenu.renameSchema"), action: openRenameObjectDialog, icon: Pencil, shortcut: shortcutRename });
+      items.push(postgresSchemaRenameMenuItem());
     }
     if (canEditSchemaComment.value) {
       items.push({ sidebarActionId: "contextMenu.editSchemaComment", label: t("contextMenu.editSchemaComment"), action: openEditSchemaCommentDialog, icon: SquarePen });
@@ -9839,8 +9838,20 @@ function bindMenuTarget(items: ContextMenuItem[], target: SidebarActionTarget, s
   }));
 }
 
+function postgresSchemaRenameMenuItem(): ContextMenuItem {
+  return { sidebarActionId: "contextMenu.renameSchema", label: t("contextMenu.renameSchema"), action: openRenameObjectDialog, icon: Pencil, shortcut: shortcutRename };
+}
+
 function buildContextMenu(node: TreeNode): ContextMenuItem[] {
-  if (node.type === "relational-scope") return [];
+  if (node.type === "relational-scope") {
+    const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+    const targets = postgresScopeRenameTargets(node, connectionStore.treeNodes, config);
+    if (!targets.length) return [];
+    const rename = postgresSchemaRenameMenuItem();
+    const bindRename = (schema: TreeNode) => bindMenuTarget([rename], createSidebarActionTarget(schema), [schema.id])[0];
+    if (node.relationalNavigationSelection?.kind === "named") return [bindRename(targets[0])];
+    return [{ label: rename.label, icon: rename.icon, children: targets.map((schema) => ({ ...bindRename(schema), label: schema.label, shortcut: undefined })) }];
+  }
   if (node.relationalNavigationSources) {
     const sources = connectionStore.relationalNavigationSourceNodes(node);
     if (sources.length === 1 && node.relationalNavigationSelection?.kind !== "all") return buildContextMenu(sources[0]);

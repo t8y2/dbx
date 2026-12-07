@@ -41,6 +41,7 @@ import {
   CircleX,
   Ban,
   RefreshCw,
+  Ellipsis,
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
@@ -57,6 +58,8 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
@@ -105,6 +108,7 @@ import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/s
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
+import { postgresScopeRenameTargets } from "@/lib/sidebar/postgresSchemaRenameTarget";
 import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -233,6 +237,23 @@ const sidebarTreeRuntime = inject(sidebarTreeRuntimeKey);
 if (!sidebarTreeRuntime) throw new Error("TreeItem must be rendered inside ConnectionTree");
 const treeRuntime = sidebarTreeRuntime;
 const sidebarTreeContext = inject(sidebarTreeContextKey, null);
+const scopeRenameMenu = shallowRef<ContextMenuItem[]>([]);
+const scopeRenameMenuOpen = ref(false);
+const hasScopeRenameTargets = computed(() => {
+  const node = props.node;
+  return postgresScopeRenameTargets(node, connectionStore.treeNodes, node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined).length > 0;
+});
+
+function setScopeRenameMenuOpen(open: boolean) {
+  if (open) scopeRenameMenu.value = treeRuntime.buildContextMenu(props.node);
+  scopeRenameMenuOpen.value = open && scopeRenameMenu.value.length > 0;
+}
+
+function onScopeContextMenu(event: MouseEvent | KeyboardEvent) {
+  if (!hasScopeRenameTargets.value) return;
+  event.preventDefault();
+  setScopeRenameMenuOpen(true);
+}
 
 const stopPasteHandlerRegistration = watch(
   () => props.node.id,
@@ -1753,16 +1774,43 @@ function onKeydown(event: KeyboardEvent) {
     </div>
   </div>
 
-  <div v-else-if="node.type === 'relational-scope'" class="flex h-full min-w-0 items-center py-0.5 pr-2" :style="{ paddingLeft }" @click.stop @dblclick.stop @mousedown.stop @contextmenu.stop @keydown.stop>
+  <div v-else-if="node.type === 'relational-scope'" class="flex h-full min-w-0 items-center gap-1 py-0.5 pr-2" :style="{ paddingLeft }" @click.stop @dblclick.stop @mousedown.stop @contextmenu.stop="onScopeContextMenu" @keydown.stop>
     <select
       class="h-6 w-full min-w-0 rounded border bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       :aria-label="node.label === 'schema' ? 'Schema' : t('common.database')"
       :value="JSON.stringify(node.relationalNavigationSelection)"
       @change="node.relationalNavigationContainer && connectionStore.setRelationalNavigationSelection(node.relationalNavigationContainer, JSON.parse(($event.target as HTMLSelectElement).value))"
+      @keydown.shift.f10="onScopeContextMenu"
+      @keydown.context-menu="onScopeContextMenu"
     >
       <option :value="JSON.stringify({ kind: 'all' })">{{ t("common.all") }}</option>
       <option v-for="name in node.relationalNavigationOptions" :key="name" :value="JSON.stringify({ kind: 'named', name })">{{ name || t("tree.defaultDatabase") }}</option>
     </select>
+    <DropdownMenu v-if="hasScopeRenameTargets" :open="scopeRenameMenuOpen" :modal="false" @update:open="setScopeRenameMenuOpen">
+      <DropdownMenuTrigger as-child>
+        <button
+          type="button"
+          class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          :aria-label="t('contextMenu.renameSchema')"
+          :title="t('contextMenu.renameSchema')"
+        >
+          <Ellipsis class="size-4" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent class="w-auto max-w-64">
+        <template v-for="item in scopeRenameMenu" :key="item.label">
+          <DropdownMenuSub v-if="item.children?.length">
+            <DropdownMenuSubTrigger>{{ item.label }}</DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent class="max-h-(--reka-dropdown-menu-content-available-height) max-w-64 overflow-y-auto">
+                <DropdownMenuItem v-for="child in item.children" :key="child.label" class="break-all" @select="child.action?.()">{{ child.label }}</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-else @select="item.action?.()">{{ item.label }}</DropdownMenuItem>
+        </template>
+      </DropdownMenuContent>
+    </DropdownMenu>
   </div>
 
   <div v-else @contextmenu="onTreeItemContextMenu">

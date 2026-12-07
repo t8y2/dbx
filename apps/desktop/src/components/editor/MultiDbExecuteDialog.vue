@@ -35,6 +35,7 @@ const props = defineProps<{
   cancelTarget?: MultiDbExecutionAdapter["cancelTarget"];
   cancelPending?: MultiDbExecutionAdapter["cancelPending"];
   sourceOffset?: number;
+  syntaxDialect?: "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
   initialManualTransaction?: boolean;
 }>();
 
@@ -826,7 +827,7 @@ async function startExecution(): Promise<void> {
   if (!valid || !canExecute.value) return;
   if (selectedGroupId.value) targetGroupStore.markGroupUsed(selectedGroupId.value);
   executionStarted.value = true;
-  void execution.start(props.sql, selectedTargets.value, { sourceOffset: props.sourceOffset, manualTransaction: manualTransaction.value && supportsManualTransaction.value }, executionMode.value);
+  void execution.start(props.sql, selectedTargets.value, { sourceOffset: props.sourceOffset, syntaxDialect: props.syntaxDialect, manualTransaction: manualTransaction.value && supportsManualTransaction.value }, executionMode.value);
 }
 
 function removeSelected(target: MultiDbExecutionTarget): void {
@@ -1182,11 +1183,11 @@ watch(
                   <div v-for="target in selectedTargets" :key="targetKey(target)" class="flex min-w-0 items-start gap-2 rounded-md border px-2 py-1.5">
                     <div class="min-w-0 flex-1">
                       <div class="truncate text-xs font-medium">{{ targetLabel(target) }}</div>
-                      <div v-if="validationFor(target)?.state === 'invalid'" class="mt-0.5 flex items-start gap-1 text-px-11 text-destructive">
+                      <div v-if="validationFor(target)?.state === 'invalid'" class="mt-0.5 flex items-start gap-1 text-[11px] text-destructive">
                         <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" /><span>{{ validationReasonLabel(validationFor(target)?.reason) }}</span>
                       </div>
-                      <div v-else-if="validationFor(target)?.state === 'needsRecheck'" class="mt-0.5 text-px-11 text-muted-foreground">{{ t("multiDbExecute.needsRecheck") }}</div>
-                      <div v-else class="mt-0.5 text-px-11 text-emerald-600 dark:text-emerald-300">{{ t("multiDbExecute.validTarget") }}</div>
+                      <div v-else-if="validationFor(target)?.state === 'needsRecheck'" class="mt-0.5 text-[11px] text-muted-foreground">{{ t("multiDbExecute.needsRecheck") }}</div>
+                      <div v-else class="mt-0.5 text-[11px] text-emerald-600 dark:text-emerald-300">{{ t("multiDbExecute.validTarget") }}</div>
                     </div>
                     <Button variant="ghost" size="icon-sm" :disabled="isExecuting" :title="t('multiDbExecute.removeTarget')" @click="removeSelected(target)"><X class="h-3.5 w-3.5" /></Button>
                   </div>

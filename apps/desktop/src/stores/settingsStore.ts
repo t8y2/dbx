@@ -7,9 +7,9 @@ import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
-import { normalizeAiConversationFontFamily } from "@/lib/ai/aiTypography";
-import { LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP, normalizeTypographySize, TYPOGRAPHY_CATEGORIES, TYPOGRAPHY_VERSION, typographyDefaults, typographyDefaultSizes } from "@/lib/app/appFonts";
+import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/lib/editor/sqlEditorLineHeight";
+import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP } from "@/lib/app/appFonts";
 import { emitAlwaysOnTopToolbarVisibilityChanged } from "@/lib/app/windowAlwaysOnTop";
 import { defaultBackgroundImageSettings, normalizeBackgroundImageSettings, type BackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import * as api from "@/lib/backend/api";
@@ -871,13 +871,13 @@ const MULTI_STATEMENT_DEFAULT_VIEWS = ["result", "summary"] as const;
 export type MultiStatementDefaultView = (typeof MULTI_STATEMENT_DEFAULT_VIEWS)[number];
 export const DEFAULT_EXPLAIN_VIEWS = ["canvas", "tree", "summary", "table", "raw"] as const;
 export type DefaultExplainView = (typeof DEFAULT_EXPLAIN_VIEWS)[number];
-export const TABLE_FONT_SIZE_MIN = TYPOGRAPHY_CATEGORIES.data.min;
+export const TABLE_FONT_SIZE_MIN = 8;
 // Table font size has no product upper bound. The sentinel keeps the View Options controls unchanged.
 export const TABLE_FONT_SIZE_MAX = Number.POSITIVE_INFINITY;
-export const TABLE_FONT_SIZE_DEFAULT = TYPOGRAPHY_CATEGORIES.data.size;
-export const SIDEBAR_FONT_SIZE_MIN = TYPOGRAPHY_CATEGORIES.operation.min;
-export const SIDEBAR_FONT_SIZE_MAX = TYPOGRAPHY_CATEGORIES.operation.max;
-export const SIDEBAR_FONT_SIZE_DEFAULT = TYPOGRAPHY_CATEGORIES.operation.size;
+export const TABLE_FONT_SIZE_DEFAULT = 13;
+export const SIDEBAR_FONT_SIZE_MIN = 9;
+export const SIDEBAR_FONT_SIZE_MAX = 24;
+export const SIDEBAR_FONT_SIZE_DEFAULT = 14;
 export const SIDEBAR_INDENT_MIN = 4;
 export const SIDEBAR_INDENT_MAX = 32;
 export const SIDEBAR_INDENT_DEFAULT = 16;
@@ -1018,7 +1018,6 @@ export interface EditorSettings {
   snippetTriggerKey: SnippetTriggerKey;
   fontFamily: string;
   fontSize: number;
-  typographyVersion?: number;
   sqlLineHeight: number;
   uiFontFamily: string;
   aiFontFamily: string;
@@ -1502,9 +1501,12 @@ export const COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION = 1;
 const LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS = 500;
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
-  ...typographyDefaults(),
-  typographyVersion: TYPOGRAPHY_VERSION,
+  fontFamily: DEFAULT_MONO_FONT_FAMILY,
+  fontSize: 13,
   sqlLineHeight: DEFAULT_SQL_EDITOR_LINE_HEIGHT,
+  uiFontFamily: DEFAULT_UI_FONT_FAMILY,
+  aiFontFamily: AI_CONVERSATION_FONT_FAMILY_DEFAULT,
+  aiFontSize: AI_CONVERSATION_FONT_SIZE_DEFAULT,
   uiScale: 1,
   fontSmoothing: false,
   theme: "app",
@@ -1672,6 +1674,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridBooleanDisplayMode: "dropdown",
   dataGridBooleanValueStyle: "true-false",
   numericColumnRightAlign: true,
+  tableFontFamily: DEFAULT_DATA_GRID_FONT_FAMILY,
+  tableFontSize: TABLE_FONT_SIZE_DEFAULT,
   structureEditorDensity: "compact",
   tableInfoActiveTab: "ddl",
   tableInfoDrawerPinned: false,
@@ -1740,6 +1744,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarShowTooltips: true,
   sidebarAllowHorizontalScroll: false,
   sidebarIndent: SIDEBAR_INDENT_DEFAULT,
+  sidebarFontSize: SIDEBAR_FONT_SIZE_DEFAULT,
   sidebarDensity: "default",
   sidebarConnectionIconStyle: "classic",
   columnFormatters: {},
@@ -1994,11 +1999,13 @@ function normalizeDefaultExplainView(value: unknown): DefaultExplainView {
 }
 
 function normalizeTableFontSize(value: unknown): number {
-  return normalizeTypographySize("data", value);
+  if (typeof value !== "number" || !Number.isFinite(value)) return TABLE_FONT_SIZE_DEFAULT;
+  return Math.max(TABLE_FONT_SIZE_MIN, Math.round(value));
 }
 
 function normalizeSidebarFontSize(value: unknown): number {
-  return normalizeTypographySize("operation", value);
+  if (typeof value !== "number" || !Number.isFinite(value)) return SIDEBAR_FONT_SIZE_DEFAULT;
+  return Math.min(SIDEBAR_FONT_SIZE_MAX, Math.max(SIDEBAR_FONT_SIZE_MIN, Math.round(value)));
 }
 
 function normalizeSidebarIndent(value: unknown): number {
@@ -2249,7 +2256,7 @@ function normalizeToolbarItems(items: Partial<ToolbarItems> | undefined): Toolba
   };
 }
 
-const TABLE_INFO_TABS = new Set<TableInfoTab>(["info", "ddl", "columns", "indexes", "foreignKeys", "constraints", "triggers", "partitions", "relations"]);
+const TABLE_INFO_TABS = new Set<TableInfoTab>(["info", "ddl", "columns", "indexes", "foreignKeys", "constraints", "triggers", "partitions", "layout", "relations"]);
 
 function normalizeTableInfoTab(value: unknown): TableInfoTab {
   return typeof value === "string" && TABLE_INFO_TABS.has(value as TableInfoTab) ? (value as TableInfoTab) : DEFAULT_EDITOR_SETTINGS.tableInfoActiveTab;
@@ -2336,12 +2343,11 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
   const activeCustomThemeId = settings.activeCustomThemeId && customThemes.some((t) => t.id === settings.activeCustomThemeId) ? settings.activeCustomThemeId : (customThemes[0]?.id ?? "default");
   return {
     fontFamily: normalizeFontFamily(settings.fontFamily, DEFAULT_EDITOR_SETTINGS.fontFamily, true),
-    fontSize: normalizeTypographySize("code", settings.fontSize),
-    typographyVersion: Math.max(TYPOGRAPHY_VERSION, Number.isInteger(settings.typographyVersion) ? settings.typographyVersion! : 0),
-    uiFontFamily: normalizeProportionalFontFamily(settings.uiFontFamily, DEFAULT_EDITOR_SETTINGS.uiFontFamily),
+    fontSize: settings.fontSize ?? DEFAULT_EDITOR_SETTINGS.fontSize,
     sqlLineHeight: normalizeSqlEditorLineHeight(settings.sqlLineHeight),
-    aiFontFamily: normalizeProportionalFontFamily(normalizeAiConversationFontFamily(settings.aiFontFamily), DEFAULT_EDITOR_SETTINGS.aiFontFamily),
-    aiFontSize: normalizeTypographySize("reading", settings.aiFontSize),
+    uiFontFamily: normalizeProportionalFontFamily(settings.uiFontFamily, DEFAULT_EDITOR_SETTINGS.uiFontFamily),
+    aiFontFamily: normalizeAiConversationFontFamily(settings.aiFontFamily),
+    aiFontSize: normalizeAiConversationFontSize(settings.aiFontSize),
     uiScale: normalizeUiScale(settings.uiScale),
     fontSmoothing: settings.fontSmoothing === true,
     theme: settings.theme && EDITOR_THEME_VALUES.has(settings.theme) ? settings.theme : DEFAULT_EDITOR_SETTINGS.theme,
@@ -2729,7 +2735,7 @@ function loadLegacyEditorSettings(): EditorSettings | null {
       if (parsed.exportBatchSize === LEGACY_DEFAULT_EXPORT_BATCH_SIZE && safeLocalStorageGet(EXPORT_BATCH_SIZE_DEFAULT_MIGRATION_KEY) !== "1") {
         parsed.exportBatchSize = DEFAULT_EDITOR_SETTINGS.exportBatchSize;
       }
-      return normalizePersistedTypography(parsed);
+      return normalizeEditorSettings(parsed);
     } catch {
       return null;
     }
@@ -2738,16 +2744,7 @@ function loadLegacyEditorSettings(): EditorSettings | null {
   const oldSize = safeLocalStorageGet(OLD_FONT_SIZE_KEY);
   if (!oldSize) return null;
   const parsed = parseInt(oldSize, 10);
-  return Number.isNaN(parsed) ? null : normalizePersistedTypography({ fontSize: parsed });
-}
-
-function needsTypographyMigration(version: EditorSettings["typographyVersion"]): boolean {
-  return version === undefined || !Number.isInteger(version) || version < TYPOGRAPHY_VERSION;
-}
-
-function normalizePersistedTypography(settings: Partial<EditorSettings>): EditorSettings {
-  const input = needsTypographyMigration(settings.typographyVersion) ? { ...settings, ...typographyDefaultSizes() } : settings;
-  return normalizeEditorSettings(input);
+  return Number.isNaN(parsed) ? null : normalizeEditorSettings({ fontSize: parsed });
 }
 
 function clearLegacyEditorSettings() {
@@ -2937,7 +2934,7 @@ export const useSettingsStore = defineStore("settings", () => {
         const saved = await api.loadEditorSettings();
         if (saved && typeof saved === "object" && !Array.isArray(saved)) {
           const savedSettings = saved as Partial<EditorSettings>;
-          const normalized = normalizePersistedTypography(savedSettings);
+          const normalized = normalizeEditorSettings(savedSettings);
           const needsSidebarBrowseObjectsMigration = typeof savedSettings.sidebarBrowseObjectsOnDatabaseActivationMigrationVersion !== "number" || savedSettings.sidebarBrowseObjectsOnDatabaseActivationMigrationVersion < SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION;
           if (needsSidebarBrowseObjectsMigration) {
             // Before this migration, a false value still preserved double-click browsing.
@@ -2977,7 +2974,6 @@ export const useSettingsStore = defineStore("settings", () => {
             needsCompletionDelayDefaultMigration ||
             needsTabNavigationShortcutMigration ||
             needsSidebarBrowseObjectsMigration ||
-            needsTypographyMigration(savedSettings.typographyVersion) ||
             needsDataGridExtractorOptionsMigration ||
             needsDataGridVisibleCopyExtractorsMigration
           ) {
@@ -3386,11 +3382,11 @@ export const useSettingsStore = defineStore("settings", () => {
 
   function applyEditorSettingsPatch(partial: Partial<EditorSettings>) {
     if (partial.fontFamily !== undefined) editorSettings.value.fontFamily = normalizeFontFamily(partial.fontFamily, DEFAULT_EDITOR_SETTINGS.fontFamily);
-    if (partial.fontSize !== undefined) editorSettings.value.fontSize = normalizeTypographySize("code", partial.fontSize);
-    if (partial.uiFontFamily !== undefined) editorSettings.value.uiFontFamily = normalizeProportionalFontFamily(partial.uiFontFamily, DEFAULT_EDITOR_SETTINGS.uiFontFamily);
+    if (partial.fontSize !== undefined) editorSettings.value.fontSize = partial.fontSize;
     if (partial.sqlLineHeight !== undefined) editorSettings.value.sqlLineHeight = normalizeSqlEditorLineHeight(partial.sqlLineHeight);
-    if (partial.aiFontFamily !== undefined) editorSettings.value.aiFontFamily = normalizeProportionalFontFamily(normalizeAiConversationFontFamily(partial.aiFontFamily), DEFAULT_EDITOR_SETTINGS.aiFontFamily);
-    if (partial.aiFontSize !== undefined) editorSettings.value.aiFontSize = normalizeTypographySize("reading", partial.aiFontSize);
+    if (partial.uiFontFamily !== undefined) editorSettings.value.uiFontFamily = normalizeProportionalFontFamily(partial.uiFontFamily, DEFAULT_EDITOR_SETTINGS.uiFontFamily);
+    if (partial.aiFontFamily !== undefined) editorSettings.value.aiFontFamily = normalizeAiConversationFontFamily(partial.aiFontFamily);
+    if (partial.aiFontSize !== undefined) editorSettings.value.aiFontSize = normalizeAiConversationFontSize(partial.aiFontSize);
     if (partial.uiScale !== undefined) editorSettings.value.uiScale = normalizeUiScale(partial.uiScale);
     if (partial.fontSmoothing !== undefined) editorSettings.value.fontSmoothing = partial.fontSmoothing === true;
     if (partial.backgroundImage !== undefined) editorSettings.value.backgroundImage = normalizeBackgroundImageSettings(partial.backgroundImage);

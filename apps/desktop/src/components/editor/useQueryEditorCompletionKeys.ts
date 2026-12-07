@@ -1,4 +1,5 @@
 import type { EditorView as EditorViewType } from "@codemirror/view";
+import { Annotation } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { type QueryCompletionOption } from "./useQueryEditorBatchSelection";
@@ -11,6 +12,8 @@ import type { QueryEditorCodeMirrorRuntime } from "./queryEditorCodeMirrorRuntim
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { useQueryEditorCompletion } from "./useQueryEditorCompletion";
 import type { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
+
+export const keywordRecasedOnSpace = Annotation.define<boolean>();
 
 // Only unambiguous clause and DDL words can be recased before suggestions arrive.
 // The editor's syntax vocabulary also contains words that can be identifiers
@@ -277,6 +280,7 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
       selection: { anchor: token.from + cased.length + 1 },
       scrollIntoView: true,
       userEvent: "input.type",
+      annotations: keywordRecasedOnSpace.of(true),
     });
     return true;
   }

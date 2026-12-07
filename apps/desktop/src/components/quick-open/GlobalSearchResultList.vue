@@ -102,7 +102,7 @@ const contentRows = () => {
     </div>
     <div v-else class="divide-y">
       <template v-for="(item, index) in props.items" :key="item.id">
-        <div v-if="index === 0 || props.getResultCategory(props.items[index - 1]!) !== props.getResultCategory(item)" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">
+        <div v-if="index === 0 || props.getResultCategory(props.items[index - 1]!) !== props.getResultCategory(item)" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           <span>{{ props.getResultCategoryLabel(props.getResultCategory(item)) }}</span
           ><span>{{ props.getResultCategoryCount(props.getResultCategory(item)) }}</span>
         </div>
@@ -122,7 +122,7 @@ const contentRows = () => {
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1">
-              <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-px-10 text-muted-foreground">{{ props.getSourceLabel(item) }}</div>
+              <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ props.getSourceLabel(item) }}</div>
               <div class="whitespace-nowrap rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ props.getTypeBadge(item) }}</div>
             </div>
           </div>

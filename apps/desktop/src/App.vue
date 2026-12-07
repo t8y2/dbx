@@ -222,7 +222,7 @@ import type { DriverStoreFocus, DriverStoreTab } from "@/lib/connection/agentDri
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { webPath } from "@/lib/common/webPath";
 import { eventTargetAllowsNativeClipboard, shouldBlockAppNativeSelectAll } from "@/lib/common/clipboard";
-import { APP_FONT_SANS_CSS_VAR, DATA_GRID_FONT_FAMILY_CSS_VAR, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, EDITOR_FONT_FAMILY_CSS_VAR, FONT_MONO_CSS_VAR, typographyTokens } from "@/lib/app/appFonts";
+import { APP_FONT_SANS_CSS_VAR, DATA_GRID_FONT_FAMILY_CSS_VAR, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, EDITOR_FONT_FAMILY_CSS_VAR, FONT_MONO_CSS_VAR } from "@/lib/app/appFonts";
 import { DATA_GRID_TYPE_COLOR_KEYS, dataGridTypeColorCssVar, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { rankSavedSqlHistory } from "@/lib/savedSql/savedSqlHistory";
 import { getSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
@@ -233,7 +233,7 @@ import { savedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { subscribeSavedSqlLibraryChanges } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { savedSqlDefaultTargetForWrite } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { countActiveUpdateBlockingTasks } from "@/lib/app/appUpdateTaskGuard";
-import { initSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
+import { initSavedSqlEditorPositions, refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { consumeDetachedTabTransfer, markTabWindowTransferAccepted, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
 import { TAB_WINDOW_TRANSFER, useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { restoreWorkspaceWindows } from "@/lib/app/workspaceWindows";
@@ -245,7 +245,8 @@ import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTarg
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
-import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { formatSqlSnapshotForSave } from "@/lib/sql/sqlFormatOnSave";
 import { detectAndFormatStructured } from "@/lib/sql/autoFormat";
@@ -1237,6 +1238,7 @@ async function resolveActiveExecutableSql(snapshot?: SqlExecutionSnapshot, execu
     mode: settingsStore.editorSettings.executeMode,
     cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (selection?.head ?? 0)),
     databaseType: connection?.db_type,
+    syntaxDialect: snapshot?.syntaxDialect ?? (connection?.db_type === "jdbc" ? codeMirrorSqlDialectForConnection(connection) : undefined),
     mongoQueryLanguage: tab.mongoQueryLanguage,
   });
 }
@@ -1456,6 +1458,7 @@ const multiExecuteManualTransaction = ref(false);
 // Launch-time input only. MultiDbExecuteDialog copies this into its immutable
 // batch context before the first target starts; execution never reads this ref.
 const multiExecuteSourceOffset = ref<number>();
+const multiExecuteSyntaxDialect = ref<CodeMirrorSqlDialectName>();
 
 function multiExecuteTargetLabel(target: { connectionId: string; catalog?: string; database: string; schema?: string }): string {
   const connection = connectionStore.getConfig(target.connectionId);
@@ -1477,6 +1480,7 @@ async function executeMultiDbTarget(input: { target: MultiDbExecutionTarget; sou
       target: input.target,
     },
     sourceOffset: input.context.sourceOffset,
+    syntaxDialect: codeMirrorSqlDialectForConnection(connection),
     manualTransaction: input.context.manualTransaction,
     blockDangerousRedisCommands: blockDangerousRedisCommands.value,
     targetLabel: multiExecuteTargetLabel(input.target),
@@ -1511,6 +1515,7 @@ async function requestMultiDbExecute() {
   await prepareMultiExecute(async (sql, sourceOffset) => {
     multiExecuteSql.value = sql;
     multiExecuteSourceOffset.value = sourceOffset;
+    multiExecuteSyntaxDialect.value = codeMirrorSqlDialectForConnection(sourceConnection);
     multiExecuteLaunchId.value += 1;
     multiExecuteSourceTabId.value = sourceTabId;
     multiExecuteManualTransaction.value = tab.autoCommit === false;
@@ -2096,14 +2101,6 @@ const appUiFontFamilyStyle = computed<Record<string, string>>(() => {
 });
 
 const appShellMinSizeStyle = computed(() => (isDesktop ? appShellMinSizeStyleForScale(appliedUiScale.value) : undefined));
-
-watch(
-  () => typographyTokens(settingsStore.editorSettings, uiFontFamilyPreview.value || undefined),
-  (tokens) => {
-    for (const [name, value] of Object.entries(tokens)) writeRootToken(name, value, { debounceMs: 16 });
-  },
-  { immediate: true },
-);
 
 function isGlobalUiZoomTarget(target: EventTarget | null): target is Element {
   if (!(target instanceof Element)) return false;
@@ -3792,6 +3789,7 @@ async function openConnectionQuery(connectionId: string) {
 async function openSavedSqlFromWelcome(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
@@ -4469,6 +4467,7 @@ async function handleQuickOpenSelect(item: any) {
   if (item.type === "sql_library_file" && item.sqlFileId) {
     const file = await savedSqlStore.ensureFileContent(item.sqlFileId);
     if (!file) return;
+    await refreshSavedSqlEditorPositions();
     const tabId = queryStore.openSavedSql(file);
     connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
     void savedSqlStore.recordFileUsage(file.id);
@@ -6458,6 +6457,7 @@ onUnmounted(() => {
           :cancel-target="cancelMultiDbTarget"
           :cancel-pending="cancelPendingMultiDbTarget"
           :source-offset="multiExecuteSourceOffset"
+          :syntax-dialect="multiExecuteSyntaxDialect"
         />
         <UpdateDialog
           v-if="showUpdateDialog"

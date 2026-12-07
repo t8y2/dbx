@@ -4294,7 +4294,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               <CustomContextMenu :items="redisKeyContextMenuItems(row.node)" v-slot="{ onContextMenu, isOpen }">
                 <div
                   :data-redis-key-raw="row.node.kind === 'leaf' ? row.node.keyRaw : undefined"
-                  class="flex items-center gap-2 border-b px-1.5 text-px-13 cursor-pointer select-none group"
+                  class="flex items-center gap-2 border-b px-1.5 text-[13px] cursor-pointer select-none group"
                   :class="[
                     isOpen || (row.node.kind === 'leaf' && selectedKeyRaw === row.node.keyRaw) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40',
                     row.node.kind === 'leaf' ? (isLeafChecked(row.node.keyRaw) && selectedKeyRaw !== row.node.keyRaw ? 'bg-primary/10' : undefined) : groupSelectedCount(row.node) > 0 ? 'bg-primary/10' : undefined,
@@ -4361,7 +4361,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                     <!-- TTL 徽标：与类型徽标保持一致的胶囊样式，永不过期为琥珀色、临近过期/已过期为红色警示 -->
                     <span
                       v-if="row.node.kind === 'leaf' && redisTtlBadgeText(redisRowTtl(row.node), redisRowDisplayTtl(redisRowTtl(row.node), row.node.keyRaw))"
-                      class="inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-px-11 leading-none"
+                      class="inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] leading-none"
                       :class="redisTtlBadgeClass(redisRowTtl(row.node), redisRowDisplayTtl(redisRowTtl(row.node), row.node.keyRaw))"
                       :title="redisRowTtl(row.node) === -1 ? t('redis.noExpiry') : t('redis.ttlCountdownTitle')"
                       >{{ redisTtlBadgeText(redisRowTtl(row.node), redisRowDisplayTtl(redisRowTtl(row.node), row.node.keyRaw)) }}</span
@@ -4406,7 +4406,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </Button>
           </div>
           <div v-if="!isFetchingAll && hasMissingKeyMetadata" class="shrink-0 border-t px-2 py-1.5 flex items-center gap-1.5">
-            <span class="text-px-11 text-muted-foreground flex-1 truncate" :title="t('redis.backfillMetadataHint')">
+            <span class="text-[11px] text-muted-foreground flex-1 truncate" :title="t('redis.backfillMetadataHint')">
               {{ metadataBackfillRunning && metadataBackfillProgress ? t("redis.backfillMetadataProgress", { loaded: metadataBackfillProgress.loaded, total: metadataBackfillProgress.total }) : t("redis.backfillMetadataPending") }}
             </span>
             <Button variant="ghost" size="sm" class="h-7 text-xs shrink-0" :disabled="metadataBackfillRunning || mutatingKeys" data-redis-backfill-metadata @click="backfillAllKeyMetadata">
@@ -4496,7 +4496,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </TabsContent>
 
             <TabsContent value="command" class="m-0 min-h-0 flex-1 flex flex-col">
-              <div class="dbx-editor-font-family relative flex min-h-0 flex-1 flex-col bg-white text-px-13 leading-5 text-slate-800 dark:bg-[#171b21] dark:text-slate-200" @click="onCommandAreaClick">
+              <div class="dbx-editor-font-family relative flex min-h-0 flex-1 flex-col bg-white text-[13px] leading-5 text-slate-800 dark:bg-[#171b21] dark:text-slate-200" @click="onCommandAreaClick">
                 <div ref="commandTerminalRef" class="redis-command-terminal min-h-0 flex-1 overflow-auto px-4 pb-3 pt-4">
                   <div class="mb-4 text-slate-500 dark:text-slate-400">
                     <span class="text-slate-700 dark:text-slate-200">{{ t("redis.commandWelcome") }}</span>
@@ -4535,8 +4535,8 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                         >
                           <span class="min-w-0 flex-1">
                             <span class="block truncate font-mono">{{ item.label }}</span>
-                            <span v-if="item.summary" class="block truncate text-px-11 text-slate-500 dark:text-slate-400">{{ item.summary }}</span>
-                            <span v-if="item.apply && item.apply !== item.label" class="block truncate text-px-11 text-slate-400 dark:text-slate-500">{{ item.apply }}</span>
+                            <span v-if="item.summary" class="block truncate text-[11px] text-slate-500 dark:text-slate-400">{{ item.summary }}</span>
+                            <span v-if="item.apply && item.apply !== item.label" class="block truncate text-[11px] text-slate-400 dark:text-slate-500">{{ item.apply }}</span>
                           </span>
                           <span v-if="item.detail" class="shrink-0 text-slate-500 dark:text-slate-400">{{ item.detail }}</span>
                           <!-- The slot keeps its width on every row so the hint never shifts the text. -->
@@ -4549,7 +4549,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                     <input
                       v-model="commandText"
                       data-redis-command-input
-                      class="dbx-editor-font-family min-w-0 w-full border-0 bg-transparent p-0 text-px-13 text-slate-800 caret-amber-700 outline-none placeholder:text-slate-400 dark:text-slate-200 dark:caret-[#d7ba7d] dark:placeholder:text-slate-500"
+                      class="dbx-editor-font-family min-w-0 w-full border-0 bg-transparent p-0 text-[13px] text-slate-800 caret-amber-700 outline-none placeholder:text-slate-400 dark:text-slate-200 dark:caret-[#d7ba7d] dark:placeholder:text-slate-500"
                       :class="{ 'opacity-50': commandRunning }"
                       :readonly="commandRunning"
                       autocomplete="off"

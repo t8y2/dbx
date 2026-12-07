@@ -6,6 +6,7 @@ import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 
 import { useUpdateBlocker } from "@/lib/app/updatePreparation";
+import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import { useResultViewUpdateTiming } from "@/composables/useResultViewUpdateTiming";
 import { computed, nextTick, onMounted, onUnmounted, onActivated, onDeactivated, ref, shallowRef, toRaw, useSlots, watch, defineAsyncComponent, type Component, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -108,6 +109,8 @@ import DataGridTextFilterWorkbench from "@/components/grid/DataGridTextFilterWor
 import DataGridSortWorkbench from "@/components/grid/DataGridSortWorkbench.vue";
 import DataGridTextSortWorkbench from "@/components/grid/DataGridTextSortWorkbench.vue";
 import DataGridTableInfoPanels from "@/components/grid/DataGridTableInfoPanels.vue";
+import { isDataGridViewTable } from "@/lib/dataGrid/dataGridDropColumn";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterPopover.vue";
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
 import DataGridCellDetailHexViewer from "@/components/grid/DataGridCellDetailHexViewer.vue";
@@ -120,7 +123,7 @@ import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPane
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
-import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
+import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { shouldNavigateFromTableInfoColumnClick } from "@/lib/table/tableInfoColumnNavigation";
 import { tableInfoTabForDrawerToggle } from "@/lib/table/tableInfoTabPreference";
@@ -490,7 +493,7 @@ import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCach
 import { isProtectedManticoreIdColumn } from "@/lib/table/tableStructureEditorState";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
-import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { filterObjectBrowserTableColumns } from "@/lib/table/objectBrowserTableInfo";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
@@ -575,7 +578,8 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.45) + 7));
+// The DOM rows use a 1.2 line height, eight pixels of padding and a border.
+const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.2) + 9));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -2454,6 +2458,21 @@ function closeSearch() {
   dataGridSearch.close();
 }
 
+const isErrorResult = computed(() => isQueryExecutionErrorResult(props.result) && props.result.rows.length > 0);
+const sqlSearchPeer = useQuerySearchScope(
+  "results",
+  () => (isResultsContext.value && !isErrorResult.value ? props.tabId : undefined),
+  (text) => {
+    if (!focusSearch()) return false;
+    searchText.value = text;
+    return true;
+  },
+);
+
+function switchSearchToSql() {
+  if (sqlSearchPeer.value?.(searchText.value)) closeSearch();
+}
+
 function handleGridFindShortcut(event: KeyboardEvent): boolean {
   const shortcuts = settingsStore.editorSettings.shortcuts;
   if (event.defaultPrevented || !isFocusSearchShortcut(event, shortcuts)) return false;
@@ -3064,7 +3083,10 @@ function onGoToColumnInputKeydown(event: KeyboardEvent) {
   goToColumnCommit = undefined;
   const plainEnter = event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
   const trailingImeEnter = plainEnter && commit && (event.timeStamp < commit.timeStamp || (event.timeStamp === commit.timeStamp && commit.acceptEqualTimeStamp));
-  if (!trailingImeEnter && !isAiPromptImeCompositionEvent(event, goToColumnComposition !== undefined)) return;
+  if (!trailingImeEnter && !isAiPromptImeCompositionEvent(event, goToColumnComposition !== undefined)) {
+    handleTextInputCaseShortcut(event, settingsStore.editorSettings.shortcuts);
+    return;
+  }
   if (goToColumnComposition && (event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter")) goToColumnComposition = "saw-enter";
   event.stopPropagation();
 }
@@ -7076,7 +7098,6 @@ const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRow
 const tdengineStableAwaitsCondition = computed(() => resolvedDatabaseType.value === "tdengine" && isTdengineStableTableType(props.tableMeta?.tableType) && !currentWhereInput()?.trim());
 const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStableNeedsCondition") : t("grid.noRowsDescription")));
 watch([hasVisibleRows, () => props.result.columns.length], scheduleScrollerMetricsRefresh, { flush: "post", immediate: true });
-const isErrorResult = computed(() => isQueryExecutionErrorResult(props.result) && props.result.rows.length > 0);
 const errorMessage = computed(() => (isErrorResult.value ? String(props.result.rows[0]?.[0] ?? "") : ""));
 function onUserCellSelection() {
   gridPassiveFocusTarget = typeof document !== "undefined" ? document.activeElement : null;
@@ -8567,7 +8588,7 @@ const editorThemeAccessor = () => settingsStore.editorSettings.theme;
 const editorAppAppearance = () => (isDark.value ? "dark" : "light") as import("@/lib/app/appTheme").AppThemeAppearance;
 const editorAppPalette = () => themePalette.value;
 const editorFontSize = () => settingsStore.editorSettings.fontSize;
-const detailEditorFontFamily = () => settingsStore.editorSettings.fontFamily;
+const detailEditorFontFamily = () => tableFontFamily.value;
 const SIDE_DETAIL_EDITOR_MIN_HEIGHT = 160;
 const SIDE_DETAIL_EDITOR_MAX_HEIGHT = 360;
 const SIDE_DETAIL_EDITOR_LINE_HEIGHT = 20;
@@ -13623,8 +13644,7 @@ const transposeRows = computed(() => {
 });
 const transposeReserveTypeLine = computed(() => showTransposeFieldMetadata.value && showColumnTypesInHeader.value && transposeRows.value.some((row) => row.type));
 const transposeReserveCommentLine = computed(() => showTransposeFieldMetadata.value && showTransposeColumnComments.value && transposeRows.value.some((row) => row.comment));
-const transposeMetaLineHeight = computed(() => Math.max(14, Math.ceil((tableFontSize.value * 10 * 1.25) / 13) + 2));
-const transposeRowHeight = computed(() => Math.max(30, gridRowHeight.value) + transposeMetaLineHeight.value * (Number(transposeReserveTypeLine.value) + Number(transposeReserveCommentLine.value)));
+const transposeRowHeight = computed(() => gridRowHeight.value + 4 + (transposeReserveTypeLine.value ? 14 : 0) + (transposeReserveCommentLine.value ? 14 : 0));
 const isTransposeMode = computed(() => showTranspose.value && transposeRows.value.length > 0);
 const transposeInfoWidthOverride = ref<number | null>(null);
 const transposeInfoWidth = computed(() => (transposeMetadataInInfoColumn.value ? (transposeInfoWidthOverride.value ?? defaultTransposeInfoWidth(columnWidthDensity.value)) : 0));
@@ -14642,6 +14662,11 @@ const partitioningLoaded = ref(false);
 const partitioningLoading = ref(false);
 const partitioningError = ref("");
 const partitioningRequestGeneration = ref(0);
+const dorisLayout = ref<DorisTableLayout | null>(null);
+const dorisLayoutLoading = ref(false);
+const dorisLayoutLoaded = ref(false);
+const dorisLayoutError = ref("");
+const dorisLayoutRequestGeneration = ref(0);
 // The Partitions tab is only offered for tables that actually are partitioned
 // (a partitioned parent or a member partition). Probed lazily with the cheap
 // partition-status query, not the full tree.
@@ -14659,6 +14684,7 @@ const activeTableInfoLoading = computed(() => {
   if (activeTableInfoTab.value === "foreignKeys") return foreignKeysLoading.value;
   if (activeTableInfoTab.value === "constraints") return constraintsLoading.value;
   if (activeTableInfoTab.value === "partitions") return partitioningLoading.value;
+  if (activeTableInfoTab.value === "layout") return dorisLayoutLoading.value;
   return activeTableInfoTab.value === "triggers" && triggersLoading.value;
 });
 const cellDetailPanelLayout = computed(() => settingsStore.editorSettings.cellDetailPanelLayout);
@@ -14784,7 +14810,8 @@ function setCellDetailPanelLayout(nextLayout: typeof cellDetailPanelLayout.value
 }
 
 const tableMetadataCapabilities = computed(() => getTableMetadataCapabilities(resolvedDatabaseType.value));
-const canOpenTableStructureEditor = computed(() => !!props.connectionId && !!props.database && !!props.tableMeta?.tableName && supportsTableStructureEditing(resolvedDatabaseType.value));
+const tableStructureDatabase = computed(() => props.tableMeta?.database ?? props.database);
+const canOpenTableStructureEditor = computed(() => !!props.connectionId && hasTableStructureDatabaseContext(resolvedDatabaseType.value, tableStructureDatabase.value, props.tableMeta?.schema) && !!props.tableMeta?.tableName && supportsTableStructureEditing(resolvedDatabaseType.value));
 const tableInfoToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: "DDL",
   tooltip: t("contextMenu.viewDdl"),
@@ -14970,6 +14997,14 @@ const tableInfoTabs = computed(() => {
       count: partitioning.value?.partitions.length,
     });
   }
+  if (tableMetadataCapabilities.value.layout && !isDataGridViewTable(props.tableMeta?.tableType)) {
+    tabs.push({
+      id: "layout",
+      label: t("dorisLayout.tab"),
+      icon: Network,
+      count: dorisLayout.value?.partitions.length,
+    });
+  }
   if (tableDependencyTarget.value) tabs.push({ id: "relations", label: t("objectRelations.title"), icon: Network });
   return tabs;
 });
@@ -15010,6 +15045,35 @@ async function selectTableInfoTab(tab: TableInfoTab, options: { restore?: boolea
   else if (nextTab === "constraints") await fetchConstraints();
   else if (nextTab === "triggers") await fetchTriggers();
   else if (nextTab === "partitions") await fetchPartitions();
+  else if (nextTab === "layout") await fetchDorisLayout();
+}
+
+async function fetchDorisLayout(force = false) {
+  if (!tableMetadataCapabilities.value.layout || !props.connectionId || !props.tableMeta?.tableName) return;
+  if (dorisLayoutLoaded.value && !force) return;
+  const generation = ++dorisLayoutRequestGeneration.value;
+  dorisLayoutLoading.value = true;
+  dorisLayoutError.value = "";
+  try {
+    const value = await loadDorisTableLayout({
+      connectionId: props.connectionId,
+      database: props.database ?? props.tableMeta.database ?? "",
+      schema: props.tableMeta.schema || props.tableMeta.database || props.database || "",
+      tableName: props.tableMeta.tableName,
+      catalog: props.tableMeta.catalog,
+      queryTimeoutSecs: connectionStore.getConfig(props.connectionId)?.query_timeout_secs,
+      forceDdl: force,
+    });
+    if (generation !== dorisLayoutRequestGeneration.value) return;
+    dorisLayout.value = value;
+    dorisLayoutLoaded.value = true;
+  } catch (error) {
+    if (generation !== dorisLayoutRequestGeneration.value) return;
+    dorisLayout.value = null;
+    dorisLayoutError.value = String((error as Error)?.message ?? error);
+  } finally {
+    if (generation === dorisLayoutRequestGeneration.value) dorisLayoutLoading.value = false;
+  }
 }
 
 watch(
@@ -15054,6 +15118,9 @@ async function refreshActiveTableInfo() {
   } else if (activeTableInfoTab.value === "partitions") {
     partitioningLoaded.value = false;
     await fetchPartitions(true);
+  } else if (activeTableInfoTab.value === "layout") {
+    dorisLayoutLoaded.value = false;
+    await fetchDorisLayout(true);
   }
 }
 
@@ -15107,6 +15174,11 @@ watch(
     partitioningLoading.value = false;
     partitioningError.value = "";
     partitioningRequestGeneration.value += 1;
+    dorisLayout.value = null;
+    dorisLayoutLoaded.value = false;
+    dorisLayoutLoading.value = false;
+    dorisLayoutError.value = "";
+    dorisLayoutRequestGeneration.value += 1;
     isPartitionedTable.value = false;
     partitionStatusResolved.value = false;
     // 表身份变更后，主动触发索引加载，确保索引指示器在切换表后立即可见
@@ -15464,10 +15536,11 @@ function copyDdl() {
 }
 
 function openTableStructureEditor(initialTab: TableInfoTab = "columns"): boolean {
-  if (!props.connectionId || !props.database || !props.tableMeta?.tableName || !canOpenTableStructureEditor.value) return false;
+  const database = tableStructureDatabase.value;
+  if (!props.connectionId || database == null || !props.tableMeta?.tableName || !canOpenTableStructureEditor.value) return false;
   const metaTableType = (props.tableMeta.tableType || "").toUpperCase();
   const tableType = metaTableType === "MATERIALIZED_VIEW" ? "materialized_view" : metaTableType === "VIEW" ? "view" : "table";
-  queryStore.openTableStructure(props.connectionId, props.database, props.tableMeta.schema, props.tableMeta.tableName, initialTab === "relations" ? "columns" : initialTab, undefined, props.tableMeta.catalog, tableType);
+  queryStore.openTableStructure(props.connectionId, database, props.tableMeta.schema, props.tableMeta.tableName, initialTab === "relations" ? "columns" : initialTab, undefined, props.tableMeta.catalog, tableType);
   return true;
 }
 
@@ -16742,7 +16815,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               </div>
               <template v-if="hasLocalColumnFilters && !canShowWhereSearch && !hasSearchBarSlot">
                 <div class="flex items-center gap-1 px-2 py-0.5 min-w-0">
-                  <button type="button" class="flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-px-11 font-medium text-primary hover:bg-primary/15" :title="t('grid.clearLocalFilters')" @click="clearLocalFilter()">
+                  <button type="button" class="flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15" :title="t('grid.clearLocalFilters')" @click="clearLocalFilter()">
                     <Filter class="h-3 w-3" />
                     {{ localFilterCount }}
                     <X class="h-3 w-3" />
@@ -17119,6 +17192,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               @navigate="navigateMatch"
               @replace-current="replaceGridMatches(true)"
               @replace-all="replaceGridMatches()"
+              :switch-to-sql="sqlSearchPeer ? switchSearchToSql : undefined"
               @close="closeSearch"
               @accept-suggestion="
                 suggestionIndex = $event;
@@ -17136,7 +17210,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <Rows3 class="w-3.5 h-3.5 text-muted-foreground" />
                 <span class="text-xs font-medium">{{ t("grid.transpose") }}</span>
                 <span class="text-xs text-muted-foreground"> {{ t("grid.rowNumber") }} {{ (transposeRowIndex ?? 0) + 1 }} </span>
-                <span class="rounded border border-border bg-background px-1.5 py-0.5 text-px-10 font-medium text-muted-foreground">
+                <span class="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                   {{ multiRowTranspose ? t("grid.transposeMultiRow") : t("grid.transposeSingleRow") }}
                 </span>
                 <span class="flex-1" />
@@ -17249,7 +17323,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         <div
                           data-native-clipboard
                           :data-grid-transpose-column-index="item.columnIndex"
-                          class="dbx-data-text sticky left-0 z-10 flex shrink-0 flex-col items-start justify-center overflow-hidden border-r border-border bg-background px-3 py-0"
+                          class="sticky left-0 z-10 flex shrink-0 flex-col items-start justify-center overflow-hidden border-r border-border bg-background px-3 py-0"
                           :class="{
                             'ring-2 ring-inset ring-primary': highlightedColumnIndex === item.columnIndex,
                             'bg-yellow-200/60 dark:bg-yellow-500/20': transposeHeaderIsSearchMatch(item.columnIndex),
@@ -17260,15 +17334,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden pr-5">
                             <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :title="transposeColumnIndexText('primary')" />
                             <Hash v-else-if="transposeColumnIndexKind(item.column)" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)" :title="transposeColumnIndexText(transposeColumnIndexKind(item.column)!)" />
-                            <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-tight">{{ item.column }}</span>
+                            <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
-                            <span data-grid-transpose-type-line class="w-full min-w-0 shrink-0 truncate text-px-10 font-normal select-none" :class="typeColorClass(item.type)" :style="{ lineHeight: transposeMetaLineHeight + 'px' }" :title="item.type">
+                            <span data-grid-transpose-type-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 select-none" :class="typeColorClass(item.type)" :title="item.type">
                               {{ item.type }}
                             </span>
                           </template>
                           <template v-if="showTransposeFieldMetadata && showTransposeColumnComments && item.comment">
-                            <span data-grid-transpose-comment-line class="w-full min-w-0 shrink-0 truncate text-px-10 font-normal text-muted-foreground select-none" :style="{ lineHeight: transposeMetaLineHeight + 'px' }" :title="item.comment">
+                            <span data-grid-transpose-comment-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 text-muted-foreground select-none" :title="item.comment">
                               {{ item.comment }}
                             </span>
                           </template>
@@ -17627,7 +17701,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   })
                                 }}
                               </div>
-                              <div class="mt-0.5 text-px-11 text-muted-foreground">
+                              <div class="mt-0.5 text-[11px] text-muted-foreground">
                                 {{ t("grid.columnFormatterHint") }}
                               </div>
                             </div>
@@ -17716,7 +17790,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   <span class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterNumberDecimalPlaces") }}</span>
                                   <input v-model.number="formatterNumberDecimalPlaces" type="number" min="0" max="20" step="1" :placeholder="t('grid.formatterNumberAutomatic')" class="h-8 w-full rounded border bg-background px-2 text-xs outline-none focus:border-primary" />
                                 </label>
-                                <div class="text-px-11 leading-4 text-muted-foreground">{{ t("grid.formatterNumberHint") }}</div>
+                                <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterNumberHint") }}</div>
                               </div>
 
                               <div v-else-if="formatterKind === 'json-path'" class="space-y-1.5">
@@ -17744,7 +17818,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               <div v-else-if="formatterKind === 'foreign-key-display'" class="space-y-3">
                                 <template v-if="!formatterForeignKeyManual">
                                   <div class="rounded border bg-muted/30 px-2.5 py-2 text-xs">
-                                    <div class="text-px-11 text-muted-foreground">{{ t("grid.formatterForeignKeyTarget") }}</div>
+                                    <div class="text-[11px] text-muted-foreground">{{ t("grid.formatterForeignKeyTarget") }}</div>
                                     <div class="mt-0.5 truncate font-mono" :title="`${formatterForeignKeyRefSchema ? `${formatterForeignKeyRefSchema}.` : ''}${formatterForeignKeyRefTable}.${formatterForeignKeyRefColumn}`">
                                       {{ formatterForeignKeyRefSchema ? `${formatterForeignKeyRefSchema}.` : "" }}{{ formatterForeignKeyRefTable }}.{{ formatterForeignKeyRefColumn }}
                                     </div>
@@ -17767,8 +17841,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                 </template>
 
                                 <template v-else>
-                                  <div class="text-px-11 leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyManualHint") }}</div>
-                                  <div v-if="formatterForeignKeyTargetError" class="rounded border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-px-11 text-destructive">{{ formatterForeignKeyTargetError }}</div>
+                                  <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyManualHint") }}</div>
+                                  <div v-if="formatterForeignKeyTargetError" class="rounded border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-[11px] text-destructive">{{ formatterForeignKeyTargetError }}</div>
                                   <div class="grid grid-cols-2 gap-2">
                                     <div class="min-w-0 space-y-1.5">
                                       <div class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterForeignKeySchema") }}</div>
@@ -17816,13 +17890,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                         item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
                                         @update:model-value="(value: any) => (formatterForeignKeyRefColumn = String(value))"
                                       />
-                                      <div v-if="formatterForeignKeyReferenceValidation === 'unavailable'" class="text-px-11 leading-4 text-destructive">
+                                      <div v-if="formatterForeignKeyReferenceValidation === 'unavailable'" class="text-[11px] leading-4 text-destructive">
                                         {{ t("grid.formatterForeignKeyReferenceMetadataUnavailable", { error: formatterForeignKeyReferenceMetadataError }) }}
                                       </div>
-                                      <div v-else-if="formatterForeignKeyReferenceValidation === 'invalid' && formatterForeignKeyRefColumn" class="text-px-11 leading-4 text-destructive">
+                                      <div v-else-if="formatterForeignKeyReferenceValidation === 'invalid' && formatterForeignKeyRefColumn" class="text-[11px] leading-4 text-destructive">
                                         {{ t("grid.formatterForeignKeyReferenceInvalid") }}
                                       </div>
-                                      <div v-else-if="formatterForeignKeyReferenceMetadataStatus === 'available' && formatterForeignKeyRefTable && !formatterForeignKeyReferenceColumns.length" class="text-px-11 leading-4 text-destructive">
+                                      <div v-else-if="formatterForeignKeyReferenceMetadataStatus === 'available' && formatterForeignKeyRefTable && !formatterForeignKeyReferenceColumns.length" class="text-[11px] leading-4 text-destructive">
                                         {{ t("grid.formatterForeignKeyReferenceUnavailable") }}
                                       </div>
                                     </div>
@@ -17878,7 +17952,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                     </div>
                                   </div>
                                 </template>
-                                <div class="text-px-11 leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyHint") }}</div>
+                                <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyHint") }}</div>
                               </div>
 
                               <div v-else class="space-y-2">
@@ -17924,7 +17998,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   </span>
                                   <input v-model="formatterCustomTemplate" autocapitalize="off" autocorrect="off" spellcheck="false" class="h-8 w-full rounded border bg-background px-2 font-mono text-xs outline-none focus:border-primary" placeholder="ID-${value}" />
                                 </label>
-                                <div class="text-px-11 leading-4 text-muted-foreground">
+                                <div class="text-[11px] leading-4 text-muted-foreground">
                                   {{ t("grid.formatterCustomTemplateHint") }}
                                 </div>
                               </div>
@@ -17934,7 +18008,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   {{ t("grid.formatterPreview") }}
                                 </div>
                                 <div class="max-h-40 overflow-auto rounded border bg-muted/20">
-                                  <div v-for="row in formatterPreviewRows(col.actualColIdx)" :key="row.index" class="grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b px-2 py-1.5 text-px-11 last:border-b-0">
+                                  <div v-for="row in formatterPreviewRows(col.actualColIdx)" :key="row.index" class="grid grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b px-2 py-1.5 text-[11px] last:border-b-0">
                                     <span class="text-muted-foreground">{{ row.index }}</span>
                                     <span class="truncate font-mono text-muted-foreground">{{ row.raw }}</span>
                                     <span class="truncate font-mono">{{ row.formatted }}</span>
@@ -18485,7 +18559,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <DropdownMenuTrigger as-child>
                   <button
                     type="button"
-                    class="absolute right-7 top-1/2 inline-flex -translate-y-1/2 items-center gap-0.5 rounded px-1 text-px-10 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                    class="absolute right-7 top-1/2 inline-flex -translate-y-1/2 items-center gap-0.5 rounded px-1 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
                     :title="goToColumnMatchMode === 'exact' ? t('grid.useFuzzyColumnSearch') : t('grid.useExactColumnSearch')"
                     :aria-label="goToColumnMatchMode === 'exact' ? t('grid.useFuzzyColumnSearch') : t('grid.useExactColumnSearch')"
                     @keydown.capture="handleGridFindShortcut"
@@ -18523,8 +18597,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 @click="scrollToColumn(column.index)"
               >
                 <span class="min-w-0 truncate">{{ column.name }}</span>
-                <span class="shrink-0 font-mono text-px-10 text-muted-foreground">#{{ column.index + 1 }}</span>
-                <span v-if="column.comment" class="col-span-2 min-w-0 truncate text-px-11 leading-4 text-muted-foreground" :title="column.comment">{{ column.comment }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ column.index + 1 }}</span>
+                <span v-if="column.comment" class="col-span-2 min-w-0 truncate text-[11px] leading-4 text-muted-foreground" :title="column.comment">{{ column.comment }}</span>
               </button>
               <div v-if="!filteredGoToColumns.length" class="px-2 py-3 text-center text-xs text-muted-foreground">{{ t("grid.noColumnsFound") }}</div>
             </div>
@@ -18580,7 +18654,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <X class="w-3 h-3" />
               </Button>
             </div>
-            <div v-if="canShowTableOwner" class="flex h-7 min-w-0 shrink-0 items-center gap-1.5 border-b bg-background px-3 text-px-11 text-muted-foreground">
+            <div v-if="canShowTableOwner" class="flex h-7 min-w-0 shrink-0 items-center gap-1.5 border-b bg-background px-3 text-[11px] text-muted-foreground">
               <Loader2 v-if="tableOwnerLoading" class="h-3 w-3 shrink-0 animate-spin" />
               <UserRound v-else class="h-3 w-3 shrink-0" />
               <span class="shrink-0">{{ t("grid.tableOwner") }}</span>
@@ -18592,7 +18666,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               <button
                 v-for="tab in tableInfoTabs"
                 :key="tab.id"
-                class="h-9 min-w-0 px-1.5 text-px-11 border-b-2 transition-colors"
+                class="h-9 min-w-0 px-1.5 text-[11px] border-b-2 transition-colors"
                 :class="activeTableInfoTab === tab.id ? 'border-primary bg-gray-300/80 text-foreground dark:bg-gray-700/80' : 'border-transparent text-muted-foreground hover:bg-gray-200 hover:text-foreground dark:hover:bg-gray-800/50'"
                 :title="tab.label"
                 @click="selectTableInfoTab(tab.id)"
@@ -18615,7 +18689,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': activeTableInfoLoading }" />
                 </Button>
                 <template v-if="activeTableInfoTab === 'ddl'">
-                  <span class="w-9 shrink-0 text-center text-px-11 tabular-nums text-muted-foreground">
+                  <span class="w-9 shrink-0 text-center text-[11px] tabular-nums text-muted-foreground">
                     {{ searchQuery ? (ddlSearchMatchCount > 0 ? `${ddlSearchMatchIndex + 1}/${ddlSearchMatchCount}` : "0") : "" }}
                   </span>
                   <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('editor.search.prevMatch')" :aria-label="t('editor.search.prevMatch')" :disabled="ddlSearchMatchCount === 0" @click="navigateDdlSearch(-1)">
@@ -18658,6 +18732,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               :partitioning="partitioning"
               :partitions-loading="partitioningLoading"
               :partitions-error="partitioningError"
+              :layout="dorisLayout"
+              :layout-loading="dorisLayoutLoading"
+              :layout-error="dorisLayoutError"
               :is-protected-mongo-index="isProtectedMongoIndex"
               :format-column-type="tableInfoColumnType"
               @table-info-column-click="onTableInfoColumnClick"
@@ -19544,7 +19621,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 .data-grid-topbar {
   --data-grid-topbar-transition-duration: 340ms;
   --data-grid-topbar-transition-easing: cubic-bezier(0.22, 1, 0.36, 1);
-  --data-grid-condition-font-family: var(--dbx-code-font-family, monospace);
+  --data-grid-condition-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   width: 100%;
   min-width: 0;
   transition: min-width var(--data-grid-topbar-transition-duration) var(--data-grid-topbar-transition-easing);

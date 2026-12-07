@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useUpdateBlocker } from "@/lib/app/updatePreparation";
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from "vue";
-import { Compartment, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { setDiagnostics } from "@codemirror/lint";
-import { Decoration, EditorView, keymap as codeMirrorKeymap } from "@codemirror/view";
+import { lintKeymap, setDiagnostics } from "@codemirror/lint";
+import { Decoration, EditorView, keymap } from "@codemirror/view";
 import {
   Archive,
   ArrowLeftRight,
@@ -88,7 +88,7 @@ import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomC
 import { replaceFallbackKey } from "@/lib/editor/queryEditorSearchKeymap";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
-import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
+import { selectLineEndsDefaultShortcut } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
@@ -96,7 +96,8 @@ import { executeWithProductionContextGuard } from "@/lib/database/productionExec
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { validateNacosConfigContent, nacosConfigDiagnosticSeverity, nacosConfigValidationHasErrors, type NacosConfigDiagnostic } from "@/lib/nacos/nacosConfigValidation";
-import { loadNacosConfigLanguage, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
+import { createNacosConfigEditorBasicExtensions, createNacosConfigEditorShortcutExtensions, toggleNacosConfigComment } from "@/lib/nacos/nacosConfigEditorExtensions";
+import { loadNacosConfigLanguage, nacosConfigSupportsComments, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
 import { nacosConfigYamlLintDiagnostics, nacosConfigYamlLintExtension } from "@/lib/nacos/nacosConfigYamlLint";
 import { translateNacosYamlDiagnostic } from "@/lib/nacos/nacosYamlDiagnostics";
 import type { NacosConfigEditorViewport } from "@/types/database";
@@ -291,6 +292,28 @@ const configEditorLanguage = new Compartment();
 const configValidationHighlight = new Compartment();
 const configEditorShortcut = new Compartment();
 const selectLineEndsShortcut = () => settingsStore.editorSettings?.shortcuts?.selectLineEnds ?? selectLineEndsDefaultShortcut();
+const configEditorCommentShortcut = () => settingsStore.editorSettings?.shortcuts?.toggleLineComment ?? "Mod+/";
+const configEditorCommentsSupported = computed(() => nacosConfigSupportsComments(configType.value));
+let configEditorToggleComment: typeof import("@codemirror/commands").toggleComment | null = null;
+
+function runConfigEditorComment(view: EditorView): boolean {
+  if (props.readOnly || !configEditorCommentsSupported.value) return false;
+  const handled = toggleNacosConfigComment(view, configType.value, configEditorToggleComment);
+  if (handled) view.focus();
+  return handled;
+}
+
+function configEditorShortcutExtension() {
+  return createNacosConfigEditorShortcutExtensions({
+    commentShortcut: configEditorCommentShortcut(),
+    selectLineEndsShortcut: selectLineEndsShortcut(),
+    readOnly: !!props.readOnly,
+    commentsSupported: configEditorCommentsSupported.value,
+    runToggleComment: runConfigEditorComment,
+    runSelectLineEnds: selectLineEnds,
+  });
+}
+
 const setConfigValidationHighlight = StateEffect.define<NacosConfigDiagnostic[]>();
 const configListRequestGuard = createNacosLatestRequestGuard();
 const configDetailRequestGuard = createNacosLatestRequestGuard();
@@ -714,8 +737,8 @@ function configValidationHighlightExtension() {
   return field;
 }
 
-watch(selectLineEndsShortcut, (shortcut) => {
-  configEditorView.value?.dispatch({ effects: configEditorShortcut.reconfigure(codeMirrorKeymap.of([{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run: selectLineEnds }])) });
+watch([selectLineEndsShortcut, configEditorCommentShortcut, () => props.readOnly, configEditorCommentsSupported], () => {
+  configEditorView.value?.dispatch({ effects: configEditorShortcut.reconfigure(configEditorShortcutExtension()) });
 });
 
 async function mountConfigEditor() {
@@ -726,22 +749,16 @@ async function mountConfigEditor() {
   const host = configEditorHost.value;
   const content = configContent.value;
   const format = configType.value;
-  const [{ EditorState, Prec }, { EditorView, keymap }, { basicSetup }, { defaultKeymap, historyKeymap, indentWithTab }, { search: cmSearch }, language] = await Promise.all([
-    import("@codemirror/state"),
-    import("@codemirror/view"),
-    import("codemirror"),
-    import("@codemirror/commands"),
-    import("@codemirror/search"),
-    loadNacosConfigLanguage(format),
-  ]);
+  const [cmView, cmLanguage, cmCommands, cmSearch, cmAutocomplete, language] = await Promise.all([import("@codemirror/view"), import("@codemirror/language"), import("@codemirror/commands"), import("@codemirror/search"), import("@codemirror/autocomplete"), loadNacosConfigLanguage(format)]);
   const editorSettings = settingsStore.editorSettings;
   configEditorFontSize.value = clampEditorFontSize(editorSettings.fontSize);
   const theme = await loadEditorTheme(editorSettings.theme, editorThemeAppearance(), currentCustomThemeColors(), themePalette.value);
   if (generation !== configEditorGeneration || editorSessionId !== configEditorSessionId || host !== configEditorHost.value || configEditorView.value || !selectedConfig.value) return;
+  configEditorToggleComment = cmCommands.toggleComment;
   const state = EditorState.create({
     doc: content,
     extensions: [
-      cmSearch({
+      cmSearch.search({
         top: true,
         createPanel: () => {
           const dom = document.createElement("span");
@@ -749,12 +766,18 @@ async function mountConfigEditor() {
           return { dom };
         },
       }),
-      basicSetup,
-      EditorState.allowMultipleSelections.of(true),
+      ...createNacosConfigEditorBasicExtensions({
+        view: cmView,
+        state: { EditorState },
+        language: cmLanguage,
+        commands: cmCommands,
+        search: cmSearch,
+        autocomplete: cmAutocomplete,
+        lint: { lintKeymap },
+      }),
       trimmedSelectionLayer(),
-      configEditorShortcut.of(keymap.of([{ key: shortcutToCodeMirrorKey(selectLineEndsShortcut()), preventDefault: true, run: selectLineEnds }])),
-      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, indentWithTab])),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      configEditorShortcut.of(configEditorShortcutExtension()),
+      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, cmCommands.indentWithTab])),
       EditorView.domEventHandlers({
         keydown(event, eventView) {
           if (!matchesShortcut(event, selectLineEndsShortcut())) return false;
@@ -832,6 +855,7 @@ function destroyConfigEditor() {
   configEditorView.value?.scrollDOM.removeEventListener("scroll", scheduleConfigEditorViewportCapture);
   configEditorView.value?.destroy();
   configEditorView.value = null;
+  configEditorToggleComment = null;
 }
 
 function configEditorViewportIdentity() {
@@ -3070,7 +3094,7 @@ useUpdateBlocker(() =>
           </section>
           <div ref="configListViewport" class="nacos-config-list-viewport min-h-0 flex-1 overflow-auto">
             <div class="w-max min-w-full" :style="{ minWidth: configListMinWidth }">
-              <div class="sticky top-0 z-20 grid border-b bg-muted px-3 py-2 text-px-11 font-medium uppercase tracking-wide text-muted-foreground shadow-sm" :style="{ gridTemplateColumns: configListGridTemplate }">
+              <div class="sticky top-0 z-20 grid border-b bg-muted px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground shadow-sm" :style="{ gridTemplateColumns: configListGridTemplate }">
                 <div v-for="(column, columnIndex) in configListColumns" :key="column" class="relative min-w-0" :class="column === 'dataId' ? 'pr-3' : columnIndex === configListColumns.length - 1 ? 'pl-3 pr-10' : 'px-3'">
                   <span v-if="column === 'dataId'" class="flex items-center gap-2">
                     <input type="checkbox" :checked="allCurrentPageSelected" :aria-label="t('nacos.selectCurrentPage')" @change="toggleCurrentPageSelection(($event.target as HTMLInputElement).checked)" />
@@ -3172,11 +3196,11 @@ useUpdateBlocker(() =>
                     <h2 class="truncate text-sm font-semibold leading-5" :title="selectedConfig.dataId || t('nacos.newConfigDraft')">
                       {{ selectedConfig.dataId || t("nacos.newConfigDraft") }}
                     </h2>
-                    <span v-if="isCreatingConfig" class="shrink-0 rounded border border-dashed px-1.5 py-0.5 text-px-10 font-medium uppercase tracking-wide text-muted-foreground">
+                    <span v-if="isCreatingConfig" class="shrink-0 rounded border border-dashed px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                       {{ t("nacos.draft") }}
                     </span>
                   </div>
-                  <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-px-11 text-muted-foreground">
+                  <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                     <span class="truncate" :title="namespaceLabel">{{ namespaceLabel }}</span>
                     <span aria-hidden="true">/</span>
                     <span class="truncate" :title="selectedConfig.group || 'DEFAULT_GROUP'">{{ selectedConfig.group || "DEFAULT_GROUP" }}</span>
@@ -3185,7 +3209,7 @@ useUpdateBlocker(() =>
               </div>
 
               <div class="nacos-config-state shrink-0" aria-live="polite">
-                <span v-if="readOnly" class="rounded-md border bg-muted/30 px-2 py-1 text-px-11 font-medium text-muted-foreground">{{ t("nacos.readOnlyState") }}</span>
+                <span v-if="readOnly" class="rounded-md border bg-muted/30 px-2 py-1 text-[11px] font-medium text-muted-foreground">{{ t("nacos.readOnlyState") }}</span>
                 <span v-else-if="savingConfig" class="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Loader2 class="h-3.5 w-3.5 animate-spin" />
                   {{ t("nacos.saving") }}
@@ -3208,14 +3232,14 @@ useUpdateBlocker(() =>
 
             <section v-if="isCreatingConfig" class="nacos-config-identity-grid shrink-0 border-b bg-muted/10 px-3 py-2.5" :aria-label="t('nacos.configIdentity')">
               <div class="min-w-0 space-y-1">
-                <Label :for="`${configWorkbenchId}-data-id`" class="text-px-11 font-medium text-muted-foreground">
+                <Label :for="`${configWorkbenchId}-data-id`" class="text-[11px] font-medium text-muted-foreground">
                   <span class="text-destructive">*</span>
                   {{ t("nacos.dataId") }}
                 </Label>
                 <Input :id="`${configWorkbenchId}-data-id`" v-model="selectedConfig.dataId" class="h-8" :placeholder="t('nacos.dataId')" @input="configSaveNotice = ''" />
               </div>
               <div class="min-w-0 space-y-1">
-                <Label :for="`${configWorkbenchId}-group`" class="text-px-11 font-medium text-muted-foreground">
+                <Label :for="`${configWorkbenchId}-group`" class="text-[11px] font-medium text-muted-foreground">
                   <span class="text-destructive">*</span>
                   {{ t("nacos.group") }}
                 </Label>
@@ -3237,15 +3261,15 @@ useUpdateBlocker(() =>
               </button>
               <div v-if="configAdvancedOpen" :id="`${configWorkbenchId}-inspector`" class="nacos-config-inspector-grid border-t bg-muted/10 px-3 py-2.5">
                 <div class="min-w-0 space-y-1">
-                  <Label :for="`${configWorkbenchId}-tags`" class="text-px-11 font-medium text-muted-foreground">{{ t("nacos.tags") }}</Label>
+                  <Label :for="`${configWorkbenchId}-tags`" class="text-[11px] font-medium text-muted-foreground">{{ t("nacos.tags") }}</Label>
                   <Input :id="`${configWorkbenchId}-tags`" v-model="selectedConfig.tags" class="h-8" placeholder="tag1,tag2" :disabled="readOnly" @input="configSaveNotice = ''" />
                 </div>
                 <div class="min-w-0 space-y-1">
-                  <Label :for="`${configWorkbenchId}-application`" class="text-px-11 font-medium text-muted-foreground">{{ t("nacos.application") }}</Label>
+                  <Label :for="`${configWorkbenchId}-application`" class="text-[11px] font-medium text-muted-foreground">{{ t("nacos.application") }}</Label>
                   <Input :id="`${configWorkbenchId}-application`" v-model="selectedConfig.appName" class="h-8" :disabled="readOnly" @input="configSaveNotice = ''" />
                 </div>
                 <div class="nacos-config-description min-w-0 space-y-1">
-                  <Label :for="`${configWorkbenchId}-description`" class="text-px-11 font-medium text-muted-foreground">{{ t("nacos.description") }}</Label>
+                  <Label :for="`${configWorkbenchId}-description`" class="text-[11px] font-medium text-muted-foreground">{{ t("nacos.description") }}</Label>
                   <Input :id="`${configWorkbenchId}-description`" v-model="selectedConfig.desc" class="h-8" :disabled="readOnly" @input="configSaveNotice = ''" />
                 </div>
               </div>
@@ -3260,7 +3284,7 @@ useUpdateBlocker(() =>
                     v-for="format in configFormatOptions"
                     :key="format"
                     type="button"
-                    class="shrink-0 rounded border px-2 py-0.5 text-px-11 font-medium transition-colors"
+                    class="shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors"
                     :class="configType === format ? 'border-foreground/80 bg-foreground text-background-solid' : 'border-transparent text-muted-foreground hover:border-border hover:bg-background hover:text-foreground'"
                     :disabled="readOnly"
                     :aria-pressed="configType === format"
@@ -3495,14 +3519,14 @@ useUpdateBlocker(() =>
                   <span>{{ t("nacos.metadataLabel") }}</span
                   ><span>{{ t("nacos.itemCount", { count: selectedServiceDetail?.metadata && typeof selectedServiceDetail.metadata === "object" ? Object.keys(selectedServiceDetail.metadata).length : 0 }) }}</span>
                 </div>
-                <pre class="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-px-11">{{ JSON.stringify(selectedServiceDetail?.metadata ?? {}, null, 2) }}</pre>
+                <pre class="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-[11px]">{{ JSON.stringify(selectedServiceDetail?.metadata ?? {}, null, 2) }}</pre>
               </div>
               <div class="min-w-0 rounded border p-2">
                 <div class="mb-1 flex items-center justify-between text-muted-foreground">
                   <span>{{ t("nacos.selectorLabel") }}</span
                   ><span v-if="selectedServiceDetail?.ephemeral != null">{{ selectedServiceDetail.ephemeral ? t("nacos.temporaryService") : t("nacos.persistent") }}</span>
                 </div>
-                <pre class="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-px-11">{{ JSON.stringify(selectedServiceDetail?.selector ?? {}, null, 2) }}</pre>
+                <pre class="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-[11px]">{{ JSON.stringify(selectedServiceDetail?.selector ?? {}, null, 2) }}</pre>
               </div>
             </div>
             <div v-if="serviceDetailLoading" class="mt-2 text-xs text-muted-foreground">{{ t("nacos.loadingServiceDetail") }}</div>
@@ -3549,7 +3573,7 @@ useUpdateBlocker(() =>
                         <div class="nacos-instance-metadata-actions flex min-w-0 flex-wrap items-center gap-1">
                           <details class="min-w-0 text-muted-foreground">
                             <summary class="cursor-pointer select-none hover:text-foreground">{{ t("nacos.metadataLabel") }}（{{ t("nacos.itemCount", { count: Object.keys(instance.metadata).length }) }}）</summary>
-                            <pre class="mt-1 max-h-32 max-w-full overflow-auto rounded bg-muted p-2 font-mono text-px-11 text-foreground">{{ JSON.stringify(instance.metadata, null, 2) }}</pre>
+                            <pre class="mt-1 max-h-32 max-w-full overflow-auto rounded bg-muted p-2 font-mono text-[11px] text-foreground">{{ JSON.stringify(instance.metadata, null, 2) }}</pre>
                           </details>
                           <Button size="sm" variant="ghost" class="h-6 shrink-0 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground" :aria-label="t('nacos.viewMetadataTable')" @click="openInstanceMetadataTable(instance)">
                             <Columns3 class="h-3.5 w-3.5" />

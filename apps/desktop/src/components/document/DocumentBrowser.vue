@@ -2946,10 +2946,10 @@ defineExpose({ focusSearch });
             </SelectItem>
           </SelectContent>
         </Select>
-        <span v-if="dynamodbSelectedKey" class="max-w-64 truncate font-mono text-px-11 text-muted-foreground" :title="t('dynamodb.keySummary', { partitionKey: dynamodbSelectedKey.partitionKey.name, sortKey: dynamodbSelectedKey.sortKey?.name || t('dynamodb.none') })">
+        <span v-if="dynamodbSelectedKey" class="max-w-64 truncate font-mono text-[11px] text-muted-foreground" :title="t('dynamodb.keySummary', { partitionKey: dynamodbSelectedKey.partitionKey.name, sortKey: dynamodbSelectedKey.sortKey?.name || t('dynamodb.none') })">
           PK: {{ dynamodbSelectedKey.partitionKey.name }}<template v-if="dynamodbSelectedKey.sortKey"> · SK: {{ dynamodbSelectedKey.sortKey.name }}</template>
         </span>
-        <Badge v-if="dynamodbPartialProjectionReadOnly" variant="outline" class="h-5 rounded border-amber-500/50 px-1.5 text-px-10 text-amber-600 dark:text-amber-400" :title="documentStoreEditDisabledReason">
+        <Badge v-if="dynamodbPartialProjectionReadOnly" variant="outline" class="h-5 rounded border-amber-500/50 px-1.5 text-[10px] text-amber-600 dark:text-amber-400" :title="documentStoreEditDisabledReason">
           {{ dynamodbSelectedIndex?.projectionType }}
         </Badge>
       </div>
@@ -3038,7 +3038,7 @@ defineExpose({ focusSearch });
           <DataGridFontFamilyControl />
           <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
             <div class="min-w-0 flex items-center gap-2 font-medium">
-              <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-px-11 font-semibold text-muted-foreground">A</span>
+              <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] font-semibold text-muted-foreground">A</span>
               <span>{{ t("grid.tableFontSize") }}</span>
             </div>
             <div class="flex h-6 w-32 items-center rounded-md border bg-muted/40 p-0.5">
@@ -3202,12 +3202,12 @@ defineExpose({ focusSearch });
               <PopoverTrigger as-child>
                 <button
                   type="button"
-                  class="relative flex h-5 w-5 shrink-0 items-center justify-center rounded border text-px-11 font-medium transition-colors"
+                  class="relative flex h-5 w-5 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
                   :class="hasLocalColumnFilters || appliedDocumentFilter ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
                   @click="ensureDocumentFilterRule"
                 >
                   <Filter class="h-3 w-3" />
-                  <span v-if="localFilterCount + documentStructuredFilterCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-px-9 leading-none text-primary-foreground">
+                  <span v-if="localFilterCount + documentStructuredFilterCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">
                     {{ localFilterCount + documentStructuredFilterCount }}
                   </span>
                 </button>
@@ -3258,7 +3258,7 @@ defineExpose({ focusSearch });
                       <Button
                         variant="ghost"
                         size="sm"
-                        class="h-5 px-2 text-px-11 font-medium text-muted-foreground hover:text-foreground"
+                        class="h-5 px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground"
                         @click="
                           updateDocumentFilterRule(rule.id, {
                             conjunction: rule.conjunction === 'AND' ? 'OR' : 'AND',
@@ -3315,8 +3315,8 @@ defineExpose({ focusSearch });
                                 <span class="min-w-0 flex-1 truncate font-mono" :title="documentStoreProvider.kind === 'elasticsearch' ? field.path : field.displayPath">
                                   {{ documentFilterFieldSearchActive(rule.id) ? (documentStoreProvider.kind === "elasticsearch" ? field.path : field.displayPath) : field.label }}
                                 </span>
-                                <span v-if="documentStoreProvider.kind === 'elasticsearch' && field.selectable && elasticsearchFieldTypes.get(field.path)" class="shrink-0 text-px-10 text-muted-foreground"> ({{ elasticsearchFieldTypes.get(field.path) }}) </span>
-                                <span v-else-if="documentStoreProvider.kind !== 'elasticsearch' && field.kind !== 'scalar'" class="shrink-0 rounded border px-1 py-0 text-px-10 leading-4 text-muted-foreground">
+                                <span v-if="documentStoreProvider.kind === 'elasticsearch' && field.selectable && elasticsearchFieldTypes.get(field.path)" class="shrink-0 text-[10px] text-muted-foreground"> ({{ elasticsearchFieldTypes.get(field.path) }}) </span>
+                                <span v-else-if="documentStoreProvider.kind !== 'elasticsearch' && field.kind !== 'scalar'" class="shrink-0 rounded border px-1 py-0 text-[10px] leading-4 text-muted-foreground">
                                   {{ documentFilterFieldKindLabel(field.kind) }}
                                 </span>
                               </button>
@@ -3371,7 +3371,7 @@ defineExpose({ focusSearch });
                           @compositionstart="startDocumentFilterImeComposition(`value-start:${rule.id}`)"
                           @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
                         />
-                        <span class="shrink-0 text-px-10 text-muted-foreground">—</span>
+                        <span class="shrink-0 text-[10px] text-muted-foreground">—</span>
                         <Input
                           :model-value="rule.rawEndValue"
                           class="h-8 min-w-0 flex-1 text-xs"
@@ -3585,7 +3585,7 @@ defineExpose({ focusSearch });
               </template>
             </div>
 
-            <div v-if="isEditing && documentEditMode === 'json' && !isNew" class="px-4 py-1.5 text-px-11 text-muted-foreground border-b bg-muted/20 shrink-0">
+            <div v-if="isEditing && documentEditMode === 'json' && !isNew" class="px-4 py-1.5 text-[11px] text-muted-foreground border-b bg-muted/20 shrink-0">
               {{ t("mongo.jsonReplaceHint") }}
             </div>
 

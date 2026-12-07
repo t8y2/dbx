@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -100,7 +100,7 @@ const emit = defineEmits<{
 }>();
 
 const activeTrackingTaskId = ref<string | null | undefined>(props.taskId);
-const isReexecuting = ref(false);
+let skippingTrackedTaskReset = false;
 watch(
   () => props.taskId,
   (val) => {
@@ -955,11 +955,8 @@ watch(
   [open, () => props.taskId],
   async ([val, taskId]) => {
     if (!val || taskId) return;
-    if (isReexecuting.value) {
-      isReexecuting.value = false;
-      return;
-    }
     void taskStore.initFromStorage();
+    if (props.reexecuteTask || skippingTrackedTaskReset) return;
     if (currentConfig().oraclePackageDrafts?.length) {
       const sameContext = [
         [props.prefillConnectionId, sourceConnectionId.value],
@@ -1380,18 +1377,18 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   sourceConnectionId.value = config.sourceConnectionId;
   if (isCatalogCapable(config.sourceConnectionId)) {
     await loadCatalogs(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     if (config.sourceCatalog && sourceCatalog.value !== config.sourceCatalog) {
       skipSourceCatalogWatch.value = true;
       sourceCatalog.value = config.sourceCatalog;
     }
     if (sourceCatalog.value) {
       await loadDatabasesForCatalog(config.sourceConnectionId, sourceCatalog.value, "source", isTaskLoadStale);
-      if (isTaskLoadStale()) return;
+      if (isTaskLoadStale()) return false;
     }
   } else {
     await loadDatabases(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   }
   const sourceConfig = store.getConfig(config.sourceConnectionId);
   const sourceDatabaseOption = encodedDatabase(config.sourceConnectionId, config.sourceDatabase);
@@ -1404,7 +1401,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
     sourceSchema.value = config.sourceDatabase;
   } else if (isSchemaAware(sourceConfig?.db_type)) {
     await loadSchemas(config.sourceConnectionId, config.sourceDatabase, "source", config.sourceSchema ?? "", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
@@ -1412,10 +1409,11 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   try {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
     savedConfigSnapshot.value = configSnapshot(currentConfig());
     if (!taskId) activeTaskId.value = "";
+    return true;
   } finally {
     if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
   }
@@ -1463,23 +1461,18 @@ async function loadTaskIntoForm(task: TransferTask) {
 
 async function handleReexecuteTask(task: ExportTask) {
   if (!task.dataTransferRequest || isSubmitting.value) return;
-  isReexecuting.value = true;
   activeTrackingTaskId.value = null;
-  emit("update:taskId", null);
+  if (props.taskId) {
+    // Clearing progress mode must not apply the normal open prefill.
+    skippingTrackedTaskReset = true;
+    emit("update:taskId", null);
+    void nextTick(() => {
+      skippingTrackedTaskReset = false;
+    });
+  }
   const config = transferConfigFromRequest(task.dataTransferRequest);
-  await loadConfigIntoForm(config);
-  await requestStartTransfer();
+  if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
-
-watch(
-  () => props.reexecuteTask,
-  async (task) => {
-    if (!task) return;
-    emit("update:reexecuteTask", null);
-    if (!trackedTransferTask.value && isSubmitting.value) return;
-    await handleReexecuteTask(task);
-  },
-);
 
 /** Runs the action immediately, or asks for confirmation when the form has unsaved changes. */
 function requestDiscardableAction(action: () => void) {
@@ -1884,6 +1877,15 @@ async function saveConfigTask() {
     toast(t("transfer.tasks.saveFailed", { message }), 5000);
   }
 }
+watch(
+  () => props.reexecuteTask,
+  (task) => {
+    if (!task) return;
+    emit("update:reexecuteTask", null);
+    if (open.value) return handleReexecuteTask(task);
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -2062,8 +2064,8 @@ async function saveConfigTask() {
               <ObjectSelectionTree v-model="treeSelection" :groups="treeGroups" :disabled-groups="treeDisabledGroups" :disabled-hints="treeDisabledHints" :qualifiers="objectQualifiers" v-model:search="objectSearch" :loading="loadingObjects" class="min-h-0 flex-1">
                 <template #item-actions="{ kind, item, selected, disabled }">
                   <div v-if="kind === 'TABLE' && selected" class="flex shrink-0 items-center gap-1 pr-1">
-                    <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-px-11 text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
-                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-px-11" :disabled="disabled" @click="openTableRename(item)">
+                    <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableRename(item)">
                       {{ targetTableNames[item] ? t("transfer.tableRenameEdit") : t("transfer.tableRenameSet") }}
                     </Button>
                     <Button v-if="targetTableNames[item]" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="disabled" :title="t('transfer.tableRenameClear')" :aria-label="t('transfer.tableRenameClear')" @click="clearTableRename(item)">
@@ -2071,10 +2073,10 @@ async function saveConfigTask() {
                     </Button>
                   </div>
                   <div v-if="kind === 'TABLE' && selected && tableFilterSupported && transferContent !== 'structureOnly'" class="flex shrink-0 items-center gap-1 pr-1">
-                    <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-px-11 text-primary" :title="tableFilters[item]">
+                    <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="tableFilters[item]">
                       {{ tableFilters[item] }}
                     </span>
-                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-px-11" :disabled="disabled" @click="openTableFilter(item)">
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableFilter(item)">
                       {{ tableFilters[item] ? t("transfer.tableFilterEdit") : t("transfer.tableFilterSet") }}
                     </Button>
                     <Button v-if="tableFilters[item]" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="disabled" :title="t('transfer.tableFilterClear')" :aria-label="t('transfer.tableFilterClear')" @click="clearTableFilter(item)">

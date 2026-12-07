@@ -108,11 +108,10 @@ function createGhost(sourceEl: HTMLElement, x: number, y: number) {
     background: var(--background, #fff);
     border: 1px solid var(--border, #e5e7eb);
     max-width: 200px;
-    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
-    font-family: var(--dbx-operation-font-family, system-ui, sans-serif);
-    font-size: calc(12px * var(--dbx-operation-text-scale, 1));
-    line-height: max(24px, 1.5em);
+    font-size: 12px;
+    line-height: 24px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

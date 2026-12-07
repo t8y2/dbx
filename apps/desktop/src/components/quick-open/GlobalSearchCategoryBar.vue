@@ -24,9 +24,9 @@ const { t } = useI18n();
     >
       <component :is="category.icon" class="h-3.5 w-3.5" />
       <span>{{ t(category.label) }}</span>
-      <span class="rounded-full px-1.5 py-0.5 text-px-10" :class="props.active === category.id ? 'bg-background/15' : 'bg-muted'">{{ props.counts[category.id] || 0 }}</span>
+      <span class="rounded-full px-1.5 py-0.5 text-[10px]" :class="props.active === category.id ? 'bg-background/15' : 'bg-muted'">{{ props.counts[category.id] || 0 }}</span>
     </button>
-    <div class="ml-auto hidden shrink-0 items-center gap-2 pl-3 text-px-11 text-muted-foreground lg:flex">
+    <div class="ml-auto hidden shrink-0 items-center gap-2 pl-3 text-[11px] text-muted-foreground lg:flex">
       <span><kbd class="rounded bg-muted px-1.5 py-0.5">⌘1–8</kbd> {{ t("quickOpen.switchCategory") }}</span>
       <span><kbd class="rounded bg-muted px-1.5 py-0.5">↵</kbd> {{ t("quickOpen.openAction") }}</span>
     </div>

@@ -17,7 +17,7 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
-import { useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
+import { keywordRecasedOnSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
 import { createQueryEditorHoverContent } from "./queryEditorHoverContent";
@@ -49,6 +49,7 @@ import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
 import { useQueryEditorIntentions } from "./useQueryEditorIntentions";
 import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
+import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
@@ -136,6 +137,8 @@ import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatches";
 
 import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
+import { foldedRanges } from "@codemirror/language";
+import type { SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
 import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
 import { createSqlBlockFoldService, sqlBeginEndMatching } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { focusEditorView, shouldFocusQueryEditorOnMount } from "@/lib/editor/queryEditorFocus";
@@ -233,6 +236,7 @@ const emit = defineEmits<{
   viewportChange: [viewport: { scrollTop: number; scrollLeft: number }, tabId?: string];
   selectionStateChange: [selection: { anchor: number; head: number }];
   bookmarksChange: [lines: number[], tabId?: string];
+  foldsChange: [ranges: SavedSqlEditorFold[], tabId: string, document: string];
   editorStateFlushed: [];
   editorRevealConsumed: [];
   sendSelectionToAi: [sql: string];
@@ -292,6 +296,7 @@ function sqlStatementParameterOptions() {
   return {
     databaseType: kingbaseSqlType.value ?? props.databaseType,
     compatibilityMode,
+    syntaxDialect: props.databaseType === "jdbc" ? sqlSyntaxDialect() : undefined,
     enabledSyntaxes: enabledSqlParameterSyntaxes(toggles),
   };
 }
@@ -322,6 +327,11 @@ const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captur
   });
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
+const resultSearchPeer = useQuerySearchScope(
+  "sql",
+  () => props.tabId,
+  (text) => searchPanelRef.value?.openSearch(text) ?? false,
+);
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
@@ -1161,6 +1171,7 @@ function emitModelValue(currentView: EditorViewType): string {
   const sql = currentEditorDocText(currentView);
   emit("update:modelValue", sql);
   documentState.recordBookmarks(currentView);
+  documentState.recordFolds(currentView);
   return sql;
 }
 
@@ -2568,6 +2579,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged && bookmarkShortcuts?.changed(update)) documentState.recordBookmarks(update.view);
+          if (!update.docChanged && props.rememberFolds && foldedRanges(update.startState) !== foldedRanges(update.state)) documentState.recordFolds(update.view);
           if (update.focusChanged && update.view.hasFocus) {
             rememberFocusedQueryEditorView(update.view);
           }
@@ -2595,7 +2607,9 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                   insertedText += inserted.toString();
                   removedText += update.startState.doc.sliceString(fromA, toA);
                 });
-                scheduleDeferredCompletionTrigger(update.view, insertedText, removedText);
+                // Recasing a keyword replaces the whole word, but the user only typed a space.
+                const recasedOnSpace = update.transactions.every((tr) => !tr.docChanged || tr.annotation(keywordRecasedOnSpace));
+                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
@@ -2708,6 +2722,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       parent: editorElement,
       onReady() {
         if (!view.value) return;
+        documentState.initializeDocument();
         if (initialSettings.vimModeEnabled) applyVimConfigToCurrentEditor(vimCommands);
         syncQueryEditorInsertContext(view.value);
         batchSelection.attach(view.value, tooltipParent);
@@ -2740,6 +2755,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         };
         documentState.restoreBookmarks();
         restoreEditorSelection(props.initialSelection, !props.initialViewport);
+        documentState.restoreFolds();
         restoreEditorViewport();
         performEditorReveal();
         if (boundedEditorAnalysisEnabled()) {
@@ -3472,7 +3488,7 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div

@@ -757,54 +757,47 @@ describe("DataGridColumnHeader", () => {
     expect(autoFit).toHaveBeenCalledOnce();
   });
 
-  it("reserves space for configured type and comment lines without values", () => {
-    const headerProps = {
+  it("keeps configured type and comment lines mounted for columns without values", () => {
+    const empty = mountComponent(DataGridColumnHeader, {
+      name: "id",
+      actualColumnIndex: 0,
+      visibleColumnIndex: 0,
       showTypeLine: true,
       showCommentLine: true,
       copyColumnNameLabel: "copy",
       columnNameLabel: "name",
       columnTypeLabel: "type",
       columnCommentLabel: "comment",
-      columnSourceLabel: "source",
-      columnIndexLabel: "index",
-      columnPrimaryIndexLabel: "primary",
-      columnUniqueIndexLabel: "unique",
-      columnRegularIndexLabel: "regular",
-    };
-    const empty = mountComponent(DataGridColumnHeader, {
-      ...headerProps,
-      name: "id",
-      actualColumnIndex: 0,
-      visibleColumnIndex: 0,
     });
     const emptyType = findOne(empty.root, (node) => node.props["data-grid-header-type-line"] === "");
     const emptyComment = findOne(empty.root, (node) => node.props["data-grid-header-comment-line"] === "");
 
-    expect(hostText(emptyType)).toBe("\u00a0");
+    expect(String(emptyType.props.class)).toContain("h-3");
     expect(String(emptyType.props.class)).toContain("invisible");
-    expect(emptyType.props["aria-hidden"]).toBe(true);
     expect(emptyType.props.title).toBeUndefined();
-    expect(hostText(emptyComment)).toBe("\u00a0");
+    expect(String(emptyComment.props.class)).toContain("h-3");
     expect(String(emptyComment.props.class)).toContain("invisible");
-    expect(emptyComment.props["aria-hidden"]).toBe(true);
     expect(emptyComment.props.title).toBeUndefined();
 
     const populated = mountComponent(DataGridColumnHeader, {
-      ...headerProps,
       name: "status",
       actualColumnIndex: 1,
       visibleColumnIndex: 1,
       columnType: "varchar",
       columnComment: "Current status",
+      showTypeLine: true,
+      showCommentLine: true,
+      copyColumnNameLabel: "copy",
+      columnNameLabel: "name",
+      columnTypeLabel: "type",
+      columnCommentLabel: "comment",
     });
     const populatedType = findOne(populated.root, (node) => node.props["data-grid-header-type-line"] === "");
     const populatedComment = findOne(populated.root, (node) => node.props["data-grid-header-comment-line"] === "");
 
     expect(String(populatedType.props.class)).not.toContain("invisible");
-    expect(hostText(populatedType)).toBe("varchar");
     expect(populatedType.props.title).toBe("varchar");
     expect(String(populatedComment.props.class)).not.toContain("invisible");
-    expect(hostText(populatedComment)).toBe("Current status");
     expect(populatedComment.props.title).toBe("Current status");
   });
 

@@ -29,7 +29,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -88,7 +88,7 @@ import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { useTabScroll } from "@/composables/useTabScroll";
@@ -236,6 +236,11 @@ const closeTabsAfterLabel = computed(() => t(isVerticalLayout.value ? "contextMe
 const isTwoRowLayout = computed(() => !isVerticalLayout.value && settingsStore.editorSettings.tabGroupRows === "two-row" && settingsStore.editorSettings.tabGroupMode !== "none");
 const isWrapLayout = computed(() => !isVerticalLayout.value && settingsStore.editorSettings.tabLayout === "wrap");
 const hasWrapRowLimit = computed(() => isWrapLayout.value && settingsStore.editorSettings.tabWrapMaxRows > 0);
+// The new-query button may only join the flex flow when nothing overlays the
+// row's right edge. Two-row mode keeps its tab-list arrow visible even with
+// wrap enabled, so there the button must stay in the reserved overlay slot
+// (arrow at right-0, button at right-7) instead of being covered by it.
+const isNewQueryActionOverlay = computed(() => !isWrapLayout.value || isTwoRowLayout.value);
 // The icon-only collapse only exists in the vertical toolbar; horizontal
 // placements must ignore the persisted collapse state entirely.
 const isTabBarCollapsed = computed(() => isVerticalLayout.value && !!props.tabBarCollapsed);
@@ -400,11 +405,40 @@ function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boo
   }
 }
 
-function revealActiveTabAfterLayout() {
+function revealActiveTabAfterLayout(behavior: ScrollBehavior = tabScrollBehavior.value) {
   const activeTab = tabsContainerRef.value?.querySelector<HTMLElement>('[data-active-tab="true"]');
   if (!activeTab) return;
-  activeTab.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+  activeTab.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
 }
+
+function onTabRevealRequest(event: Event) {
+  const tabId = (event as CustomEvent<{ tabId?: unknown }>).detail?.tabId;
+  if (typeof tabId !== "string" || props.activeTabId !== tabId) return;
+
+  nextTick(() =>
+    requestAnimationFrame(() => {
+      if (props.activeTabId === tabId && queryStore.activeTabId === tabId && !specialPageActive.value) revealActiveTabAndRail();
+    }),
+  );
+}
+
+function revealActiveTabAndRail() {
+  if (isTwoRowLayout.value) {
+    const rail = twoRowRailRef.value;
+    const activeRailItem = rail?.querySelector('[data-active-tab="true"]') ?? rail?.querySelector(".tab-group-header--active");
+    activeRailItem?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+  }
+  revealActiveTabAfterLayout("auto");
+}
+
+// Opening a plugin tab swaps SqlEditorWorkspace to its content-suppressed
+// branch, which mounts a fresh tab bar after the tab is already active, so the
+// activeTabId watcher below never fires for it. Reveal the active tab once the
+// new strip has laid out, or it starts scrolled to the first tab (#14416).
+onMounted(() => {
+  window.addEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  nextTick(() => requestAnimationFrame(revealActiveTabAndRail));
+});
 
 const showOverflowControl = computed(() => {
   void tabLayoutRevision.value;
@@ -1831,7 +1865,7 @@ function createTabDragGhost(sourceEl: HTMLElement, x: number, y: number) {
   const textNode = sourceEl.querySelector(".truncate");
   const suffixNode = sourceEl.querySelector("[data-tab-title-suffix]");
   ghost.textContent = [textNode?.textContent, suffixNode?.textContent].filter(Boolean).join(" ");
-  ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 200px; height: 28px; padding: 0 12px; font-size: calc(12px * var(--dbx-text-scale, 1)); line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
+  ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 200px; height: 28px; padding: 0 12px; font-size: 12px; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
   document.body.appendChild(ghost);
   return ghost;
 }
@@ -2478,6 +2512,7 @@ function handleTabPointerUp(event: PointerEvent) {
 }
 
 onUnmounted(() => {
+  window.removeEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
   if (groupTabDrag.sourceGroupId === props.groupId) tabWindowTransfer?.cancel();
   cleanupTabDrag();
   clearSuppressNextTabGroupClickTimer();
@@ -2578,7 +2613,7 @@ watch(
             }),
           );
         } else {
-          nextTick(() => requestAnimationFrame(revealActiveTabAfterLayout));
+          nextTick(() => requestAnimationFrame(() => revealActiveTabAfterLayout()));
         }
       }),
     );
@@ -2728,7 +2763,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
             >
               <component :is="page.icon" class="h-3.5 w-3.5 shrink-0" :class="page.iconClass" />
               <span class="min-w-0 flex-1 truncate">{{ page.label }}</span>
-              <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-px-10 font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
+              <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                 {{ page.badge > 99 ? "99+" : page.badge }}
               </span>
               <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
@@ -2741,7 +2776,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     </div>
     <div
       class="relative flex w-full min-w-0 shrink-0 overflow-hidden"
-      :class="[isVerticalLayout ? ['min-h-0 flex-1 flex-col items-stretch'] : isClassicLayout ? 'h-9 items-stretch' : 'h-10 items-center px-2', { 'has-tab-overflow-control': showOverflowControl, 'has-tab-action-controls': showOverflowControl && canNewQuery }]"
+      :class="[isVerticalLayout ? ['min-h-0 flex-1 flex-col items-stretch'] : isClassicLayout ? 'h-9 items-stretch' : 'h-10 items-center px-2', { 'has-tab-overflow-control': showOverflowControl, 'has-tab-action-controls': canNewQuery && !isVerticalLayout && isNewQueryActionOverlay }]"
     >
       <LightDropdown
         v-if="!isVerticalLayout && !isTwoRowLayout"
@@ -2785,10 +2820,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
           <template v-for="section in stripSections" :key="section.key">
             <div
               class="tab-section-frame"
-              :class="[
-                isVerticalLayout ? 'tab-section-frame--vertical' : ['tab-section-frame--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : ''],
-                { 'tab-section-frame--with-overflow-control': hasHorizontalFixedRows && section.key === stripSections[0]?.key && showOverflowControl },
-              ]"
+              :class="[isVerticalLayout ? 'tab-section-frame--vertical' : ['tab-section-frame--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : ''], { 'tab-section-frame--with-overflow-control': hasHorizontalFixedRows && !isWrapLayout && section.key === stripSections[0]?.key }]"
             >
               <div
                 v-if="!isWrapLayout && hasHorizontalFixedRows && (tabSectionScroll(section.key).hasTabOverflow.value || tabSectionHasOverflow(section.key))"
@@ -3017,7 +3049,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     >
                       <Package class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                       <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("toolbar.driverManager") }}</span>
-                      <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-px-10 font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
+                      <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                         {{ (specialPageTabs?.driverUpdateCount ?? 0) > 99 ? "99+" : specialPageTabs?.driverUpdateCount }}
                       </span>
                       <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
@@ -3038,7 +3070,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
             type="button"
             data-new-query-tab
             class="tab-bar-action-button inline-flex shrink-0 self-center items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="showOverflowControl ? ['absolute right-7', 'top-1/2 z-30 -translate-y-1/2'] : 'mx-0.5'"
+            :class="isNewQueryActionOverlay ? ['absolute right-7', 'top-1/2 z-30 -translate-y-1/2'] : 'mx-0.5'"
             :aria-label="t('toolbar.newQuery')"
             @click="toolbar?.newQuery(groupId)"
           >

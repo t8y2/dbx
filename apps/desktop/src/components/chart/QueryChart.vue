@@ -14,7 +14,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, queryChartGroups, MAX_GROUPED_CHART_SERIES, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
@@ -25,7 +24,6 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const { isDark } = useTheme();
-const settings = useSettingsStore();
 
 const QUERY_CHART_SHOW_LABELS_KEY = "dbx-query-chart-show-labels";
 const QUERY_CHART_SHOW_SYMBOL_KEY = "dbx-query-chart-show-symbol";
@@ -231,8 +229,6 @@ const chartOption = computed(() => {
     groups: groups.value,
     showLabels: showLabels.value,
     isDark: isDark.value,
-    fontFamily: settings.editorSettings.tableFontFamily,
-    fontSize: settings.editorSettings.tableFontSize,
     xAxisType: effectiveXAxisType.value,
     yAxisType: yAxisType.value,
     timestampUnit: timestampUnit.value,

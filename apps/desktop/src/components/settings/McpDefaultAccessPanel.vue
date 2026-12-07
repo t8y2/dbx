@@ -63,7 +63,7 @@ async function onModeKeydown(event: KeyboardEvent, mode: McpExecutionMode) {
     <p :id="descriptionId" class="text-xs leading-relaxed text-muted-foreground" data-mcp-mode-description>{{ t(descriptionKey) }}</p>
     <details class="space-y-2 border-t border-border/60 pt-3" data-mcp-permission-help>
       <summary class="cursor-pointer rounded-sm text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ t("settings.mcpCapabilityTitle") }}</summary>
-      <p class="text-px-11 leading-relaxed text-muted-foreground">{{ t("settings.mcpCapabilityDescription") }}</p>
+      <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpCapabilityDescription") }}</p>
       <div class="overflow-x-auto rounded border bg-background">
         <table class="w-full min-w-[34rem] table-fixed text-xs">
           <thead class="bg-muted/50 text-muted-foreground">
@@ -86,7 +86,7 @@ async function onModeKeydown(event: KeyboardEvent, mode: McpExecutionMode) {
           </tbody>
         </table>
       </div>
-      <p class="text-px-11 leading-relaxed text-muted-foreground">{{ t("settings.mcpCapabilityAlwaysEnforced") }}</p>
+      <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpCapabilityAlwaysEnforced") }}</p>
     </details>
   </section>
 </template>

@@ -498,7 +498,7 @@ async function initJsonEditor() {
           "&": {
             minHeight: "260px",
             maxHeight: "360px",
-            fontSize: "calc(12px * var(--dbx-text-scale, 1))",
+            fontSize: "12px",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-md)",
             backgroundColor: "var(--background)",

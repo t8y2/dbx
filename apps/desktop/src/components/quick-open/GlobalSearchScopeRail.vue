@@ -25,7 +25,7 @@ const quickFilters = ["kind:column", "kind:table", "kind:file", "source:remote"]
 <template>
   <aside class="min-h-0 overflow-y-auto border-b bg-muted/10 p-3 md:border-b-0 md:border-r" :class="props.contentMode ? 'hidden md:block' : 'block'">
     <div class="mb-2 hidden items-center justify-between px-1 md:flex">
-      <span class="text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.scopePanel") }}</span>
+      <span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.scopePanel") }}</span>
       <Server class="h-3.5 w-3.5 text-muted-foreground" />
     </div>
     <Select v-if="!props.contentMode" :model-value="props.scopeSelection" :disabled="props.previewEditing" @update:model-value="emit('update:scopeSelection', $event)">
@@ -36,7 +36,7 @@ const quickFilters = ["kind:column", "kind:table", "kind:file", "source:remote"]
       </SelectContent>
     </Select>
     <div class="hidden md:block">
-      <div class="mb-2 px-1 text-px-11 font-medium text-muted-foreground">{{ t("quickOpen.currentConnections") }}</div>
+      <div class="mb-2 px-1 text-[11px] font-medium text-muted-foreground">{{ t("quickOpen.currentConnections") }}</div>
       <button v-for="connection in props.connections.slice(0, 8)" :key="connection.id" class="mb-1 flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted" :disabled="props.previewEditing || props.contentMode" @click="emit('update:scopeSelection', connection.id)">
         <Circle class="h-2.5 w-2.5 shrink-0" :class="props.connectedIds?.has(connection.id) ? 'fill-emerald-500 text-emerald-500' : 'text-muted-foreground'" />
         <span class="min-w-0 flex-1 truncate">{{ connection.name }}</span>
@@ -44,7 +44,7 @@ const quickFilters = ["kind:column", "kind:table", "kind:file", "source:remote"]
       </button>
       <div v-if="props.connections.length === 0" class="px-1 py-4 text-xs text-muted-foreground">{{ t("quickOpen.noConnections") }}</div>
       <div class="mt-5 border-t pt-3">
-        <div class="mb-2 px-1 text-px-11 font-medium text-muted-foreground">{{ t("quickOpen.quickFilters") }}</div>
+        <div class="mb-2 px-1 text-[11px] font-medium text-muted-foreground">{{ t("quickOpen.quickFilters") }}</div>
         <button v-for="token in quickFilters" :key="token" class="mb-1 flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="props.previewEditing" @click="emit('token', token)">
           {{ token }}
         </button>

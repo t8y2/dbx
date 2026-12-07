@@ -13058,6 +13058,18 @@ export const useConnectionStore = defineStore("connection", () => {
     clearConnectionError(normalized.id);
   }
 
+  function removePluginTemporaryConnection(id: string) {
+    const config = getConfig(id);
+    if (!config?.one_time) return;
+    const ids = new Set([id]);
+    applyConnectionRemoval(
+      ids,
+      connections.value.filter((connection) => connection.id !== id),
+      removeConnectionFromSidebarLayout(sidebarLayout.value, id),
+    );
+    releaseOneTimeRuntimeConnections([id]);
+  }
+
   function cancelTreeNodeLoad(nodeId: string): void {
     // Supersede any in-flight loader for this node so a collapse issued while
     // the load is still running (or a loader that never resolves) cannot
@@ -13132,6 +13144,7 @@ export const useConnectionStore = defineStore("connection", () => {
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
     addEphemeralConnection,
+    removePluginTemporaryConnection,
     updateConnection,
     updateRedisKeyGrouping,
     renameConnection,

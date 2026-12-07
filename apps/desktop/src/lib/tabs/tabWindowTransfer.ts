@@ -1,3 +1,4 @@
+import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import type { SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
@@ -149,7 +150,7 @@ export function createTabWindowTransfer(tab: QueryTab, sourceWindowLabel: string
 
 export function createTabWindowGroupTransfer(tabs: readonly QueryTab[], sourceWindowLabel: string, activeTabId?: string | null): TabWindowTransferPayload | null {
   const uniqueTabs = [...new Map(tabs.map((tab) => [tab.id, tab])).values()];
-  if (!uniqueTabs.length) return null;
+  if (!uniqueTabs.length || uniqueTabs.some((tab) => isPluginTemporaryConnectionId(tab.connectionId))) return null;
   const payload = createTabWindowTransfer(uniqueTabs[0], sourceWindowLabel);
   payload.additionalTabs = uniqueTabs.slice(1).map((tab) => ({
     tab: serializeOpenTabs([tab])[0]!,

@@ -1146,6 +1146,13 @@ fn copy_u64(
     target.insert(to.to_string(), Value::Number(value.into()));
 }
 
+/// IDs reserved for native read-only sessions created by the desktop plugin host.
+pub const PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX: &str = "plugin-temporary-";
+
+pub fn is_plugin_temporary_connection_id(connection_id: &str) -> bool {
+    connection_id.starts_with(PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX)
+}
+
 impl ConnectionConfig {
     pub fn effective_transport_layers(&self) -> Vec<TransportLayerConfig> {
         self.transport_layers.iter().filter(|layer| layer.enabled()).cloned().collect()

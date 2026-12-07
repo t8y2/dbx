@@ -29,6 +29,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 </script>
 
 <script setup lang="ts">
+import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
@@ -1429,7 +1430,7 @@ function selectTabOrganizationItem(value: string) {
 
 function getTabGroupWindowMenuItems(tabIds: readonly string[]): ContextMenuItem[] {
   const tabs = [...new Set(tabIds)].map((id) => props.tabs.find((tab) => tab.id === id)).filter((tab): tab is QueryTab => !!tab);
-  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0;
+  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0 && tabs.every((tab) => !isPluginTemporaryConnectionId(tab.connectionId));
   return [
     { label: t("contextMenu.openTabGroupInNewWindow"), action: () => void tabWindowTransfer?.openTabsInNewWindow(tabs), icon: ExternalLink, visible: enabled },
     {
@@ -2155,12 +2156,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       label: t("tabs.openInNewWindow"),
       action: () => (tabWindowTransfer ? void tabWindowTransfer.openTabInNewWindow(tab) : emit("detach-tab", tab)),
       icon: ExternalLink,
-      visible: !!props.canDetachTabs && (!!tabWindowTransfer || isDetachableTab(tab)),
+      visible: !!props.canDetachTabs && !isPluginTemporaryConnectionId(tab.connectionId) && (!!tabWindowTransfer || isDetachableTab(tab)),
     },
     {
       label: t("contextMenu.moveTabToAnotherWindow"),
       icon: ExternalLink,
-      visible: !!tabWindowTransfer?.otherTabWindows.value.length,
+      visible: !isPluginTemporaryConnectionId(tab.connectionId) && !!tabWindowTransfer?.otherTabWindows.value.length,
       children: tabWindowTransfer?.otherTabWindows.value.map((window) => ({
         label: tabWindowTransfer.tabWindowTargetLabel(window),
         action: () => void tabWindowTransfer.moveTabToWindow(tab, window.label),

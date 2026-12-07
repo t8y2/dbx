@@ -611,6 +611,31 @@ if (dbxPlugin.capabilities.connectionEditApi) {
 
 `openEdit()` 按目标连接校验整份补丁，然后打开表单。省略 `fields` 可按原样打开。省略的键保留原值，允许清空的字段可传 `""`。`host` 接受主机名或 IP 地址，端口单独通过整数 `port` 指定。宿主桥在内存中直接传递草稿。`{ opened: true }` 表示已打开，用户需在编辑器确认保存，深链自动保存设置对插件草稿不适用。关闭表单会丢弃草稿。目标或字段无效、或者已有编辑器打开时，调用会被拒绝。
 
+### 打开临时只读 SQL 编辑器
+
+Host API 1.6 支持通过短期数据库凭据打开原生 MySQL 或 Oracle 查询页签。在 manifest 中声明 `host.connections:temporary-read`，等待 `ready` 后检查 `capabilities.temporaryReadOnlyQuery`。在用户选中资产并点击连接时调用。
+
+```js
+const { dbxPlugin } = window;
+await dbxPlugin.ready;
+if (dbxPlugin.capabilities.temporaryReadOnlyQuery) {
+  const { opened } = await dbxPlugin.connections.openTemporaryReadOnlyQuery({ assetId: selectedAssetId });
+}
+```
+
+DBX 按工作台请求用户授权。用户拒绝时返回 `{ opened: false }`。授权后，DBX 将调用参数发送给插件后端的 `connection/prepareTemporaryReadOnly`。该方法供宿主调用，插件应根据所选资产返回以下字段。
+
+| 字段 | 说明 |
+| --- | --- |
+| `dbType` | `mysql` 或 `oracle`。Oracle 使用已安装的 OCI 驱动。 |
+| `name` | 连接和查询页签的显示名称。 |
+| `host`、`port` | 数据库或网关的主机名/IP 地址和端口。 |
+| `username`、`password` | 具有数据库只读权限的短期账号和密码。 |
+| `database` | MySQL 可选数据库名，Oracle 必填服务名。 |
+| `ssl` | 可选布尔值，用于启用驱动的 TLS 配置。 |
+
+连接失败会拒绝请求。凭据保留在原生会话中，工作台只收到打开状态。DBX 校验 SQL 的只读性，禁止解除写入锁，并在最后一个关联页签关闭后释放连接。临时会话仅在桌面主工作区可用。数据库账号应同时具备服务端只读权限。
+
 ### 系统剪贴板
 
 插件沙箱是 opaque origin 且没有剪贴板权限，`navigator.clipboard` 在里面不可用。宿主代为桥接系统剪贴板：

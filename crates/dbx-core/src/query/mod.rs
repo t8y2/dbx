@@ -877,12 +877,54 @@ fn error_from_query_result(result: &db::QueryResult) -> Option<crate::backend_er
     result.rows.first()?.first()?.as_str().map(crate::backend_error::BackendError::from_legacy_string)
 }
 
+async fn plugin_temporary_connection_database_type(state: &AppState, pool_key: &str) -> Result<DatabaseType, String> {
+    let configs = state.configs.read().await;
+    crate::connection::config_for_pool_key(pool_key, &configs)
+        .map(|config| config.db_type)
+        .ok_or_else(|| "The temporary plugin connection is closed".into())
+}
+
+fn check_plugin_temporary_read_only(sql: &str, database_type: DatabaseType) -> Result<(), String> {
+    use crate::sql_risk::{prove_plugin_temporary_read_only, ReadProof};
+
+    let allowed = !crate::query_execution_sql::has_dialect_specific_write(sql, database_type)
+        && crate::sql::split_sql_statements_for_database(sql, database_type)
+            .iter()
+            .filter(|statement| crate::sql::has_executable_sql_for_database(statement, database_type))
+            .all(|statement| prove_plugin_temporary_read_only(statement, database_type) == ReadProof::ProvenReadOnly);
+    if !allowed {
+        return Err("Temporary plugin connections only allow SQL that DBX can verify as read-only".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn temporary_plugin_read_only_gate_checks_every_statement() {
+    assert!(check_plugin_temporary_read_only("SELECT 1; SELECT 2", DatabaseType::Mysql).is_ok());
+    assert!(check_plugin_temporary_read_only("SELECT 1 FROM dual", DatabaseType::Oracle).is_ok());
+    for (sql, database_type) in [
+        ("SELECT 1; DELETE FROM sample_rows", DatabaseType::Mysql),
+        ("ALTER TABLE sample_rows ADD test INT", DatabaseType::Mysql),
+        ("UPDATE sample_rows SET test = 1", DatabaseType::Oracle),
+        ("SELECT 1 FROM sample_rows FOR UPDATE", DatabaseType::Oracle),
+    ] {
+        assert!(check_plugin_temporary_read_only(sql, database_type).is_err(), "{sql}");
+    }
+}
+
 /// Check read-only protection for a connection, blocking write SQL statements.
 /// Only clones the connection name when read-only mode is active, avoiding
 /// unnecessary allocations otherwise.
 /// Uses config_for_pool_key to correctly resolve configs when pool_key includes
 /// a database suffix (e.g., "prod:app" → config stored under "prod").
 pub async fn check_read_only_for_connection(state: &AppState, pool_key: &str, sql: &str) -> Result<(), String> {
+    if crate::models::connection::is_plugin_temporary_connection_id(pool_key) {
+        return check_plugin_temporary_read_only(
+            sql,
+            plugin_temporary_connection_database_type(state, pool_key).await?,
+        );
+    }
     if mysql_data_charset_policy::enabled_for_connection(state, pool_key).await? {
         return mysql_data_charset_policy::check_sql(sql, pool_key);
     }
@@ -906,6 +948,10 @@ pub async fn check_read_only_for_connection_multi(
     pool_key: &str,
     statements: &[impl AsRef<str>],
 ) -> Result<(), String> {
+    if crate::models::connection::is_plugin_temporary_connection_id(pool_key) {
+        let database_type = plugin_temporary_connection_database_type(state, pool_key).await?;
+        return statements.iter().try_for_each(|sql| check_plugin_temporary_read_only(sql.as_ref(), database_type));
+    }
     if mysql_data_charset_policy::enabled_for_connection(state, pool_key).await? {
         for sql in statements {
             mysql_data_charset_policy::check_sql(sql.as_ref(), pool_key)?;
@@ -955,6 +1001,9 @@ pub async fn unlock_connection_writes_core(
 ) -> Result<u64, String> {
     if !state.configs.read().await.contains_key(connection_id) {
         return Err("Connection not found".into());
+    }
+    if crate::models::connection::is_plugin_temporary_connection_id(connection_id) {
+        return Err("Write protection cannot be unlocked on a temporary plugin connection".into());
     }
     mysql_data_charset_policy::reject_operation(state, connection_id, mysql_data_charset_policy::READ_ONLY).await?;
     state.write_unlock_windows.unlock(connection_id, duration_secs).await

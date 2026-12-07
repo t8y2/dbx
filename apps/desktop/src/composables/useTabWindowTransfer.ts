@@ -1,3 +1,4 @@
+import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import { computed, onMounted, onUnmounted, ref, watch, type InjectionKey } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQueryStore } from "@/stores/queryStore";
@@ -529,7 +530,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     if (!crossWindowTabDragPreviewEnabled.value) return;
     if (!isPointerOutsideTabBar(event)) return;
     const tab = queryStore.tabs.find((item) => item.id === tabId);
-    if (!tab) return;
+    if (!tab || isPluginTemporaryConnectionId(tab.connectionId)) return;
 
     if (!nativeTabDrag.value) {
       const payload = createTabWindowTransfer(tab, currentWindowLabel.value);

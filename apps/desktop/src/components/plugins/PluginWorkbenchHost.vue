@@ -3,6 +3,7 @@ import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import PluginOpenUrlDialog from "./PluginOpenUrlDialog.vue";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Loader2 } from "@lucide/vue";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard, readImageFromClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
@@ -550,7 +551,8 @@ function currentBridgeTheme(): PluginBridgeTheme {
 
 function createBridge() {
   bridge?.dispose();
-  bridge = new PluginHostBridge(
+  let temporaryConnectionConsent: Promise<boolean> | undefined;
+  const workbenchBridge: PluginHostBridge = new PluginHostBridge(
     props.plugin,
     props.contribution,
     props.context,
@@ -602,6 +604,30 @@ function createBridge() {
       ...(isFloatingSurface ? {} : { executeCommand: (pluginId: string, commandId: string, context?: Record<string, unknown>) => executePluginCommand(createFrontendPluginRegistry([props.plugin], appLocale.value), useQueryStore(), pluginId, commandId, context) }),
       openFilesystem: async (pluginId, providerId, context) => emit("openFilesystem", pluginId, providerId, context),
       reopenConnection: (pluginId, connectionId) => useConnectionStore().reopenPluginConnection(connectionId, pluginId),
+      openTemporaryReadOnlyQuery:
+        isTauriRuntime() && getCurrentWebviewWindow().label === "main"
+          ? async (pluginId, params) => {
+              temporaryConnectionConsent ??= import("@tauri-apps/plugin-dialog").then(({ ask }) =>
+                ask(t("pluginPlatform.temporaryConnectionConsent", { name: props.plugin.manifest.name }), {
+                  title: t("pluginPlatform.temporaryConnectionConsentTitle"),
+                  kind: "warning",
+                }),
+              );
+              if (!(await temporaryConnectionConsent)) {
+                temporaryConnectionConsent = undefined;
+                return false;
+              }
+              if (bridge !== workbenchBridge) return false;
+              const { openPluginTemporaryConnection, disconnectDb } = await tauriFileApi();
+              const config = await openPluginTemporaryConnection(pluginId, params);
+              if (bridge !== workbenchBridge) {
+                await disconnectDb(config.id);
+                return false;
+              }
+              useQueryStore().openPluginTemporaryQuery(config);
+              return true;
+            }
+          : undefined,
       // PR-A4 generic extension point: a read-only, secret-free, plugin-scoped connection list (for in-panel connection switching).
       // Extended for #12603 with `host.connections:read` / options.all to return all connections.
       listConnections: (ownerPluginId, options?: { all?: boolean }) => {
@@ -738,7 +764,9 @@ function createBridge() {
   // open. Re-push the connection config through the same path as a sidebar
   // open before the plugin receives its fresh init, so it can reconnect
   // without the user reopening the connection from the sidebar.
+  bridge = workbenchBridge;
   bridge.onReinit = async () => {
+    temporaryConnectionConsent = undefined;
     const connectionId = props.context?.connectionId;
     if (!connectionId) return;
     await useConnectionStore().repushPluginConnection(connectionId);

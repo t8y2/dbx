@@ -683,6 +683,13 @@ impl PluginHost {
     where
         T: DeserializeOwned,
     {
+        // The response contains a database credential. Only the native
+        // connection creation path may consume it.
+        if method == super::PLUGIN_PREPARE_TEMPORARY_CONNECTION_METHOD
+            && required_permission != Some(super::PLUGIN_TEMPORARY_CONNECTION_PERMISSION)
+        {
+            return Err("This plugin method is reserved for the host".into());
+        }
         let _activity = self.inner.registry.lifecycle.begin_operation(plugin_id)?;
         let session = self.activate(plugin_id).await?;
         ensure_permission(session.plugin(), required_permission)?;

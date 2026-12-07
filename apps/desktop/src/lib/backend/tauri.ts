@@ -3396,6 +3396,10 @@ export async function invokePlugin<T = unknown>(pluginId: string, method: string
   return invoke("invoke_plugin", { pluginId, method, params, timeoutMs });
 }
 
+export async function openPluginTemporaryConnection(pluginId: string, params: Record<string, unknown>): Promise<ConnectionConfig> {
+  return invoke("open_plugin_temporary_connection", { pluginId, params });
+}
+
 export async function invokePluginConnectionAction(config: ConnectionConfig, actionId: string): Promise<PluginConnectionActionResult> {
   return invoke("invoke_plugin_connection_action", { config, actionId });
 }

@@ -18,7 +18,7 @@ pub const SUPPORTED_PLUGIN_MANIFEST_VERSION: u32 = 1;
 /// keep working, and a plugin that wants a capability must check the
 /// advertised version (or the matching `capabilities` / `host.features` entry)
 /// before calling it.
-pub const SUPPORTED_PLUGIN_HOST_API_VERSION: &str = "1.5.0";
+pub const SUPPORTED_PLUGIN_HOST_API_VERSION: &str = "1.6.0";
 /// Capabilities the host advertises to a plugin backend at `plugin/initialize`.
 pub const SUPPORTED_PLUGIN_HOST_FEATURES: &[&str] = &["host.requestUserInput"];
 pub const SUPPORTED_PLUGIN_PROTOCOL_VERSION: u32 = 1;
@@ -26,6 +26,8 @@ pub const PLUGIN_CONNECTION_TEST_METHOD: &str = "connection/test";
 pub const PLUGIN_CONNECTION_CONNECT_METHOD: &str = "connection/connect";
 pub const PLUGIN_CONNECTION_DISCONNECT_METHOD: &str = "connection/disconnect";
 pub const PLUGIN_CONNECTION_ACTION_METHOD: &str = "connection/action";
+pub const PLUGIN_TEMPORARY_CONNECTION_PERMISSION: &str = "host.connections:temporary-read";
+pub const PLUGIN_PREPARE_TEMPORARY_CONNECTION_METHOD: &str = "connection/prepareTemporaryReadOnly";
 pub const SUPPORTED_PLUGIN_PERMISSIONS: &[&str] = &[
     "host.events",
     "host.binary",
@@ -40,6 +42,7 @@ pub const SUPPORTED_PLUGIN_PERMISSIONS: &[&str] = &[
     "host.connections:read",
     "host.connections::read",
     "host.connections:edit",
+    PLUGIN_TEMPORARY_CONNECTION_PERMISSION,
     // Host observation bus (host.observe:*): one permission per event
     // category so an observability plugin only sees what it declares. The
     // kind → permission mapping lives in

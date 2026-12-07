@@ -17,8 +17,8 @@ use dbx_core::database_capabilities;
 use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
-    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionLivenessMessage,
-    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    database_info_from_protocol_value, is_plugin_temporary_connection_id, rewrite_jdbc_url_host, ConnectionConfig,
+    ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -1348,7 +1348,11 @@ pub async fn save_connections(
     configs: Vec<ConnectionConfig>,
     removed_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let configs: Vec<ConnectionConfig> = configs.into_iter().map(|config| config.canonicalized()).collect();
+    let configs: Vec<ConnectionConfig> = configs
+        .into_iter()
+        .filter(|config| !is_plugin_temporary_connection_id(&config.id))
+        .map(|config| config.canonicalized())
+        .collect();
     save_connection_configs(state.inner(), &configs, removed_ids.unwrap_or_default()).await
 }
 
@@ -2329,6 +2333,9 @@ pub async fn connect_db(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
+    if is_plugin_temporary_connection_id(&config.id) {
+        return Err("Open a new temporary connection from its plugin".into());
+    }
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
     // Observation context must be captured before `config` moves into the
@@ -2397,7 +2404,7 @@ pub async fn connect_db(
         .await
 }
 
-async fn connect_db_inner(
+pub(super) async fn connect_db_inner(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
     client_attempt: Option<u64>,
@@ -2893,6 +2900,9 @@ pub async fn connection_final_proxy_port(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
 ) -> Result<u16, String> {
+    if is_plugin_temporary_connection_id(&config.id) {
+        return Err("Temporary plugin connections cannot change transport settings".into());
+    }
     let runtime_config = config.canonicalized();
     if !runtime_config.has_effective_transport_layers() {
         return Err("Connection has no configured transport layers".to_string());

@@ -866,6 +866,10 @@ export async function invokePlugin<T = unknown>(pluginId: string, method: string
   return post("/api/plugins/invoke", { pluginId, method, params, timeoutMs });
 }
 
+export async function openPluginTemporaryConnection(_pluginId: string, _params: Record<string, unknown>): Promise<ConnectionConfig> {
+  throw new Error("Temporary plugin connections are only available in the desktop app.");
+}
+
 export async function invokePluginConnectionAction(config: ConnectionConfig, actionId: string): Promise<PluginConnectionActionResult> {
   return post("/api/plugins/connection-action", { config, actionId });
 }

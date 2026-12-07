@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useConnectionStore } from "@/stores/connectionStore";
+import * as api from "@/lib/backend/api";
 import { useQueryStore } from "@/stores/queryStore";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -47,6 +48,41 @@ describe("queryStore plugin tab close connection lifecycle", () => {
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
     });
     setActivePinia(createPinia());
+  });
+
+  it("opens a native query and only releases its temporary connection after the last referencing tab closes", async () => {
+    const queryStore = useQueryStore();
+    const connections = useConnectionStore();
+    const disconnect = vi.spyOn(api, "disconnectDb").mockResolvedValue();
+    const id = "plugin-temporary-test";
+    const saved = postgresConnection("saved");
+    connections.connections = [saved];
+    try {
+      const tab = queryStore.openPluginTemporaryQuery({
+        ...postgresConnection(id),
+        name: "Sample MySQL",
+        db_type: "mysql",
+        port: 3306,
+        read_only: true,
+        one_time: true,
+        save_password: false,
+      });
+      expect(queryStore.activeTabId).toBe(tab);
+      expect(queryStore.tabs.find(({ id }) => id === tab)).toMatchObject({ connectionId: id, mode: "query" });
+
+      const second = queryStore.createTab(id, "app");
+      queryStore.closeTab(tab);
+      await settlePluginTabClose();
+      expect(connections.getConfig(id)?.read_only).toBe(true);
+      expect(disconnect).not.toHaveBeenCalled();
+
+      queryStore.closeTab(second);
+      await vi.waitFor(() => expect(connections.getConfig(id)).toBeUndefined());
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith(id);
+      expect(connections.getConfig(saved.id)).toMatchObject(saved);
+    } finally {
+      disconnect.mockRestore();
+    }
   });
 
   it("keeps a host-owned PostgreSQL connection and SQL tab when its plugin tab closes", async () => {

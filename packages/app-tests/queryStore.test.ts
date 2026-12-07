@@ -5107,7 +5107,11 @@ test("reloading an evicted data tab preserves its saved pagination", async () =>
   }
 });
 
-test("an evicted table with a missing snapshot waits for explicit refresh", async () => {
+test.each([
+  { snapshot: "a missing cache key target", cacheKey: "missing-table-page", replacedEndpoint: false },
+  { snapshot: "a failed snapshot write", cacheKey: undefined, replacedEndpoint: false },
+  { snapshot: "a saved page from a replaced connection", cacheKey: undefined, replacedEndpoint: true },
+])("refreshing an evicted table after $snapshot", async ({ cacheKey, replacedEndpoint }) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -5115,16 +5119,11 @@ test("an evicted table with a missing snapshot waits for explicit refresh", asyn
   const originalFetch = globalThis.fetch;
   const executions: { database: string; maxRows: number; fetchSize: number }[] = [];
 
-  connectionStore.addEphemeralConnection(conn("conn-1"));
+  const originalConfig = conn("conn-1");
+  connectionStore.addEphemeralConnection(originalConfig);
   const tabId = store.createTab("conn-1", "db", "users", "data", "public");
   const tab = store.tabs.find((item) => item.id === tabId);
   assert.ok(tab);
-  tab.resultInputSql = 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;';
-  tab.resultExecutionTarget = { connectionId: "conn-1", database: "db" };
-  tab.resultCacheKey = "missing-table-page";
-  tab.resultPageLimit = 50;
-  tab.resultPageOffset = 50;
-  tab.resultEvicted = true;
 
   globalThis.fetch = withConnectionHealthMock(async (input, init) => {
     if (String(input) === "/api/query/execute-multi") {
@@ -5137,6 +5136,23 @@ test("an evicted table with a missing snapshot waits for explicit refresh", asyn
   });
 
   try {
+    const sql = 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;';
+    await store.executeTabSql(tabId, sql, { pagination: { limit: 50, offset: 50 } });
+    assert.equal(executions.length, 1);
+    assert.ok(tab.resultReplayPlan?.targetProof);
+    executions.length = 0;
+    tab.result = undefined;
+    tab.results = undefined;
+    tab.resultEvicted = true;
+    tab.resultCacheKey = cacheKey;
+    tab.resultCacheState = cacheKey ? "disk" : replacedEndpoint ? undefined : "missing";
+    if (replacedEndpoint) {
+      const configured = connectionStore.getConfig(originalConfig.id);
+      assert.ok(configured);
+      configured.host = "another-db.example";
+      configured.username = "another-user";
+    }
+
     await store.reloadEvictedTab(tabId);
     assert.equal(tab.resultCacheState, "missing");
     assert.equal(executions.length, 0);
@@ -5144,9 +5160,126 @@ test("an evicted table with a missing snapshot waits for explicit refresh", asyn
     await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
     assert.deepEqual(
       executions.map(({ database, maxRows, fetchSize }) => ({ database, maxRows, fetchSize })),
-      [{ database: "db", maxRows: 50, fetchSize: 50 }],
+      replacedEndpoint ? [] : [{ database: "db", maxRows: 50, fetchSize: 50 }],
     );
+    assert.deepEqual(tab.result?.rows, replacedEndpoint ? undefined : [[51]]);
+    assert.equal(tab.resultPageOffset, 50);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("only explicit PostgreSQL table refresh rebuilds a bare saved name in the original schema", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const requests: { url: string; body: any }[] = [];
+  const qualifiedSql = 'SELECT * FROM "private"."users" LIMIT 50 OFFSET 50;';
+
+  connectionStore.addEphemeralConnection({ ...conn("conn-1"), default_schema: "public" });
+  const tabId = store.createTab("conn-1", "db", "users", "data", "private");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  store.setTableMeta(tabId, { tableName: "users", schema: "private", columns: [], primaryKeys: [] });
+  tab.lastExecutedSql = "SELECT * FROM users LIMIT 50 OFFSET 50;";
+  tab.resultPageLimit = 50;
+  tab.resultPageOffset = 50;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    requests.push({ url, body });
+    if (url === "/api/query/build-table-select-sql") {
+      return new Response(JSON.stringify(qualifiedSql), { headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/execute-multi") {
+      const rows = body.sql === qualifiedSql ? [[51]] : [[1]];
+      return new Response(JSON.stringify([{ columns: ["id"], rows, affected_rows: 0, execution_time_ms: 1 }]), { headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    assert.deepEqual(requests, []);
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      requests.map(({ url }) => url),
+      ["/api/query/build-table-select-sql", "/api/query/execute-multi"],
+    );
+    const build = requests[0]?.body.options;
+    assert.deepEqual({ database: build.database, schema: build.schema, tableName: build.tableName, limit: build.limit, offset: build.offset }, { database: "db", schema: "private", tableName: "users", limit: 50, offset: 50 });
+    assert.equal(requests[1]?.body.sql, qualifiedSql);
+    assert.equal(requests[1]?.body.schema, undefined);
+    assert.equal(requests[1]?.body.maxRows, 50);
     assert.deepEqual(tab.result?.rows, [[51]]);
+    assert.equal(tab.resultPageOffset, 50);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test.each([
+  { name: "MySQL uses the original database and page", connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 }, schema: undefined, sql: "SELECT * FROM `users` LIMIT 50 OFFSET 50;", probeSql: "SELECT * FROM `users` LIMIT 51 OFFSET 50;" },
+  { name: "SQL Server uses the original database and page", connection: sqlServerConn("sqlserver-1"), schema: "private", sql: "SELECT * FROM [db].[private].[users] ORDER BY [id] OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;" },
+  {
+    name: "MySQL skips dispatch when the target changes during pagination planning",
+    connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 },
+    schema: undefined,
+    sql: "SELECT * FROM `users` LIMIT 50 OFFSET 50;",
+    probeSql: "SELECT * FROM `users` LIMIT 51 OFFSET 50;",
+    replaceDuringPlanning: true,
+  },
+])("table page restore: $name", async ({ connection, schema, sql, probeSql, replaceDuringPlanning }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const executions: { database: string; sql: string; fetchSize: number }[] = [];
+
+  connectionStore.addEphemeralConnection(connection);
+  const tabId = store.createTab(connection.id, "db", "users", "data", schema);
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  tab.lastExecutedSql = sql;
+  tab.resultPageLimit = 50;
+  tab.resultPageOffset = 50;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    if (probeSql && String(input) === "/api/query/prepare-pagination-plan") {
+      const { options } = JSON.parse(String(init?.body ?? "{}"));
+      assert.equal(options.queryBaseSql, sql);
+      assert.deepEqual(options.pagination, { limit: 50, offset: 50 });
+      if (replaceDuringPlanning) {
+        const config = connectionStore.getConfig(connection.id);
+        assert.ok(config);
+        config.host = "replacement.example";
+      }
+      return new Response(JSON.stringify({ sqlToExecute: sql, pageSql: sql, pageProbeSql: probeSql, useAgentResultSession: false }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (String(input) === "/api/query/execute-multi") {
+      executions.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[51]], affected_rows: 0, execution_time_ms: 1 }]), { headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    if (replaceDuringPlanning) await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      executions.map(({ database, sql, fetchSize }) => ({ database, sql, fetchSize })),
+      replaceDuringPlanning ? [] : [{ database: "db", sql: probeSql ?? sql, fetchSize: probeSql ? 51 : 50 }],
+    );
+    assert.equal(tab.resultEvicted, replaceDuringPlanning ? true : undefined);
     assert.equal(tab.resultPageOffset, 50);
   } finally {
     globalThis.fetch = originalFetch;

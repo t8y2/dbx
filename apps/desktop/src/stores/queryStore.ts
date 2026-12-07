@@ -111,7 +111,7 @@ import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
 import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
-import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
@@ -1318,6 +1318,7 @@ function isMysqlClientSessionLostError(error: unknown): boolean {
 }
 
 export const useQueryStore = defineStore("query", () => {
+  const openedDataTabTargets = new WeakMap<QueryTab, string>();
   const redisMonitors = new Map<string, () => void>();
   const t = getI18nT();
   const settingsStore = useSettingsStore();
@@ -4175,7 +4176,8 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     const id = uuid();
-    const dbType = useConnectionStore().getConfig(connectionId)?.db_type;
+    const connection = useConnectionStore().getConfig(connectionId);
+    const dbType = connection?.db_type;
     const tab: QueryTab = {
       id,
       title: title || `query_${tabs.value.length + 1}`,
@@ -4195,6 +4197,10 @@ export const useQueryStore = defineStore("query", () => {
       ...(mode === "query" ? { autoCommit: defaultAutoCommitForDbTypeWithSetting(dbType) } : {}),
     };
     if (mode === "query") tab.originalSql = initialSql ?? "";
+    if (mode === "data") {
+      const identity = resultReplayTargetIdentity(connection, { connectionId, database, catalog, schema });
+      if (identity) openedDataTabTargets.set(tab, identity);
+    }
     // Keep newly opened definitions beside the current session, while allowing
     // callers to explicitly retain append-at-end placement.
     const insertAfterActive = options.insertAfterActive ?? options.sourceView;
@@ -7023,7 +7029,7 @@ export const useQueryStore = defineStore("query", () => {
     closeTabsWhere((tab) => tabMatchesDroppedTableObject(tab, target));
   }
 
-  async function refreshDataTabInternal(id: string, options?: { supersedeBusy?: boolean; propagateBuildError?: boolean }): Promise<boolean> {
+  async function refreshDataTabInternal(id: string, options?: { supersedeBusy?: boolean; propagateBuildError?: boolean; restore?: { ownsTarget: () => boolean; validatesSql: (sql: string) => boolean } }): Promise<boolean> {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab || tab.mode !== "data" || (tab.isExecuting && !options?.supersedeBusy)) return false;
 
@@ -7106,11 +7112,13 @@ export const useQueryStore = defineStore("query", () => {
       if (!sql.trim()) throw new Error("Failed to build table refresh SQL");
       const current = tabs.value.find((candidate) => candidate.id === id);
       if (!current || current.executionId !== refreshPreparationId) return false;
+      if (options?.restore && (!options.restore.ownsTarget() || !options.restore.validatesSql(sql))) return false;
       updateSql(tab.id, sql);
       const executeOptions = {
         pagination: { limit, offset },
         preserveResultDuringExecution: true,
         publicationOrigin: "refresh" as const,
+        dataRestoreOwnsTarget: options?.restore?.ownsTarget,
       };
       let refreshExecuteError: unknown = undefined;
       let refreshExecutePublished: boolean | undefined;
@@ -7138,6 +7146,7 @@ export const useQueryStore = defineStore("query", () => {
         try {
           const fallbackSql = await buildRefreshSql(false);
           if (!stillOwnsFailedResult()) return false;
+          if (options?.restore && (!options.restore.ownsTarget() || !options.restore.validatesSql(fallbackSql))) return false;
           updateSql(tab.id, fallbackSql);
           const fallbackPublished = await executeTabSql(tab.id, fallbackSql, executeOptions);
           const retryTab = tabs.value.find((candidate) => candidate.id === id);
@@ -7155,9 +7164,11 @@ export const useQueryStore = defineStore("query", () => {
       return true;
     } catch (error) {
       const current = tabs.value.find((candidate) => candidate.id === id);
-      if (current?.executionId === refreshPreparationId) setErrorResult(id, error);
+      if (current?.executionId === refreshPreparationId && (!options?.restore || options.restore.ownsTarget())) setErrorResult(id, error);
       if (options?.propagateBuildError) throw error;
       return false;
+    } finally {
+      if (options?.restore && tab.executionId === refreshPreparationId && tabs.value.find((candidate) => candidate.id === id) === tab) setExecuting(id, false);
     }
   }
 
@@ -10171,6 +10182,7 @@ export const useQueryStore = defineStore("query", () => {
        */
       refreshActiveResultRun?: boolean;
       expectedResultExecution?: { sql: string; plan: NonNullable<QueryTab["resultReplayPlan"]>; metadataSql?: string; pageSql?: string; countSql?: string; runId?: string; targetIdentity: string };
+      dataRestoreOwnsTarget?: () => boolean;
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
@@ -10235,6 +10247,7 @@ export const useQueryStore = defineStore("query", () => {
     const resolveExecutionSchema = (connection: ConnectionConfig | undefined) => connectionQueryExecutionSchema(connection, executionDatabase, sqlServerQualifiesSqlWithTabSchema(connection) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
     const expectedResultExecution = options?.expectedResultExecution;
     const stillOwnsResultReplay = () => {
+      if (options?.dataRestoreOwnsTarget && !options.dataRestoreOwnsTarget()) return false;
       if (!expectedResultExecution) return true;
       const connection = useConnectionStore().getConfig(executionConnectionId);
       const target = { connectionId: executionConnectionId, database: executionDatabase, schema: resolveExecutionSchema(connection), catalog: executionCatalog };
@@ -10246,6 +10259,7 @@ export const useQueryStore = defineStore("query", () => {
         replayPageFitsCurrentLimit(expectedResultExecution.plan)
       );
     };
+    if (options?.dataRestoreOwnsTarget && !stillOwnsResultReplay()) return false;
     if (expectedResultExecution) {
       if (tab.activeResultRunId !== expectedResultExecution.runId) return false;
       if (!stillOwnsResultReplay()) {
@@ -10378,7 +10392,7 @@ export const useQueryStore = defineStore("query", () => {
     }
     tab.resultTotalRowCountLoading = false;
     const previousResultSessionClose = closeResultSession(tab, options?.pagination?.sessionId);
-    if (!preserveResultDuringExecution || !tab.result) {
+    if (!options?.dataRestoreOwnsTarget && (!preserveResultDuringExecution || !tab.result)) {
       if (!captureResultRun) void releaseResultLargeValues(tab.result, ...(tab.results ?? []));
       clearResultPayload(tab, { preserveCacheSnapshot: captureResultRun && pendingResultRunRestores.has(executionId) });
     }
@@ -10438,6 +10452,7 @@ export const useQueryStore = defineStore("query", () => {
       if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !stillOwnsResultReplay() || !ownsManualResultCursor()) return false;
       const connStore = useConnectionStore();
       let conn = connStore.getConfig(executionConnectionId);
+      const initialDataTarget = tab.mode === "data" ? resultReplayTargetIdentity(conn, { connectionId: executionConnectionId, database: executionDatabase, schema: resolveExecutionSchema(conn), catalog: executionCatalog }) : undefined;
       let mongoGeneratedShell: string | undefined;
       let mongoSqlConsidered = false;
       const applyMongoSql = (dbType: string | undefined) => {
@@ -11453,8 +11468,9 @@ export const useQueryStore = defineStore("query", () => {
       const ownsDispatch = () => !isReplayCancelled() && ownsManualResultCursor();
       let dispatchedReplayProof: Promise<string | undefined> | undefined;
       const captureResultTargetProof = () => {
-        if (tab.mode !== "query") return;
+        if (tab.mode !== "query" && tab.mode !== "data") return;
         const identity = resultReplayTargetIdentity(conn, indexRefreshScope);
+        if (tab.mode === "data" && initialDataTarget !== identity) return;
         if (identity && identity === resultReplayTargetIdentity(connStore.getConfig(executionConnectionId), indexRefreshScope)) {
           dispatchedReplayProof = hashResultReplayTarget(identity);
         }
@@ -11529,7 +11545,7 @@ export const useQueryStore = defineStore("query", () => {
           optionKeys: Object.keys(executionOptions),
           clientSession: Boolean(executionClientSessionId),
         });
-        if (expectedResultExecution && !ownsDispatch()) return [];
+        if ((expectedResultExecution || options?.dataRestoreOwnsTarget) && !ownsDispatch()) return [];
         captureResultTargetProof();
         executionDispatched = true;
         if (originalMysqlClient) ownsDispatchedMysqlClient = ownsOriginalMysqlClient;
@@ -11572,7 +11588,7 @@ export const useQueryStore = defineStore("query", () => {
         if (!manualSessionId || pendingManualTransactionStarts.get(id)?.epoch === executionTargetEpoch) {
           queryExecutionLog("info", "begin-manual-txn:start", { traceId, elapsed: elapsed() });
           try {
-            manualSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog, expectedResultExecution ? stillOwnsResultReplay : undefined);
+            manualSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog, expectedResultExecution || options?.dataRestoreOwnsTarget ? stillOwnsResultReplay : undefined);
             queryExecutionLog("info", "begin-manual-txn:done", { traceId, txnSessionId: manualSessionId, elapsed: elapsed() });
           } catch (error) {
             if (!ownsDispatch()) return false;
@@ -11605,7 +11621,7 @@ export const useQueryStore = defineStore("query", () => {
             if (!txnSessionId) throw new Error("Manual transaction session was not initialized");
             const executeInTransaction = (sessionId: string) => {
               const fetchPage = async (pageSize?: number, resultSessionId?: string) => {
-                if (expectedResultExecution && !ownsDispatch()) return [];
+                if ((expectedResultExecution || options?.dataRestoreOwnsTarget) && !ownsDispatch()) return [];
                 applyCurrentReplayRowLimit();
                 const args = [
                   sessionId,
@@ -11695,7 +11711,7 @@ export const useQueryStore = defineStore("query", () => {
               // the replacement, so its rollback guard captures idle.
               clearManualTransactionSession(tab, true);
               queryExecutionLog("info", "manual-txn:expired-recover", { traceId, elapsed: elapsed() });
-              const refreshedSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog, expectedResultExecution ? stillOwnsResultReplay : undefined);
+              const refreshedSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog, expectedResultExecution || options?.dataRestoreOwnsTarget ? stillOwnsResultReplay : undefined);
               if (!ownsDispatch() || tab.autoCommit !== false || tab.txnSessionId !== refreshedSessionId) throw new Error("Query canceled");
               queryExecutionLog("info", "manual-txn:restarted", { traceId, txnSessionId: refreshedSessionId, elapsed: elapsed() });
               return executeInTransaction(refreshedSessionId);
@@ -11807,11 +11823,12 @@ export const useQueryStore = defineStore("query", () => {
           ];
         }
       }
-      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !ownsManualResultCursor()) {
+      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !ownsManualResultCursor() || (options?.dataRestoreOwnsTarget && !stillOwnsResultReplay())) {
         invalidateDiscardedManualCursor();
         void releaseResultLargeValues(...responseResults);
         return false;
       }
+      if (options?.dataRestoreOwnsTarget) clearResultPayload(tab);
       // A single result has an unambiguous request boundary. This includes fetch and
       // transport, but excludes SQL preparation and the grid's later render work.
       if (clientRequestStartedAt !== undefined && responseResults.length === 1 && !responseResults[0]?.execution_error) {
@@ -12263,7 +12280,7 @@ export const useQueryStore = defineStore("query", () => {
           tab.txnPossiblyDirty = true;
         }
       }
-      if (!ownsCursorFailure) return false;
+      if (!ownsCursorFailure || (options?.dataRestoreOwnsTarget && !stillOwnsResultReplay())) return false;
       const current = findExecutionTab(id);
       if (current?.executionId === executionId) {
         failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
@@ -13389,33 +13406,36 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
-  function canReloadDataTabSql(tab: QueryTab, sql: string, connection: ConnectionConfig, savedTarget?: MultiDbExecutionTarget): boolean {
+  function dataTabSqlRestoreAction(tab: QueryTab, sql: string, connection: ConnectionConfig): "replay" | "refresh" | undefined {
     const table = tableMetaForDataTab(tab);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
-    if (!table || !databaseType) return false;
-    if (savedTarget) {
-      const schema = connectionQueryExecutionSchema(connection, tab.database, tab.schema, true);
-      if (savedTarget.connectionId !== tab.connectionId || savedTarget.database !== tab.database || savedTarget.catalog !== tab.tableMeta?.catalog || savedTarget.schema !== schema) return false;
-    }
+    if (!table || !databaseType) return;
 
     const { statements } = classifySqlRisk(sql, { dialect: databaseType });
     const [statement] = statements;
-    if (statements.length !== 1 || statement?.risk !== "read" || statement.firstKeyword !== "select") return false;
+    if (statements.length !== 1 || statement?.risk !== "read" || statement.firstKeyword !== "select") return;
     const { rowSources } = buildSqlSemanticModel(sql, 0, { databaseType });
     // Some drivers page an ordinary table SELECT through a derived table.
     let sources = rowSources;
     while (sources.length === 1 && sources[0]?.kind === "subquery") sources = sources[0].bodySources ?? [];
     const [source] = sources;
-    if (sources.length !== 1 || source?.kind !== "table" || source.name !== table.tableName || source.qualifierParts.length > 2) return false;
+    if (sources.length !== 1 || source?.kind !== "table" || source.name !== table.tableName || source.qualifierParts.length > 2) return;
     const qualifier = source.metadataTarget?.schema;
     const database = source.metadataTarget?.database;
-    return (!qualifier || qualifier === (table.schema || table.database)) && (!database || database === (table.catalog || table.database));
+    if ((qualifier && qualifier !== (table.schema || table.database)) || (database && database !== (table.catalog || table.database))) return;
+    if (!qualifier && usesTreeSchemaMode(databaseType)) {
+      const executionSchema = connectionQueryExecutionSchema(connection, tab.database, tab.schema, true);
+      // The table tree's schema does not constrain a bare name on engines such as PostgreSQL.
+      if (!table.schema || executionSchema !== table.schema) return table.schema ? "refresh" : undefined;
+    }
+    return "replay";
   }
 
   async function reloadEvictedTab(id: string, { reexecuteOnMissing = false }: { reexecuteOnMissing?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || !tab.resultEvicted) return;
     const cacheKey = tab.resultCacheKey;
+    const missingSnapshot = !!cacheKey || tab.resultCacheState === "missing";
     const run = tab.resultRuns?.find((item) => item.id === tab.activeResultRunId);
     const executionId = tab.executionId;
     const viewGeneration = tab.resultViewGeneration;
@@ -13453,22 +13473,51 @@ export const useQueryStore = defineStore("query", () => {
       if (restoreCachedResultPayload(tab, snapshot)) return;
     }
     tab.resultCacheState = "missing";
-    // A table page without a cache key can be restored on activation. A lost snapshot
-    // with a key waits for an explicit refresh, as do all evicted query results.
-    if (!reexecuteOnMissing && (tab.mode !== "data" || cacheKey)) return;
+    // Activation can recover a legacy table page. Recorded cache misses, including
+    // failed writes without a cache key, wait for an explicit refresh.
+    if (!reexecuteOnMissing && (tab.mode !== "data" || missingSnapshot)) return;
     const source = run ? await recoverResultSql(run) : await recoverResultSql(tab);
     if (!isCurrent()) return;
     if (tab.mode === "data") {
       const lastExecutedSql = source && "lastExecutedSql" in source ? source.lastExecutedSql : undefined;
       const sql = source?.resultInputSql ?? lastExecutedSql ?? source?.resultBaseSql;
       const connection = connStore.getConfig(tab.connectionId);
-      if (!sql?.trim() || !connection || !canReloadDataTabSql(tab, sql, connection, source?.resultExecutionTarget)) {
+      const action = sql?.trim() && connection ? dataTabSqlRestoreAction(tab, sql, connection) : undefined;
+      if (!action || !connection || !sql || (action === "refresh" && !reexecuteOnMissing)) {
         if (reexecuteOnMissing) markResultSqlUnavailable(tab);
+        return;
+      }
+      const savedTarget = source?.resultExecutionTarget ? { ...source.resultExecutionTarget } : undefined;
+      const capturedProof = source?.resultReplayPlan?.targetProof;
+      const table = { ...tableMetaForDataTab(tab) };
+      const identity = resultReplayTargetIdentity(connection, savedTarget ?? target);
+      const ownsTarget = () => {
+        const currentConfig = connStore.getConfig(target.connectionId);
+        const currentTable = tableMetaForDataTab(tab);
+        if (tabs.value.find((item) => item.id === id) !== tab || tab.mode !== "data" || tab.connectionId !== target.connectionId || tab.database !== target.database || tab.schema !== target.schema || tab.catalog !== target.catalog) return false;
+        if (currentTable?.tableName !== table?.tableName || currentTable?.database !== table?.database || currentTable?.schema !== table?.schema || currentTable?.catalog !== table?.catalog) return false;
+        if (savedTarget) {
+          const schema = connectionQueryExecutionSchema(currentConfig, tab.database, tab.schema, true);
+          return savedTarget.connectionId === tab.connectionId && savedTarget.database === tab.database && savedTarget.catalog === tab.tableMeta?.catalog && savedTarget.schema === schema && resultReplayTargetIdentity(currentConfig, savedTarget) === identity;
+        }
+        return resultReplayTargetIdentity(currentConfig, target) === identity;
+      };
+      // An in-memory legacy page can use the binding from when its table was opened.
+      // A modern result must prove the target from its actual SQL dispatch.
+      const targetProven = savedTarget ? !!capturedProof && (await hashResultReplayTarget(identity)) === capturedProof : !!identity && identity === openedDataTabTargets.get(toRaw(tab));
+      if (!isCurrent()) return;
+      if (!targetProven || !ownsTarget()) {
+        if (reexecuteOnMissing) markResultSqlUnavailable(tab);
+        return;
+      }
+      if (action === "refresh") {
+        await refreshDataTabInternal(tab.id, { restore: { ownsTarget, validatesSql: (refreshedSql) => dataTabSqlRestoreAction(tab, refreshedSql, connection) === "replay" } });
         return;
       }
       await executeTabSql(tab.id, sql, {
         resultBaseSql: source?.resultBaseSql ?? sql,
         resultSortedSql: source?.resultSortedSql,
+        dataRestoreOwnsTarget: ownsTarget,
         pagination: {
           limit: tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
           offset: tab.resultPageOffset ?? 0,

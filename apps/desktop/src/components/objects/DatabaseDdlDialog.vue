@@ -11,7 +11,6 @@ import { loadDatabaseDdl } from "@/lib/database/databaseDdl";
 import { createShikiSqlHighlighter, type SqlHighlighter } from "@/lib/sql/sqlHighlighter";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
-import type { DatabaseType } from "@/types/database";
 
 const props = defineProps<{
   open: boolean;
@@ -19,8 +18,6 @@ const props = defineProps<{
   database: string;
   catalog?: string;
   schema?: string;
-  databaseType: DatabaseType | undefined;
-  driverProfile?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -48,7 +45,7 @@ async function load() {
   error.value = "";
   try {
     await connectionStore.ensureConnected(props.connectionId);
-    const text = await loadDatabaseDdl({ connectionId: props.connectionId, database: props.database, catalog: props.catalog, schema: props.schema, databaseType: props.databaseType, driverProfile: props.driverProfile });
+    const text = await loadDatabaseDdl({ connectionId: props.connectionId, database: props.database, catalog: props.catalog, schema: props.schema, connection: connectionStore.getConfig(props.connectionId) });
     if (current !== requestId) return;
     ddl.value = text;
   } catch (e: any) {

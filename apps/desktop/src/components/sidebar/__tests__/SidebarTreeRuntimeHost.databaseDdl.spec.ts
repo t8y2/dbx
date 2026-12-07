@@ -16,11 +16,14 @@ import { useConnectionStore } from "@/stores/connectionStore";
 
 const connections = [
   { id: "mysql", name: "MySQL", db_type: "mysql", host: "localhost", port: 3306, username: "root", password: "" },
+  { id: "mysql-profile", name: "MySQL", db_type: "mysql", driver_profile: "mysql", host: "localhost", port: 3306, username: "root", password: "" },
   { id: "mariadb", name: "MariaDB", db_type: "mysql", driver_profile: "mariadb", host: "localhost", port: 3306, username: "root", password: "" },
   { id: "doris", name: "Doris", db_type: "mysql", driver_profile: "doris", host: "localhost", port: 9030, username: "root", password: "" },
-  { id: "selectdb", name: "SelectDB", db_type: "mysql", driver_profile: "selectdb", host: "localhost", port: 9030, username: "root", password: "" },
-  { id: "starrocks", name: "StarRocks", db_type: "mysql", driver_profile: "starrocks", host: "localhost", port: 9030, username: "root", password: "" },
   { id: "goldendb", name: "GoldenDB", db_type: "goldendb", host: "localhost", port: 3306, username: "root", password: "" },
+  { id: "gbase", name: "GBase", db_type: "gbase", host: "localhost", port: 5258, username: "root", password: "" },
+  { id: "jdbc-mysql", name: "JDBC MySQL", db_type: "jdbc", connection_string: "jdbc:mysql://localhost:3306/shop", host: "", port: 0, username: "root", password: "" },
+  { id: "jdbc-hive2", name: "JDBC Hive", db_type: "jdbc", connection_string: "jdbc:hive2://localhost:10000/default", host: "", port: 0, username: "root", password: "" },
+  { id: "jdbc-kyuubi", name: "JDBC Kyuubi", db_type: "jdbc", connection_string: "jdbc:kyuubi://localhost:10009/default", host: "", port: 0, username: "root", password: "" },
   { id: "manticore", name: "Manticore", db_type: "mysql", driver_profile: "manticoresearch", host: "localhost", port: 9306, username: "", password: "" },
   { id: "postgres", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "postgres", password: "" },
 ];
@@ -55,7 +58,7 @@ describe("database node View DDL", () => {
     document.body.innerHTML = "";
   });
 
-  it.each(["mysql", "mariadb", "doris", "selectdb", "starrocks", "goldendb"])("offers View DDL on a %s database and asks the parent to open the dialog", async (connectionId) => {
+  it.each(["mysql", "mysql-profile"])("offers View DDL on a %s database and asks the parent to open the dialog", async (connectionId) => {
     const onOpenDatabaseDdl = vi.fn();
     const host = await mountHost(onOpenDatabaseDdl);
     const node = databaseNode(connectionId, "shop");
@@ -68,7 +71,7 @@ describe("database node View DDL", () => {
     expect(onOpenDatabaseDdl.mock.calls[0]![0]).toMatchObject({ connectionId, database: "shop", type: "database" });
   });
 
-  it.each(["manticore", "postgres"])("keeps View DDL hidden on a %s database", async (connectionId) => {
+  it.each(["mariadb", "doris", "goldendb", "gbase", "jdbc-mysql", "jdbc-hive2", "jdbc-kyuubi", "manticore", "postgres"])("keeps View DDL hidden on a %s database", async (connectionId) => {
     const host = await mountHost();
     expect(viewDdl(host.buildContextMenu(databaseNode(connectionId, "app")))).toBeUndefined();
   });

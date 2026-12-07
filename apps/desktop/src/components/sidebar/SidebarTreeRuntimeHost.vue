@@ -2928,8 +2928,7 @@ async function openDdl() {
 const canViewDatabaseDdl = computed(() => {
   const node = activeNode.value;
   if (node.type !== "database" || !node.database || !node.connectionId) return false;
-  const config = connectionStore.getConfig(node.connectionId);
-  return supportsShowCreateDatabase(effectiveDatabaseTypeForConnection(config), config?.driver_profile);
+  return supportsShowCreateDatabase(connectionStore.getConfig(node.connectionId));
 });
 
 function openDatabaseDdl() {

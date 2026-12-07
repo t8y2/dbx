@@ -1,30 +1,23 @@
 import * as api from "@/lib/backend/api";
-import type { DatabaseType } from "@/types/database";
+import type { ConnectionConfig } from "@/types/database";
 
-// Engines with a dedicated database type whose server answers SHOW CREATE DATABASE.
-const SHOW_CREATE_DATABASE_TYPES = new Set<DatabaseType>(["doris", "starrocks", "goldendb"]);
-
-// `mysql` connections cover many MySQL-protocol servers through their driver profile, and not every
-// one of them has the statement (Manticore Search and OceanBase's Oracle mode do not, Dolt and
-// custom MySQL endpoints are unverified). Only these profiles are known to support it; a connection
-// without a profile is plain MySQL.
-const SHOW_CREATE_DATABASE_MYSQL_PROFILES = new Set(["mysql", "mariadb", "tidb", "oceanbase", "doris", "selectdb", "starrocks", "goldendb"]);
+export type DatabaseDdlConnection = Pick<ConnectionConfig, "db_type" | "driver_profile">;
 
 /**
- * Whether the connection's server supports `SHOW CREATE DATABASE`. `databaseType` is the effective type
- * (Doris/StarRocks profiles on a `mysql` connection already resolve to their own type).
+ * Whether View DDL is offered for a database of this connection: plain MySQL only for now.
+ *
+ * The raw `db_type` is checked on purpose. The effective type also reports "mysql" for GBase and for
+ * some JDBC connections (Kyuubi, Hive, ...), and the other MySQL-protocol profiles have not been
+ * run against a live server.
  */
-export function supportsShowCreateDatabase(databaseType: DatabaseType | undefined, driverProfile?: string | null): boolean {
-  if (!databaseType) return false;
-  if (SHOW_CREATE_DATABASE_TYPES.has(databaseType)) return true;
-  if (databaseType !== "mysql") return false;
-  const profile = driverProfile?.trim().toLowerCase();
-  return !profile || SHOW_CREATE_DATABASE_MYSQL_PROFILES.has(profile);
+export function supportsShowCreateDatabase(connection: DatabaseDdlConnection | undefined): boolean {
+  if (connection?.db_type !== "mysql") return false;
+  const profile = connection.driver_profile?.trim().toLowerCase();
+  return !profile || profile === "mysql";
 }
 
-/** SQL that returns the CREATE statement of a whole database, or null when the engine does not support it. */
-export function buildShowCreateDatabaseSql(databaseType: DatabaseType | undefined, database: string, driverProfile?: string | null): string | null {
-  if (!supportsShowCreateDatabase(databaseType, driverProfile)) return null;
+/** SQL that returns the CREATE statement of a whole MySQL database. */
+export function buildShowCreateDatabaseSql(database: string): string {
   return `SHOW CREATE DATABASE \`${database.replaceAll("`", "``")}\`;`;
 }
 
@@ -33,14 +26,13 @@ export interface DatabaseDdlTarget {
   database: string;
   catalog?: string;
   schema?: string;
-  databaseType: DatabaseType | undefined;
-  driverProfile?: string | null;
+  connection: DatabaseDdlConnection | undefined;
 }
 
 /** Runs SHOW CREATE DATABASE and returns the statement text the server reports. */
 export async function loadDatabaseDdl(target: DatabaseDdlTarget): Promise<string> {
-  const sql = buildShowCreateDatabaseSql(target.databaseType, target.database, target.driverProfile);
-  if (!sql) throw new Error("Database DDL is not available for this connection.");
+  if (!supportsShowCreateDatabase(target.connection)) throw new Error("Database DDL is not available for this connection.");
+  const sql = buildShowCreateDatabaseSql(target.database);
   const result = await api.executeQuery(target.connectionId, target.database, sql.replace(/;\s*$/, ""), target.schema, undefined, { catalog: target.catalog, maxRows: 10 });
   const row = result.rows[0];
   if (!row) throw new Error("The server returned no CREATE DATABASE statement.");

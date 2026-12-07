@@ -13,7 +13,6 @@ import { openSidebarDangerDialog } from "@/lib/sidebar/sidebarDangerDialog";
 import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";
 import { canClearDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import DatabaseDdlDialog from "@/components/objects/DatabaseDdlDialog.vue";
 import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDialect";
 import { objectBrowserTargetForNamespaceRow } from "@/lib/database/objectBrowserTarget";
@@ -237,7 +236,7 @@ function databaseContextMenuItems(row: DatabaseRow): ContextMenuItem[] {
     [
       ...(usesLightweightMysqlBrowser(props.connection) ? [capacityItem] : []),
       { sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: () => openDatabase(row.name), icon: Database },
-      ...(supportsShowCreateDatabase(effectiveDatabaseTypeForConnection(props.connection), props.connection.driver_profile)
+      ...(supportsShowCreateDatabase(props.connection)
         ? [
             {
               sidebarActionId: "contextMenu.viewDdl",
@@ -294,6 +293,10 @@ function openDatabaseDdl(target: { database: string; catalog?: string; schema?: 
   databaseDdlTarget.value = target;
   databaseDdlOpen.value = true;
 }
+
+watch(databaseDdlOpen, (open) => {
+  if (!open) databaseDdlTarget.value = null;
+});
 
 function openSidebarDatabaseDdl(node: TreeNode) {
   if (node.database) openDatabaseDdl({ database: node.database, catalog: node.catalog, schema: node.schema });
@@ -1077,16 +1080,7 @@ defineExpose({ focusSearch, refresh });
       @peek-structure="openSidebarTableStructure"
       @open-dialog-controller="sidebarDialogController = $event"
     />
-    <DatabaseDdlDialog
-      v-if="databaseDdlTarget"
-      v-model:open="databaseDdlOpen"
-      :connection-id="connection.id"
-      :database="databaseDdlTarget.database"
-      :catalog="databaseDdlTarget.catalog"
-      :schema="databaseDdlTarget.schema"
-      :database-type="effectiveDatabaseTypeForConnection(connection)"
-      :driver-profile="connection.driver_profile"
-    />
+    <DatabaseDdlDialog v-if="databaseDdlTarget" v-model:open="databaseDdlOpen" :connection-id="connection.id" :database="databaseDdlTarget.database" :catalog="databaseDdlTarget.catalog" :schema="databaseDdlTarget.schema" />
     <SidebarTreeItemDialogs v-if="sidebarDialogController" :controller="sidebarDialogController" @closed="sidebarDialogController = null" />
     <TableStructurePeekDialog
       v-if="tableStructureTarget"

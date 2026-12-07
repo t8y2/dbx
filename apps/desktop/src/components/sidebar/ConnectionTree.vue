@@ -196,10 +196,6 @@ const sidebarDdlTarget = ref<TreeNode | null>(null);
 const sidebarDdlOpen = ref(false);
 const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
 const sidebarDatabaseDdlOpen = ref(false);
-const sidebarDatabaseDdlConfig = computed(() => {
-  const connectionId = sidebarDatabaseDdlTarget.value?.connectionId;
-  return connectionId ? store.getConfig(connectionId) : undefined;
-});
 const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
@@ -1913,6 +1909,7 @@ async function focusSidebarTreeNode(nodeId: string) {
 function sidebarDialogOpen(): boolean {
   return (
     sidebarDdlOpen.value ||
+    sidebarDatabaseDdlOpen.value ||
     sidebarElasticsearchIndexMetadataOpen.value ||
     sidebarObjectSourceOpen.value ||
     sidebarPostgresSequenceOpen.value ||
@@ -2730,6 +2727,10 @@ watch(sidebarDdlOpen, (open) => {
   if (!open) sidebarDdlTarget.value = null;
 });
 
+watch(sidebarDatabaseDdlOpen, (open) => {
+  if (!open) sidebarDatabaseDdlTarget.value = null;
+});
+
 watch(sidebarElasticsearchIndexMetadataOpen, (open) => {
   if (!open) sidebarElasticsearchIndexMetadataTarget.value = null;
 });
@@ -3246,6 +3247,7 @@ onUnmounted(() => {
   sidebarContextMenuTarget.value = null;
   sidebarContextMenuItems.value = [];
   sidebarDdlTarget.value = null;
+  sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sidebarPostgresSequenceTarget.value = null;
@@ -3530,16 +3532,7 @@ defineExpose({
         {{ t("sidebar.disconnectAllActiveConnections") }}
       </Button>
     </div>
-    <SidebarDatabaseDdlDialog
-      v-if="sidebarDatabaseDdlTarget"
-      v-model:open="sidebarDatabaseDdlOpen"
-      :connection-id="sidebarDatabaseDdlTarget.connectionId!"
-      :database="sidebarDatabaseDdlTarget.database!"
-      :catalog="sidebarDatabaseDdlTarget.catalog"
-      :schema="sidebarDatabaseDdlTarget.schema"
-      :database-type="effectiveDatabaseTypeForConnection(sidebarDatabaseDdlConfig)"
-      :driver-profile="sidebarDatabaseDdlConfig?.driver_profile"
-    />
+    <SidebarDatabaseDdlDialog v-if="sidebarDatabaseDdlTarget" v-model:open="sidebarDatabaseDdlOpen" :connection-id="sidebarDatabaseDdlTarget.connectionId!" :database="sidebarDatabaseDdlTarget.database!" :catalog="sidebarDatabaseDdlTarget.catalog" :schema="sidebarDatabaseDdlTarget.schema" />
     <SidebarDdlViewDialog
       v-if="sidebarDdlTarget"
       v-model:open="sidebarDdlOpen"

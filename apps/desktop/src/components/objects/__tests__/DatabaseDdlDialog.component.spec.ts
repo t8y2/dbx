@@ -32,7 +32,7 @@ async function mountDialog() {
   vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined as never);
   const state = reactive({ open: true });
   const app = createApp({
-    render: () => h(DatabaseDdlDialog, { open: state.open, "onUpdate:open": (value: boolean) => (state.open = value), connectionId: "c1", database: "shop", databaseType: "mysql" }),
+    render: () => h(DatabaseDdlDialog, { open: state.open, "onUpdate:open": (value: boolean) => (state.open = value), connectionId: "c1", database: "shop" }),
   });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} }, missingWarn: false, fallbackWarn: false }));

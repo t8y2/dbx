@@ -5453,6 +5453,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "詳細情報をコピー",
     name: "名前",
     fullPath: "フルパス",
+    copyConnectionId: "接続 ID",
     copyQualifiedName: "完全修飾名をコピー",
     copyQualifiedNameSameConnection: "完全修飾名をコピーするには、同じ接続のオブジェクトを選択してください。",
     copyQualifiedNameUnavailable: "{name} の完全修飾名を解決できません。",

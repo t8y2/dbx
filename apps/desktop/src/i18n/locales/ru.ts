@@ -5231,6 +5231,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Копировать расширенную информацию",
     name: "Имя",
     fullPath: "Полный путь",
+    copyConnectionId: "ID подключения",
     copyQualifiedName: "Копировать полное имя",
     copyQualifiedNameSameConnection: "Выберите объекты одного подключения, чтобы скопировать полные имена.",
     copyQualifiedNameUnavailable: "Не удалось определить полное имя для {name}.",

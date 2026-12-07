@@ -3145,6 +3145,66 @@ function copyNameMenuItem(): ContextMenuItem {
   return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
 }
 
+function selectedConnectionCopyTargets(): TreeNode[] {
+  // Multi-select parity with delete/move/duplicate: all selected rows must be connections.
+  return selectedConnectionClipboardTargets(activeNode.value, selectedTreeNodesInVisibleOrder());
+}
+
+function connectionGroupNamePath(connectionId: string): string[] {
+  return connectionStore.connectionGroupPaths.get(connectionId) ?? [];
+}
+
+function connectionFullPathText(node: TreeNode): string {
+  // Sidebar path convention is " / " (AppSidebar group titles, connectionGroupOptions).
+  const connectionId = node.connectionId;
+  const name = (connectionId ? connectionStore.getConfig(connectionId)?.name?.trim() : "") || copyNameForTreeNode(node);
+  return connectionId ? [...connectionGroupNamePath(connectionId), name].join(" / ") : name;
+}
+
+async function copyConnectionFullPath() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  try {
+    await copyToClipboard(nodes.map(connectionFullPathText).join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+async function copyConnectionId() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  const ids = nodes.map((node) => node.connectionId).filter((id): id is string => !!id);
+  if (ids.length === 0) return;
+  try {
+    await copyToClipboard(ids.join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+/** Connection rows copy an unambiguous identifier: name, group path + name, or the MCP connection id. */
+function connectionCopyNameMenuItem(): ContextMenuItem {
+  const node = activeNode.value;
+  if (!node.connectionId) return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
+  const targets = selectedConnectionCopyTargets();
+  const candidates: TreeNode[] = targets.length > 0 ? targets : [node];
+  const grouped = candidates.some((target) => !!target.connectionId && connectionGroupNamePath(target.connectionId).length > 0);
+  return {
+    sidebarActionId: "contextMenu.copyName",
+    label: t("contextMenu.copyName"),
+    icon: Copy,
+    children: [
+      // The parent is a submenu trigger, so the Mod+C hint must live on the real copy entry.
+      { sidebarActionId: "contextMenu.name", label: t("contextMenu.name"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value },
+      ...(grouped ? [{ sidebarActionId: "contextMenu.fullPath", label: t("contextMenu.fullPath"), action: copyConnectionFullPath, icon: Copy }] : []),
+      { sidebarActionId: "contextMenu.copyConnectionId", label: t("contextMenu.copyConnectionId"), action: copyConnectionId, icon: Copy },
+    ],
+  };
+}
+
 const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionUrlCopyFormat, string> = {
   url: "contextMenu.copyConnectionUrl",
   urlWithPassword: "contextMenu.copyConnectionUrlWithPassword",
@@ -8015,7 +8075,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
       items.push({ sidebarActionId: "plDebug.recovery", label: t("plDebug.recovery.title"), action: () => openPlDebugRecovery(node.connectionId!), icon: RefreshCw });
     }
     items.push({ label: "", separator: true });
-    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push(connectionCopyNameMenuItem());
     const connectionUrlCopyMenu = connectionUrlCopyMenuItem();
     if (connectionUrlCopyMenu) items.push(connectionUrlCopyMenu);
     items.push({ label: "", separator: true });

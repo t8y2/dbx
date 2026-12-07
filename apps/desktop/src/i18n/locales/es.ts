@@ -5289,6 +5289,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Copiar información avanzada",
     name: "Nombre",
     fullPath: "Ruta completa",
+    copyConnectionId: "ID de conexión",
     copyQualifiedName: "Copiar nombre completo",
     copyQualifiedNameSameConnection: "Selecciona objetos de una misma conexión para copiar sus nombres completos.",
     copyQualifiedNameUnavailable: "No se puede resolver el nombre completo de {name}.",

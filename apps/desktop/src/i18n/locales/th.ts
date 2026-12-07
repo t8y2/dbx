@@ -5397,6 +5397,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "คัดลอกข้อมูลขั้นสูง",
     name: "ชื่อ",
     fullPath: "Path เต็ม",
+    copyConnectionId: "ID การเชื่อมต่อ",
     copyQualifiedName: "คัดลอกชื่อแบบระบุครบถ้วน",
     copyQualifiedNameSameConnection: "เลือกออบเจ็กต์จากการเชื่อมต่อเดียวกันเพื่อคัดลอกชื่อแบบระบุครบถ้วน",
     copyQualifiedNameUnavailable: "ไม่สามารถระบุชื่อแบบครบถ้วนของ {name} ได้",

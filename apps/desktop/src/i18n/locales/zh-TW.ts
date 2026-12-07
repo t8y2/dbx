@@ -5087,6 +5087,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "複製進階資訊",
     name: "名稱",
     fullPath: "完整路徑",
+    copyConnectionId: "連線 ID",
     copyQualifiedName: "複製限定名稱",
     copyQualifiedNameSameConnection: "請選取來自同一連線的物件以複製限定名稱。",
     copyQualifiedNameUnavailable: "無法解析 {name} 的限定名稱。",

@@ -4317,6 +4317,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Salin info lanjutan",
     name: "Nama",
     fullPath: "Path Lengkap",
+    copyConnectionId: "ID Koneksi",
     copyFinalProxyPort: "Salin Port Proxy Akhir",
     finalProxyPortCopied: "Port proxy akhir {port} disalin",
     copyConnectionInfo: "Salin Info Koneksi",

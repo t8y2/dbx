@@ -3,7 +3,6 @@
 import { createApp, nextTick, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ZoomControls from "@/components/diagram/ZoomControls.vue";
-import { setUiAnimationsEnabled } from "@/lib/app/appMotion";
 
 const vueFlowMock = vi.hoisted(() => ({
   zoomIn: vi.fn(),
@@ -38,7 +37,6 @@ function mountZoom(props: { canUndo?: boolean; canRedo?: boolean } = {}) {
 
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
-  setUiAnimationsEnabled(false);
   document.body.innerHTML = "";
   vueFlowMock.zoomIn.mockClear();
   vueFlowMock.zoomOut.mockClear();
@@ -46,8 +44,7 @@ afterEach(() => {
 });
 
 describe("ZoomControls", () => {
-  it.each([false, true])("emits undo/redo and zooms with the configured motion (animations: %s)", async (animations) => {
-    setUiAnimationsEnabled(animations);
+  it("emits undo/redo and calls vue-flow zoom helpers", async () => {
     const { container, emits } = mountZoom();
     await nextTick();
     const buttons = container.querySelectorAll("button");
@@ -61,11 +58,9 @@ describe("ZoomControls", () => {
     buttons[5].dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     expect(emits).toEqual(["undo", "redo"]);
-    const duration = animations ? 150 : 0;
-    expect(vueFlowMock.zoomIn).toHaveBeenCalledWith({ duration });
-    expect(vueFlowMock.zoomOut).toHaveBeenCalledWith({ duration });
+    expect(vueFlowMock.zoomIn).toHaveBeenCalled();
+    expect(vueFlowMock.zoomOut).toHaveBeenCalled();
     expect(vueFlowMock.fitView).toHaveBeenCalledTimes(2);
-    expect(vueFlowMock.fitView).toHaveBeenCalledWith(expect.objectContaining({ duration }));
   });
 
   it("disables undo/redo when props are false", async () => {

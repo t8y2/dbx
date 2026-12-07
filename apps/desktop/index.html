@@ -88,11 +88,12 @@
         border: 2px solid rgba(107, 114, 128, 0.22);
         border-top-color: currentColor;
         border-radius: 999px;
+        animation: dbx-startup-spin 0.8s linear infinite;
       }
 
-      @media (prefers-reduced-motion: no-preference) {
-        html[data-dbx-ui-motion] #startup-loading .startup-spinner {
-          animation: dbx-startup-spin 0.8s linear infinite;
+      @media (prefers-reduced-motion: reduce) {
+        #startup-loading .startup-spinner {
+          animation: none;
         }
       }
 
@@ -116,11 +117,6 @@
         try {
           mode = localStorage.getItem("dbx-theme");
           cornerStyle = localStorage.getItem("dbx-corner-style");
-          const scope = window.__DBX_APPEARANCE_SCOPE__;
-          const suffix = scope ? `:${scope}` : "";
-          const choice = localStorage.getItem(`dbx-ui-animations-write${suffix}`)?.match(/^choice:[^:]+:(true|false)$/);
-          const motion = choice?.[1] ?? localStorage.getItem(`dbx-ui-animations${suffix}`);
-          root.toggleAttribute("data-dbx-ui-motion", motion === "true" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
         } catch {}
 
         const followsSystem = mode === "system" || mode === "soft-system";
@@ -209,12 +205,22 @@
             listSeparator: "、",
             macTitle: "当前系统的 WebKit 版本过旧，DBX 界面无法正常显示",
             macBody: "DBX 的界面由 macOS 内置的 WebKit 渲染，而这台 Mac 上的 WebKit 版本过旧，缺少 DBX 需要的 CSS 特性，界面会显示异常。",
-            macSteps: ["打开「系统设置 → 通用 → 软件更新」，把 macOS 升级到 Monterey 的最新版本（12.7.6）。", "在同一页面把 Safari 升级到最新版（Monterey 最高支持 Safari 17.6）。", "完全退出 DBX，然后重新打开。"],
+            macSteps: [
+              "打开「系统设置 → 通用 → 软件更新」，把 macOS 升级到 Monterey 的最新版本（12.7.6）。",
+              "在同一页面把 Safari 升级到最新版（Monterey 最高支持 Safari 17.6）。",
+              "完全退出 DBX，然后重新打开。",
+            ],
             macNote: "升级 Safari 会同时更新系统 WebKit，DBX 不需要重新安装。",
             webTitle: "当前浏览器版本过旧，DBX 界面无法正常显示",
             webBody: "检测到 {engine}，该版本过旧，缺少 DBX 需要的 CSS 特性，界面会显示异常。",
-            webSteps: ["请把浏览器升级到最新版本（Chrome、Edge、Firefox、Safari 均可）。", "升级完成后重新打开 DBX。"],
-            desktopSteps: ["请把操作系统升级到最新版本，以便同步更新系统内置的 WebView。", "完全退出 DBX，然后重新打开。"],
+            webSteps: [
+              "请把浏览器升级到最新版本（Chrome、Edge、Firefox、Safari 均可）。",
+              "升级完成后重新打开 DBX。",
+            ],
+            desktopSteps: [
+              "请把操作系统升级到最新版本，以便同步更新系统内置的 WebView。",
+              "完全退出 DBX，然后重新打开。",
+            ],
             webNote: "如果浏览器由公司统一分发、无法自行升级，请联系 IT 部门。",
             macBanner: "检测到 {engine}，部分样式可能显示异常。请在「系统设置 → 通用 → 软件更新」把 Safari 升级到最新版，再重新打开 DBX。",
             desktopBanner: "检测到 {engine}，部分样式可能显示异常。建议升级操作系统以更新系统内置的 WebView，再重新打开 DBX。",
@@ -227,12 +233,22 @@
             listSeparator: "、",
             macTitle: "目前系統的 WebKit 版本過舊，DBX 介面無法正常顯示",
             macBody: "DBX 的介面由 macOS 內建的 WebKit 算繪，而這台 Mac 上的 WebKit 版本過舊，缺少 DBX 需要的 CSS 特性，介面會顯示異常。",
-            macSteps: ["打開「系統設定 → 一般 → 軟體更新」，把 macOS 更新到 Monterey 的最新版本（12.7.6）。", "在同一頁面把 Safari 更新到最新版（Monterey 最高支援 Safari 17.6）。", "完整結束 DBX，然後重新打開。"],
+            macSteps: [
+              "打開「系統設定 → 一般 → 軟體更新」，把 macOS 更新到 Monterey 的最新版本（12.7.6）。",
+              "在同一頁面把 Safari 更新到最新版（Monterey 最高支援 Safari 17.6）。",
+              "完整結束 DBX，然後重新打開。",
+            ],
             macNote: "更新 Safari 會同時更新系統 WebKit，DBX 不需要重新安裝。",
             webTitle: "目前瀏覽器版本過舊，DBX 介面無法正常顯示",
             webBody: "偵測到 {engine}，該版本過舊，缺少 DBX 需要的 CSS 特性，介面會顯示異常。",
-            webSteps: ["請把瀏覽器更新到最新版本（Chrome、Edge、Firefox、Safari 皆可）。", "更新完成後重新打開 DBX。"],
-            desktopSteps: ["請把作業系統更新到最新版本，以便同步更新系統內建的 WebView。", "完整結束 DBX，然後重新打開。"],
+            webSteps: [
+              "請把瀏覽器更新到最新版本（Chrome、Edge、Firefox、Safari 皆可）。",
+              "更新完成後重新打開 DBX。",
+            ],
+            desktopSteps: [
+              "請把作業系統更新到最新版本，以便同步更新系統內建的 WebView。",
+              "完整結束 DBX，然後重新打開。",
+            ],
             webNote: "如果瀏覽器由公司統一派送、無法自行更新，請聯絡 IT 部門。",
             macBanner: "偵測到 {engine}，部分樣式可能顯示異常。請在「系統設定 → 一般 → 軟體更新」把 Safari 更新到最新版，再重新打開 DBX。",
             desktopBanner: "偵測到 {engine}，部分樣式可能顯示異常。建議更新作業系統以更新系統內建的 WebView，再重新打開 DBX。",
@@ -245,12 +261,22 @@
             listSeparator: ", ",
             macTitle: "This Mac's WebKit is too old for DBX to render correctly",
             macBody: "DBX renders its UI with the WebKit built into macOS, and the WebKit on this Mac is too old: it is missing CSS features DBX relies on, so the UI renders incorrectly.",
-            macSteps: ["Open System Settings → General → Software Update and update macOS to the latest Monterey release (12.7.6).", "Update Safari to the latest version from the same panel (Monterey supports up to Safari 17.6).", "Quit DBX completely, then open it again."],
+            macSteps: [
+              "Open System Settings → General → Software Update and update macOS to the latest Monterey release (12.7.6).",
+              "Update Safari to the latest version from the same panel (Monterey supports up to Safari 17.6).",
+              "Quit DBX completely, then open it again.",
+            ],
             macNote: "Updating Safari also updates the system WebKit, so DBX does not need to be reinstalled.",
             webTitle: "This browser is too old for DBX to render correctly",
             webBody: "Detected {engine}, which is too old: it is missing CSS features DBX relies on, so the UI renders incorrectly.",
-            webSteps: ["Update your browser to the latest version (any modern Chrome, Edge, Firefox or Safari works).", "Reopen DBX once the update is done."],
-            desktopSteps: ["Update your operating system to the latest version so the built-in WebView is updated too.", "Quit DBX completely, then open it again."],
+            webSteps: [
+              "Update your browser to the latest version (any modern Chrome, Edge, Firefox or Safari works).",
+              "Reopen DBX once the update is done.",
+            ],
+            desktopSteps: [
+              "Update your operating system to the latest version so the built-in WebView is updated too.",
+              "Quit DBX completely, then open it again.",
+            ],
             webNote: "If your browser is managed by your company and cannot be updated, please contact IT.",
             macBanner: "Detected {engine}. Some styles may render incorrectly - update Safari from System Settings > General > Software Update, then reopen DBX.",
             desktopBanner: "Detected {engine}. Some styles may render incorrectly - update your operating system so its built-in WebView is updated, then reopen DBX.",
@@ -271,8 +297,14 @@
             macNote: "La mise à jour de Safari met aussi à jour le WebKit du système ; DBX n'a pas besoin d'être réinstallé.",
             webTitle: "Ce navigateur est trop ancien pour que DBX s'affiche correctement",
             webBody: "{engine} a été détecté, mais cette version est trop ancienne : il lui manque des fonctionnalités CSS utilisées par DBX, l'interface s'affiche donc incorrectement.",
-            webSteps: ["Mettez votre navigateur à jour vers la dernière version (tout Chrome, Edge, Firefox ou Safari récent convient).", "Rouvrez DBX une fois la mise à jour terminée."],
-            desktopSteps: ["Mettez votre système d'exploitation à jour vers la dernière version afin que le WebView intégré soit également mis à jour.", "Quittez complètement DBX, puis rouvrez-le."],
+            webSteps: [
+              "Mettez votre navigateur à jour vers la dernière version (tout Chrome, Edge, Firefox ou Safari récent convient).",
+              "Rouvrez DBX une fois la mise à jour terminée.",
+            ],
+            desktopSteps: [
+              "Mettez votre système d'exploitation à jour vers la dernière version afin que le WebView intégré soit également mis à jour.",
+              "Quittez complètement DBX, puis rouvrez-le.",
+            ],
             webNote: "Si votre navigateur est géré par votre entreprise et ne peut pas être mis à jour, contactez le service informatique.",
             macBanner: "{engine} a été détecté. Certains styles peuvent s'afficher incorrectement — mettez Safari à jour depuis Réglages Système > Général > Mise à jour de logiciels, puis rouvrez DBX.",
             desktopBanner: "{engine} a été détecté. Certains styles peuvent s'afficher incorrectement — mettez votre système d'exploitation à jour afin que son WebView intégré soit actualisé, puis rouvrez DBX.",
@@ -345,9 +377,22 @@
         }
 
         function describeEngine(ua) {
-          const match = /Edg\/(\d+)/.exec(ua) || /OPR\/(\d+)/.exec(ua) || /Firefox\/(\d+)/.exec(ua) || /Chrome\/(\d+)/.exec(ua) || /Version\/([\d.]+).*Safari/.exec(ua);
+          const match =
+            /Edg\/(\d+)/.exec(ua) ||
+            /OPR\/(\d+)/.exec(ua) ||
+            /Firefox\/(\d+)/.exec(ua) ||
+            /Chrome\/(\d+)/.exec(ua) ||
+            /Version\/([\d.]+).*Safari/.exec(ua);
           if (!match) return "";
-          const name = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : "Safari";
+          const name = /Edg\//.test(ua)
+            ? "Edge"
+            : /OPR\//.test(ua)
+              ? "Opera"
+              : /Firefox\//.test(ua)
+                ? "Firefox"
+                : /Chrome\//.test(ua)
+                  ? "Chrome"
+                  : "Safari";
           return name + " " + match[1];
         }
 
@@ -411,19 +456,33 @@
               "font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
               "font-size:13px;line-height:1.6;",
               banner
-                ? "position:fixed;left:50%;transform:translateX(-50%);bottom:16px;width:calc(100vw - 32px);max-width:520px;" + "border:1px solid " + color.border + ";border-radius:10px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,0.14);"
+                ? "position:fixed;left:50%;transform:translateX(-50%);bottom:16px;width:calc(100vw - 32px);max-width:520px;" +
+                  "border:1px solid " + color.border + ";border-radius:10px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,0.14);"
                 : "position:fixed;top:0;left:0;right:0;bottom:0;display:flex;overflow:auto;padding:24px;",
             ].join(""),
           );
           surface.setAttribute(banner ? "data-dbx-compat-banner" : "data-dbx-compat-gate", tier);
 
-          const card = banner ? surface : el("div", "margin:auto;max-width:620px;width:100%;box-sizing:border-box;border:1px solid " + color.border + ";border-radius:12px;padding:22px;background:" + color.background + ";");
+          const card = banner
+            ? surface
+            : el(
+                "div",
+                "margin:auto;max-width:620px;width:100%;box-sizing:border-box;border:1px solid " +
+                  color.border +
+                  ";border-radius:12px;padding:22px;background:" +
+                  color.background +
+                  ";",
+              );
 
           if (!banner) {
-            card.appendChild(el("div", "font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:" + color.subtle + ";margin-bottom:10px;", "DBX"));
+            card.appendChild(
+              el("div", "font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:" + color.subtle + ";margin-bottom:10px;", "DBX"),
+            );
             card.appendChild(el("h1", "margin:0 0 10px;font-size:17px;font-weight:600;line-height:1.4;", mac ? copy.macTitle : copy.webTitle));
           }
-          card.appendChild(el("p", "margin:0 0 12px;color:" + color.muted + ";", banner ? format(bannerText, values) : format(mac ? copy.macBody : copy.webBody, values)));
+          card.appendChild(
+            el("p", "margin:0 0 12px;color:" + color.muted + ";", banner ? format(bannerText, values) : format(mac ? copy.macBody : copy.webBody, values)),
+          );
 
           if (!banner) {
             const list = el("ol", "margin:0 0 12px;padding-left:20px;");
@@ -436,9 +495,27 @@
 
           const footer = el("div", "display:flex;flex-wrap:wrap;align-items:center;gap:10px;");
           if (!banner) {
-            footer.appendChild(el("span", "font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:" + color.subtle + ";background:" + color.surface + ";border-radius:6px;padding:4px 8px;overflow-wrap:anywhere;", detail));
+            footer.appendChild(
+              el(
+                "span",
+                "font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:" +
+                  color.subtle +
+                  ";background:" +
+                  color.surface +
+                  ";border-radius:6px;padding:4px 8px;overflow-wrap:anywhere;",
+                detail,
+              ),
+            );
           }
-          const dismiss = el("button", "font:inherit;font-size:12px;cursor:pointer;border:1px solid " + color.border + ";border-radius:6px;background:transparent;color:" + color.text + ";padding:6px 12px;", banner ? copy.dismiss : copy.continue);
+          const dismiss = el(
+            "button",
+            "font:inherit;font-size:12px;cursor:pointer;border:1px solid " +
+              color.border +
+              ";border-radius:6px;background:transparent;color:" +
+              color.text +
+              ";padding:6px 12px;",
+            banner ? copy.dismiss : copy.continue,
+          );
           dismiss.setAttribute("type", "button");
           dismiss.setAttribute("data-dbx-compat-dismiss", "");
           dismiss.addEventListener("click", () => {
@@ -471,7 +548,11 @@
           // renders and the notice degrades to the dismissible banner. This also keeps
           // builds that ship a fixed Chromium-109-based webview out of the blocking tier.
           const missingColors = missingFatal.filter((name) => name !== "layer");
-          report.tier = missingFatal.includes("layer") ? "fatal" : missingColors.length || missingDegraded.length ? "degraded" : "ok";
+          report.tier = missingFatal.includes("layer")
+            ? "fatal"
+            : missingColors.length || missingDegraded.length
+              ? "degraded"
+              : "ok";
 
           let override = null;
           try {

@@ -58,7 +58,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mountPage(theme?: string) {
+async function mountPage() {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -89,13 +89,6 @@ async function mountPage(theme?: string) {
   app.use(i18n);
   app.mount(host);
   await settle();
-  if (theme) {
-    const themeTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t(theme));
-    expect(themeTab).toBeDefined();
-    themeTab!.focus();
-    await settle();
-    expect(themeTab!.getAttribute("aria-selected")).toBe("true");
-  }
   const changeFontSize = async () => {
     const input = host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')!;
     input.value = "19";
@@ -141,7 +134,7 @@ describe.each([
 ])("$key setting", ({ key, toggleId, defaultValue }) => {
   it("applies both toggle values and reloads them when old settings have no field", async () => {
     backend.saved = {};
-    const { store } = await mountPage(key === "showConnectionGroupPath" ? "settings.editorThemeEditing" : "settings.editorThemeCompletion");
+    const { store } = await mountPage();
     const toggle = host.querySelector<HTMLButtonElement>(`#${toggleId}`)!;
     const apply = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("settings.apply"))!;
 

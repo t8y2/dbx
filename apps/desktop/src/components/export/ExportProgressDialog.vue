@@ -128,7 +128,7 @@ watch(
           <template v-if="status === 'PreparingSnapshot' || status === 'Running' || status === 'Writing'">
             <div v-if="totalRows && status !== 'PreparingSnapshot'" class="h-full bg-primary rounded-full transition-[width] duration-300" :style="{ width: `${progressPercent}%` }" />
             <div v-else class="h-full w-full overflow-hidden rounded-full">
-              <div data-indeterminate-progress class="export-progress-indeterminate h-full rounded-full bg-primary" />
+              <div class="export-progress-indeterminate h-full rounded-full bg-primary" />
             </div>
           </template>
           <div v-else-if="status === 'Done'" class="h-full bg-green-500 rounded-full" style="width: 100%" />

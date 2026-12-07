@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ListFilter, SlidersHorizontal } from "@lucide/vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 
 defineProps<{
   filtered: boolean;
@@ -10,7 +9,7 @@ defineProps<{
 
 <template>
   <span data-sidebar-list-options-icon class="sidebar-list-options-icon relative block h-3.5 w-3.5" :class="{ 'sidebar-list-options-icon--filtered': filtered, 'sidebar-list-options-icon--open': open }" aria-hidden="true">
-    <Transition :css="uiMotionEnabled" name="sidebar-filter-symbol">
+    <Transition name="sidebar-filter-symbol">
       <ListFilter v-if="filtered" key="filtered" data-sidebar-filtered-icon class="sidebar-filter-symbol absolute inset-0 h-3.5 w-3.5" />
       <SlidersHorizontal v-else key="unfiltered" data-sidebar-unfiltered-icon class="sidebar-filter-symbol absolute inset-0 h-3.5 w-3.5" />
     </Transition>

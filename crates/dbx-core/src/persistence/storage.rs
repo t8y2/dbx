@@ -415,6 +415,11 @@ pub struct MigrationPreflight {
     /// signature failures apart.
     #[serde(default)]
     pub error_detail: Option<String>,
+    /// Stage inside the migration that produced the persisted failure code.
+    /// A fixed stage name only, never error text or configuration values, so
+    /// it can join the redacted diagnostic export.
+    #[serde(default)]
+    pub failed_stage: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -611,8 +616,6 @@ pub struct AppAppearanceSettings {
     pub custom_ui_colors_dark: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_animations_enabled: Option<bool>,
 }
 
 /// A partial appearance update. Patches are applied in one SQLite transaction
@@ -632,8 +635,6 @@ pub struct AppAppearanceSettingsPatch {
     pub custom_ui_colors_dark: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_animations_enabled: Option<bool>,
 }
 
 /// Access ceiling the user granted a plugin's tools on the external `dbx`
@@ -2138,6 +2139,13 @@ impl Storage {
         } else {
             stored.state.clone()
         };
+        let failed_stage = if state == MigrationState::Failed {
+            serde_json::from_str::<serde_json::Value>(&stored.counts_json)
+                .ok()
+                .and_then(|counts| counts.get("failedStage").and_then(serde_json::Value::as_str).map(str::to_string))
+        } else {
+            None
+        };
         let needs_migration = matches!(state, MigrationState::Failed | MigrationState::Running)
             || (has_legacy_data && !matches!(state, MigrationState::Succeeded | MigrationState::NotRequired));
         let key_recovery_required =
@@ -2207,6 +2215,7 @@ impl Storage {
             error_message,
             error_code,
             error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
+            failed_stage,
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -2283,6 +2292,7 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
+        let mut stage = "preflight";
         let result = async {
             let preflight = self.inspect_data_migration().await?;
             if preflight.is_ready() {
@@ -2300,6 +2310,7 @@ impl Storage {
             if !preflight.key_provider_available && !preflight.key_creation_allowed {
                 return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
             }
+            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -2308,15 +2319,22 @@ impl Storage {
                 Some(&migration_counts_json(&preflight)),
             )
             .await?;
+            stage = "backup";
             backup_path = Some(self.create_migration_backup().await.map_err(|_| "BACKUP_FAILED".to_string())?);
             let backup_path = backup_path.as_deref().unwrap();
             self.set_migration_state(MigrationState::Running, Some(backup_path), None, None, None).await?;
             data_started = true;
+            stage = "secret-codec";
             let codec = self.secret_codec(preflight.key_creation_allowed)?;
+            stage = "database-legacy-migrations";
             self.run_database_legacy_migrations(&codec).await?;
+            stage = "legacy-json-import";
             self.migrate_from_json_staged(self.data_dir()).await?;
+            stage = "verify";
             let verified = self.verify_migration().await?;
+            stage = "finalize-legacy-json";
             let renamed = self.finalize_legacy_json_files().await?;
+            stage = "mark-succeeded";
             self.set_migration_state(
                 MigrationState::Succeeded,
                 Some(backup_path),
@@ -2334,6 +2352,7 @@ impl Storage {
                         );
                     }
                     counts["legacyBakFiles"] = serde_json::Value::Object(files);
+                    counts["failedStage"] = serde_json::Value::Null;
                     counts.to_string()
                 }),
             )
@@ -2355,6 +2374,9 @@ impl Storage {
             Err(error) => {
                 self.invalidate_secret_codec();
                 let mut code = migration_error_code(&error).to_string();
+                // The status record only keeps a sanitized message, so the raw
+                // failure must reach the log or it cannot be diagnosed later.
+                log::error!("secret-store migration failed at stage '{stage}' (code {code}): {error}");
                 if data_started {
                     if let Some(path) = backup_path.as_deref() {
                         if self.restore_database_backup(path).await.is_err() {
@@ -2362,8 +2384,15 @@ impl Storage {
                         }
                     }
                 }
+                let stage_counts = serde_json::json!({ "failedStage": stage }).to_string();
                 if self
-                    .set_migration_state(MigrationState::Failed, backup_path.as_deref(), Some(&code), Some(&code), None)
+                    .set_migration_state(
+                        MigrationState::Failed,
+                        backup_path.as_deref(),
+                        Some(&code),
+                        Some(&code),
+                        Some(&stage_counts),
+                    )
                     .await
                     .is_err()
                 {
@@ -11589,6 +11618,7 @@ mod tests {
         let record = storage.load_migration_state().await.unwrap();
         assert_eq!(record.state, super::MigrationState::Failed);
         assert!(std::path::Path::new(record.backup_path.as_ref().unwrap()).join("dbx.db").is_file());
+        assert_eq!(storage.inspect_data_migration().await.unwrap().failed_stage.as_deref(), Some("legacy-json-import"));
         storage
             .with_conn(|conn| {
                 let row: (String, Option<String>) = conn
@@ -11615,7 +11645,9 @@ mod tests {
         assert_eq!(reopened.get_secret("legacy", "password").await.unwrap().as_deref(), Some("old-secret"));
         assert!(!legacy_path.exists());
         assert!(directory.path().join("connections.json.bak").exists());
-        assert!(reopened.inspect_data_migration().await.unwrap().is_ready());
+        let status = reopened.inspect_data_migration().await.unwrap();
+        assert!(status.is_ready());
+        assert_eq!(status.failed_stage, None);
     }
 
     #[tokio::test]
@@ -14876,7 +14908,6 @@ mod tests {
     async fn app_appearance_settings_patch_roundtrips_and_survives_desktop_saves() {
         let path = temp_db_path("app-appearance-settings");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
-        assert_eq!(storage.load_app_appearance_settings().await.unwrap().ui_animations_enabled, None);
 
         storage
             .update_app_appearance_settings(&AppAppearanceSettingsPatch {
@@ -14884,7 +14915,6 @@ mod tests {
                 theme_mode: Some("dark".to_string()),
                 theme_palette: Some("cobalt".to_string()),
                 custom_ui_colors: Some(serde_json::json!({ "background": "#123456" })),
-                ui_animations_enabled: Some(true),
                 ..Default::default()
             })
             .await
@@ -14897,7 +14927,6 @@ mod tests {
                 theme_mode: Some("dark".to_string()),
                 theme_palette: Some("cobalt".to_string()),
                 custom_ui_colors: Some(serde_json::json!({ "background": "#123456" })),
-                ui_animations_enabled: Some(true),
                 ..Default::default()
             }
         );
@@ -14908,7 +14937,6 @@ mod tests {
         storage
             .update_app_appearance_settings(&AppAppearanceSettingsPatch {
                 corner_style: Some("small".to_string()),
-                ui_animations_enabled: Some(false),
                 ..Default::default()
             })
             .await
@@ -14916,7 +14944,6 @@ mod tests {
         let updated = storage.load_app_appearance_settings().await.unwrap();
         assert_eq!(updated.locale.as_deref(), Some("zh-CN"));
         assert_eq!(updated.corner_style.as_deref(), Some("small"));
-        assert_eq!(updated.ui_animations_enabled, Some(false));
     }
 
     #[tokio::test]

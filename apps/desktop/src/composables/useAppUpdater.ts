@@ -1,4 +1,3 @@
-import type { UpdateCheckOutcome } from "@/lib/updates/componentUpdateOrchestration";
 import { computed, ref, watch, onScopeDispose } from "vue";
 import { useI18n } from "vue-i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -30,8 +29,16 @@ interface UseAppUpdaterOptions {
   prepareForUpdate?: () => Promise<() => void>;
 }
 
-export function shouldOpenUpdateDialog(options: { silent?: boolean }) {
-  return options.silent !== true;
+export interface CheckUpdatesOptions {
+  /** Background/automatic check (startup, hourly, retry, watch); skipped when the toolbar update entry is hidden. */
+  silent?: boolean;
+  /** Whether to open the update center dialog when starting this check. Defaults to `!silent`. */
+  openDialog?: boolean;
+  downloadAutomatically?: boolean;
+}
+
+export function shouldOpenUpdateDialog(options: Pick<CheckUpdatesOptions, "silent" | "openDialog"> = {}) {
+  return options.openDialog ?? options.silent !== true;
 }
 
 export function canDownloadAndInstallUpdate(info: api.UpdateInfo | null, isDesktop: boolean) {
@@ -189,7 +196,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const updateInfo = ref<api.UpdateInfo | null>(null);
   const updateCheckMessage = ref("");
   const updateCheckFailed = ref(false);
-  const appUpdateCheckOutcome = ref<UpdateCheckOutcome>();
   const showUpdateDialog = ref(false);
   const downloadProgress = ref<number | null>(null);
   const observedDownload = ref<RunningUpdateDownload | null>(null);
@@ -320,30 +326,31 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       /* Promotion lookup is best-effort; the channel check already succeeded. */
     }
   }
-  async function checkUpdates(checkOptions: { silent?: boolean; force?: boolean; downloadAutomatically?: boolean } = {}) {
+  async function checkUpdates(checkOptions: CheckUpdatesOptions = {}) {
     if (updaterDisabled || disposed || isIgnoringUpdate.value) return;
-    if (checkOptions.silent && !checkOptions.force && !updateEntryVisible.value) return;
-    if (!checkOptions.silent) showUpdateDialog.value = true;
+    if (checkOptions.silent && !updateEntryVisible.value) return;
+    if (shouldOpenUpdateDialog(checkOptions)) showUpdateDialog.value = true;
     // A downloaded-but-uninstalled update keeps the app in the ready phase; checks
     // continue so a newer release can replace the cached package.
-    if (phase.value !== "idle" && phase.value !== "ready") return;
+    if (phase.value !== "idle" && phase.value !== "ready") {
+      if (phase.value === "checking" && !checkOptions.silent) silentCheck = false;
+      return;
+    }
     clearRetry();
     const token = ++generation;
     silentCheck = checkOptions.silent === true;
     phase.value = "checking";
-    appUpdateCheckOutcome.value = undefined;
     clearError();
     try {
       if (isUpdatePreviewMockEnabled()) {
         if (token !== generation || disposed) return;
         updateInfo.value = previewAppUpdateInfo(updateInfo.value?.current_version || "");
-        appUpdateCheckOutcome.value = "checked";
         phase.value = "idle";
         return;
       }
       if (isTauriRuntime() && !settingsStore.isEditorSettingsLoaded) await settingsStore.initEditorSettings();
       if (token !== generation || disposed) return;
-      if (checkOptions.silent && !checkOptions.force && !updateEntryVisible.value) {
+      if (checkOptions.silent && !updateEntryVisible.value) {
         phase.value = downloaded.value ? "ready" : "idle";
         return;
       }
@@ -354,7 +361,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if (token !== generation || disposed) return;
         // A shared download remains visible even when the release feed is unreachable.
         if (state?.state === "downloading") {
-          void observeNativeDownload(state, token);
+          void observeNativeDownload(state, token, checkOptions.silent === true);
           return;
         }
         if (state?.state === "ready") await adoptNativeDownload(state.update, token, "checking");
@@ -363,7 +370,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       const info = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), updateChannel.value);
       if (token !== generation || disposed) return;
       updateInfo.value = info;
-      appUpdateCheckOutcome.value = "checked";
       recordPromotedBuild(info);
       await recordPromotionFromStableChannel(info);
       if (token !== generation || disposed) return;
@@ -396,7 +402,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const nativeState = await api.getUpdateDownloadState().catch(() => null);
         if (token !== generation || disposed) return;
         if (nativeState?.state === "downloading") {
-          void observeNativeDownload(nativeState, token);
+          void observeNativeDownload(nativeState, token, checkOptions.silent === true);
           return;
         }
         if (nativeState?.state === "ready") {
@@ -410,7 +416,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     } catch (error) {
       if (token !== generation || disposed) return;
       if (phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
-      appUpdateCheckOutcome.value ??= "failed";
       fail(error);
       scheduleRetry({ downloadAutomatically: checkOptions.downloadAutomatically });
     }
@@ -441,7 +446,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     return true;
   }
 
-  async function observeNativeDownload(initial: RunningUpdateDownload, token: number) {
+  async function observeNativeDownload(initial: RunningUpdateDownload, token: number, background = false) {
     let state: UpdateDownloadState = initial;
     clearError();
     clearRetry();
@@ -469,7 +474,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     }
     if (token === generation && !disposed && (state.state === "idle" || state.state === "ready") && !updateInfo.value) {
       // Refresh after the shared attempt ends without a usable package or release offer.
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ silent: background, openDialog: false, downloadAutomatically: false });
     }
   }
 
@@ -511,7 +516,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           const state = await api.getUpdateDownloadState().catch(() => null);
           if (token !== generation || disposed) return;
           if (state?.state === "downloading") {
-            await observeNativeDownload(state, token);
+            await observeNativeDownload(state, token, automatic);
             return;
           }
           if (state?.state === "ready" && (await adoptNativeDownload(state.update, token))) return;
@@ -537,7 +542,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if ((message.includes("VERSION_CHANGED") || message.toLowerCase().includes("version changed")) && !versionRecheckPending) {
           versionRecheckPending = true;
           setTimeout(() => {
-            void checkUpdates({ silent: true }).finally(() => {
+            void checkUpdates({ silent: automatic, openDialog: false }).finally(() => {
               versionRecheckPending = false;
             });
           });
@@ -588,7 +593,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       }
     }
     if (cancelObserved && observed && token === generation && !disposed && !updateInfo.value) {
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ openDialog: false, downloadAutomatically: false });
     }
   }
   async function changeUpdateDownloadSource(source: SettingsUpdateDownloadSource) {
@@ -815,7 +820,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     visibleUpdateInfo,
     updateCheckMessage,
     updateCheckFailed,
-    appUpdateCheckOutcome,
     showUpdateDialog,
     isDownloadingUpdate,
     downloadProgress,

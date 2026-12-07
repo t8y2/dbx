@@ -85,10 +85,6 @@ async function mountSettings(variant: "page" | "dialog") {
   app.use(i18n);
   app.mount(host);
   await settle();
-  const display = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t("settings.navigationThemeSidebar"));
-  expect(display).toBeDefined();
-  display!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await settle();
   return { store };
 }
 

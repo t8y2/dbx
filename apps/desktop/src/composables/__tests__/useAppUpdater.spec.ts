@@ -2,7 +2,7 @@
 import { createApp, defineComponent, h, reactive, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { effectiveUpdateInfo, isNewerRemoteVersion, isPreparedUpdateObsolete, resolveReleaseTagUrl, resolveUpdateReleaseUrl, useAppUpdater } from "@/composables/useAppUpdater";
+import { effectiveUpdateInfo, isNewerRemoteVersion, isPreparedUpdateObsolete, resolveReleaseTagUrl, resolveUpdateReleaseUrl, shouldOpenUpdateDialog, useAppUpdater } from "@/composables/useAppUpdater";
 import { displayAppVersion } from "@/lib/app/promotedBuild";
 const mocks = vi.hoisted(() => ({
   checkForUpdates: vi.fn(),
@@ -541,19 +541,6 @@ describe("silent update lifecycle", () => {
     expect(updater.updateDownloaded.value).toBe(true);
     expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
   });
-  it("reports failed manual checks and a successful retry even with the toolbar entry hidden", async () => {
-    settings.toolbarItems.checkUpdates = false;
-    settings.autoUpdateApp = false;
-    const updater = mount();
-    expect(updater.appUpdateCheckOutcome.value).toBeUndefined();
-    mocks.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
-    await updater.checkUpdates({ silent: true, force: true });
-    expect(updater.appUpdateCheckOutcome.value).toBe("failed");
-
-    mocks.checkForUpdates.mockResolvedValueOnce({ ...info, update_available: false });
-    await updater.checkUpdates({ silent: true, force: true });
-    expect(updater.appUpdateCheckOutcome.value).toBe("checked");
-  });
   it("surfaces a newer release instead of a stale package with automatic downloads disabled", async () => {
     settings.autoUpdateApp = false;
     mocks.getDownloadedUpdate.mockResolvedValue(cache);
@@ -1020,6 +1007,50 @@ describe("toolbar update entry visibility (#11041)", () => {
     await updater.checkUpdates();
     expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
     expect(updater.showUpdateDialog.value).toBe(true);
+  });
+
+  it("runs a manual check without opening the dialog while the entry is hidden (#16430)", async () => {
+    settings.toolbarItems.checkUpdates = false;
+    settings.autoUpdateApp = false;
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+
+    await updater.checkUpdates({ openDialog: false });
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+    expect(updater.showUpdateDialog.value).toBe(false);
+    expect(updater.hasUpdateAvailable.value).toBe(true);
+    expect(updater.updateInfo.value?.latest_version).toBe(info.latest_version);
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("does not cancel an explicit non-dialog check if the entry is hidden mid-flight (#16430)", async () => {
+    settings.autoUpdateApp = false;
+    const pendingCheck = deferred<typeof info>();
+    mocks.checkForUpdates.mockReturnValue(pendingCheck.promise);
+    const updater = mount();
+
+    const check = updater.checkUpdates({ openDialog: false });
+    await vi.waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalledOnce());
+
+    settings.toolbarItems.checkUpdates = false;
+    await flush();
+    pendingCheck.resolve(info);
+    await check;
+
+    expect(updater.showUpdateDialog.value).toBe(false);
+    expect(updater.hasUpdateAvailable.value).toBe(true);
+    expect(updater.updateInfo.value?.latest_version).toBe(info.latest_version);
+  });
+
+  it("resolves dialog opening independently from background silent suppression", () => {
+    expect(shouldOpenUpdateDialog()).toBe(true);
+    expect(shouldOpenUpdateDialog({})).toBe(true);
+    expect(shouldOpenUpdateDialog({ silent: true })).toBe(false);
+    expect(shouldOpenUpdateDialog({ openDialog: false })).toBe(false);
+    expect(shouldOpenUpdateDialog({ silent: true, openDialog: true })).toBe(true);
   });
 
   it("resumes silent checks when the entry is shown again", async () => {

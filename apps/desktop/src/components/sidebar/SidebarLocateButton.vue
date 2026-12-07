@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { ref } from "vue";
 import { LocateFixed } from "@lucide/vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 
 defineProps<{
   label: string;
@@ -12,20 +11,17 @@ const emit = defineEmits<{
 }>();
 
 const animationId = ref(0);
-watch(uiMotionEnabled, (active) => {
-  if (!active) animationId.value = 0;
-});
 
 function locate() {
-  if (uiMotionEnabled.value) animationId.value += 1;
+  animationId.value += 1;
   emit("locate");
 }
 </script>
 
 <template>
   <button type="button" data-sidebar-locate-button class="sidebar-locate-button relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded border border-border text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="label" @click="locate">
-    <LocateFixed :key="`locate-icon-${animationId}`" class="h-3.5 w-3.5" :class="{ 'sidebar-locate-icon--active': uiMotionEnabled && animationId > 0 }" />
-    <span v-if="uiMotionEnabled && animationId > 0" :key="`locate-pulse-${animationId}`" data-sidebar-locate-pulse class="sidebar-locate-pulse pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 rounded-full border border-primary" aria-hidden="true" @animationend="animationId = 0" />
+    <LocateFixed :key="`locate-icon-${animationId}`" class="h-3.5 w-3.5" :class="{ 'sidebar-locate-icon--active': animationId > 0 }" />
+    <span v-if="animationId > 0" :key="`locate-pulse-${animationId}`" data-sidebar-locate-pulse class="sidebar-locate-pulse pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 rounded-full border border-primary" aria-hidden="true" />
   </button>
 </template>
 

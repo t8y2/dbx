@@ -227,29 +227,31 @@ describe("settings search localization coverage", () => {
         }
       }
     });
-    it.each([false, true])(`finds every visible title and keyword in ${locale} (isWeb=%s)`, (isWeb) => {
-      const entries = resolveSettingsSearchEntries(
-        definitions,
-        {
-          isWeb,
-          visibleCategories: new Set(categories),
-          hasSqlServerConnection: true,
-        },
-        (key) => String(messageAt(messages, key) ?? key),
-        categoryLabels,
-      );
-      for (const entry of entries) {
-        expect(
-          searchSettings(entries, entry.title, locale, Infinity).map((result) => result.id),
-          entry.id,
-        ).toContain(entry.id);
-        const definition = definitions.find((item) => item.id === entry.id)!;
-        for (const key of definition.keywordKeys ?? []) {
-          const keyword = String(messageAt(messages, key) ?? key);
+    it(`finds every visible title and keyword in ${locale} on both platforms`, () => {
+      for (const isWeb of [false, true]) {
+        const entries = resolveSettingsSearchEntries(
+          definitions,
+          {
+            isWeb,
+            visibleCategories: new Set(categories),
+            hasSqlServerConnection: true,
+          },
+          (key) => String(messageAt(messages, key) ?? key),
+          categoryLabels,
+        );
+        for (const entry of entries) {
           expect(
-            searchSettings(entries, keyword, locale, Infinity).map((result) => result.id),
-            `${entry.id}: ${key}`,
+            searchSettings(entries, entry.title, locale, Infinity).map((result) => result.id),
+            entry.id,
           ).toContain(entry.id);
+          const definition = definitions.find((item) => item.id === entry.id)!;
+          for (const key of definition.keywordKeys ?? []) {
+            const keyword = String(messageAt(messages, key) ?? key);
+            expect(
+              searchSettings(entries, keyword, locale, Infinity).map((result) => result.id),
+              `${entry.id}: ${key}`,
+            ).toContain(entry.id);
+          }
         }
       }
     });

@@ -19,9 +19,9 @@ const currentSection = defineModel<SectionId>({ default: "overrides" });
 
 <template>
   <section class="space-y-3">
-    <header class="settings-group-header">
-      <p class="settings-group-title">{{ t("settings.mcpAuthTitle") }}</p>
-      <p class="basis-full text-xs text-muted-foreground">{{ t("settings.mcpAuthDescription") }}</p>
+    <header class="space-y-1">
+      <p class="text-sm font-semibold">{{ t("settings.mcpAuthTitle") }}</p>
+      <p class="text-xs text-muted-foreground">{{ t("settings.mcpAuthDescription") }}</p>
     </header>
 
     <!-- The sections are independent views over one staged policy draft (persisted by the settings

@@ -44,7 +44,6 @@ import { useToast } from "@/composables/useToast";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useAppUpdater";
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
@@ -246,7 +245,8 @@ import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTarg
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
-import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { formatSqlSnapshotForSave } from "@/lib/sql/sqlFormatOnSave";
 import { detectAndFormatStructured } from "@/lib/sql/autoFormat";
@@ -388,7 +388,6 @@ const {
   checkingUpdates,
   updateInfo,
   visibleUpdateInfo,
-  appUpdateCheckOutcome,
   updateCheckMessage,
   updateCheckFailed,
   showUpdateDialog,
@@ -1239,6 +1238,7 @@ async function resolveActiveExecutableSql(snapshot?: SqlExecutionSnapshot, execu
     mode: settingsStore.editorSettings.executeMode,
     cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (selection?.head ?? 0)),
     databaseType: connection?.db_type,
+    syntaxDialect: snapshot?.syntaxDialect ?? (connection?.db_type === "jdbc" ? codeMirrorSqlDialectForConnection(connection) : undefined),
     mongoQueryLanguage: tab.mongoQueryLanguage,
   });
 }
@@ -1458,6 +1458,7 @@ const multiExecuteManualTransaction = ref(false);
 // Launch-time input only. MultiDbExecuteDialog copies this into its immutable
 // batch context before the first target starts; execution never reads this ref.
 const multiExecuteSourceOffset = ref<number>();
+const multiExecuteSyntaxDialect = ref<CodeMirrorSqlDialectName>();
 
 function multiExecuteTargetLabel(target: { connectionId: string; catalog?: string; database: string; schema?: string }): string {
   const connection = connectionStore.getConfig(target.connectionId);
@@ -1479,6 +1480,7 @@ async function executeMultiDbTarget(input: { target: MultiDbExecutionTarget; sou
       target: input.target,
     },
     sourceOffset: input.context.sourceOffset,
+    syntaxDialect: codeMirrorSqlDialectForConnection(connection),
     manualTransaction: input.context.manualTransaction,
     blockDangerousRedisCommands: blockDangerousRedisCommands.value,
     targetLabel: multiExecuteTargetLabel(input.target),
@@ -1513,6 +1515,7 @@ async function requestMultiDbExecute() {
   await prepareMultiExecute(async (sql, sourceOffset) => {
     multiExecuteSql.value = sql;
     multiExecuteSourceOffset.value = sourceOffset;
+    multiExecuteSyntaxDialect.value = codeMirrorSqlDialectForConnection(sourceConnection);
     multiExecuteLaunchId.value += 1;
     multiExecuteSourceTabId.value = sourceTabId;
     multiExecuteManualTransaction.value = tab.autoCommit === false;
@@ -1783,8 +1786,9 @@ async function checkAllUpdates() {
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
   try {
-    // A user-triggered check must replace any in-flight background snapshot that may predate the update.
-    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ silent: true, force: true }), componentUpdates.refresh({ force: true })]);
+    // A user-triggered check must replace any in-flight background snapshot that may predate the update,
+    // and must keep running even when the toolbar update entry is hidden (without forcing the modal open).
+    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ openDialog: false }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -2615,7 +2619,7 @@ async function notifyNewSqlLibrarySaved(origin: { x: number; y: number } | null)
 
   const target = document.querySelector<HTMLElement>("[data-sql-library-trigger]");
   const destination = elementCenter(target);
-  if (!origin || !destination || !uiMotionEnabled.value) {
+  if (!origin || !destination || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     sqlLibrarySaveFeedbackId.value += 1;
     return;
   }
@@ -2638,10 +2642,6 @@ function finishSqlLibraryFlyAnimation(animationId: number) {
   sqlLibraryFlyAnimation.value = null;
   sqlLibrarySaveFeedbackId.value += 1;
 }
-
-watch(uiMotionEnabled, (active) => {
-  if (!active && sqlLibraryFlyAnimation.value) finishSqlLibraryFlyAnimation(sqlLibraryFlyAnimation.value.id);
-});
 
 function closePendingSavedTab() {
   if (!pendingSaveAndCloseTabId.value) return;
@@ -6056,10 +6056,9 @@ onUnmounted(() => {
                   :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
                   :app-update-available="hasUpdateAvailable"
                   :app-update-version="updateInfo?.latest_version"
-                  :update-check-outcomes="{ ...componentUpdates.checkOutcomes.value, app: appUpdateCheckOutcome }"
-                  :driver-update-count="componentUpdates.driverUpdateCount.value"
-                  :jdbc-update-available="componentUpdates.jdbcUpdateAvailable.value"
-                  :mcp-update-available="componentUpdates.mcpUpdateAvailable.value"
+                  :driver-update-count="toolbarDriverUpdateCount"
+                  :jdbc-update-available="toolbarJdbcUpdateAvailable"
+                  :mcp-update-available="toolbarMcpUpdateAvailable"
                   :plugin-update-count="componentUpdates.pluginUpdateCount.value"
                   class="flex-1 min-h-0"
                   @update:open="(open: boolean) => (open ? activateSettingsPage() : finishCloseSettingsPage())"
@@ -6459,6 +6458,7 @@ onUnmounted(() => {
           :cancel-target="cancelMultiDbTarget"
           :cancel-pending="cancelPendingMultiDbTarget"
           :source-offset="multiExecuteSourceOffset"
+          :syntax-dialect="multiExecuteSyntaxDialect"
         />
         <UpdateDialog
           v-if="showUpdateDialog"

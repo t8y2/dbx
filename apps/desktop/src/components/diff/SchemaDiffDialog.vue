@@ -1861,7 +1861,7 @@ const targetConnectionInfo = computed(() => {
                 :style="{ width: `${schemaDiffProgressPercent}%` }"
               />
               <div v-else class="h-full w-full overflow-hidden rounded-full">
-                <div data-indeterminate-progress class="schema-diff-progress-indeterminate h-full rounded-full bg-primary" />
+                <div class="schema-diff-progress-indeterminate h-full rounded-full bg-primary" />
               </div>
             </div>
             <div v-if="schemaDiffProgress?.objectName" class="truncate text-center text-xs text-muted-foreground" :title="schemaDiffProgress.objectName">{{ schemaDiffProgress.objectName }}</div>

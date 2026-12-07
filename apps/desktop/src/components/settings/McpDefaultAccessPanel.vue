@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { HelpTooltip } from "@/components/ui/tooltip";
 import { computed, nextTick, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, X } from "@lucide/vue";
@@ -39,11 +38,9 @@ async function onModeKeydown(event: KeyboardEvent, mode: McpExecutionMode) {
 
 <template>
   <section class="min-w-0 space-y-3 rounded-md border bg-background p-3 sm:p-4" data-mcp-default-access>
-    <header class="settings-group-header">
-      <div class="settings-field-label">
-        <h3 :id="labelId" class="settings-group-title">{{ t("settings.mcpExecutionMode") }}</h3>
-        <HelpTooltip :label="t('settings.mcpExecutionMode')">{{ t("settings.mcpExecutionModeDescription") }}<br />{{ t(descriptionKey) }}</HelpTooltip>
-      </div>
+    <header class="space-y-1">
+      <h3 :id="labelId" class="text-sm font-semibold">{{ t("settings.mcpExecutionMode") }}</h3>
+      <p class="text-xs text-muted-foreground">{{ t("settings.mcpExecutionModeDescription") }}</p>
     </header>
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" :aria-labelledby="labelId" :aria-describedby="descriptionId">
       <Button
@@ -63,7 +60,7 @@ async function onModeKeydown(event: KeyboardEvent, mode: McpExecutionMode) {
         >{{ t(column.labelKey) }}</Button
       >
     </div>
-    <p :id="descriptionId" :class="mode === 'high_risk_write' ? 'border-l-2 border-warning pl-2 text-xs text-foreground' : 'sr-only'" data-mcp-mode-description>{{ t(descriptionKey) }}</p>
+    <p :id="descriptionId" class="text-xs leading-relaxed text-muted-foreground" data-mcp-mode-description>{{ t(descriptionKey) }}</p>
     <details class="space-y-2 border-t border-border/60 pt-3" data-mcp-permission-help>
       <summary class="cursor-pointer rounded-sm text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ t("settings.mcpCapabilityTitle") }}</summary>
       <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpCapabilityDescription") }}</p>

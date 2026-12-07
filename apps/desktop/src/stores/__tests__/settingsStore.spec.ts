@@ -1905,29 +1905,6 @@ describe("settingsStore persisted settings initialization", () => {
     setActivePinia(createPinia());
   });
 
-  it("defaults missing left-toolbar labels to off and restores each saved choice", async () => {
-    let saved: Record<string, unknown> = { toolbarItems: { driverManager: false, pinnedMenuItems: ["openSql"] } };
-    vi.doMock("@/lib/backend/api", () => ({
-      loadEditorSettings: async () => saved,
-      saveEditorSettings: async (settings: Record<string, unknown>) => {
-        saved = JSON.parse(JSON.stringify(settings));
-      },
-    }));
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    let store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(store.editorSettings.toolbarItems.showPrimaryLabels).toBe(false);
-
-    for (const showPrimaryLabels of [true, false]) {
-      await store.updateEditorSettingsAndPersist({ toolbarItems: { ...store.editorSettings.toolbarItems, showPrimaryLabels } });
-      expect(saved.toolbarItems).toMatchObject({ showPrimaryLabels, driverManager: false, pinnedMenuItems: ["openSql"] });
-      setActivePinia(createPinia());
-      store = useSettingsStore();
-      await store.initEditorSettings();
-      expect(store.editorSettings.toolbarItems.showPrimaryLabels).toBe(showPrimaryLabels);
-    }
-  });
-
   it("persists sidebar hover preferences across restarts and restores defaults", async () => {
     let saved: Record<string, unknown> | null = null;
     vi.doMock("@/lib/backend/api", () => ({

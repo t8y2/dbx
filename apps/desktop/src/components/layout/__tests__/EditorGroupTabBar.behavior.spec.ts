@@ -48,7 +48,6 @@ vi.mock("@/components/icons/DatabaseIcon.vue", () => ({
 }));
 
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
-import { setUiAnimationsEnabled, uiAnimationsEnabled } from "@/lib/app/appMotion";
 import { TAB_DRAG_SELECTION_CLASS } from "@/lib/tabs/tabDragSelection";
 import { TAB_WINDOW_TRANSFER, type useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS, type EditorToolbarActions } from "../editorToolbarActions";
@@ -321,6 +320,151 @@ describe("EditorGroupTabBar behavior", () => {
     expect(newQueryButton?.classList.contains("right-7")).toBe(true);
     expect(actionControls).not.toBeNull();
     expect(overflowControl?.classList.contains("right-0")).toBe(true);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query slot out of flow before any overflow is measured", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "scroll";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // happy-dom cannot report overflow, so this is the "fits" branch. The button
+    // must already occupy its reserved slot: letting it enter/leave flow changed
+    // the measured strip width by 16px, which flipped showOverflowControl every
+    // frame and made the icon flicker at a nearly full row (#16019).
+    const actionControls = host.querySelector<HTMLElement>(".has-tab-action-controls");
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    expect(actionControls, "the action slot must be reserved for as long as the button exists").not.toBeNull();
+    expect(button.classList.contains("absolute"), "the button must stay an overlay, never in flow").toBe(true);
+    expect(button.classList.contains("right-7")).toBe(true);
+    expect(button.classList.contains("mx-0.5")).toBe(false);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the pinned row's overflow gutter independent of the overflow state", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "scroll";
+    settings.editorSettings.tabPlacement = "top";
+    const pinnedId = store.createTab("pg-1", "app", "Pinned", "query");
+    const regularId = store.createTab("pg-1", "app", "Regular", "query");
+    store.tabs.find((tab) => tab.id === pinnedId)!.pinned = true;
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [pinnedId, regularId], regularId, pinia, undefined, undefined, actions);
+    await settle();
+
+    // The first row shares its right edge with the action controls. Its
+    // reservation changes the row's measured width, so it must not follow
+    // showOverflowControl (#16019).
+    const frames = Array.from(host.querySelectorAll<HTMLElement>(".tab-section-frame"));
+    expect(frames).toHaveLength(2);
+    expect(frames[0]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(true);
+    expect(frames[1]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query button in flow in wrap layout", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Wrap layout has no overflow arrow, so nothing needs a reserved overlay
+    // slot; the button keeps trailing the multi-row strip in flow.
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    expect(button.classList.contains("absolute")).toBe(false);
+    expect(button.classList.contains("mx-0.5")).toBe(true);
+    expect(host.querySelector(".has-tab-action-controls")).toBeNull();
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query and tab-list controls in separate slots in two-row wrap", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    actions.newQuery = vi.fn();
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Two-row mode keeps the tab-list arrow visible even with wrap enabled, so
+    // the button must stay in the reserved overlay slot at right-7 instead of
+    // flowing to the right edge under the arrow at right-0.
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    const overflowControl = host.querySelector<HTMLElement>(".tab-overflow-control");
+    expect(button.classList.contains("absolute")).toBe(true);
+    expect(button.classList.contains("right-7")).toBe(true);
+    expect(button.classList.contains("mx-0.5")).toBe(false);
+    expect(host.querySelector(".has-tab-action-controls")).not.toBeNull();
+    expect(overflowControl).not.toBeNull();
+
+    // Each control keeps its own slot: the arrow lives at right-0, the button
+    // at right-7, so the arrow's overlay cannot swallow the new-query click.
+    expect(overflowControl!.classList.contains("right-0")).toBe(true);
+    button.click();
+    expect(actions.newQuery).toHaveBeenCalledExactlyOnceWith(store.groups[0].id);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("does not reserve the overflow gutter on pinned rows in wrap layout", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const pinnedId = store.createTab("pg-1", "app", "Pinned", "query");
+    const regularId = store.createTab("pg-1", "app", "Regular", "query");
+    store.tabs.find((tab) => tab.id === pinnedId)!.pinned = true;
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [pinnedId, regularId], regularId, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Wrap mode renders neither the arrow nor the overlay button, so the 35px
+    // gutter would only steal width from the row.
+    const frames = Array.from(host.querySelectorAll<HTMLElement>(".tab-section-frame"));
+    expect(frames).toHaveLength(2);
+    expect(frames[0]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
+    expect(frames[1]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
 
     app.unmount();
     host.remove();
@@ -1028,10 +1172,7 @@ describe("active tab reveal scrolling (issue #12010)", () => {
   // re-centered tabs that were already fully visible, which shoved those
   // trailing special tabs out of the viewport as soon as the user switched back
   // to the tab before Settings.
-  it.each([
-    [false, "instant"],
-    [true, "smooth"],
-  ] as const)("reveals an activated tab and layout changes without recentering it (animations %s)", async (animationsEnabled, expectedBehavior) => {
+  it("reveals an activated tab without recentering it", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useQueryStore();
@@ -1042,13 +1183,7 @@ describe("active tab reveal scrolling (issue #12010)", () => {
     const activeTabId = ref(tabIds[0]!);
     const host = createHost();
 
-    const previousAnimations = uiAnimationsEnabled.value;
-    setUiAnimationsEnabled(animationsEnabled);
     const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
-    const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
-      callback(0);
-      return 0;
-    });
     try {
       const Root = defineComponent({
         setup() {
@@ -1076,18 +1211,11 @@ describe("active tab reveal scrolling (issue #12010)", () => {
       activeTabId.value = tabIds[tabIds.length - 2]!;
       await settle();
 
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
-
-      scrollIntoView.mockClear();
-      settings.editorSettings.tabMaxWidth = 240;
-      await settle();
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
+      expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ inline: "nearest" }));
 
       app.unmount();
     } finally {
-      animation.mockRestore();
       scrollIntoView.mockRestore();
-      setUiAnimationsEnabled(previousAnimations);
       host.remove();
     }
   });

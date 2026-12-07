@@ -5183,6 +5183,8 @@ export default withEnglishFallback({
     editTabGroup: "Modifier le groupe d'onglets",
     resetTabGroup: "Réinitialiser le groupe d'onglets",
     closeTabGroup: "Fermer le groupe d'onglets",
+    closeOtherTabGroups: "Fermer les autres groupes d'onglets",
+    closeOtherTabsInGroup: "Fermer les autres onglets du groupe",
     closeFixedTab: "Fermer l'onglet fixe",
     closeLeftTabs: "Fermer les onglets à gauche",
     closeRightTabs: "Fermer les onglets à droite",

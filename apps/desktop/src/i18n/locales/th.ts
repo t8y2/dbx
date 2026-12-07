@@ -5383,6 +5383,8 @@ export default withEnglishFallback({
     editTabGroup: "แก้ไขกลุ่มแท็บ",
     resetTabGroup: "รีเซ็ตกลุ่มแท็บ",
     closeTabGroup: "ปิดกลุ่มแท็บ",
+    closeOtherTabGroups: "ปิดกลุ่มแท็บอื่น",
+    closeOtherTabsInGroup: "ปิดแท็บอื่นในกลุ่มนี้",
     closeFixedTab: "ปิดแท็บถาวร",
     closeLeftTabs: "ปิดแท็บด้านซ้าย",
     closeRightTabs: "ปิดแท็บด้านขวา",

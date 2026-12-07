@@ -5075,6 +5075,8 @@ export default withEnglishFallback({
     editTabGroup: "編輯分頁群組",
     resetTabGroup: "重設分頁群組",
     closeTabGroup: "關閉本群組分頁",
+    closeOtherTabGroups: "關閉其他群組分頁",
+    closeOtherTabsInGroup: "關閉本群組其他分頁",
     closeFixedTab: "關閉固定分頁",
     closeOtherTabs: "關閉其他分頁",
     closeOtherRegularTabs: "關閉其他普通分頁",

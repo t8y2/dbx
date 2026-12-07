@@ -5060,6 +5060,8 @@ export default withEnglishFallback({
     editTabGroup: "탭 그룹 편집",
     resetTabGroup: "탭 그룹 초기화",
     closeTabGroup: "이 그룹의 탭 닫기",
+    closeOtherTabGroups: "다른 그룹의 탭 닫기",
+    closeOtherTabsInGroup: "이 그룹의 다른 탭 닫기",
     closeFixedTab: "고정 탭 닫기",
     closeLeftTabs: "왼쪽 탭 닫기",
     closeRightTabs: "오른쪽 탭 닫기",

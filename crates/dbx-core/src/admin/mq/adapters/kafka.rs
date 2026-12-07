@@ -254,11 +254,14 @@ impl MessageQueueAdmin for KafkaAdmin {
     }
 
     async fn create_topic(&self, topic: &TopicRef, partitions: Option<u32>) -> Result<(), String> {
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
             "name": topic.topic,
             "partitions": partitions.unwrap_or(1),
             "replicationFactor": 1,
         });
+        if let Some(configs) = topic.kafka_configs.as_ref() {
+            params["configs"] = serde_json::json!(configs);
+        }
         self.call_ok("mq_create_topic", params).await
     }
 

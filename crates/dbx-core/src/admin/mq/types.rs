@@ -322,6 +322,9 @@ pub struct TopicRef {
     pub write_queue_nums: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perm: Option<u32>,
+    /// Optional Kafka topic configuration overrides at creation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kafka_configs: Option<HashMap<String, String>>,
 }
 
 fn default_true() -> bool {
@@ -341,6 +344,7 @@ impl Default for TopicRef {
             read_queue_nums: None,
             write_queue_nums: None,
             perm: None,
+            kafka_configs: None,
         }
     }
 }

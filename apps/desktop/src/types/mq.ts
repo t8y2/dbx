@@ -151,6 +151,8 @@ export interface TopicRef {
   readQueueNums?: number;
   writeQueueNums?: number;
   perm?: number;
+  /** Optional Kafka topic configuration overrides at creation time. */
+  kafkaConfigs?: Record<string, string>;
 }
 
 export type RocketMqTopicMessageType = "NORMAL" | "DELAY" | "FIFO" | "TRANSACTION" | "UNSPECIFIED" | "RETRY" | "DLQ" | "SYSTEM";

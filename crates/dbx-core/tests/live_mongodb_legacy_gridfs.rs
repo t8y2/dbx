@@ -393,7 +393,7 @@ async fn gridfs_full_lifecycle_runs_over_the_legacy_agent() {
     let lying_length_err =
         download_gridfs_file_core(&state, id, &database, bucket, &lying_length_id).await.unwrap_err();
     assert!(
-        lying_length_err.contains("exceeds the") && lying_length_err.contains("response limit"),
+        lying_length_err.contains("exceeds the") && lying_length_err.contains("download limit"),
         "expected metadata length limit error, got: {lying_length_err}"
     );
     delete_gridfs_file_core(&state, id, &database, bucket, &lying_length_id).await.unwrap();

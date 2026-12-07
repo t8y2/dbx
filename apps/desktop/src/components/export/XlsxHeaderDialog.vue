@@ -5,7 +5,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import type { XlsxExportOptions, XlsxExportScope, XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import ExportExecutionMode from "./ExportExecutionMode.vue";
+import ExportAdvancedSettings from "./ExportAdvancedSettings.vue";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
+import { normalizeExportBatchSize, normalizeTableExportConcurrency } from "@/lib/export/exportReadOptions";
 
 const { t } = useI18n();
 
@@ -17,6 +19,8 @@ const props = withDefaults(
     initialExecutionMode?: ManualExportMode;
     showExportScope?: boolean;
     loadedRowCount?: number;
+    defaultBatchSize?: number;
+    tableCount?: number;
   }>(),
   {
     showHeaderOptions: true,
@@ -24,6 +28,7 @@ const props = withDefaults(
     initialExecutionMode: "immediate",
     showExportScope: false,
     loadedRowCount: 0,
+    tableCount: 1,
   },
 );
 const open = defineModel<boolean>("open", { default: false });
@@ -32,6 +37,8 @@ const autoFilter = ref(false);
 const bigintAsText = ref(false);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 const exportScope = ref<XlsxExportScope>("all");
+const batchSize = ref(props.defaultBatchSize ?? 0);
+const concurrency = ref(1);
 
 const emit = defineEmits<{
   confirm: [options: XlsxExportOptions];
@@ -39,6 +46,7 @@ const emit = defineEmits<{
 }>();
 
 function onConfirm() {
+  const selectedBatchSize = props.defaultBatchSize === undefined ? undefined : normalizeExportBatchSize(batchSize.value, props.defaultBatchSize);
   open.value = false;
   emit("confirm", {
     headerMode: selected.value,
@@ -46,6 +54,8 @@ function onConfirm() {
     ...(props.showBigintAsText && bigintAsText.value ? { bigintAsText: true } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
     ...(props.showExportScope ? { exportScope: exportScope.value } : {}),
+    ...(selectedBatchSize !== props.defaultBatchSize && exportScope.value === "all" ? { batchSize: selectedBatchSize } : {}),
+    ...(props.tableCount > 1 ? { concurrency: normalizeTableExportConcurrency(concurrency.value, props.tableCount) } : {}),
   });
 }
 
@@ -61,11 +71,11 @@ function onOpenChange(value: boolean) {
 
 <template>
   <Dialog v-model:open="open" @update:open="onOpenChange">
-    <DialogContent :class="props.showExportScope ? 'sm:max-w-md' : 'sm:max-w-sm'" @interact-outside.prevent>
+    <DialogContent class="grid-rows-[auto_minmax(0,1fr)_auto]" :class="props.showExportScope ? 'sm:max-w-md' : 'sm:max-w-sm'" @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle>{{ t("grid.xlsxExportTitle") }}</DialogTitle>
       </DialogHeader>
-      <div class="space-y-5 py-2">
+      <div class="min-h-0 space-y-5 overflow-y-auto py-2">
         <div v-if="props.showExportScope" data-xlsx-export-scope class="space-y-2.5">
           <p class="text-sm text-muted-foreground">{{ t("grid.xlsxExportScopePrompt") }}</p>
           <div class="flex flex-col gap-2.5">
@@ -116,6 +126,7 @@ function onOpenChange(value: boolean) {
           <span class="text-sm">{{ t("grid.xlsxBigintAsText") }}</span>
         </label>
         <ExportExecutionMode v-if="props.showExecutionMode" v-model="executionMode" />
+        <ExportAdvancedSettings v-if="(props.defaultBatchSize !== undefined || props.tableCount > 1) && exportScope === 'all'" v-model="batchSize" v-model:concurrency="concurrency" :default-batch-size="props.defaultBatchSize" :table-count="props.tableCount" />
       </div>
       <DialogFooter>
         <Button variant="outline" @click="onCancel">{{ t("common.cancel") }}</Button>

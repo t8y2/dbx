@@ -1168,7 +1168,12 @@ function resolvePreviewDmlCandidate(position?: number): string {
 }
 
 function emitModelValue(currentView: EditorViewType): string {
-  const sql = currentEditorDocText(currentView);
+  const docText = currentEditorDocText(currentView);
+  // CodeMirror keeps every line separator as "\n" inside the document, so a tab
+  // whose text uses CRLF (SQL Server module sources, for example) would lose
+  // those endings on the first edit and store a rewritten definition (#16230).
+  // Give the model back the tab's separator style; the document itself stays LF.
+  const sql = props.modelValue.includes("\r\n") ? docText.replace(/\n/g, "\r\n") : docText;
   emit("update:modelValue", sql);
   documentState.recordBookmarks(currentView);
   documentState.recordFolds(currentView);

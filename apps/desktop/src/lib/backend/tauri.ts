@@ -1918,6 +1918,14 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
+export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint): Promise<string | null> {
+  return invokeBackend("capture_postgres_schema_rename_target", { connectionId, endpoint });
+}
+
+export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
+  return invokeBackend("save_postgres_schema_rename_preferences", { update: { connectionId, database, oldName, newName, expected } });
+}
+
 export interface WriteUnlockState {
   remainingMs: number;
 }

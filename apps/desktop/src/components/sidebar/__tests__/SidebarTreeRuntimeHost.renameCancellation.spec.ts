@@ -19,6 +19,8 @@ vi.mock("@/lib/backend/api", async (original) => ({
   buildRoutineRenameObjectSourceStatements: vi.fn().mockResolvedValue(["CREATE PROCEDURE NEW AS BEGIN NULL; END;", "DROP PROCEDURE OLD"]),
   executeQuery: vi.fn(),
   saveConnections: vi.fn().mockResolvedValue(undefined),
+  capturePostgresSchemaRenameTarget: vi.fn().mockResolvedValue("stable-target"),
+  savePostgresSchemaRenamePreferences: vi.fn(),
 }));
 vi.mock("@/lib/table/oracleRoutineRename", () => ({
   prepareOracleRoutineRename: vi.fn(async (target: any) => ({
@@ -301,18 +303,23 @@ describe("sidebar rename production cancellation", () => {
       expect(showRenameObjectDialog.value).toBe(true);
 
       vi.mocked(api.executeQuery).mockResolvedValueOnce({} as Awaited<ReturnType<typeof api.executeQuery>>);
+      vi.mocked(api.savePostgresSchemaRenamePreferences).mockResolvedValueOnce({
+        defaultSchema: "renamed",
+        visibleSchemas: ["renamed"],
+        schemaVisibility: { renamed: false },
+        migrateLegacy: true,
+      });
       guard.mockImplementationOnce(({ execute }: { execute: () => Promise<unknown> }) => execute());
       await controller!.confirmRenameObject();
       expect(api.executeQuery).toHaveBeenLastCalledWith("pg-rename", "app", 'ALTER SCHEMA "original" RENAME TO "renamed";', undefined, undefined, expect.anything());
-      expect(migrate).toHaveBeenCalledExactlyOnceWith("pg-rename", "app", "original", "renamed", "active", { fingerprint: expect.any(String), revision: expect.any(Number) });
+      expect(migrate).toHaveBeenCalledExactlyOnceWith("pg-rename", "app", "original", "renamed", "active", { fingerprint: expect.any(String), revision: expect.any(Number), stamp: "stable-target" });
       expect(store.relationalNavigationSelection(scope, ["renamed"], true)).toEqual({ kind: "named", name: "renamed" });
-      expect(api.saveConnections).toHaveBeenLastCalledWith([
-        expect.objectContaining({
-          default_schema: "renamed",
-          visible_schemas: { app: ["renamed"], sibling: ["original"] },
-          schema_visibility: { migrate_legacy: true, databases: { app: { renamed: false }, sibling: { original: true } } },
-        }),
-      ]);
+      expect(api.savePostgresSchemaRenamePreferences).toHaveBeenLastCalledWith("pg-rename", "app", "original", "renamed", "stable-target");
+      expect(store.getConfig("pg-rename")).toMatchObject({
+        default_schema: "renamed",
+        visible_schemas: { app: ["renamed"], sibling: ["original"] },
+        schema_visibility: { migrate_legacy: true, databases: { app: { renamed: false }, sibling: { original: true } } },
+      });
       expect(showRenameObjectDialog.value).toBe(false);
     } finally {
       app.unmount();

@@ -292,6 +292,22 @@ export interface DatabaseConnectionInfo {
   jdbcVersion?: string;
 }
 
+export interface PostgresSchemaRenameEndpoint {
+  host: string;
+  port: number;
+  username: string;
+  database: string;
+  urlAuthority: string | null;
+  transport: { kind: TransportLayerConfig["type"]; profileId: string; host: string; port: number | null; username: string }[];
+}
+
+export interface PostgresSchemaRenamePreferences {
+  defaultSchema: string | null;
+  visibleSchemas: string[] | null;
+  schemaVisibility: Record<string, boolean> | null;
+  migrateLegacy: boolean | null;
+}
+
 export interface ConnectionTestResult {
   message: string;
   databaseInfo?: DatabaseConnectionInfo;

@@ -2906,6 +2906,8 @@ pub fn run() {
             commands::connection::connection_identifier_quote,
             commands::connection::connection_database_info,
             commands::connection::save_connection_database_info,
+            commands::connection::capture_postgres_schema_rename_target,
+            commands::connection::save_postgres_schema_rename_preferences,
             commands::connection::unlock_connection_writes,
             commands::connection::lock_connection_writes,
             commands::connection::connection_write_unlock_state,

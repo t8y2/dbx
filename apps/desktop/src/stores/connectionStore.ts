@@ -6837,40 +6837,95 @@ export const useConnectionStore = defineStore("connection", () => {
     await updateNavigationVisibility(connectionId, database, { filterSchemas: true, schemaNames });
   }
 
-  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog?: string, expected?: { fingerprint: string; revision: number }) {
+  async function captureSidebarSchemaRenameTarget(config: ConnectionConfig): Promise<string | undefined> {
+    if (config.one_time || ephemeralConnectionIds.has(config.id)) return;
+    const urlAuthority = (url: string | undefined) => {
+      try {
+        return new URL((url ?? "").trim().replace(/^jdbc:/, "")).host || null;
+      } catch {
+        return null;
+      }
+    };
+    const stamp = await api.capturePostgresSchemaRenameTarget(config.id, {
+      host: config.host,
+      port: config.port,
+      username: config.username,
+      database: resolveDefaultDatabase(config, []),
+      urlAuthority: urlAuthority(config.connection_string),
+      transport: (config.transport_layers ?? [])
+        .filter((layer) => layer.enabled !== false)
+        .map((layer) => ({
+          kind: layer.type,
+          profileId: layer.profile_id ?? "",
+          host: layer.type === "http_tunnel" ? (urlAuthority(layer.url) ?? "") : layer.host,
+          port: layer.type === "http_tunnel" ? null : layer.port,
+          username: layer.type === "http_tunnel" ? "" : layer.type === "ssh" ? layer.user : (layer.username ?? ""),
+        })),
+    });
+    if (!stamp) throw new Error(i18n.global.t("contextMenu.renameSchemaTargetChanged"));
+    return stamp;
+  }
+
+  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog: string | undefined, expected: { fingerprint: string; revision: number; stamp?: string }) {
     if (oldName === newName) return;
-    const matchesExpected = (config: ConnectionConfig | undefined): config is ConnectionConfig => !!config && (!expected || (connectionStateRevision(connectionId) === expected.revision && connectionConfigFingerprint(config) === expected.fingerprint));
+    const matchesExpected = (config: ConnectionConfig | undefined): config is ConnectionConfig => !!config && connectionStateRevision(connectionId) === expected.revision && connectionConfigFingerprint(config) === expected.fingerprint;
     await runConnectionConfigWrite(connectionId, async () => {
-      const config = connections.value.find((connection) => connection.id === connectionId);
+      let config = getConfig(connectionId);
       if (!matchesExpected(config)) return;
-      const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
-      const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
-      if (selection?.kind === "named" && selection.name === oldName) {
-        setRelationalNavigationSelection(container, { ...selection, name: newName });
+      let stored: import("@/types/database").PostgresSchemaRenamePreferences | undefined;
+      const migrateSelection = () => {
+        const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
+        try {
+          const saved = globalThis.localStorage?.getItem("dbx-relational-navigation-scopes");
+          if (saved) relationalNavigationSelections.value = parseRelationalNavigationSelections(saved);
+        } catch {}
+        const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
+        if (selection?.kind === "named" && selection.name === oldName) setRelationalNavigationSelection(container, { kind: "named", name: newName });
+      };
+      if (expected.stamp) {
+        try {
+          const response = await api.savePostgresSchemaRenamePreferences(connectionId, database, oldName, newName, expected.stamp);
+          config = getConfig(connectionId);
+          if (!response || !matchesExpected(config)) return;
+          stored = response;
+        } catch (error) {
+          if (matchesExpected(getConfig(connectionId))) migrateSelection();
+          throw error;
+        }
+      } else if (!config.one_time && !ephemeralConnectionIds.has(config.id)) {
+        return;
       }
 
       const key = schemaVisibilityDatabaseKey(config, database);
-      const visibleSchemas = config.visible_schemas?.[key];
-      const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
+      const visibleSchemas = { ...config.visible_schemas };
+      const previousNames = visibleSchemas[key];
+      if (stored) {
+        if (stored.visibleSchemas) visibleSchemas[key] = stored.visibleSchemas;
+        else delete visibleSchemas[key];
+      } else if (previousNames?.includes(oldName)) {
+        visibleSchemas[key] = [...new Set(previousNames.map((name) => (name === oldName ? newName : name)))];
+      }
       const visibility = config.schema_visibility;
       const overrides = visibility?.databases[key];
       let renamedVisibility = visibility;
-      if (visibility && overrides && Object.prototype.hasOwnProperty.call(overrides, oldName)) {
+      if (stored) {
+        const databases = { ...visibility?.databases };
+        if (stored.schemaVisibility) databases[key] = stored.schemaVisibility;
+        else delete databases[key];
+        if (visibility || stored.migrateLegacy !== null) renamedVisibility = { migrate_legacy: stored.migrateLegacy ?? visibility?.migrate_legacy ?? true, databases };
+      } else if (visibility && overrides && Object.prototype.hasOwnProperty.call(overrides, oldName)) {
         const renamedOverrides = { ...overrides, [newName]: overrides[oldName] };
         delete renamedOverrides[oldName];
         renamedVisibility = { ...visibility, databases: { ...visibility.databases, [key]: renamedOverrides } };
       }
 
-      const defaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database ? newName : config.default_schema;
-      if (!renamedVisibleSchemas && renamedVisibility === visibility && defaultSchema === config.default_schema) return;
-
+      const defaultSchema = stored ? (stored.defaultSchema ?? undefined) : config.default_schema === oldName && resolveDefaultDatabase(config, []) === database ? newName : config.default_schema;
       const patch = {
         default_schema: defaultSchema,
-        visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [key]: renamedVisibleSchemas } : config.visible_schemas,
+        visible_schemas: Object.keys(visibleSchemas).length ? visibleSchemas : undefined,
         schema_visibility: renamedVisibility,
       };
-      await persistConnections([{ ...config, ...patch }]);
-      if (!matchesExpected(getConfig(connectionId))) return;
+      migrateSelection();
       connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, ...patch } : connection));
       invalidateCompletionCache(connectionId, database);
       rebuildTreeNodes();
@@ -14471,6 +14526,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearVisibleDatabases,
     ensureVisibleDatabase,
     setVisibleSchemas,
+    captureSidebarSchemaRenameTarget,
     updateSidebarPreferencesAfterSchemaRename,
     updateNavigationVisibility,
     refreshNavigationPresentation,

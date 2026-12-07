@@ -4932,7 +4932,9 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   const { connectionId, database, schema, catalog } = target.node;
   const scope = { connectionId, database, schema };
   const requireCurrentTarget = () => {
-    if (!currentPostgresSchemaRenameNode(target)) throw new Error(t("contextMenu.renameSchemaTargetChanged"));
+    const config = currentPostgresSchemaRenameConnection(target);
+    if (!config || !currentPostgresSchemaRenameNode(target)) throw new Error(t("contextMenu.renameSchemaTargetChanged"));
+    return config;
   };
   async function ensureSchemaTabsAreClosed() {
     if (queryStore.schemaIsInUse(scope) || (await otherTabWindowsMayUseSchema(scope)) || queryStore.schemaIsInUse(scope)) {
@@ -4941,16 +4943,20 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 
   viewRenameExecuting.value = true;
+  let stamp: string | undefined;
   try {
     await ensureSchemaTabsAreClosed();
     requireCurrentTarget();
     await connectionStore.ensureConnected(connectionId);
+    stamp = await connectionStore.captureSidebarSchemaRenameTarget(requireCurrentTarget());
     requireCurrentTarget();
     const sql = buildRenamePostgresSchemaSql(schema, newName);
     const executed = await executeTreeNodeSqlWithProductionGuard({ connectionId, database }, sql, {
       beforeExecute: async () => {
         requireCurrentTarget();
         await ensureSchemaTabsAreClosed();
+        const config = requireCurrentTarget();
+        if (stamp && (await connectionStore.captureSidebarSchemaRenameTarget(config)) !== stamp) throw new Error(t("contextMenu.renameSchemaTargetChanged"));
       },
       markDispatched: requireCurrentTarget,
     });
@@ -4967,7 +4973,7 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   if (!currentPostgresSchemaRenameConnection(target)) return;
   connectionStore.invalidateMetadataCache(connectionId, database, schema);
   try {
-    await connectionStore.updateSidebarPreferencesAfterSchemaRename(connectionId, database, schema, newName, catalog, { fingerprint: target.fingerprint, revision: target.revision });
+    await connectionStore.updateSidebarPreferencesAfterSchemaRename(connectionId, database, schema, newName, catalog, { fingerprint: target.fingerprint, revision: target.revision, stamp });
   } catch (error) {
     toast(t("connection.saveFailed", { message: translateBackendError(t, error) }), { persistent: true });
   }

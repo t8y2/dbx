@@ -617,6 +617,14 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
+export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint): Promise<string | null> {
+  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint });
+}
+
+export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
+  return post("/api/connection/postgres-schema-rename/preferences", { connectionId, database, oldName, newName, expected });
+}
+
 export async function unlockConnectionWrites(connectionId: string, durationSecs: number): Promise<number> {
   const state = await post<{ remainingMs: number }>("/api/connection/write-unlock", { connectionId, durationSecs });
   return state.remainingMs;

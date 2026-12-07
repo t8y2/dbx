@@ -7487,6 +7487,42 @@ impl AppState {
         Ok(())
     }
 
+    pub async fn capture_postgres_schema_rename_target(
+        &self,
+        connection_id: &str,
+        endpoint: &crate::storage::PostgresSchemaRenameEndpoint,
+        owner: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(runtime) = self.configs.read().await.get(connection_id).cloned() else {
+            return Ok(None);
+        };
+        if &crate::storage::PostgresSchemaRenameEndpoint::from(&runtime) != endpoint {
+            return Ok(None);
+        }
+        let unlocked = self.write_unlock_windows.is_active(connection_id).await;
+        self.storage.capture_postgres_schema_rename_target(&runtime, owner, unlocked).await
+    }
+
+    pub async fn save_postgres_schema_rename_preferences(
+        &self,
+        update: crate::storage::PostgresSchemaRenamePreferenceUpdate,
+        owner: &str,
+    ) -> Result<Option<crate::storage::PostgresSchemaRenamePreferences>, String> {
+        let connection_id = update.connection_id.as_str();
+        let database = update.database.as_str();
+        let expected = update.expected.as_str();
+        let unlocked = self.write_unlock_windows.is_active(connection_id).await;
+        let preferences = self.storage.save_postgres_schema_rename_preferences(update.clone(), owner, unlocked).await?;
+        if let (Some(preferences), Some(runtime)) =
+            (preferences.as_ref(), self.configs.write().await.get_mut(connection_id))
+        {
+            if crate::storage::postgres_schema_rename_stamp(runtime, owner).as_deref() == Some(expected) {
+                preferences.apply_to_config(runtime, database);
+            }
+        }
+        Ok(preferences)
+    }
+
     pub async fn reset_connection_transport(&self, connection_id: &str) {
         if let Err(error) = self.reset_connection_transport_checked(connection_id).await {
             log::warn!("Transport reset is waiting for original debugger cleanup: {error}");

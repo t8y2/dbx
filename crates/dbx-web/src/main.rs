@@ -708,6 +708,14 @@ async fn serve() -> Result<(), String> {
         .route("/connection/connect", post(routes::connection::connect_db))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
+        .route(
+            "/connection/postgres-schema-rename/target",
+            post(routes::connection::capture_postgres_schema_rename_target),
+        )
+        .route(
+            "/connection/postgres-schema-rename/preferences",
+            post(routes::connection::save_postgres_schema_rename_preferences),
+        )
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
         .route("/connection/write-unlock/lock", post(routes::connection::lock_connection_writes))
         .route("/connection/write-unlock/state", post(routes::connection::connection_write_unlock_state))

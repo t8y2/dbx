@@ -3228,6 +3228,23 @@ pub async fn save_connection_database_info(
     state.save_connection_database_info(&connection_id, database_info).await
 }
 
+#[tauri::command]
+pub async fn capture_postgres_schema_rename_target(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
+) -> Result<Option<String>, String> {
+    state.capture_postgres_schema_rename_target(&connection_id, &endpoint, "desktop").await
+}
+
+#[tauri::command]
+pub async fn save_postgres_schema_rename_preferences(
+    state: State<'_, Arc<AppState>>,
+    update: dbx_core::storage::PostgresSchemaRenamePreferenceUpdate,
+) -> Result<Option<dbx_core::storage::PostgresSchemaRenamePreferences>, String> {
+    state.save_postgres_schema_rename_preferences(update, "desktop").await
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteUnlockState {

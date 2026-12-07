@@ -648,6 +648,36 @@ pub async fn save_connection_database_info(
         .map_err(AppError::from)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturePostgresSchemaRenameTargetRequest {
+    connection_id: String,
+    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
+}
+
+pub async fn capture_postgres_schema_rename_target(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<CapturePostgresSchemaRenameTargetRequest>,
+) -> Result<Json<Option<String>>, AppError> {
+    let owner = connection_credential_owner(&state, &headers);
+    state
+        .app
+        .capture_postgres_schema_rename_target(&body.connection_id, &body.endpoint, &owner)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
+pub async fn save_postgres_schema_rename_preferences(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<dbx_core::storage::PostgresSchemaRenamePreferenceUpdate>,
+) -> Result<Json<Option<dbx_core::storage::PostgresSchemaRenamePreferences>>, AppError> {
+    let owner = connection_credential_owner(&state, &headers);
+    state.app.save_postgres_schema_rename_preferences(body, &owner).await.map(Json).map_err(AppError::from)
+}
+
 pub async fn unlock_connection_writes(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -2519,6 +2549,60 @@ done
         assert_eq!(state.app.storage.load_connections().await.unwrap()[0].database_info, Some(database_info));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_rename_preferences_routes_reject_old_endpoint_and_stamp_after_replacement() {
+        use super::{
+            capture_postgres_schema_rename_target, save_postgres_schema_rename_preferences,
+            CapturePostgresSchemaRenameTargetRequest,
+        };
+        use dbx_core::storage::{PostgresSchemaRenameEndpoint, PostgresSchemaRenamePreferenceUpdate};
+
+        let (state, _dir) = test_web_state().await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-rename", "name": "PostgreSQL", "db_type": "postgres", "host": "original.example",
+            "port": 5432, "username": "owner", "password": "", "database": "app", "default_schema": "old",
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        state.app.configs.write().await.insert(config.id.clone(), config.clone());
+        let target = || CapturePostgresSchemaRenameTargetRequest {
+            connection_id: config.id.clone(),
+            endpoint: PostgresSchemaRenameEndpoint::from(&config),
+        };
+        let stamp = capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
+            .await
+            .unwrap()
+            .0
+            .unwrap();
+
+        let mut replacement = config.clone();
+        replacement.host = "replacement.example".into();
+        state.app.storage.save_connections(std::slice::from_ref(&replacement)).await.unwrap();
+        state.app.configs.write().await.insert(config.id.clone(), replacement);
+        assert!(capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
+            .await
+            .unwrap()
+            .0
+            .is_none());
+        let response = save_postgres_schema_rename_preferences(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(PostgresSchemaRenamePreferenceUpdate {
+                connection_id: config.id,
+                database: "app".into(),
+                old_name: "old".into(),
+                new_name: "wrong".into(),
+                expected: stamp,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(response.0.is_none());
+        let saved = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(saved.host, "replacement.example");
+        assert_eq!(saved.default_schema.as_deref(), Some("old"));
     }
 
     #[cfg(feature = "mq-admin")]

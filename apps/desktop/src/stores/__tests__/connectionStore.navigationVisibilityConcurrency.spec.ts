@@ -29,9 +29,15 @@ async function fixture() {
   const listDatabases = vi.fn().mockResolvedValue([{ name: "A" }, { name: "B" }]);
   const getColumns = vi.fn().mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false }]);
   const getTableDisplayDdl = vi.fn().mockResolvedValue("CREATE TABLE public.sample (id integer)");
+  const savePostgresSchemaRenamePreferences = vi.fn(async (id: string, database: string, _oldName: string, newName: string) => {
+    const latest = persisted.get(id)!;
+    persisted.set(id, { ...latest, default_schema: newName, visible_schemas: { ...latest.visible_schemas, [database]: [newName] } });
+    return { defaultSchema: newName, visibleSchemas: [newName], schemaVisibility: null, migrateLegacy: null };
+  });
   vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
   vi.doMock("@/lib/backend/api", () => ({
     saveConnections,
+    savePostgresSchemaRenamePreferences,
     listDatabases,
     getColumns,
     getTableDisplayDdl,
@@ -47,7 +53,7 @@ async function fixture() {
   const store = useConnectionStore();
   store.connections = [config("a"), config("b")];
   store.connections.forEach((value) => persisted.set(value.id, JSON.parse(JSON.stringify(value))));
-  return { store, writes, persisted, listDatabases, getColumns, getTableDisplayDdl };
+  return { store, writes, persisted, listDatabases, getColumns, getTableDisplayDdl, savePostgresSchemaRenamePreferences };
 }
 
 beforeEach(() => {
@@ -126,17 +132,21 @@ describe("navigation visibility coordinated saves", () => {
   });
 
   it("renames Schema preferences using the latest queued visibility edit", async () => {
-    const { store, writes, persisted } = await fixture();
+    const { store, writes, persisted, savePostgresSchemaRenamePreferences } = await fixture();
     store.connections[0] = { ...store.connections[0], default_schema: "old", visible_schemas: { app: ["old"] } };
     const edit = store.updateNavigationVisibility("a", "archive", { filterSchemas: true, schemaNames: ["history"] });
     await vi.waitFor(() => expect(writes).toHaveLength(1));
-    const rename = store.updateSidebarPreferencesAfterSchemaRename("a", "app", "old", "renamed");
+    const rename = store.updateSidebarPreferencesAfterSchemaRename("a", "app", "old", "renamed", undefined, {
+      fingerprint: connectionConfigFingerprint(store.getConfig("a")!),
+      revision: store.connectionStateRevision("a"),
+      stamp: "test-target",
+    });
+    expect(savePostgresSchemaRenamePreferences).not.toHaveBeenCalled();
     writes[0].commit();
     await edit;
-    await vi.waitFor(() => expect(writes).toHaveLength(2));
-    expect(writes[1].configs).toEqual([expect.objectContaining({ id: "a", default_schema: "renamed", visible_schemas: { app: ["renamed"], archive: ["history"] } })]);
-    writes[1].commit();
     await rename;
+    expect(writes).toHaveLength(1);
+    expect(savePostgresSchemaRenamePreferences).toHaveBeenCalledExactlyOnceWith("a", "app", "old", "renamed", "test-target");
     expect(persisted.get("a")?.visible_schemas).toEqual({ app: ["renamed"], archive: ["history"] });
   });
 

@@ -848,11 +848,79 @@ function parseJdbcDremioArrowFlightSqlUrl(source: string): ParsedConnectionUrl |
   };
 }
 
+const OBCLIENT_OPTIONS = new Map([
+  ["-h", "host"],
+  ["--host", "host"],
+  ["-P", "port"],
+  ["--port", "port"],
+  ["-u", "user"],
+  ["--user", "user"],
+  ["-D", "database"],
+  ["--database", "database"],
+  ["-p", "password"],
+  ["--password", "password"],
+]);
+
+function parseObClientConnection(input: string, preferredProfile?: string): ParsedConnectionUrl {
+  // Read literal arguments only. Tenant-and-cluster names may contain an unquoted #.
+  const tokens = input.slice("obclient".length).match(/(?:[^\s"'\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+|\S/gs) ?? [];
+  if (tokens.some((token) => token === "'" || token === '"' || token === "\\")) {
+    throw new Error("Unterminated quote or escape in OBClient command");
+  }
+  const args = tokens.map((token) => token.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs, (_match, single, double, escaped) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped));
+  const fields = new Map<string, string>();
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (/^-[Ac]+$/.test(arg)) continue;
+    if (!arg.startsWith("-") && index === args.length - 1 && !fields.has("database")) {
+      fields.set("database", arg);
+      continue;
+    }
+    const option = /^(--[^=]+)(?:=(.*))?$|^(-[hPuDp])(.*)$/s.exec(arg);
+    const field = OBCLIENT_OPTIONS.get(option?.[1] ?? option?.[3] ?? "");
+    if (!field) throw new Error("Unsupported OBClient argument");
+    const attached = option?.[1] ? option[2] : option?.[4] || undefined;
+    // A standalone -p or --password prompts in the terminal. The next
+    // positional argument is the database name, not a password.
+    if (field === "password") {
+      fields.set(field, attached ?? "");
+      continue;
+    }
+    const value = attached ?? args[++index];
+    if (!value || value.startsWith("-")) throw new Error("Missing OBClient connection option value");
+    fields.set(field, value);
+  }
+
+  const profile = connectionProfileForScheme("oceanbase", preferredProfile) ?? SCHEME_PROFILES.oceanbase;
+  const host = fields.get("host");
+  if (!host || /[\s\\/@?#]/u.test(host)) throw new Error("Invalid OBClient host");
+  // Use the same hostname representation as the URL parser, including IPv6 brackets.
+  const endpoint = new URL("oceanbase://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host));
+  if (!endpoint.hostname || endpoint.port) throw new Error("Invalid OBClient host");
+  const portText = fields.get("port");
+  const port = portText === undefined ? profile.defaultPort : Number(portText);
+  if ((portText !== undefined && !/^\d+$/.test(portText)) || port < 1 || port > 65535) throw new Error("Invalid OBClient port");
+  return {
+    dbType: profile.type,
+    driverProfile: profile.profile,
+    driverLabel: profile.label,
+    host: endpoint.hostname,
+    port,
+    username: fields.get("user") ?? "",
+    password: fields.get("password") ?? "",
+    database: fields.get("database") || undefined,
+    urlParams: "",
+    ssl: false,
+  };
+}
+
 export function parseConnectionUrl(value: string, preferredProfile?: string): ParsedConnectionUrl {
   const input = value.trim();
   if (!input) {
     throw new Error("Connection URL is empty");
   }
+  if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");
   }

@@ -108,6 +108,7 @@ export default withEnglishFallback({
       unconfirmed: "El resultado de la ejecución no está confirmado. No se pueden realizar más operaciones.",
     },
     compile: {
+      preparationUnavailable: "No se puede confirmar la información de depuración. Compruebe el objeto y el acceso a sus metadatos.",
       title: "Información de depuración",
       preview: "Vista previa de la compilación de depuración",
       ready: "Disponible",

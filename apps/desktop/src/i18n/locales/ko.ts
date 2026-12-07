@@ -107,6 +107,7 @@ export default withEnglishFallback({
       unconfirmed: "실행 결과가 확인되지 않아 추가 작업을 할 수 없습니다.",
     },
     compile: {
+      preparationUnavailable: "디버그 정보를 확인할 수 없습니다. 객체와 디버그 메타데이터 읽기 권한을 확인하세요.",
       title: "디버그 정보",
       preview: "디버그 컴파일 미리 보기",
       ready: "사용 가능",

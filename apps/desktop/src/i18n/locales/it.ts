@@ -107,6 +107,7 @@ export default withEnglishFallback({
       unconfirmed: "Il risultato dell’esecuzione non è confermato. Non sono disponibili altre operazioni.",
     },
     compile: {
+      preparationUnavailable: "Impossibile confermare le informazioni di debug. Verifica l’oggetto e l’accesso ai metadati di debug.",
       title: "Informazioni di debug",
       preview: "Anteprima della compilazione di debug",
       ready: "Disponibile",

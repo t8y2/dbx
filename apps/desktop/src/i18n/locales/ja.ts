@@ -283,6 +283,7 @@ export default withEnglishFallback({
       unconfirmed: "実行結果を確認できていないため、続けて操作できません。",
     },
     compile: {
+      preparationUnavailable: "デバッグ情報を確認できません。オブジェクトとデバッグメタデータの読み取り権限を確認してください。",
       title: "デバッグ情報",
       preview: "デバッグコンパイルをプレビュー",
       ready: "利用可能",

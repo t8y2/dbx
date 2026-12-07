@@ -112,6 +112,7 @@ export default withEnglishFallback({
       unconfirmed: "執行結果尚未確認，暫時不能繼續操作。",
     },
     compile: {
+      preparationUnavailable: "無法確認偵錯資訊。請檢查物件及偵錯中繼資料的讀取權限。",
       title: "偵錯資訊",
       preview: "預覽偵錯編譯",
       ready: "已就緒",

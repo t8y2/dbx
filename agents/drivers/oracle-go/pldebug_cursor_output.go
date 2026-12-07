@@ -18,6 +18,10 @@ const (
 	plDebugCursorPreviewRows    = 100
 	plDebugCursorPreviewColumns = 64
 	plDebugCursorPreviewBytes   = 64 * 1024
+	plDebugCursorRetainedRows   = 1000
+	plDebugCursorPageRows       = 100
+	plDebugCursorPageBytes      = 64 * 1024
+	plDebugCursorRetainedBytes  = 2 * 1024 * 1024
 )
 
 type plDebugCursorPreview struct {
@@ -26,17 +30,35 @@ type plDebugCursorPreview struct {
 	Complete bool              `json:"complete"`
 }
 
+type plDebugCursorRows struct {
+	columns      []map[string]string
+	rows         []json.RawMessage
+	reachedEOF   bool
+	truncated    bool
+	hasCellError bool
+}
+
+type plDebugCursorCell struct {
+	State string  `json:"state"`
+	Value *string `json:"value,omitempty"`
+	Error string  `json:"error,omitempty"`
+}
+
 type plDebugCursorOutput struct {
-	bind         interface{}
-	receipt      *sql.NullInt64
-	thin         *go_ora.RefCursor
-	oci          driver.Rows
-	preview      *plDebugCursorPreview
-	previewBytes int
-	state        string
-	err          error
-	attempted    bool
-	released     bool
+	bind          interface{}
+	receipt       *sql.NullInt64
+	thin          *go_ora.RefCursor
+	oci           driver.Rows
+	preview       *plDebugCursorPreview
+	previewBytes  int
+	paged         bool
+	rows          *plDebugCursorRows
+	reference     map[string]interface{}
+	retainedBytes int
+	state         string
+	err           error
+	attempted     bool
+	released      bool
 }
 
 func newPLDebugCursorOutput(oci bool, receipt *sql.NullInt64) *plDebugCursorOutput {
@@ -55,7 +77,11 @@ func (output *plDebugCursorOutput) collect(ctx context.Context, allocation *plDe
 		return
 	}
 	if output.oci == nil && (output.thin == nil || !output.thin.CanAutoClose()) {
-		output.state, output.err = "error", errors.New("cursor OUT bind was not returned")
+		if output.receipt.Valid && output.receipt.Int64 == 0 {
+			output.state = "not_open"
+		} else {
+			output.state, output.err = "error", errors.New("cursor OUT bind was not returned")
+		}
 		output.released = true
 		return
 	}
@@ -84,11 +110,15 @@ func (output *plDebugCursorOutput) collect(ctx context.Context, allocation *plDe
 				}
 			}
 			if output.err == nil {
-				output.preview, output.previewBytes, output.err = readPLDebugCursorPreview(private, rows, budget)
+				if output.paged {
+					output.rows, output.retainedBytes, output.err = readPLDebugRetainedCursor(private, rows, budget)
+				} else {
+					output.preview, output.previewBytes, output.err = readPLDebugCursorPreview(private, rows, budget)
+				}
 			}
-			if output.preview != nil {
+			if output.rows != nil || output.preview != nil {
 				output.state = "partial"
-				if output.preview.Complete {
+				if output.rows != nil && output.rows.reachedEOF && !output.rows.hasCellError || output.preview != nil && output.preview.Complete {
 					output.state = "value"
 				}
 			} else if output.err == nil {
@@ -107,6 +137,96 @@ func (output *plDebugCursorOutput) collect(ctx context.Context, allocation *plDe
 	if err != nil {
 		output.err = errors.Join(output.err, err)
 		output.state = "error"
+	}
+}
+
+func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int) (*plDebugCursorRows, int, error) {
+	names := rows.Columns()
+	if len(names) == 0 || len(names) > plDebugCursorPreviewColumns {
+		return nil, 0, fmt.Errorf("debug cursor supports between 1 and %d columns", plDebugCursorPreviewColumns)
+	}
+	captured := &plDebugCursorRows{columns: make([]map[string]string, len(names)), rows: []json.RawMessage{}}
+	metadata, hasTypes := rows.(driver.RowsColumnTypeDatabaseTypeName)
+	types := make([]string, len(names))
+	for index, name := range names {
+		if hasTypes {
+			types[index] = metadata.ColumnTypeDatabaseTypeName(index)
+		}
+		if strings.Contains(strings.ToUpper(types[index]), "CURSOR") {
+			return nil, 0, errors.New("nested cursor columns are unavailable in retained debugger results")
+		}
+		captured.columns[index] = map[string]string{"name": name, "typeName": types[index]}
+	}
+	header, err := json.Marshal(captured.columns)
+	if err != nil || len(header) > budget || len(header) > 3500 {
+		return nil, 0, errors.New("debug cursor column metadata exceeds its result budget")
+	}
+	used := len(header)
+	values := make([]driver.Value, len(names))
+	cells := make([]plDebugCursorCell, len(names))
+	for {
+		if err := ctx.Err(); err != nil {
+			return captured, used, err
+		}
+		err := rows.Next(values)
+		if errors.Is(err, io.EOF) {
+			captured.reachedEOF = true
+			return captured, used, nil
+		}
+		if err != nil {
+			return captured, used, err
+		}
+		if len(captured.rows) == plDebugCursorRetainedRows {
+			captured.truncated = true
+			return captured, used, nil
+		}
+		remaining := budget - used
+		rowHasCellError := false
+		for index, value := range values {
+			cells[index] = plDebugCursorCell{State: "null"}
+			if value == nil {
+				continue
+			}
+			switch value := value.(type) {
+			case []byte:
+				if len(value) > remaining || len(value) >= plDebugCursorPageBytes {
+					captured.truncated = true
+					return captured, used, nil
+				}
+			case string:
+				if len(value) > remaining || len(value) >= plDebugCursorPageBytes {
+					captured.truncated = true
+					return captured, used, nil
+				}
+			case float64:
+				if strings.EqualFold(types[index], "NUMBER") {
+					cells[index] = plDebugCursorCell{State: "error", Error: "NUMBER was returned as an inexact floating-point value"}
+					rowHasCellError = true
+					continue
+				}
+			case time.Time, int64, bool, fmt.Stringer:
+			default:
+				return captured, used, fmt.Errorf("cursor column %d (%s) could not be displayed", index+1, types[index])
+			}
+			text := fmt.Sprint(normalizeValue(value, types[index]))
+			remaining -= len(text)
+			if remaining < 0 {
+				captured.truncated = true
+				return captured, used, nil
+			}
+			cells[index] = plDebugCursorCell{State: "value", Value: &text}
+		}
+		row, err := json.Marshal(cells)
+		if err != nil {
+			return captured, used, err
+		}
+		if used+len(row)+1 > budget || len(row)+2 > plDebugCursorPageBytes {
+			captured.truncated = true
+			return captured, used, nil
+		}
+		used += len(row) + 1
+		captured.rows = append(captured.rows, row)
+		captured.hasCellError = captured.hasCellError || rowHasCellError
 	}
 }
 

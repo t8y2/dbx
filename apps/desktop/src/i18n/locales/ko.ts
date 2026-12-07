@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.ko },
   oracleTrigger: {
     errorPositionUnavailable: "소스를 열었습니다. 오류 위치를 확인할 수 없으므로 표시된 행과 열을 확인하세요.",
     reconcileStructure: "적용된 변경 사항 대조",
@@ -101,7 +103,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "실행 결과가 확인되지 않아 추가 작업을 할 수 없습니다.",
+    },
     compile: {
+      preparationUnavailable: "디버그 정보를 확인할 수 없습니다. 객체와 디버그 메타데이터 읽기 권한을 확인하세요.",
       title: "디버그 정보",
       preview: "디버그 컴파일 미리 보기",
       ready: "사용 가능",
@@ -213,6 +219,9 @@ export default withEnglishFallback({
       unsupported: "이 서버는 PL/SQL 디버깅을 지원하지 않습니다.",
       invalidObject: "객체가 유효하지 않습니다. 컴파일 오류를 확인하거나 명시적으로 컴파일하세요.",
       anonymousTitle: "익명 블록",
+      editorDeclaration: "프로시저 또는 함수의 선언 이름을 선택하세요. 패키지 멤버는 패키지 수준 선언을 선택하세요.",
+      editorContextChanged: "편집기 내용이 원래 객체와 일치하지 않습니다. 객체 소스를 다시 여세요.",
+      finishCurrent: "현재 디버그 세션을 먼저 종료하거나 복원하세요.",
       anonymousInvalid: "익명 블록이 아닙니다. 텍스트는 DECLARE, BEGIN 또는 <<레이블>>로 시작해야 합니다.",
       anonymousEmpty: "디버깅할 내용이 없습니다. 익명 블록을 선택하거나 편집기에 작성하세요.",
     },
@@ -240,10 +249,13 @@ export default withEnglishFallback({
       textValue: "값",
       defaultValue: "기본값 사용",
       metadataUnavailable: "확인된 실행 가능 시그니처가 없습니다. 미리보기를 새로 고치거나 객체와 오류를 확인하세요.",
+      executionHelp: "프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있습니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       riskAcknowledgement: "이 프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있음을 이해합니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       recover: "원래 세션 복구",
     },
     breakpoints: {
+      sourceChanged: "소스가 변경되었습니다",
+      confirmOriginalLine: "소스가 변경되었습니다. 원래 줄 {line}에 중단점을 복원할까요?",
       object: "객체",
       line: "줄",
       actions: "작업",
@@ -993,6 +1005,7 @@ export default withEnglishFallback({
     mongoShellCopied: "Mongo 셸 명령이 복사되었습니다",
     saveRoutineToDatabase: "데이터베이스에 저장",
     saveSqlFile: "원본 파일에 저장",
+    saveRoutineToFile: "파일에 저장",
     pluginCenter: "플러그인 센터",
     executeAllSql: "모든 SQL 실행",
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",

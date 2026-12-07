@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default {
+  routineExecution: { ...routineExecutionMessages.en },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",
@@ -104,6 +106,9 @@ export default {
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "The execution result is not confirmed. Further operations are unavailable.",
+    },
     compile: {
       currentObservation: "Current dictionary readback",
       title: "Debug information",
@@ -112,6 +117,8 @@ export default {
       requires_compile: "Compilation required",
       unknown: "Not confirmed",
       ddlImpact: "This DDL may implicitly commit. It can invalidate dependent objects and affect other callers.",
+      onStart: "Start debugging may compile the routine for debugging. Compilation can implicitly commit and affect other callers.",
+      preparationUnavailable: "Cannot confirm debug information. Check the object and access to debug metadata.",
       packageImpact: "The entire PACKAGE BODY is compiled, including all members and initialization code. Existing package state may be invalidated.",
       settingsImpact: "Compiler settings may be taken from the compilation session.",
       sourceUnavailable: "The complete source or exact object identity is unavailable. Read the preview again after correcting permissions or the source.",
@@ -253,6 +260,9 @@ export default {
       unsupported: "This server does not support PL/SQL debugging.",
       invalidObject: "The object is invalid. Inspect its compile errors or compile it explicitly.",
       anonymousTitle: "Anonymous block",
+      editorDeclaration: "Select the procedure or function declaration name. For a package member, select its package-level declaration.",
+      editorContextChanged: "The editor no longer matches the original object. Reopen the object source.",
+      finishCurrent: "Finish or restore the current debug session first.",
       anonymousInvalid: "Not an anonymous block: the text must start with DECLARE, BEGIN or a <<label>>.",
       anonymousEmpty: "Nothing to debug: select an anonymous block or write one in the editor.",
     },
@@ -280,10 +290,13 @@ export default {
       textValue: "Value",
       defaultValue: "Use default",
       metadataUnavailable: "No confirmed executable signature is available. Refresh the preview or inspect the object and its errors.",
+      executionHelp: "Execution may write data, commit transactions or run DDL. Closing the debugger cannot undo program-issued commits or autonomous transactions; if the control connection is lost, execution may continue.",
       riskAcknowledgement: "I understand this program may write data, commit or run DDL. Its own commits and autonomous transactions cannot be rolled back by closing the debugger; losing the controller may let it continue.",
       recover: "Restore original session",
     },
     breakpoints: {
+      sourceChanged: "Source changed",
+      confirmOriginalLine: "The source has changed. Restore this breakpoint at its original line {line}?",
       object: "Object",
       line: "Line",
       actions: "Actions",
@@ -1186,6 +1199,7 @@ export default {
     saveSql: "Save to SQL Library",
     saveRoutineToDatabase: "Save to Database",
     saveSqlFile: "Save to Original File",
+    saveRoutineToFile: "Save to File",
     openSql: "Open SQL file",
     exPasteSqlInCondition: "ExPaste: paste as IN condition",
     theme: "Theme",

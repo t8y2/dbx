@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -65,6 +66,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.fr },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -843,6 +845,7 @@ export default withEnglishFallback({
     hidePreviewSql: "Masquer l'aperçu SQL",
     saveSql: "Enregistrer dans la bibliothèque SQL",
     saveSqlFile: "Enregistrer dans le fichier d'origine",
+    saveRoutineToFile: "Enregistrer dans un fichier",
     openSql: "Ouvrir un fichier SQL",
     exPasteSqlInCondition: "ExPaste : coller comme condition IN",
     theme: "Thème",
@@ -14763,7 +14766,12 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
+    operation: {
+      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
+    },
     breakpoints: {
+      sourceChanged: "Le code source a changé",
+      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",

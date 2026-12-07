@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ type plDebugNamedTestConnector struct {
 	transferFailureAt int
 	prepared          string
 	bound             []driver.NamedValue
+	bindOutputs       func([]driver.NamedValue) error
 }
 
 func (c *plDebugNamedTestConnector) Driver() driver.Driver { return c.native.Driver() }
@@ -77,6 +79,12 @@ func (s *plDebugNamedTestStatement) ExecContext(ctx context.Context, args []driv
 	}
 	s.state.bound = append([]driver.NamedValue{}, args...)
 	prefix := len(args) - 7
+	if s.state.bindOutputs != nil {
+		if err := s.state.bindOutputs(args[:prefix]); err != nil {
+			return nil, err
+		}
+		return s.plDebugCaptureTestStatement.ExecContext(ctx, args)
+	}
 	phaseIndex := prefix - 1 - 2*len(s.state.fields)
 	if err := plDebugManagerSetOut(args[phaseIndex], sql.NullInt64{Int64: s.state.phase, Valid: true}); err != nil {
 		return nil, err
@@ -109,6 +117,153 @@ func plDebugNamedRequest(kind, value string) map[string]interface{} {
 	return map[string]interface{}{"agentSessionId": "a", "operationId": "named-1", "objectType": "FUNCTION", "packageName": " Pkg.\"\n ", "objectName": " f.x ", "params": []interface{}{
 		map[string]interface{}{"name": "X", "mode": "IN", "type": kind, "inputState": state, "value": input}, map[string]interface{}{"name": "Y", "mode": "OUT", "type": kind},
 	}}
+}
+
+func TestPLDebugNativeCursorFunctionPreparesStartsAndRetainsReturnSeparatelyFromOut(t *testing.T) {
+	const debugID = "cursor-function"
+	objectID, objectKind, routine := "42", "FUNCTION", "READ_ROWS"
+	const modified = "2026-12-07 04:00:00"
+	engine := &plDebugManagerTestEngine{targetStarted: make(chan struct{}), targetRelease: make(chan struct{})}
+	metadata := &plDebugTargetTestConnector{
+		owner: "APP", subprograms: [][]driver.Value{{int64(1)}}, objects: [][]driver.Value{{objectID, "VALID"}},
+		typedObjects: [][]driver.Value{{objectID, objectKind, "VALID", modified}},
+		arguments: map[int64][][]driver.Value{1: {
+			{nil, int64(0), int64(1), int64(0), "OUT", "REF CURSOR", "SYS", "STANDARD", "SYS_REFCURSOR", "N"},
+			plDebugTargetArgument("P_ROWS", 1, 2, 0, "OUT", "REF CURSOR", "N"),
+		}},
+	}
+	for index, line := range strings.Split("FUNCTION READ_ROWS(P_ROWS OUT SYS_REFCURSOR) RETURN SYS_REFCURSOR AS\n  R SYS_REFCURSOR;\nBEGIN\n  OPEN P_ROWS FOR SELECT LEVEL, 'from OUT' FROM DUAL CONNECT BY LEVEL <= 101;\n  OPEN R FOR SELECT 42, 'from RETURN' FROM DUAL;\n  RETURN R;\nEND READ_ROWS;", "\n") {
+		metadata.sourceRows = append(metadata.sourceRows, []driver.Value{objectID, "VALID", modified, int64(index + 1), line + "\n"})
+		metadata.typedSource = append(metadata.typedSource, []driver.Value{objectKind, int64(index + 1), line + "\n"})
+	}
+	outRows := &plDebugTestCursorRows{values: make([][]driver.Value, 101)}
+	for index := range outRows.values {
+		outRows.values[index] = []driver.Value{int64(index + 1), "from OUT"}
+	}
+	returnedRows := &plDebugTestCursorRows{values: [][]driver.Value{{int64(42), "from RETURN"}}}
+	first := &plDebugNamedTestConnector{metadata: metadata, native: &plDebugManagerTestConnector{engine: engine}}
+	second := &plDebugNamedTestConnector{metadata: metadata, native: &plDebugManagerTestConnector{engine: engine, base: plDebugCaptureTestConnector{complete: 1}}}
+	r := plDebugPairTestRuntime(first, second)
+	second.bindOutputs = func(args []driver.NamedValue) error {
+		if len(args) != 5 {
+			return errors.New("expected a phase and two separate cursor value/receipt pairs")
+		}
+		r.mu.RLock()
+		entry := r.plNativeEntries[debugID]
+		r.mu.RUnlock()
+		if err := plDebugManagerSetOut(args[0], sql.NullInt64{Int64: 3, Valid: true}); err != nil {
+			return err
+		}
+		for index, rows := range []*plDebugTestCursorRows{outRows, returnedRows} {
+			cursor := entry.namedCall.cursors[index]
+			out, ok := args[1+index*2].Value.(sql.Out)
+			if !ok || cursor == nil || cursor.thin == nil || out.Dest != cursor.thin {
+				return errors.New("native Thin cursor bind was not registered in output order")
+			}
+			// The fake DB delivers driver.Rows at the point where Thin would expose
+			// its fetched locator. The regular capture and release own these rows.
+			cursor.thin, cursor.oci = nil, rows
+			if err := plDebugManagerSetOut(args[2+index*2], sql.NullInt64{Int64: 1, Valid: true}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if response := plDebugManagerRPC(t, r, "open_session", map[string]interface{}{"agentSessionId": "a"}); response.Error != nil {
+		t.Fatal(response.Error)
+	}
+	t.Cleanup(func() { _ = r.closeAllSessions() })
+	target := map[string]interface{}{"schema": "APP", "objectType": objectKind, "objectName": routine}
+	legacy := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_resolve_target", map[string]interface{}{"agentSessionId": "a", "schema": "APP", "objectType": objectKind, "objectName": routine}))
+	if candidate := legacy["candidates"].([]map[string]interface{})[0]; candidate["parameterTransport"] != "implemented" ||
+		candidate["returnValue"].(*plDebugNativeArgument).Position != 0 || len(candidate["parameters"].([]plDebugNativeArgument)) != 1 {
+		t.Fatalf("unprepared cursor signature rejected or mixed into parameters: %+v", candidate)
+	}
+	target["metadataPreparation"] = "type_only"
+	inspection := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_inspect", map[string]interface{}{"agentSessionId": "a", "target": target}))
+	prepared := inspection["targetPreview"].(map[string]interface{})["candidates"].([]map[string]interface{})[0]
+	signature := prepared["signature"].(plDebugNativeTypedSignature)
+	if prepared["parameterTransport"] != "implemented" || signature.SignatureVersion != 2 || len(signature.TypeBindings) != 0 {
+		t.Fatalf("built-in cursor needed an unrelated typed adapter: %+v", prepared)
+	}
+	target["agentSessionId"], target["operationId"], target["targetSignature"], target["retainCursorRows"] = "a", debugID, signature, true
+	target["params"] = []interface{}{map[string]interface{}{"name": "P_ROWS", "mode": "OUT", "type": "REF CURSOR"}}
+	started := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_start", target))
+	if started["startState"] != "succeeded" || started["outParamsState"] != "pending" {
+		t.Fatalf("typed cursor function did not reach a parked start: %+v", started)
+	}
+	plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_resume", map[string]interface{}{"debugId": debugID}))
+	r.mu.RLock()
+	entry := r.plNativeEntries[debugID]
+	r.mu.RUnlock()
+	select {
+	case <-entry.captureDone:
+	case <-time.After(time.Second):
+		t.Fatal("named cursor capture did not finish")
+	}
+	ended := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_close", map[string]interface{}{"debugId": debugID}))
+	if ended["executionOutcome"] != "succeeded" || ended["outParamsState"] != "available" || ended["releaseState"] != "released" {
+		t.Fatalf("named cursor lost its business or release receipt: %+v", ended)
+	}
+	out := ended["outParams"].([]map[string]interface{})
+	returned := ended["returnValue"].(map[string]interface{})
+	if len(out) != 1 || out[0]["name"] != "P_ROWS" || returned["type"] != "REF CURSOR" ||
+		strings.Count(second.prepared, " SYS_REFCURSOR;") != 2 {
+		t.Fatalf("RETURN was mixed into OUT or cursor locals were not declared: %+v %+v", out, returned)
+	}
+	results := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_get_results", map[string]interface{}{"debugId": debugID}))
+	if len(results["results"].([]map[string]interface{})) != 2 {
+		t.Fatalf("retention did not publish two manifests: %+v", results)
+	}
+	outRef := out[0]["resultRef"].(map[string]interface{})
+	returnRef := returned["resultRef"].(map[string]interface{})
+	if outRef["resultId"] == returnRef["resultId"] || outRef["errorPath"] != "P_ROWS" || returnRef["errorPath"] != "$return" {
+		t.Fatalf("result identities overlap: %+v %+v", outRef, returnRef)
+	}
+	for _, item := range []struct {
+		ref    map[string]interface{}
+		offset int
+		value  string
+	}{
+		{outRef, 100, "from OUT"},
+		{returnRef, 0, "from RETURN"},
+	} {
+		request := map[string]interface{}{"debugId": debugID, "agentSessionId": "a", "generation": item.ref["generation"], "resultId": item.ref["resultId"], "offset": item.offset, "limit": 100}
+		page := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_get_result_page", request))
+		rows := page["rows"].([]json.RawMessage)
+		if len(rows) != 1 || !strings.Contains(string(rows[0]), item.value) || page["eof"] != true {
+			t.Fatalf("retained page lost or mixed its cursor: %+v", page)
+		}
+		request["agentSessionId"] = "foreign-owner"
+		if response := plDebugManagerRPC(t, r, "pl_debug_get_result_page", request); response.Error == nil {
+			t.Fatal("foreign owner could page a released cursor")
+		}
+	}
+	if outRows.closes != 1 || returnedRows.closes != 1 || engine.targetAttempts != 1 {
+		t.Fatal("reading retained cursor results replayed the call or cursor close")
+	}
+}
+
+func TestPLDebugNativeCursorFunctionReportsAnUnopenedReturn(t *testing.T) {
+	plan := &plDebugNativePlan{target: plDebugNativeCandidate{ObjectType: "FUNCTION", Arguments: []plDebugNativeArgument{{Position: 0, Type: "REF CURSOR", Mode: "OUT"}}}}
+	call, err := plan.bind(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.phase = sql.NullInt64{Int64: 2, Valid: true}
+	call.copied[0] = sql.NullInt64{Int64: 0, Valid: true}
+	cursor := call.cursors[0]
+	if cursor == nil {
+		t.Fatal("the returned cursor was not bound")
+	}
+	cursor.paged = true
+	cursor.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	result := call.result(plDebugNativeCapture{Code: sql.NullInt64{Int64: 0, Valid: true}}, nil)
+	returned, ok := result["returnValue"].(map[string]interface{})
+	if !ok || returned["state"] != "not_open" || returned["resultRef"] != nil || returned["cursorPreview"] != nil ||
+		len(result["outParams"].([]map[string]interface{})) != 0 {
+		t.Fatalf("unopened function return became a preview or a named output: %+v", result)
+	}
 }
 
 func TestPLDebugNativeNamedRPCUsesTypedLocalsAndIndependentReturn(t *testing.T) {

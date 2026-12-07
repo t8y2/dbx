@@ -68,9 +68,23 @@ export interface PlDebugTargetSignature {
     }>;
   };
   targetVersion?: {
+    reference?: { owner: string; name: string };
     objects: Array<Record<string, string | null>>;
     source: Array<Record<string, string | null>>;
   };
+}
+
+export interface PlDebugConstructorParameterDefinition {
+  reference: { owner: string; packageName?: string | null; typeName: string };
+  constructorId: string;
+  name: string;
+  defaultExpression?: string;
+  defaultExpressionError?: string;
+}
+
+export interface PlDebugParameterDefinition extends PlDebugArgument {
+  defaultExpression?: string;
+  defaultExpressionError?: string;
 }
 
 export interface PlDebugCompilePreview {
@@ -103,7 +117,8 @@ export interface PlDebugInspectResult {
     message?: string;
     candidates: Array<{
       signature: PlDebugTargetSignature;
-      parameters: PlDebugArgument[];
+      parameters: PlDebugParameterDefinition[];
+      constructorParameterDefinitions?: PlDebugConstructorParameterDefinition[];
       returnValue: PlDebugArgument | null;
       parameterTransport: "implemented" | "not_implemented";
       message?: string;

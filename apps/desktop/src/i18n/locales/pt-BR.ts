@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePtBR as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuPtBR as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogPtBR as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.ptBR },
   oracleTrigger: {
     errorPositionUnavailable: "Código-fonte aberto. Não foi possível verificar a posição do erro; confira a linha e a coluna indicadas.",
     reconcileStructure: "Reconciliar alterações aplicadas",
@@ -103,7 +105,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "O resultado da execução não foi confirmado. Outras operações estão indisponíveis.",
+    },
     compile: {
+      preparationUnavailable: "Não foi possível confirmar as informações de depuração. Verifique o objeto e o acesso aos metadados.",
       title: "Informações de depuração",
       preview: "Pré-visualizar compilação de depuração",
       ready: "Disponível",
@@ -215,6 +221,9 @@ export default withEnglishFallback({
       unsupported: "Este servidor não oferece suporte à depuração PL/SQL.",
       invalidObject: "O objeto é inválido. Inspecione os erros de compilação ou compile-o explicitamente.",
       anonymousTitle: "Bloco anônimo",
+      editorDeclaration: "Selecione o nome da declaração do procedimento ou função. Para um membro de pacote, selecione a declaração no nível do pacote.",
+      editorContextChanged: "O editor não corresponde mais ao objeto original. Reabra o código-fonte do objeto.",
+      finishCurrent: "Encerre ou restaure a sessão de depuração atual primeiro.",
       anonymousInvalid: "Não é um bloco anônimo: o texto deve começar com DECLARE, BEGIN ou <<rótulo>>.",
       anonymousEmpty: "Nada para depurar: selecione um bloco anônimo ou escreva um no editor.",
     },
@@ -242,10 +251,13 @@ export default withEnglishFallback({
       textValue: "Valor",
       defaultValue: "Usar valor padrão",
       metadataUnavailable: "Nenhuma assinatura executável confirmada está disponível. Atualize a prévia ou inspecione o objeto e seus erros.",
+      executionHelp: "Este programa pode gravar dados, confirmar transações ou executar DDL. Fechar o depurador não desfaz commits feitos pelo próprio programa nem transações autônomas; se a conexão de controle for perdida, o programa poderá continuar em execução.",
       riskAcknowledgement: "Entendo que este programa pode gravar dados, confirmar transações ou executar DDL. Fechar o depurador não desfaz commits feitos pelo próprio programa nem transações autônomas; se a conexão de controle for perdida, o programa poderá continuar em execução.",
       recover: "Restaurar sessão original",
     },
     breakpoints: {
+      sourceChanged: "O código-fonte mudou",
+      confirmOriginalLine: "O código-fonte mudou. Restaurar o ponto de interrupção na linha original {line}?",
       object: "Objeto",
       line: "Linha",
       actions: "Ações",
@@ -971,6 +983,7 @@ export default withEnglishFallback({
     saveSql: "Salvar na Biblioteca SQL",
     saveRoutineToDatabase: "Salvar no banco de dados",
     saveSqlFile: "Salvar no arquivo original",
+    saveRoutineToFile: "Salvar em arquivo",
     openSql: "Abrir arquivo SQL",
     exPasteSqlInCondition: "ExPaste: colar como condição IN",
     theme: "Tema",

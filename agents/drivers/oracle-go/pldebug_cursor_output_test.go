@@ -13,13 +13,19 @@ import (
 )
 
 type plDebugTestCursorRows struct {
-	values [][]driver.Value
-	closed bool
-	err    error
+	values   [][]driver.Value
+	closed   bool
+	closes   int
+	err      error
+	closeErr error
 }
 
 func (*plDebugTestCursorRows) Columns() []string { return []string{"ID", "LABEL"} }
-func (r *plDebugTestCursorRows) Close() error    { r.closed = true; return nil }
+func (r *plDebugTestCursorRows) Close() error {
+	r.closed = true
+	r.closes++
+	return r.closeErr
+}
 func (r *plDebugTestCursorRows) Next(values []driver.Value) error {
 	if len(r.values) == 0 {
 		if r.err != nil {
@@ -85,6 +91,148 @@ func TestPLDebugCursorOutputPreviewRowLimit(t *testing.T) {
 		if err != nil || len(preview.Rows) != plDebugCursorPreviewRows || preview.Complete != (total == plDebugCursorPreviewRows) {
 			t.Fatalf("%d database rows yielded %v, %v", total, preview, err)
 		}
+	}
+}
+
+func TestPLDebugRetainedCursorPagesAtLimit(t *testing.T) {
+	for _, total := range []int{0, plDebugCursorRetainedRows, plDebugCursorRetainedRows + 1} {
+		rows := &plDebugTestCursorRows{values: make([][]driver.Value, total)}
+		for i := range rows.values {
+			rows.values[i] = []driver.Value{int64(i + 1), nil}
+		}
+		receipt := sql.NullInt64{Valid: true, Int64: 1}
+		output := newPLDebugCursorOutput(true, &receipt)
+		output.paged, output.oci = true, rows
+		output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+		if !output.released || !rows.closed || output.err != nil || output.preview != nil || output.rows == nil {
+			t.Fatalf("unexpected paged result: %+v", output)
+		}
+		var cache plDebugResultCache
+		reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := total
+		if want > plDebugCursorRetainedRows {
+			want = plDebugCursorRetainedRows
+		}
+		if reference["length"] != want || reference["complete"] != (want == total) || reference["truncated"] != (want < total) {
+			t.Fatalf("rows %d: %+v", total, reference)
+		}
+		generation, id := reference["generation"].(string), reference["resultId"].(string)
+		if _, err := cache.page(generation, id, 0, plDebugCursorPageRows+1); err == nil {
+			t.Fatal("oversized page was accepted")
+		}
+		if _, err := cache.page(generation+"-foreign", id, 0, plDebugCursorPageRows); err == nil {
+			t.Fatal("foreign generation was accepted")
+		}
+		if want == 0 {
+			page, err := cache.page(generation, id, 0, plDebugCursorPageRows)
+			if err != nil || len(page["rows"].([]json.RawMessage)) != 0 || page["eof"] != true {
+				t.Fatalf("verified empty cursor: %v %v", page, err)
+			}
+			continue
+		}
+		for offset := 0; offset < want; {
+			page, err := cache.page(generation, id, offset, plDebugCursorPageRows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := page["rows"].([]json.RawMessage)
+			body, err := json.Marshal(data)
+			if err != nil || len(body) > plDebugCursorPageBytes || len(data) != plDebugCursorPageRows {
+				t.Fatalf("bad result page at %d: data=%d/%d err=%v", offset, len(data), len(body), err)
+			}
+			if offset == 0 && string(data[0]) != "[{\"state\":\"value\",\"value\":\"1\"},{\"state\":\"null\"}]" {
+				t.Fatalf("first row: %s", data[0])
+			}
+			offset = page["nextOffset"].(int)
+			if page["eof"] != (offset == want) {
+				t.Fatalf("incorrect EOF at %d", offset)
+			}
+		}
+	}
+}
+
+func TestPLDebugRetainedCursorDistinguishesUnopenedAndReadFailure(t *testing.T) {
+	unopened := sql.NullInt64{Valid: true, Int64: 0}
+	output := newPLDebugCursorOutput(false, &unopened)
+	output.paged = true
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	if output.state != "not_open" || !output.released || output.rows != nil || output.err != nil {
+		t.Fatalf("closed cursor looked like a result: %+v", output)
+	}
+
+	errRead := errors.New("read failed after first row")
+	rows := &plDebugTestCursorRows{values: [][]driver.Value{{int64(7), "seven"}}, err: errRead}
+	opened := sql.NullInt64{Valid: true, Int64: 1}
+	output = newPLDebugCursorOutput(true, &opened)
+	output.paged, output.oci = true, rows
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	var cache plDebugResultCache
+	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+	if err != nil || !output.released || !errors.Is(output.err, errRead) || reference["length"] != 1 ||
+		reference["state"] != "partial" || reference["truncated"] != false || reference["error"] == nil {
+		t.Fatalf("read failure lost its rows or status: %+v %+v %v", output, reference, err)
+	}
+}
+
+func TestPLDebugRetainedCursorUnknownReleaseKeepsRowsPartial(t *testing.T) {
+	errRelease := errors.New("cursor close response lost")
+	rows := &plDebugTestCursorRows{values: [][]driver.Value{{int64(7), "seven"}}, closeErr: errRelease}
+	receipt := sql.NullInt64{Valid: true, Int64: 1}
+	output := newPLDebugCursorOutput(true, &receipt)
+	output.paged, output.oci = true, rows
+	allocation := &plDebugAllocation{}
+	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	if !rows.closed || output.released || !allocation.unknown || !errors.Is(output.err, errRelease) {
+		t.Fatalf("uncertain release lost its resource disposition: %+v", output)
+	}
+	var cache plDebugResultCache
+	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+	if err != nil || reference["length"] != 1 || reference["complete"] != false || reference["truncated"] != false || reference["cursorReleaseState"] != "unknown" {
+		t.Fatalf("unknown release looked like a complete cursor: %+v %v", reference, err)
+	}
+}
+
+type plDebugTypedCursorRows struct{ plDebugTestCursorRows }
+
+func (*plDebugTypedCursorRows) ColumnTypeDatabaseTypeName(index int) string {
+	return [...]string{"NUMBER", "VARCHAR2"}[index]
+}
+
+func TestPLDebugRetainedCursorInexactNumberIsPartialWithoutTruncation(t *testing.T) {
+	rows := &plDebugTypedCursorRows{plDebugTestCursorRows{values: [][]driver.Value{{float64(1.25), "one"}}}}
+	receipt := sql.NullInt64{Valid: true, Int64: 1}
+	output := newPLDebugCursorOutput(true, &receipt)
+	output.paged, output.oci = true, rows
+	allocation := &plDebugAllocation{}
+	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	if !output.released || rows.closes != 1 || output.err != nil {
+		t.Fatalf("numeric cell error changed resource release: %+v, closes=%d", output, rows.closes)
+	}
+
+	var cache plDebugResultCache
+	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+	if err != nil || reference["length"] != 1 {
+		t.Fatalf("numeric cell error lost the row: %+v %v", reference, err)
+	}
+	if output.state != "partial" || reference["state"] != "partial" || reference["complete"] != false ||
+		reference["truncated"] != false || reference["error"] == nil {
+		t.Fatalf("numeric cell error looked complete or truncated: %+v", reference)
+	}
+	page, err := cache.page(reference["generation"].(string), reference["resultId"].(string), 0, 100)
+	if err != nil || page["eof"] != true {
+		t.Fatalf("numeric cell error lost the real EOF: %+v %v", page, err)
+	}
+	var cells []plDebugCursorCell
+	if err := json.Unmarshal(page["rows"].([]json.RawMessage)[0], &cells); err != nil {
+		t.Fatal(err)
+	}
+	if len(cells) != 2 || cells[0].State != "error" || !strings.Contains(cells[0].Error, "inexact floating-point") ||
+		cells[1].State != "value" || cells[1].Value == nil || *cells[1].Value != "one" {
+		t.Fatalf("cell error or companion value lost: %+v", cells)
 	}
 }
 

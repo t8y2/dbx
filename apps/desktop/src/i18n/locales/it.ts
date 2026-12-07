@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuIt as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogIt as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.it },
   oracleTrigger: {
     errorPositionUnavailable: "Sorgente aperto. Impossibile verificare la posizione dell'errore; controllare la riga e la colonna indicate.",
     reconcileStructure: "Riconcilia le modifiche applicate",
@@ -101,7 +103,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "Il risultato dell’esecuzione non è confermato. Non sono disponibili altre operazioni.",
+    },
     compile: {
+      preparationUnavailable: "Impossibile confermare le informazioni di debug. Verifica l’oggetto e l’accesso ai metadati di debug.",
       title: "Informazioni di debug",
       preview: "Anteprima della compilazione di debug",
       ready: "Disponibile",
@@ -213,6 +219,9 @@ export default withEnglishFallback({
       unsupported: "Questo server non supporta il debug PL/SQL.",
       invalidObject: "L'oggetto non è valido. Controlla gli errori di compilazione o compilalo esplicitamente.",
       anonymousTitle: "Blocco anonimo",
+      editorDeclaration: "Seleziona il nome della dichiarazione della procedura o funzione. Per un membro di package, seleziona la dichiarazione a livello di package.",
+      editorContextChanged: "Il contenuto dell’editor non corrisponde più all’oggetto originale. Riapri il sorgente dell’oggetto.",
+      finishCurrent: "Termina o ripristina prima la sessione di debug corrente.",
       anonymousInvalid: "Non è un blocco anonimo: il testo deve iniziare con DECLARE, BEGIN o <<etichetta>>.",
       anonymousEmpty: "Niente da eseguire in debug: seleziona un blocco anonimo o scrivilo nell'editor.",
     },
@@ -240,10 +249,13 @@ export default withEnglishFallback({
       textValue: "Valore",
       defaultValue: "Usa valore predefinito",
       metadataUnavailable: "Non è disponibile una firma eseguibile confermata. Aggiorna l'anteprima o controlla l'oggetto e i relativi errori.",
+      executionHelp: "Il programma può scrivere dati, eseguire commit o DDL. Chiudere il debugger non annulla i commit eseguiti dal programma né le transazioni autonome; se la connessione di controllo viene persa, il programma potrebbe continuare l'esecuzione.",
       riskAcknowledgement: "Comprendo che il programma può scrivere dati, eseguire commit o DDL. Chiudere il debugger non annulla i commit eseguiti dal programma né le transazioni autonome; se la connessione di controllo viene persa, il programma potrebbe continuare l'esecuzione.",
       recover: "Ripristina la sessione originale",
     },
     breakpoints: {
+      sourceChanged: "Il codice sorgente è cambiato",
+      confirmOriginalLine: "Il codice sorgente è cambiato. Ripristinare il punto di interruzione alla riga originale {line}?",
       object: "Oggetto",
       line: "Riga",
       actions: "Azioni",
@@ -964,6 +976,7 @@ export default withEnglishFallback({
     saveSql: "Salva nella Libreria SQL",
     saveRoutineToDatabase: "Salva nel database",
     saveSqlFile: "Salva nel file originale",
+    saveRoutineToFile: "Salva in un file",
     openSql: "Apri file SQL",
     exPasteSqlInCondition: "ExPaste: incolla come condizione IN",
     theme: "Tema",

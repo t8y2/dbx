@@ -146,7 +146,7 @@ import type {
   SshAgentIdentity,
   TunnelProfile,
 } from "@/types/database";
-import type { DetachedTabHandoff, DetachedTabHandoffVersion } from "@/lib/app/detachedTabHandoff";
+import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
 import type { MongoBulkWriteResult } from "@/lib/mongo/mongoShellCommand";
 import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
@@ -635,8 +635,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return post("/api/connection/final-proxy-port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number, options?: { protectTransactions?: boolean; forgetSessionPassword?: boolean; checkTransactionsOnly?: boolean }): Promise<void> {
-  return post("/api/connection/disconnect", { connectionId, clientAttempt, ...options });
+export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
+  return post("/api/connection/disconnect", { connectionId, clientAttempt });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -678,8 +678,8 @@ export async function connectionIdentifierQuote(connectionId: string, database?:
   return quote ?? undefined;
 }
 
-export async function closeDatabaseConnection(connectionId: string, database: string, options?: { checkTransactionsOnly: boolean }): Promise<boolean> {
-  return post("/api/connection/close-database", { connectionId, database, ...options });
+export async function closeDatabaseConnection(connectionId: string, database: string): Promise<boolean> {
+  return post("/api/connection/close-database", { connectionId, database });
 }
 
 export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
@@ -1989,13 +1989,12 @@ export async function executeBatch(connectionId: string, database: string, state
   });
 }
 
-export async function executeScript(connectionId: string, database: string, sql: string, schema?: string, timeoutSecs?: number): Promise<QueryResult> {
+export async function executeScript(connectionId: string, database: string, sql: string, schema?: string): Promise<QueryResult> {
   return post("/api/query/execute-script", {
     connectionId,
     database,
     sql,
     schema,
-    timeoutSecs,
   });
 }
 
@@ -2009,7 +2008,7 @@ export async function executeScriptWith2pc(connectionId: string, database: strin
   });
 }
 
-export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[], timeoutSecs?: number): Promise<QueryResult> {
+export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[]): Promise<QueryResult> {
   return post("/api/query/execute-in-transaction", {
     connectionId,
     database,
@@ -2017,7 +2016,6 @@ export async function executeInTransaction(connectionId: string, database: strin
     schema,
     catalog,
     boundStatements,
-    timeoutSecs,
   });
 }
 
@@ -2922,13 +2920,7 @@ export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
   return [];
 }
 
-export async function deleteDetachedTabHandoff(_tabId: string, _expected?: DetachedTabHandoffVersion, _orphan = false): Promise<boolean> {
-  return false;
-}
-
-export async function clearDetachedHandoffTransaction(_expected: DetachedTabHandoff): Promise<boolean> {
-  return false;
-}
+export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}
 
 export async function approveDetachedWindowClose(): Promise<void> {}
 

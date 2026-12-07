@@ -248,14 +248,6 @@ func TestOracleQueryPanicAllowsManualTransactionCleanup(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("panic left transaction lock held")
 			}
-			if commit {
-				if drv.committed || drv.rolledBack || !s.hasManualTransaction() || db.Stats().InUse != 1 {
-					t.Fatal("failed commit changed the requested action or released the original session")
-				}
-				if err := s.rollbackManualTransactionQuiet(); err != nil {
-					t.Fatalf("explicit lifecycle cleanup: %v", err)
-				}
-			}
 			if drv.committed || !drv.rolledBack || s.hasManualTransaction() || db.Stats().InUse != 0 {
 				t.Fatal("incorrect transaction cleanup")
 			}

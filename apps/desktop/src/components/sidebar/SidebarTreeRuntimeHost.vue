@@ -197,6 +197,8 @@ import {
   packageMemberFocusForTreeNode,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -210,7 +212,7 @@ import { supersedeSidebarDataNavigation } from "@/lib/sidebar/sidebarDataOpenCoo
 import { isCopySidebarSelectionShortcut, isDisconnectSidebarConnectionShortcut, isEditSidebarConnectionShortcut, isEditSidebarTableStructureShortcut, isPasteSidebarSelectionShortcut, isSidebarRefreshShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleSidebarTreeDeleteShortcut } from "@/lib/sidebar/sidebarTreeDeleteShortcut";
 import { sidebarNodeSupportsStructureEdit } from "@/lib/sidebar/sidebarTreeStructureShortcut";
-import { dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
+import { canActivateExistingDataTableTab, dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
 import { attachedDatabaseNameFromPath, buildCreateDatabaseSql, buildDuckDbAttachDatabaseSql, buildSqliteAttachDatabaseSql, supportsCreateDatabaseCharset, supportsCreateDatabaseLocale, uniqueAttachedDatabaseName } from "@/lib/database/createDatabaseSql";
 import { appendCreateDatabaseErrorHint } from "@/lib/database/createDatabaseErrorHints";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -1960,15 +1962,13 @@ function onDoubleClick(event: MouseEvent) {
     void newQuery({ reuseQueryTabByScope: true });
   }
   if (dataTabOpenModeFromTreeClick(activeNode.value.type, event, settingsStore.editorSettings.shortcuts.openDataInNewTab) === "new-tab") return;
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  if (activeNode.value.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
+  const tableDoubleClickPolicy = sidebarTablePointerDoubleClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction, canOpenStructureEditor.value);
+  if (activeNode.value.type === "table" && tableDoubleClickPolicy !== "default") {
     beginNavigationRequest();
-    // Unsupported databases have no structure editor; fall back to the
-    // previous "new data tab" behavior instead of leaving double click inert.
-    if (tableDoubleClickAction === "structure" && canOpenStructureEditor.value) {
+    if (tableDoubleClickPolicy === "open-structure") {
       openStructureEditor();
     } else {
-      openDataInNewTabImmediately();
+      openTableDataWithReusePolicy(activeNode.value);
     }
     return;
   }
@@ -2047,7 +2047,7 @@ function activateDataTableFromDoubleClick() {
   const node = activeNode.value;
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
   const activation = settingsStore.editorSettings.sidebarActivation;
-  const existingSameTableTab = findExistingSameTableDataTab();
+  const existingSameTableTab = findExistingTableDataTab(node);
   const action = dataTableDoubleClickAction(existingSameTableTab, activation, settingsStore.editorSettings.dataTabReuseMode);
   if (action === "none") return;
   if (action === "open") {
@@ -2060,12 +2060,33 @@ function activateDataTableFromDoubleClick() {
   queryStore.switchTab(existingSameTableTab.id);
 }
 
-function findExistingSameTableDataTab() {
-  const node = activeNode.value;
+function findExistingTableDataTab(node: TreeNode = activeNode.value) {
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return undefined;
   const config = connectionStore.getConfig(node.connectionId);
-  const tableSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
-  return queryStore.tabs.find((tab) => tab.mode === "data" && tab.connectionId === node.connectionId && tab.database === node.database && (tab.tableMeta?.catalog || "") === (node.catalog || "") && (tab.schema || "") === (tableSchema || "") && (tab.tableMeta?.tableName || tab.title) === node.label);
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    catalog: node.catalog,
+    schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
+    tableName: node.label,
+  };
+  return queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+}
+
+function openTableDataWithReusePolicy(node: TreeNode = activeNode.value) {
+  if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
+  if (settingsStore.editorSettings.dataTabReuseMode === "always-new") {
+    openDataInNewTabImmediately(node);
+    return;
+  }
+  const config = connectionStore.getConfig(node.connectionId);
+  const existing = findExistingTableDataTab(node);
+  if (existing && (config?.db_type === "hbase" || canActivateExistingDataTableTab(existing))) {
+    supersedeSidebarDataNavigation(node.id);
+    queryStore.switchTab(existing.id);
+    return;
+  }
+  openDataImmediately(node);
 }
 
 function extractColumnNameFromTreeNode(node: TreeNode): string {
@@ -2162,12 +2183,12 @@ function openMongoTreeData(node: TreeNode) {
 async function openSavedSqlFile() {
   const node = activeNode.value;
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
+  const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
+  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  await savedSqlStore.ensureFileContent(node.savedSqlId, (file) => {
-    const tabId = queryStore.openSavedSql(file);
-    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-    void savedSqlStore.recordFileUsage(file.id);
-  });
+  const tabId = queryStore.openSavedSql(file);
+  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+  void savedSqlStore.recordFileUsage(file.id);
 }
 
 async function copySavedSqlFiles() {
@@ -4469,10 +4490,8 @@ async function executeTreeNodeSqlWithProductionGuard(
       await options.beforeExecute?.();
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
-      const readTimeout = options.timeoutSecs ?? timeoutSecs;
-      if (options.execute) return options.execute(readTimeout);
-      const schema = options.schema ?? node.schema;
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema, readTimeout) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: readTimeout });
+      if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, options.schema ?? node.schema) : api.executeQuery(node.connectionId!, database, sql, options.schema ?? node.schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
     },
   });
 }
@@ -4929,9 +4948,7 @@ async function confirmRenameObject() {
         renameObjectPreviewSql.value = plan.previewSql;
         const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.previewSql, {
           database: "",
-          beforeExecute: async () => {
-            if ((await connectionStore.closeDatabaseConnection(connectionId, node.label)) === false) throw new Error(t("common.cancel"));
-          },
+          beforeExecute: () => connectionStore.closeDatabaseConnection(connectionId, node.label),
           execute: async () => {
             moveStarted = true;
             await executeMysqlDatabaseRename(plan);
@@ -4985,9 +5002,7 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
         database: maintenanceDatabase,
         executeAsScript: true,
-        beforeExecute: async () => {
-          if ((await connectionStore.closeDatabaseConnection(node.connectionId!, node.label)) === false) throw new Error(t("common.cancel"));
-        },
+        beforeExecute: () => connectionStore.closeDatabaseConnection(node.connectionId!, node.label),
       });
       if (executed === undefined) return;
       renameApplied = true;
@@ -5137,7 +5152,7 @@ async function confirmRenameObject() {
       // remove the old pin instead of allowing it to revive later.
       connectionStore.removePinnedTreeNodes([node]);
     }
-    renameObjectError.value = translateBackendError(t, e);
+    renameObjectError.value = e?.message || String(e);
   } finally {
     tableRenameFreeze?.cancel();
     tableRenameFreeze?.finish();
@@ -7908,12 +7923,12 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 }
 
 async function openSavedSqlHistoryFile(fileId: string) {
+  const file = await savedSqlStore.ensureFileContent(fileId);
+  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  await savedSqlStore.ensureFileContent(fileId, (file) => {
-    const tabId = queryStore.openSavedSql(file);
-    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-    void savedSqlStore.recordFileUsage(file.id);
-  });
+  const tabId = queryStore.openSavedSql(file);
+  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+  void savedSqlStore.recordFileUsage(file.id);
 }
 
 function savedSqlHistorySubmenu(): ContextMenuItem | null {
@@ -9829,18 +9844,10 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  if (tableClickNavigation && node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
-    if (!hasNodeDatabaseContext(node)) return;
-    const config = connectionStore.getConfig(node.connectionId);
-    const target = {
-      connectionId: node.connectionId,
-      database: node.database,
-      catalog: node.catalog,
-      schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
-      tableName: node.label,
-    };
-    const existing = queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+  const tableClickPolicy = tableClickNavigation && node.type === "table" ? sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) : "default";
+  if (tableClickPolicy === "locate-only") {
+    if (clickDetail > 1 || !hasNodeDatabaseContext(node)) return;
+    const existing = findExistingTableDataTab(node);
     supersedeSidebarDataNavigation(node.id);
     beginNavigationRequest();
     if (existing) queryStore.switchTab(existing.id);

@@ -480,7 +480,6 @@ export const saveDetachedTabHandoff = forward("saveDetachedTabHandoff");
 export const loadDetachedTabHandoff = forward("loadDetachedTabHandoff");
 export const listDetachedTabHandoffs = forward("listDetachedTabHandoffs");
 export const deleteDetachedTabHandoff = forward("deleteDetachedTabHandoff");
-export const clearDetachedHandoffTransaction = forward("clearDetachedHandoffTransaction");
 export const approveDetachedWindowClose = forward("approveDetachedWindowClose");
 export const loadSavedSqlEditorPositions = forward("loadSavedSqlEditorPositions");
 export const loadSqlDocumentBookmarks = forward("loadSqlDocumentBookmarks");

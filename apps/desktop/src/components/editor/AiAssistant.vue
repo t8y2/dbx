@@ -3853,11 +3853,12 @@ async function openMessageMention(mention: AiMessageMention) {
   try {
     if (mention.kind === "csvFile" || mention.kind === "file" || mention.kind === "image") return;
     if (mention.kind === "sqlFile") {
-      await refreshSavedSqlEditorPositions();
-      await savedSqlStore.ensureFileContent(mention.id, (file) => {
+      const file = await savedSqlStore.ensureFileContent(mention.id);
+      if (file) {
+        await refreshSavedSqlEditorPositions();
         const tabId = queryStore.openSavedSql(file);
         connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-      });
+      }
       return;
     }
     if (mention.kind !== "table") return;

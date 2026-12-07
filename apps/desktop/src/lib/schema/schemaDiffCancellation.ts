@@ -6,10 +6,6 @@ interface SchemaDiffTask {
 
 const tasks = new Set<SchemaDiffTask>();
 
-export function hasSchemaDiffTasksForConnection(connectionId: string): boolean {
-  return [...tasks].some((task) => task.connectionIds.includes(connectionId));
-}
-
 export function registerSchemaDiffTask(connectionIds: readonly string[], controller: AbortController, settled: Promise<void>): void {
   const task = { connectionIds, controller, settled };
   tasks.add(task);

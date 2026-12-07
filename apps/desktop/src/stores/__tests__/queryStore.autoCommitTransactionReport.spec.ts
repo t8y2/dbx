@@ -188,14 +188,7 @@ describe("auto-commit tab transaction actions", () => {
 
   it("drops the session-level notice when the tab switches connection", async () => {
     const { store, tabId, tab } = await setupAutoCommitTabWithKeptTransaction();
-    const { useTransactionChoiceStore } = await import("@/stores/transactionChoiceStore");
-    mocks.executeMulti.mockResolvedValueOnce([{ columns: [], rows: [], affected_rows: 0, execution_time_ms: 1, auto_commit_open_transaction: false }]);
-    const switching = store.updateConnection(tabId, "mysql-2", "dbx");
-    expect(tab.connectionId).toBe("mysql-1");
-    expect(tab.autoCommitSessionTxnRolledBack).toBe(true);
-    useTransactionChoiceStore().choose("rollback");
-    expect(await switching).toBe(true);
-    expect(tab.connectionId).toBe("mysql-2");
+    store.updateConnection(tabId, "mysql-2", "dbx");
 
     expect(tab.autoCommitSessionTxnRolledBack).toBeUndefined();
     expect(tab.autoCommitSessionTxnRolledBackNotified).toBeUndefined();

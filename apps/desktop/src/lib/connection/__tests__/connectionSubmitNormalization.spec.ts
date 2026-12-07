@@ -35,7 +35,7 @@ describe("connection submit normalization", () => {
 
     const invalid = config({ query_timeout_secs: Number.NaN, idle_timeout_secs: -1, idle_disconnect_secs: 120, keepalive_interval_secs: -2 });
     normalizeConnectionTimeouts(invalid, 12, 34);
-    expect(invalid).toMatchObject({ query_timeout_secs: 0, idle_timeout_secs: 60, idle_disconnect_secs: 120, keepalive_interval_secs: 30 });
+    expect(invalid).toMatchObject({ query_timeout_secs: 60, idle_timeout_secs: 60, idle_disconnect_secs: 120, keepalive_interval_secs: 30 });
   });
 
   it("defaults auto-disconnect-when-idle to disabled when the field is absent", () => {

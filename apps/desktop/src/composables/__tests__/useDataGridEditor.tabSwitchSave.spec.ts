@@ -164,26 +164,6 @@ describe("useDataGridEditor save across a grid unmount (#13226)", () => {
     mocks.addHistory.mockReset().mockResolvedValue(undefined);
   });
 
-  it("keeps changes pending and blocks auto-save after an unconfirmed write timeout", async () => {
-    mocks.prepareDataGridSave.mockResolvedValue({ statements: ["UPDATE orders SET status = 'saved'"], rollbackStatements: [] });
-    const unknown = "Statement has not returned after 1s. It is still running on the server and its result is unknown — check the data before retrying. Nothing was cancelled.";
-    mocks.executeBatch.mockRejectedValueOnce(unknown);
-    const grid = mountGrid({ tabId: "write-timeout-tab", cacheKey: "write-timeout-tab-current-0" });
-    try {
-      stageFourPendingUpdates(grid.editor);
-      await grid.editor.saveChanges();
-      expect(grid.editor.saveError.value).toBe(unknown);
-      expect(grid.editor.pendingChangeCount.value).toBe(4);
-      expect(grid.editor.manualSaveRequired.value).toBe(true);
-
-      await grid.editor.saveChanges({ autoSave: true });
-      expect(mocks.executeBatch).toHaveBeenCalledOnce();
-    } finally {
-      grid.unmount();
-      clearDataGridPendingSnapshotsForTab(grid.tabId);
-    }
-  });
-
   it("adopts the running save after a remount: no stale badge, busy commit, then refresh and report", async () => {
     mocks.prepareDataGridSave.mockResolvedValue({ statements: ["UPDATE orders SET status = 'saved'"], rollbackStatements: [] });
     const execution = deferred<{ affected_rows: number }>();

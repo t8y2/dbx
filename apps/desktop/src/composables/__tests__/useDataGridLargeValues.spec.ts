@@ -880,7 +880,7 @@ describe("useDataGridLargeValues", () => {
     expect(mocks.executeMulti).toHaveBeenCalledWith("db2-1", "MAXIMO", expect.any(String), undefined, "execution-1", {
       maxRows: 1,
       fetchSize: 1,
-      timeoutSecs: 0,
+      timeoutSecs: 60,
     });
     expect(result.value.rows).toEqual([[1, "0x0102"]]);
     expect(result.value.large_value_cells).toEqual([]);

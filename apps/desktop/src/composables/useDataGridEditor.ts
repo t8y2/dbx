@@ -2310,11 +2310,6 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   async function recordFailedDataGridHistory(statements: string[], rollbackStatements: string[], start: number, snapshot: PendingSaveSnapshot, error: unknown) {
     const message = normalizeDataGridSaveError(databaseType.value, error);
-    const backendError = normalizeBackendError(error);
-    // The previous save may still commit. Keep its edits pending for review.
-    if ((backendError?.diagnostics?.category === "timeout" && backendError.operationOutcome === "unknown") || message.endsWith("Nothing was cancelled.")) {
-      manualSaveRequired.value = true;
-    }
     try {
       await recordDataGridHistory(statements, rollbackStatements, Date.now() - start, snapshot, {
         success: false,

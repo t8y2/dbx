@@ -179,21 +179,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mysql_sql_error_retains_session_state_over_http() {
-        use dbx_core::backend_error::MysqlSessionState;
-        let detail = "Server error: Table 'missing' doesn't exist";
-        let error = BackendError::from_sql_detail(detail).with_mysql_session_state(MysqlSessionState::Open);
-        let response = AppError::from(error).into_response();
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(payload["code"], "DBX-JDBC-4001");
-        assert_eq!(payload["detail"], detail);
-        assert_eq!(payload["operationOutcome"], "unknown");
-        assert_eq!(payload["mysqlSessionState"], "open");
-    }
-
-    #[tokio::test]
     async fn http_response_preserves_duckdb_native_detail_and_worker_code() {
         let error = BackendError::from_duckdb_worker_error(
             "duckdb_execute_failed",

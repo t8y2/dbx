@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { shallowRef } from "vue";
 import { connectionDeleteTargetSnapshot, connectionGroupDeleteTargetSnapshot, deleteConnectionsWithGroup, showDeleteConfirm, showDeleteGroupConfirm, sidebarFormTarget } from "@/components/sidebar/sidebarTreeDialogState";
-import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
@@ -425,17 +424,6 @@ describe("sidebar connection disconnect selection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sidebarFormTarget.value = null;
-  });
-
-  it("tells the user to finish the active transaction in its original window", async () => {
-    const node = connectionNode("conn-1");
-    const store = connectionStore([node.id]);
-    store.connectedIds.add(node.id);
-    store.disconnect.mockRejectedValueOnce(new BackendErrorException("Active transactions prevent this disconnect. Finish them in the original workspace and try again."));
-
-    await runtime(node, store).disconnectConnection();
-
-    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('connection.disconnectFailed:{"message":"connection.disconnectBlockedByTransaction"}', 5000);
   });
 
   it("disconnects every connected connection in the right-clicked selection", async () => {

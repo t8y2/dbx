@@ -31,8 +31,6 @@ vi.mock("@/stores/queryStore", () => ({
   useQueryStore: () => ({
     rollbackConnectionTransactions: retainedTabRefresh,
     closeConnectionTabs: retainedTabRefresh,
-    settleConnectionTransactions: () => true,
-    hasUnsettledConnectionTransactions: () => false,
     releaseConnectionTabs: retainedTabRefresh,
     invalidateConnectionMetadata: vi.fn(),
     tabs: [],

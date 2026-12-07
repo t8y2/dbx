@@ -1,4 +1,4 @@
-import type { BackendError, MysqlSessionState } from "@/lib/backend/errorUtils";
+import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
@@ -1860,11 +1860,10 @@ export interface QueryResult {
   /** MySQL auto-commit tab session state reported by the backend for this
    *  execution: true = the tab connection still holds a transaction the user
    *  opened explicitly (`BEGIN` / `START TRANSACTION`) and DBX kept it open;
-   *  false = the backend confirmed there is no preserved transaction.
-   *  Absent when this field cannot establish the tab's transaction state. */
+   *  false = the backend settled the connection and no such transaction is
+   *  open. Absent when the execution never observed a tab-scoped MySQL
+   *  connection, so the tab must keep its previous state. */
   auto_commit_open_transaction?: boolean;
-  /** Verified MySQL terminal states that a boolean alone cannot describe. */
-  mysql_session_state?: MysqlSessionState;
   /** MySQL auto-commit tab: the backend rolled back a transaction the user
    *  opened explicitly and left open (the tab did not opt into keeping them). */
   auto_commit_explicit_transaction_rolled_back?: true;
@@ -2034,32 +2033,6 @@ export interface QueryResultSourceColumnRef {
   tableName?: string;
 }
 
-export type ResultSqlField = "sql" | "lastExecutedSql" | "resultInputSql" | "resultExecutedSql" | "resultBaseSql" | "resultSortedSql" | "resultReplayMetadataSql" | "resultPageSql" | "resultCountSql";
-
-export interface QueryResultReplayPlan {
-  databaseType: DatabaseType;
-  targetProof?: string;
-  hiddenPrimaryKeys: { sourceName: string; alias: string }[];
-  useLargeValuePreview: boolean;
-  useAgentResultSession: boolean;
-  requestedPageLimit?: number;
-  pageLimit?: number;
-  pageOffset?: number;
-  pageProbeLimit?: number;
-  exactQueryRowBound?: number;
-  paginationRowNumberColumn?: string;
-}
-
-export interface ResultSqlRecoveryFile {
-  ownerTabId: string;
-  sqlRecoveryPath: string;
-  sqlRecoveryFingerprint: string;
-  length: number;
-}
-
-/** Unresolved result SQL by role. Null records an ambiguous legacy preview. */
-export type ResultSqlRecovery = Partial<Record<ResultSqlField, ResultSqlRecoveryFile | null>>;
-
 export interface QueryResultRun {
   id: string;
   /** Source connection retained when the editor switches to another connection. */
@@ -2099,12 +2072,6 @@ export interface QueryResultRun {
   activeResultIndex?: number;
   batchSqlExecution?: BatchSqlExecution;
   resultBaseSql?: string;
-  resultInputSql?: string;
-  resultExecutedSql?: string;
-  resultExecutionTarget?: MultiDbExecutionTarget;
-  resultReplayPlan?: QueryResultReplayPlan;
-  resultReplayMetadataSql?: string;
-  resultSqlRecovery?: ResultSqlRecovery;
   /** Fingerprint of the complete editor document when this result run started. */
   resultEditorFingerprint?: string;
   resultSortedSql?: string;
@@ -2745,13 +2712,6 @@ export interface QueryTab {
   originalSql?: string;
   lastExecutedSql?: string;
   resultBaseSql?: string;
-  resultInputSql?: string;
-  resultExecutedSql?: string;
-  resultExecutionTarget?: MultiDbExecutionTarget;
-  resultReplayPlan?: QueryResultReplayPlan;
-  resultReplayMetadataSql?: string;
-  resultSqlRecovery?: ResultSqlRecovery;
-  resultSqlUnavailable?: boolean;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
   resultSortedSql?: string;
@@ -2826,7 +2786,6 @@ export interface QueryTab {
     scrollTop: number;
     scrollLeft: number;
   };
-  editorViewportUpdatedAt?: number;
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
   /** Last actual document/bookmark edit; passive workspace saves preserve it. */
@@ -2837,7 +2796,6 @@ export interface QueryTab {
     anchor: number;
     head: number;
   };
-  editorSelectionUpdatedAt?: number;
   editorFolds?: SavedSqlEditorFoldSnapshot;
   /** Ephemeral request to move the cursor/scrolling to a specific line/column (e.g. global content search jump). */
   editorRevealRequest?: {
@@ -3198,9 +3156,6 @@ export interface QueryTab {
   sqlTruncatedChars?: number;
   /** Path of the recovery file that holds the full SQL, when it was spilled. */
   sqlRecoveryPath?: string;
-  sqlRecoveryFingerprint?: string;
-  /** Original selection to keep in the snapshot when only the preview could be opened. */
-  sqlRecoverySelection?: QueryTab["editorSelection"];
   /** Whether to use auto-commit mode (default true). When false, multiple statements are
    *  wrapped in a single transaction. */
   autoCommit?: boolean;

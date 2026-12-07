@@ -103,7 +103,7 @@ export const migrationStatus = (retry = false): Promise<MigrationPreflight> => i
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");
 export const migrationRetry = (): Promise<MigrationReport> => invoke("migration_retry");
 export const migrationCleanupBackups = (): Promise<void> => invoke("migration_cleanup_backups");
-import type { DetachedTabHandoff, DetachedTabHandoffVersion } from "@/lib/app/detachedTabHandoff";
+import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
 import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
@@ -1238,12 +1238,8 @@ export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
   return invoke("list_detached_tab_handoffs");
 }
 
-export async function deleteDetachedTabHandoff(tabId: string, expected?: DetachedTabHandoffVersion, orphan = false): Promise<boolean> {
-  return invoke("delete_detached_tab_handoff", { tabId, expected, orphan });
-}
-
-export async function clearDetachedHandoffTransaction(expected: DetachedTabHandoff): Promise<boolean> {
-  return invoke("clear_detached_handoff_transaction", { expected });
+export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
+  return invoke("delete_detached_tab_handoff", { tabId });
 }
 
 export async function approveDetachedWindowClose(): Promise<void> {
@@ -1944,8 +1940,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number, options?: { protectTransactions?: boolean; forgetSessionPassword?: boolean; checkTransactionsOnly?: boolean }): Promise<void> {
-  return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...options });
+export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
+  return invokeBackend("disconnect_db", { connectionId, clientAttempt });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -1987,8 +1983,8 @@ export async function connectionIdentifierQuote(connectionId: string, database?:
   return quote ?? undefined;
 }
 
-export async function closeDatabaseConnection(connectionId: string, database: string, options?: { checkTransactionsOnly: boolean }): Promise<boolean> {
-  return invokeBackend("close_database_connection", { connectionId, database, ...options });
+export async function closeDatabaseConnection(connectionId: string, database: string): Promise<boolean> {
+  return invoke("close_database_connection", { connectionId, database });
 }
 
 export async function listDatabases(connectionId: string): Promise<DatabaseInfo[]> {
@@ -2531,8 +2527,8 @@ export async function executeBatch(connectionId: string, database: string, state
   });
 }
 
-export async function executeScript(connectionId: string, database: string, sql: string, schema?: string, timeoutSecs?: number): Promise<QueryResult> {
-  return invoke("execute_script", { connectionId, database, sql, schema, timeoutSecs });
+export async function executeScript(connectionId: string, database: string, sql: string, schema?: string): Promise<QueryResult> {
+  return invoke("execute_script", { connectionId, database, sql, schema });
 }
 
 export async function executeScriptWith2pc(connectionId: string, database: string, statements: string[], schema?: string, destructiveConfirmed = false): Promise<TransactionLog> {
@@ -2545,7 +2541,7 @@ export async function executeScriptWith2pc(connectionId: string, database: strin
   });
 }
 
-export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[], timeoutSecs?: number): Promise<QueryResult> {
+export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[]): Promise<QueryResult> {
   return invoke("execute_in_transaction", {
     connectionId,
     database,
@@ -2553,7 +2549,6 @@ export async function executeInTransaction(connectionId: string, database: strin
     schema,
     catalog,
     boundStatements,
-    timeoutSecs,
   });
 }
 

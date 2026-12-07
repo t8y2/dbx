@@ -4,6 +4,9 @@ import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewU
 import { parseSqlCodeBlocksInDoc, type SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
+import { supportsSqlRegionFolding } from "./sqlRegionDialectPolicy";
+import { queryEditorLineCommentToken } from "./queryEditorLineComment";
 
 // `@lezer/common` is only a transitive dependency here (see sqlSyntaxTreeWindow.ts's comment on
 // the same pattern), so derive the node types structurally instead of importing them.
@@ -298,6 +301,10 @@ function sqlBlockPairs(state: EditorState, tree: Tree) {
   return pairs;
 }
 
+export function usesDialectRegionFolds(databaseType?: DatabaseType): boolean {
+  return supportsSqlRegionFolding(databaseType) && queryEditorLineCommentToken(databaseType) === "--";
+}
+
 export function codeBlockFoldRanges(blocks: readonly SqlCodeBlock[]): FoldRange[] {
   const ranges: FoldRange[] = [];
   for (const block of blocks) {
@@ -308,9 +315,9 @@ export function codeBlockFoldRanges(blocks: readonly SqlCodeBlock[]): FoldRange[
   return ranges;
 }
 
-export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), precomputedCodeBlocks?: readonly SqlCodeBlock[]): Map<number, FoldRange> {
+export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), precomputedCodeBlocks?: readonly SqlCodeBlock[], includeRegions = true): Map<number, FoldRange> {
   const cacheByDatabaseType = rangeCache.get(tree);
-  const cacheKey = databaseType ?? "auto-detect";
+  const cacheKey = `${databaseType ?? "auto-detect"}:${includeRegions}`;
   const cached = cacheByDatabaseType?.get(cacheKey);
   if (cached) return cached;
 
@@ -321,10 +328,17 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
   }
-  const codeBlocks = precomputedCodeBlocks ?? parseSqlCodeBlocksInDoc(state.doc, databaseType);
-  for (const block of codeBlocks) {
-    if (block.endLine > block.startLine && block.footerTo > block.headerTo) {
-      byOpenerLine.set(block.startLine, { from: block.headerTo, to: block.footerTo });
+  if (includeRegions) {
+    if (usesDialectRegionFolds(databaseType)) {
+      // SQL folds and hash-prefixed code block folds must share the active dialect lexer.
+      for (const [line, range] of sqlRegionFoldRanges(state, true)) byOpenerLine.set(line, range);
+    } else {
+      const codeBlocks = precomputedCodeBlocks ?? parseSqlCodeBlocksInDoc(state.doc, databaseType);
+      for (const block of codeBlocks) {
+        if (block.endLine > block.startLine && block.footerTo > block.headerTo) {
+          byOpenerLine.set(block.startLine, { from: block.headerTo, to: block.footerTo });
+        }
+      }
     }
   }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
@@ -365,7 +379,7 @@ export const sqlBeginEndMatching = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-/** Creates folding for REST requests, procedural blocks, query regions, parentheses, and UNION branches. */
+/** Creates folding for REST requests, SQL regions, procedural blocks, query regions, parentheses, and UNION branches. */
 export function createSqlBlockFoldService(databaseType?: DatabaseType | (() => DatabaseType | undefined), cachedRange?: (state: EditorState, lineStart: number) => FoldRange | null | undefined) {
   return foldService.of((state, lineStart) => {
     const cached = cachedRange?.(state, lineStart);

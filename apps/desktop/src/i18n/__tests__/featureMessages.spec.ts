@@ -47,6 +47,23 @@ const under = (namespace: string, keys: string[]) => keys.map((key) => `${namesp
 // English.
 const FEATURE_MESSAGES: FeatureMessages[] = [
   { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
+  {
+    feature: "SQL format error diagnostics (#16320)",
+    keys: under("toolbar", [
+      "formatSqlFailed",
+      "formatSqlFailedAtLocation",
+      "formatSqlFailedWithReason",
+      "formatSqlErrorLocationSummary",
+      "formatSqlErrorUnexpected",
+      "formatSqlErrorUnexpectedFullWidth",
+      "formatSqlErrorUnexpectedToken",
+      "formatSqlErrorUnexpectedEof",
+      "formatSqlErrorTooLarge",
+      "formatSqlErrorInvalidSql",
+      "formatSqlErrorLocate",
+    ]),
+    translated: true,
+  },
   { feature: "query connection group path preview", keys: ["connection.groupPath"], translated: true },
   { feature: "SQL file includes", keys: under("sqlFile", ["resolveIncludes", "resolveIncludesHint"]), translated: true },
   { feature: "AstraFlow provider", keys: ["ai.astraflowDescription"], translated: true },
@@ -74,7 +91,9 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
       "changeOrientation",
       "closeAllTabs",
       "closeLeftTabs",
+      "closeOtherTabGroups",
       "closeOtherTabs",
+      "closeOtherTabsInGroup",
       "closeRightTabs",
       "closeTab",
       "closeTabGroup",

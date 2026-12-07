@@ -97,7 +97,7 @@ tempfile = "3"
 [target.'cfg(windows)'.dependencies]
 # Win32_Security_Cryptography: CryptProtectData/CryptUnprotectData (DPAPI) for
 # the Windows credential-store key recovery mirror (see secret_codec.rs).
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 dbx-core = { path = ".", default-features = false, features = ["test-support"] }

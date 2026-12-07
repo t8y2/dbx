@@ -209,7 +209,6 @@ struct PoolPublicationSnapshot {
 struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
-    export_token: uuid::Uuid,
     database: String,
 }
 
@@ -6730,12 +6729,12 @@ impl AppState {
         self.mysql_preserved_transactions.read().await.contains(pool_key)
     }
 
-    pub(crate) async fn mysql_client_session_identity(
+    pub(crate) async fn mysql_client_session_physical_id(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
         database: &str,
-    ) -> Option<(u32, uuid::Uuid)> {
+    ) -> Option<u32> {
         let snapshot = self.pool_publication_snapshot(pool_key).await?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return None;
@@ -6743,7 +6742,7 @@ impl AppState {
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
         (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
-            .then_some((session.physical_connection_id, session.export_token))
+            .then_some(session.physical_connection_id)
     }
 
     pub(crate) async fn mysql_client_session_database_change(
@@ -6781,7 +6780,6 @@ impl AppState {
                     MysqlClientSession {
                         publication: snapshot.publication,
                         physical_connection_id,
-                        export_token: uuid::Uuid::new_v4(),
                         database: String::new(),
                     },
                 );
@@ -6802,7 +6800,6 @@ impl AppState {
                         MysqlClientSession {
                             publication: snapshot.publication,
                             physical_connection_id,
-                            export_token: uuid::Uuid::new_v4(),
                             database: String::new(),
                         },
                     );
@@ -6820,7 +6817,6 @@ impl AppState {
             MysqlClientSession {
                 publication: snapshot.publication,
                 physical_connection_id,
-                export_token: uuid::Uuid::new_v4(),
                 // A recycled physical connection starts with the pool's
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
@@ -13600,7 +13596,6 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "first").await;
-        let first_identity = state.mysql_client_session_identity(key, &pool, "first").await.unwrap();
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
@@ -13608,14 +13603,11 @@ sleep 30
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "second").await;
-        assert_eq!(state.mysql_client_session_identity(key, &pool, "second").await, Some(first_identity));
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "second").await;
-        let recycled_identity = state.mysql_client_session_identity(key, &pool, "second").await.unwrap();
-        assert_ne!(recycled_identity.1, first_identity.1);
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
             .mysql_client_session_database_change(key, &pool, 12, "second")
@@ -13630,9 +13622,6 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &replacement, "second").await;
-        let replacement_identity = state.mysql_client_session_identity(key, &replacement, "second").await.unwrap();
-        assert_eq!(replacement_identity.0, recycled_identity.0);
-        assert_ne!(replacement_identity.1, recycled_identity.1);
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
         state.mark_preserved_explicit_transaction(key).await;

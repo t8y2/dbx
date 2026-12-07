@@ -4,16 +4,17 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
-import { resolveLexicalLeafFromSyntaxTree, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
+import { resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 
 // Forces CM6's background parse to completion so tests are deterministic instead of racing the
 // idle-time parse scheduler. Production code never does this (see sqlSyntaxTreeWindow.ts's doc
 // comment on why it only ever consults syntaxTree/syntaxTreeAvailable, never ensureSyntaxTree).
-function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType?: DatabaseType): EditorState {
+function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): EditorState {
   const state = EditorState.create({
     doc,
-    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType) })],
+    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
   ensureSyntaxTree(state, doc.length, 5_000);
   return state;
@@ -73,6 +74,35 @@ describe("resolveStatementWindowFromSyntaxTree", () => {
     const state = stateFor(sql);
 
     expect(resolveStatementWindowFromSyntaxTree(state, cursor)).toBeNull();
+  });
+
+  it.each([
+    ["next statement after #{id};", "SELECT * FROM users WHERE id = #{id};\nsel", -1, "sel"],
+    ["next statement after IN (#{id});", "SELECT * FROM users WHERE id IN (#{id});\nsel", -1, "sel"],
+    ["same-line next statement after #{id};", "SELECT * FROM users WHERE id = #{id}; sel", -1, "sel"],
+    ["same-line predicate after #{id}", "SELECT * FROM users WHERE id = #{id} AND sel", -1, "SELECT * FROM users WHERE id = #{id} AND sel"],
+    ["cursor before #{x} on the same line", "SELECT col, #{x} FROM users;", 10, "SELECT col, #{x} FROM users"],
+  ] as const)("falls back when a MySQL SqlParameterLine overlay makes tree boundaries incomplete: %s", (_label, sql, offset, expected) => {
+    const cursor = offset < 0 ? sql.length : offset;
+    const state = stateFor(sql, "mysql", "mysql");
+
+    expect(resolveStatementWindowFromSyntaxTree(state, cursor)).toBeNull();
+    const resolved = resolveSqlStatementWindow(sql, cursor, state, "mysql");
+    expect(sql.slice(resolved.from, resolved.to)).toBe(expected);
+  });
+
+  it("keeps trusting the syntax tree for string literals, real hash comments, and disabled MyBatis syntax", () => {
+    const quotedSql = "SELECT '#{id}' FROM users;\nsel";
+    const quotedWindow = resolveStatementWindowFromSyntaxTree(stateFor(quotedSql, "mysql", "mysql"), quotedSql.indexOf("FROM"));
+    expect(quotedWindow && quotedSql.slice(quotedWindow.from, quotedWindow.to)).toBe("SELECT '#{id}' FROM users");
+
+    const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
+    const commentWindow = resolveStatementWindowFromSyntaxTree(stateFor(commentSql, "mysql", "mysql"), commentSql.length);
+    expect(commentWindow && commentSql.slice(commentWindow.from, commentWindow.to)).toBe(commentSql);
+
+    const disabledSql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const disabledWindow = resolveStatementWindowFromSyntaxTree(stateFor(disabledSql, "mysql", "mysql", { databaseType: "mysql", enabledSyntaxes: [] }), disabledSql.length);
+    expect(disabledWindow && disabledSql.slice(disabledWindow.from, disabledWindow.to)).toBe(disabledSql);
   });
 });
 

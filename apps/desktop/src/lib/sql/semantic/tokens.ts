@@ -1,4 +1,5 @@
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
 function characterAt(input: string, index: number): string {
@@ -104,7 +105,7 @@ export function matchDollarQuoteTag(input: string, index: number): string | unde
 export function tokenizeSqlSemantic(
   input: string,
   dialectId = "mysql",
-  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean },
+  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean; parameterOptions?: SqlBracedParameterOptions },
 ): SqlSemanticToken[] {
   const tokens: SqlSemanticToken[] = [];
   const mysqlDashCommentRequiresWhitespace = !!options?.mysqlDashCommentRequiresWhitespace;
@@ -132,6 +133,15 @@ export function tokenizeSqlSemantic(
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
       continue;
+    }
+
+    if ((ch === "#" || ch === "$") && next === "{") {
+      const parameter = readSqlBracedParameterAt(input, start, options?.parameterOptions);
+      if (parameter) {
+        index = parameter.end;
+        tokens.push(token("parameter", parameter.token, start, index, depth));
+        continue;
+      }
     }
 
     if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {

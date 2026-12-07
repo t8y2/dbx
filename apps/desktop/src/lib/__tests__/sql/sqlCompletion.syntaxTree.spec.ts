@@ -3,16 +3,18 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
-import { isSqlCompletionSuppressedContext, isSqlLikeCompletionStatement, shouldAutoOpenSqlCompletion } from "@/lib/sql/sqlCompletion";
+import { buildSqlCompletionItemsFromContext, isSqlCompletionSuppressedContext, isSqlLikeCompletionStatement, shouldAutoOpenSqlCompletion } from "@/lib/sql/sqlCompletion";
+import { analyzeSqlCompletion } from "@/lib/sql/sqlCompletionAnalysis";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 
 // Forces CM6's background parse to completion so tests are deterministic. Production code never
 // does this -- see sqlSyntaxTreeWindow.ts's doc comment.
-function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType: DatabaseType = "postgres"): EditorState {
+function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType: DatabaseType = "postgres", parameterOptions?: SqlParameterOptions): EditorState {
   const state = EditorState.create({
     doc,
-    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType) })],
+    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
   ensureSyntaxTree(state, doc.length, 5_000);
   return state;
@@ -87,5 +89,62 @@ describe("isSqlLikeCompletionStatement with a live EditorState", () => {
     expect(model.rowSources).toEqual([expect.objectContaining({ name: "users", alias: "u" })]);
     expect(model.tokens.length).toBeLessThan(10);
     expect(model.tokens.every((token) => token.span.start >= filler.length)).toBe(true);
+  });
+
+  it("isolates next-statement completion after MySQL MyBatis placeholders with a live EditorState (#16436)", () => {
+    const metadata = {
+      databaseType: "mysql" as const,
+      tables: [{ name: "users", type: "table" as const }],
+      columnsByTable: new Map([
+        [
+          "users",
+          [
+            { name: "id", table: "users", dataType: "bigint" },
+            { name: "seller_id", table: "users", dataType: "bigint" },
+          ],
+        ],
+      ]),
+    };
+
+    for (const sql of ["SELECT * FROM users WHERE id = #{id};\nsel", "SELECT * FROM users WHERE id IN (#{id});\nsel", "SELECT * FROM users WHERE id = #{id}; sel"]) {
+      const state = stateFor(sql, "mysql", "mysql");
+      const analysis = analyzeSqlCompletion({ sql, cursor: sql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, state);
+      const items = buildSqlCompletionItemsFromContext(analysis.completionContext, metadata);
+
+      expect(analysis.suppressed, sql).toBe(false);
+      expect(analysis.completionContext.referencedTables, sql).toEqual([]);
+      expect(analysis.completionContext.suggestColumns, sql).toBe(false);
+      expect(
+        items.some((item) => item.type === "column"),
+        sql,
+      ).toBe(false);
+      expect(
+        items.some((item) => item.type === "snippet" && item.label === "select *"),
+        sql,
+      ).toBe(true);
+      expect(
+        items.some((item) => item.type === "keyword" && item.label === "SELECT"),
+        sql,
+      ).toBe(true);
+    }
+
+    const sameLineSql = "SELECT * FROM users WHERE id = #{id} AND sel";
+    const sameLineState = stateFor(sameLineSql, "mysql", "mysql");
+    const sameLineAnalysis = analyzeSqlCompletion({ sql: sameLineSql, cursor: sameLineSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, sameLineState);
+    expect(sameLineAnalysis.suppressed).toBe(false);
+    expect(sameLineAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
+    expect(buildSqlCompletionItemsFromContext(sameLineAnalysis.completionContext, metadata).some((item) => item.type === "column" && item.label === "seller_id")).toBe(true);
+
+    const beforePlaceholderSql = "SELECT sel, #{id} FROM users;";
+    const beforePlaceholderCursor = beforePlaceholderSql.indexOf(",");
+    const beforePlaceholderAnalysis = analyzeSqlCompletion({ sql: beforePlaceholderSql, cursor: beforePlaceholderCursor, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, stateFor(beforePlaceholderSql, "mysql", "mysql"));
+    expect(beforePlaceholderAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
+    expect(buildSqlCompletionItemsFromContext(beforePlaceholderAnalysis.completionContext, metadata).some((item) => item.type === "column" && item.label === "seller_id")).toBe(true);
+
+    const disabledSql = "SELECT * FROM users WHERE id = #{id};\nAND sel";
+    const disabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: [] };
+    const disabledAnalysis = analyzeSqlCompletion({ sql: disabledSql, cursor: disabledSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: disabledOptions }, stateFor(disabledSql, "mysql", "mysql", disabledOptions));
+    expect(disabledAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
+    expect(disabledAnalysis.completionContext.suggestColumns).toBe(true);
   });
 });

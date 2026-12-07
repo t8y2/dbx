@@ -11,6 +11,7 @@ import { resolveSqlDialectId, sqlSemanticDialectFor, type SqlSemanticDialectAdap
 import { sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
+import { isMyBatisParameterSyntaxEnabled, MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import type { SqlSemanticBuildOptions, SqlSemanticSpan } from "@/lib/sql/semantic/types";
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
@@ -1915,10 +1916,10 @@ export function quotedCompletionFilterPrefix(query: string, prefix: string): str
 const SELECT_WILDCARD_FOLLOWING_CLAUSES = new Set(["except", "fetch", "for", "from", "group", "having", "intersect", "into", "limit", "offset", "order", "qualify", "union", "where", "window"]);
 const SELECT_PROJECTION_MODIFIERS = new Set(["all", "distinct", "distinctrow"]);
 
-function isStandaloneSelectWildcard(sql: string, cursor: number, selectListColumnContext: boolean, statementKind: SqlStatementKind, dialectId?: string): boolean {
+function isStandaloneSelectWildcard(sql: string, cursor: number, selectListColumnContext: boolean, statementKind: SqlStatementKind, dialectId?: string, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (!selectListColumnContext || statementKind !== "select" || sql[cursor] !== "*") return false;
 
-  const tokens = tokenizeSqlSemantic(sql, dialectId).filter((token) => token.kind !== "comment");
+  const tokens = tokenizeSqlSemantic(sql, dialectId, { parameterOptions }).filter((token) => token.kind !== "comment");
   const starIndex = tokens.findIndex((token) => token.span.start === cursor && token.text === "*");
   if (starIndex < 0) return false;
 
@@ -2053,6 +2054,7 @@ export function buildSqlCompletionItems(
     functionCompletionIncludeParams?: boolean;
     sequenceCompletionEnabled?: boolean;
     completionMatchMode?: SqlCompletionMatchMode;
+    parameterOptions?: SqlBracedParameterOptions;
   },
 ): SqlCompletionItem[] {
   if (isSqlCompletionSuppressedContext(sql, cursor, input)) return [];
@@ -2586,11 +2588,12 @@ function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticB
     if (treeContext) return treeContext;
   }
   const dialectId = resolveSqlDialectId(options);
+  const allowMyBatisPlaceholders = isMyBatisParameterSyntaxEnabled(options.parameterOptions);
   // Bound the backward scan so huge documents do not pay O(document) on every keystroke (this
   // runs on every completion request). expandToSqlStatementWindow's `from` is verified rather
   // than assumed clean (it widens its own backward scan until the boundary is confirmed, or
   // grounds at the true document start), so scanning forward from it here is safe.
-  const start = expandToSqlStatementWindow(sql, end, end, dialectId).from;
+  const start = expandToSqlStatementWindow(sql, end, end, dialectId, allowMyBatisPlaceholders).from;
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let inBacktick = false;
@@ -2654,8 +2657,13 @@ function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticB
     if (ch === "-" && next === "-") {
       inLineComment = true;
       index += 1;
-    } else if (ch === "#" && dialectId === "mysql") {
-      inLineComment = true;
+    } else if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+      const parameter = allowMyBatisPlaceholders && next === "{" ? readSqlBracedParameterAt(sql, index, MYBATIS_BRACED_PARAMETER_OPTIONS) : null;
+      if (parameter) {
+        index = parameter.end - 1;
+      } else {
+        inLineComment = true;
+      }
     } else if (ch === "/" && next === "*") {
       inBlockComment = true;
       index += 1;
@@ -2704,10 +2712,10 @@ function activeSqlCompletionStatementSpan(sql: string, cursor: number, options: 
   // resolveSqlStatementWindow) and translate spans back. Pass dialectId through so the
   // window boundary agrees with tokenizeSqlSemantic below on dialect-sensitive lexing
   // (e.g. '#' as a MySQL comment vs a PostgreSQL operator) when falling back to the scanner.
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId);
+  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
-  const tokens = tokenizeSqlSemantic(windowSql, dialectId);
+  const tokens = tokenizeSqlSemantic(windowSql, dialectId, { parameterOptions: options.parameterOptions });
   const statementSpan = findActiveSqlStatementSpan(windowSql, tokens, windowCursor);
   const firstStatementToken = tokens.find((token) => token.kind !== "comment" && token.span.end > statementSpan.start && token.span.start < statementSpan.end);
   const result = firstStatementToken ? { start: firstStatementToken.span.start, end: statementSpan.end } : statementSpan;
@@ -2929,6 +2937,7 @@ export function getSqlProcedureCall(sql: string, options: SqlSemanticBuildOption
     mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
     mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
     squareBracketsAsDelimiters: dialect === "postgres",
+    parameterOptions: options.parameterOptions,
   }).filter((token) => token.kind !== "comment");
   let depth = 0;
   let activeParameter = 0;
@@ -3156,6 +3165,7 @@ function scopedQueryCompletionReferences(sql: string, cursor: number, references
   const tokens = tokenizeSqlSemantic(sql, dialect.id, {
     mysqlDashCommentRequiresWhitespace: dialect.id === "mysql",
     mysqlBackslashEscape: dialect.id === "mysql",
+    parameterOptions: options.parameterOptions,
   }).filter((token) => token.kind !== "comment");
   if (!tokens.length || tokens.length > 20_000 || !["select", "with"].includes(tokens[0].normalized)) return undefined;
   // WITH can precede DML too; mutation targets use the established completion path.
@@ -3374,6 +3384,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
           aliasAtCursor ||= alias.start < cursorInStatement && cursorInStatement <= alias.end;
         }
       : undefined,
+    options.parameterOptions,
   );
   const visibleCteDefs = enclosingCte ? cteDefs.slice(0, enclosingCteIndex).concat(referencedTables.some((rt) => rt.name.toLowerCase() === enclosingCte.name.toLowerCase()) ? [enclosingCte] : []) : cteDefs;
   for (const cte of visibleCteDefs) {
@@ -3434,7 +3445,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const statementKind = detectStatementKind(beforeCursor || fullStatement);
-  const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options));
+  const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options), options.parameterOptions);
   const preferredValueKeywords = sqlServerDatepartCompletionValues(beforeCursor, options.databaseType);
   const mysqlVariablesAllowed = (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) && !prefix.startsWith("@") && !qualifier && !dataTypeContext && !afterTableTrigger && !insertInfo && !inCallRoutineContext;
   const localVariables = prefix.startsWith("@") ? collectSqlServerLocalVariables(sql, cursor, options) : mysqlVariablesAllowed ? collectMysqlRoutineVariables(sql, cursor) : undefined;
@@ -3491,7 +3502,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
       (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) &&
       prefix.length > 0 &&
       !trailingIdentifier?.prefixQuoted &&
-      startsMysqlWherePredicate(beforeToken) &&
+      startsMysqlWherePredicate(beforeToken, options.parameterOptions) &&
       /^(?:\s*(?:$|[);]|\b(?:AND|OR|ORDER|GROUP|LIMIT|HAVING|UNION)\b))/i.test(sql.slice(cursor, statementSpan.end)),
     onStar: detectOnStar(beforeCursor),
     selectListColumnContext,
@@ -4095,9 +4106,9 @@ function detectComparisonLeftColumn(beforeCursor: string): string | undefined {
   return match?.[1];
 }
 
-function startsMysqlWherePredicate(beforeIdentifier: string): boolean {
+function startsMysqlWherePredicate(beforeIdentifier: string, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (!/\b(?:where|and|or)$/i.test(beforeIdentifier)) return false;
-  const tokens = tokenizeSqlSemantic(beforeIdentifier, "mysql").filter((token) => token.kind !== "comment");
+  const tokens = tokenizeSqlSemantic(beforeIdentifier, "mysql", { parameterOptions }).filter((token) => token.kind !== "comment");
   const last = tokens[tokens.length - 1];
   if (last?.kind !== "word" || !["where", "and", "or"].includes(last.normalized)) return false;
   if (last.normalized === "where") return true;
@@ -4461,14 +4472,14 @@ const TABLE_REF_PATTERN_MYSQL = buildTableRefPattern(
  * single space -- getting trimmed away and exposing the real preceding tail is the correct
  * behavior there (already covered by existing tests).
  */
-function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType): string {
+function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): string {
   const dialectId = resolveSqlDialectId({ databaseType });
   const mysqlFamily = !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType);
   const mysqlBackslashEscape = !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
   // "..." always tokenizes as quoted_identifier here (never forced to "string") -- MySQL-family
   // string-vs-identifier ambiguity is resolved below by token position instead, so the underlying
   // scan doesn't need to guess a dialect-wide default. See this function's doc comment above.
-  const tokens = tokenizeSqlSemantic(sql, dialectId, { mysqlDashCommentRequiresWhitespace: mysqlFamily, mysqlBackslashEscape });
+  const tokens = tokenizeSqlSemantic(sql, dialectId, { mysqlDashCommentRequiresWhitespace: mysqlFamily, mysqlBackslashEscape, parameterOptions });
 
   let out = "";
   let cursor = 0;
@@ -4511,7 +4522,7 @@ function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType): s
   return out;
 }
 
-function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAlias?: (span: SqlSemanticSpan) => void): SqlCompletionReferencedTable[] {
+function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAlias?: (span: SqlSemanticSpan) => void, parameterOptions?: SqlBracedParameterOptions): SqlCompletionReferencedTable[] {
   // Keywords that should NOT be treated as table aliases
   const ALIAS_BLACKLIST = new Set([
     "where",
@@ -4631,7 +4642,7 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   // Scan a masked copy so string literals and comments can never be mistaken for a real
   // FROM/JOIN table reference; double-quoted table names survive masking (see
   // maskSqlLiteralsAndComments), so the returned table info built from `match` is unaffected.
-  const scanSql = maskSqlLiteralsAndComments(sql, databaseType);
+  const scanSql = maskSqlLiteralsAndComments(sql, databaseType, parameterOptions);
   const postgresIdentifiers = !!databaseType && POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType);
   const referenced: SqlCompletionReferencedTable[] = [];
   let match: RegExpExecArray | null;

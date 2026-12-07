@@ -1,5 +1,6 @@
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, tokenIsIdentifier, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt } from "@/lib/sql/sqlBracedParameter";
 
 export interface InsertValueHint {
   /** Document offset where the inlay widget is inserted (before the value expression). */
@@ -449,7 +450,7 @@ function isLexStateClean(state: LexState): boolean {
  * PostgreSQL (and dialects that don't special-case it) use `#`/`#>`/`#>>`/`#-` as operators --
  * see the matching dialect check in semantic/tokens.ts's tokenizeSqlSemantic.
  */
-function stepLexState(sql: string, index: number, state: LexState, dialectId: string): number {
+function stepLexState(sql: string, index: number, state: LexState, dialectId: string, allowMyBatisPlaceholders: boolean): number {
   const ch = sql[index] ?? "";
   const next = sql[index + 1] ?? "";
 
@@ -488,7 +489,11 @@ function stepLexState(sql: string, index: number, state: LexState, dialectId: st
     state.inLineComment = true;
     return index + 2;
   }
-  if (ch === "#" && dialectId === "mysql") {
+  if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+    if (allowMyBatisPlaceholders && next === "{") {
+      const parameter = readSqlBracedParameterAt(sql, index, MYBATIS_BRACED_PARAMETER_OPTIONS);
+      if (parameter) return parameter.end;
+    }
     state.inLineComment = true;
     return index + 1;
   }
@@ -531,7 +536,7 @@ function stepLexState(sql: string, index: number, state: LexState, dialectId: st
  * of `initialState` when given (for resuming a previous scan without re-walking the prefix it
  * already covered), otherwise from a known-clean state.
  */
-function scanStatementBoundaries(sql: string, from: number, searchEndFrom: number, hardStop: number, trackStart: boolean, dialectId: string, initialState?: LexState): { start: number; startFound: boolean; end: number; endFound: boolean; finalState: LexState } {
+function scanStatementBoundaries(sql: string, from: number, searchEndFrom: number, hardStop: number, trackStart: boolean, dialectId: string, allowMyBatisPlaceholders: boolean, initialState?: LexState): { start: number; startFound: boolean; end: number; endFound: boolean; finalState: LexState } {
   const state: LexState = initialState ? { ...initialState } : { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
   let start = from;
   let startFound = false;
@@ -551,7 +556,7 @@ function scanStatementBoundaries(sql: string, from: number, searchEndFrom: numbe
         startFound = true;
       }
     }
-    index = stepLexState(sql, index, state, dialectId);
+    index = stepLexState(sql, index, state, dialectId, allowMyBatisPlaceholders);
   }
 
   return { start, startFound, end, endFound, finalState: state };
@@ -561,26 +566,26 @@ function scanStatementBoundaries(sql: string, from: number, searchEndFrom: numbe
  * Finds the nearest top-level statement boundary at or before `pos`. Best-effort, not a proof --
  * see the "IMPORTANT" note in the module comment above for the known false-positive case.
  */
-function resolveStatementStart(sql: string, pos: number, dialectId: string): number {
+function resolveStatementStart(sql: string, pos: number, dialectId: string, allowMyBatisPlaceholders: boolean): number {
   let lookback = STATEMENT_LOOKBACK;
   let previousCandidate: number | null = null;
 
   for (let attempt = 0; attempt < MAX_STATEMENT_START_WIDENINGS; attempt += 1) {
     const scanFrom = Math.max(0, pos - lookback);
-    const result = scanStatementBoundaries(sql, scanFrom, pos, pos, true, dialectId);
+    const result = scanStatementBoundaries(sql, scanFrom, pos, pos, true, dialectId, allowMyBatisPlaceholders);
     if (scanFrom === 0) return result.start;
     if (result.startFound && result.start === previousCandidate) return result.start;
     previousCandidate = result.startFound ? result.start : null;
     lookback *= 2;
   }
   // Widening did not converge; ground at the true document start, where clean state is guaranteed.
-  return scanStatementBoundaries(sql, 0, pos, pos, true, dialectId).start;
+  return scanStatementBoundaries(sql, 0, pos, pos, true, dialectId, allowMyBatisPlaceholders).start;
 }
 
-function computeSqlStatementWindow(sql: string, from: number, to: number, dialectId: string): TextRange {
+function computeSqlStatementWindow(sql: string, from: number, to: number, dialectId: string, allowMyBatisPlaceholders: boolean): TextRange {
   const safeFrom = Math.max(0, Math.min(from, sql.length));
   const safeTo = Math.max(safeFrom, Math.min(to, sql.length));
-  const start = resolveStatementStart(sql, safeFrom, dialectId);
+  const start = resolveStatementStart(sql, safeFrom, dialectId, allowMyBatisPlaceholders);
 
   // The forward end-search has no "unproven starting state" problem like resolveStatementStart --
   // it scans continuously from `start`, which is already verified clean, so it never needs to
@@ -592,12 +597,12 @@ function computeSqlStatementWindow(sql: string, from: number, to: number, dialec
   // that's actually larger than the lookahead pays for (and gets) a correct, wider one.
   let lookahead = STATEMENT_LOOKAHEAD;
   let hardStop = Math.min(sql.length, safeTo + lookahead);
-  let result = scanStatementBoundaries(sql, start, safeTo, hardStop, false, dialectId);
+  let result = scanStatementBoundaries(sql, start, safeTo, hardStop, false, dialectId, allowMyBatisPlaceholders);
   while (!result.endFound && hardStop < sql.length) {
     const resumeFrom = hardStop;
     lookahead *= 2;
     hardStop = Math.min(sql.length, safeTo + lookahead);
-    result = scanStatementBoundaries(sql, resumeFrom, safeTo, hardStop, false, dialectId, result.finalState);
+    result = scanStatementBoundaries(sql, resumeFrom, safeTo, hardStop, false, dialectId, allowMyBatisPlaceholders, result.finalState);
   }
 
   // result.end is always <= hardStop by construction (scanStatementBoundaries only reports an
@@ -611,6 +616,7 @@ interface StatementWindowMemo {
   from: number;
   to: number;
   dialectId: string;
+  allowMyBatisPlaceholders: boolean;
   result: TextRange;
 }
 
@@ -674,12 +680,12 @@ export function findEnclosingDollarQuoteStartInText(doc: SqlTextSlice, position:
   return openTag !== null ? openPos : null;
 }
 
-export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql"): TextRange {
-  if (statementWindowMemo && statementWindowMemo.sql === sql && statementWindowMemo.from === from && statementWindowMemo.to === to && statementWindowMemo.dialectId === dialectId) {
+export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", allowMyBatisPlaceholders = true): TextRange {
+  if (statementWindowMemo && statementWindowMemo.sql === sql && statementWindowMemo.from === from && statementWindowMemo.to === to && statementWindowMemo.dialectId === dialectId && statementWindowMemo.allowMyBatisPlaceholders === allowMyBatisPlaceholders) {
     return statementWindowMemo.result;
   }
-  const result = computeSqlStatementWindow(sql, from, to, dialectId);
-  statementWindowMemo = { sql, from, to, dialectId, result };
+  const result = computeSqlStatementWindow(sql, from, to, dialectId, allowMyBatisPlaceholders);
+  statementWindowMemo = { sql, from, to, dialectId, allowMyBatisPlaceholders, result };
   return result;
 }
 
@@ -696,12 +702,12 @@ export const BOUNDED_STATEMENT_WINDOW_PADDING = 32 * 1024;
  * Callers that decide behaviour from the window (execution, completion) must keep using
  * `expandToSqlStatementWindow`.
  */
-export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING): TextRange {
+export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING, allowMyBatisPlaceholders = true): TextRange {
   const safeFrom = Math.max(0, Math.min(from, sql.length));
   const safeTo = Math.max(safeFrom, Math.min(to, sql.length));
   let sliceFrom = Math.max(0, safeFrom - padding);
   const sliceTo = Math.min(sql.length, safeTo + padding);
-  if (sliceFrom === 0 && sliceTo === sql.length) return expandToSqlStatementWindow(sql, from, to, dialectId);
+  if (sliceFrom === 0 && sliceTo === sql.length) return expandToSqlStatementWindow(sql, from, to, dialectId, allowMyBatisPlaceholders);
 
   if (sliceFrom > 0) {
     // Start on a line boundary so the slice does not open in the middle of a token.
@@ -716,7 +722,7 @@ export function expandToBoundedSqlStatementWindow(sql: string, from: number, to:
     }
   }
 
-  const window = expandToSqlStatementWindow(sql.slice(sliceFrom, sliceTo), safeFrom - sliceFrom, safeTo - sliceFrom, dialectId);
+  const window = expandToSqlStatementWindow(sql.slice(sliceFrom, sliceTo), safeFrom - sliceFrom, safeTo - sliceFrom, dialectId, allowMyBatisPlaceholders);
   return { from: window.from + sliceFrom, to: window.to + sliceFrom };
 }
 

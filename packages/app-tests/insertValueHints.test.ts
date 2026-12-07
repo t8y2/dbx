@@ -534,6 +534,19 @@ test("expandToSqlStatementWindow treats '#' as a dialect-sensitive operator/comm
   assert.equal(defaultWindow.from, 0, "omitting dialectId must keep the prior default (mysql-like) behavior");
 });
 
+test("expandToSqlStatementWindow recognizes MyBatis #{...} placeholders instead of MySQL/Doris '#' line comments", () => {
+  const sql = "SELECT * FROM users WHERE id = #{id};\nsel";
+  const cursor = sql.length;
+  for (const dialectId of ["mysql", "doris"]) {
+    const enabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, true);
+    assert.equal(sql.slice(enabled.from, enabled.to), "sel");
+    const disabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, false);
+    assert.equal(disabled.from, 0, "disabling MyBatis syntax must treat #{id}; as a hash comment and bypass the enabled memo entry");
+  }
+  const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
+  assert.equal(expandToSqlStatementWindow(commentSql, commentSql.length, commentSql.length, "mysql").from, 0);
+});
+
 test("expandToSqlStatementWindow does not reallocate per '$' for many dollar-quote-marker lookalikes", () => {
   assertSublinearScaling(
     (count) => {

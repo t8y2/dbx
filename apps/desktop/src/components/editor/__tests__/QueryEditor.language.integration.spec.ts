@@ -120,6 +120,34 @@ describe("QueryEditor language capabilities", () => {
     expect(editor.requestExecuteAll({ bypassPicker: true })).toBe(true);
     expect(onExecute.mock.calls[0][0].fullSql).toBe(sql);
   });
+
+  it("resets SQL completion after a MyBatis placeholder semicolon and honors disabling MyBatis syntax (#16436)", async () => {
+    const sql = "CREATE TABLE users (id INT, seller_id INT);\nSELECT * FROM users WHERE id = #{id};\nsel";
+    const { view, settings } = await mountEditor({
+      modelValue: sql,
+      databaseType: "mysql",
+      dialect: "mysql",
+      initialSelection: { anchor: sql.length, head: sql.length },
+    });
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    const labels = currentCompletions(view.state).map((option) => option.label);
+    expect(labels).toContain("SELECT");
+    expect(labels).toContain("select *");
+    expect(labels).not.toContain("seller_id");
+
+    settings.updateEditorSettings({ sqlVariableSyntaxOverrides: { mysql: { mybatis: false } } });
+    await nextTick();
+    const disabledSql = "CREATE TABLE users (id INT, seller_id INT);\nSELECT * FROM users WHERE id = #{id};\nAND sel";
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: disabledSql },
+      selection: { anchor: disabledSql.length },
+    });
+    ensureSyntaxTree(view.state, disabledSql.length, 1000);
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("seller_id"));
+  });
   it.each([
     ["p_", "p_input"],
     ["v_", "v_local"],

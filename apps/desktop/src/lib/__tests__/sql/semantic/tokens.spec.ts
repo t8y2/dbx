@@ -110,4 +110,50 @@ describe("sqlSemanticTokens", () => {
 
     expect(tokens.some((token) => token.kind === "string" && token.text === '"it\\"s ok"')).toBe(true);
   });
+
+  it.each(["mysql", "doris"] as const)("tokenizes braced placeholders without swallowing trailing semicolons in %s", (dialectId) => {
+    for (const placeholder of ["#{id}", "#{占位符}", "#{params.user.id}", "#{ id }", "${id}"]) {
+      const sql = `SELECT * FROM users WHERE id = ${placeholder};\nsel`;
+      const tokens = tokenizeSqlSemantic(sql, dialectId);
+      const span = findActiveSqlStatementSpan(sql, tokens, sql.length);
+
+      expect(
+        tokens.some((token) => token.kind === "parameter" && token.text === placeholder),
+        `${dialectId}: ${placeholder}`,
+      ).toBe(true);
+      expect(
+        tokens.some((token) => token.kind === "punctuation" && token.text === ";"),
+        `${dialectId}: ${placeholder}`,
+      ).toBe(true);
+      expect(sql.slice(span.start, span.end), `${dialectId}: ${placeholder}`).toBe("sel");
+    }
+  });
+
+  it("keeps real MySQL hash comments, malformed placeholders, strings, and disabled MyBatis syntax distinct", () => {
+    for (const commentText of ["# comment;", "# note #{id};", "#{};", "#{1bad};", "#{not a name};", "#{unclosed;"]) {
+      const sql = `SELECT * FROM users WHERE id = 1 ${commentText}\nsel`;
+      const tokens = tokenizeSqlSemantic(sql, "mysql");
+      const span = findActiveSqlStatementSpan(sql, tokens, sql.length);
+
+      expect(
+        tokens.some((token) => token.kind === "comment" && token.text === commentText),
+        commentText,
+      ).toBe(true);
+      expect(
+        tokens.some((token) => token.kind === "punctuation" && token.text === ";"),
+        commentText,
+      ).toBe(false);
+      expect(sql.slice(span.start, span.end), commentText).toBe(sql);
+    }
+
+    const quotedSql = "SELECT * FROM users WHERE name = '#{id}';\nsel";
+    const quotedTokens = tokenizeSqlSemantic(quotedSql, "mysql");
+    expect(quotedTokens.some((token) => token.kind === "string" && token.text === "'#{id}'")).toBe(true);
+    expect(quotedSql.slice(findActiveSqlStatementSpan(quotedSql, quotedTokens, quotedSql.length).start)).toBe("sel");
+
+    const disabledSql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const disabledTokens = tokenizeSqlSemantic(disabledSql, "mysql", { parameterOptions: { enabledSyntaxes: ["shell"] } });
+    expect(disabledTokens.some((token) => token.kind === "comment" && token.text === "#{id};")).toBe(true);
+    expect(findActiveSqlStatementSpan(disabledSql, disabledTokens, disabledSql.length)).toEqual({ start: 0, end: disabledSql.length });
+  });
 });

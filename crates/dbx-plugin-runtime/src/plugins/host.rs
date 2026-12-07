@@ -703,6 +703,9 @@ impl PluginHost {
         params: serde_json::Value,
         required_permission: Option<&str>,
     ) -> Result<(), String> {
+        if method == super::PLUGIN_PREPARE_TEMPORARY_CONNECTION_METHOD {
+            return Err("This plugin method is reserved for the host".into());
+        }
         let _activity = self.inner.registry.lifecycle.begin_operation(plugin_id)?;
         let session = self.activate(plugin_id).await?;
         ensure_permission(session.plugin(), required_permission)?;

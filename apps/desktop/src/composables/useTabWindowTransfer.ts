@@ -1,4 +1,3 @@
-import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import { computed, onMounted, onUnmounted, ref, watch, type InjectionKey } from "vue";
 import { useI18n } from "vue-i18n";
 import { useQueryStore } from "@/stores/queryStore";
@@ -15,7 +14,6 @@ import { cursorPosition, getCurrentWindow, monitorFromPoint } from "@tauri-apps/
 import { pointOutsideRect, tabDragPreviewRect, tabWindowPreviewRect } from "@/lib/tabs/tabWindowPreview";
 import {
   createDetachedTabWindow,
-  createTabWindowTransfer,
   createTabWindowGroupTransfer,
   tabWindowTransferEntries,
   currentTabWindowLabel,
@@ -530,10 +528,11 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     if (!crossWindowTabDragPreviewEnabled.value) return;
     if (!isPointerOutsideTabBar(event)) return;
     const tab = queryStore.tabs.find((item) => item.id === tabId);
-    if (!tab || isPluginTemporaryConnectionId(tab.connectionId)) return;
+    if (!tab) return;
 
     if (!nativeTabDrag.value) {
-      const payload = createTabWindowTransfer(tab, currentWindowLabel.value);
+      const payload = createTabWindowGroupTransfer([tab], currentWindowLabel.value);
+      if (!payload) return;
       nativeTabDrag.value = { payload };
       storeDetachedTabTransfer(payload);
     }

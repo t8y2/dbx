@@ -2,8 +2,8 @@ use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    visit_expressions, BinaryOperator, Expr, FromTable, FunctionArguments, OnConflictAction, OnInsert, Query, SetExpr,
-    SqliteOnConflict, Statement, TableFactor, UnaryOperator, Value, Visit, Visitor, WindowType,
+    visit_expressions, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict,
+    Statement, TableFactor, UnaryOperator, Value, Visit, Visitor,
 };
 use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
@@ -1235,17 +1235,8 @@ pub fn prove_read_only_for_database(sql: &str, database_type: DatabaseType) -> R
             prove_read_only_statement(sql, "postgres", POSTGRES_PROOF_SAFE_FUNCTIONS)
         }
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => {
-            prove_oracle_like_read_only_statement(sql, database_type, false)
+            prove_oracle_like_read_only_statement(sql, database_type)
         }
-        _ => ReadProof::Unproven,
-    }
-}
-
-/// Require an AST-backed read proof for native plugin temporary SQL sessions.
-pub fn prove_plugin_temporary_read_only(sql: &str, database_type: DatabaseType) -> ReadProof {
-    match database_type {
-        DatabaseType::Mysql => prove_read_only_for_database(sql, database_type),
-        DatabaseType::Oracle => prove_oracle_like_read_only_statement(sql, database_type, true),
         _ => ReadProof::Unproven,
     }
 }
@@ -1320,7 +1311,7 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
 /// dialect there would move Oracle's risk tiers — out of scope for a
 /// toolbar-metadata fix. `OracleDialect` (not `GenericDialect`, today's fallback)
 /// is what parses `(+)` outer joins and the rest of the Oracle corpus.
-fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType, temporary_session: bool) -> ReadProof {
+fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType) -> ReadProof {
     use crate::query_execution_sql::{
         contains_word, starts_with_keyword, strip_sql_comments_and_literals_keeping_hash,
     };
@@ -1379,7 +1370,7 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType,
         // Dameng has no such history — this proof is its first read-only
         // classifier — so an unparseable Dameng statement stays Unproven (fail
         // closed) instead of inheriting Oracle's legacy fallback.
-        return if temporary_session || database_type == DatabaseType::Dameng || lower.contains('(') {
+        return if database_type == DatabaseType::Dameng || lower.contains('(') {
             ReadProof::Unproven
         } else {
             ReadProof::ProvenReadOnly
@@ -1388,7 +1379,7 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType,
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS, temporary_session)
+    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS)
 }
 
 fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str]) -> ReadProof {
@@ -1419,10 +1410,10 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, allowed_functions, false)
+    prove_statement(statement, allowed_functions)
 }
 
-fn prove_statement(statement: &Statement, allowed_functions: &[&str], allow_oracle_row_number: bool) -> ReadProof {
+fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadProof {
     match statement {
         Statement::Query(query) => {
             // Reuses the risk engine's structural walk: writable CTEs, DML set
@@ -1432,7 +1423,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str], allow_orac
             if query_is_write_capable(query, true) {
                 return ReadProof::Unproven;
             }
-            let mut visitor = ProofFunctionVisitor { allowed_functions, allow_oracle_row_number, rejected: false };
+            let mut visitor = ProofFunctionVisitor { allowed_functions, rejected: false };
             let _ = query.visit(&mut visitor);
             if visitor.rejected {
                 ReadProof::Unproven
@@ -1441,9 +1432,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str], allow_orac
             }
         }
         // Plain EXPLAIN never executes the statement; EXPLAIN ANALYZE does.
-        Statement::Explain { analyze: false, statement, .. } => {
-            prove_statement(statement, allowed_functions, allow_oracle_row_number)
-        }
+        Statement::Explain { analyze: false, statement, .. } => prove_statement(statement, allowed_functions),
         Statement::Explain { .. } => ReadProof::Unproven,
         // MySQL `DESC t` / `DESCRIBE t`.
         Statement::ExplainTable { .. } => ReadProof::ProvenReadOnly,
@@ -1455,11 +1444,10 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str], allow_orac
 /// Full-statement allowlist scan. Deliberately uses the `visitor`-feature walk
 /// (covers CTE bodies, FROM subqueries, LATERAL derived tables and ORDER BY
 /// expressions) instead of `visit_expressions`, which skips FROM subqueries.
-/// Temporary Oracle sessions also allow the built-in ROW_NUMBER analytic call.
-/// Its partition and ordering expressions are still visited.
+/// Window functions and table functions (`FROM generate_series(...)`) are
+/// rejected outright in v1 — fail-closed, relaxed only by review.
 struct ProofFunctionVisitor<'a> {
     allowed_functions: &'a [&'a str],
-    allow_oracle_row_number: bool,
     rejected: bool,
 }
 
@@ -1468,21 +1456,14 @@ impl Visitor for ProofFunctionVisitor<'_> {
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(function) = expr {
+            if function.over.is_some() {
+                self.rejected = true;
+                return ControlFlow::Break(());
+            }
             let parts = &function.name.0;
             let allowed = parts.len() == 1
-                && parts.last().and_then(|part| part.as_ident()).is_some_and(|ident| match &function.over {
-                    None => self.allowed_functions.iter().any(|candidate| ident.value.eq_ignore_ascii_case(candidate)),
-                    Some(WindowType::WindowSpec(window)) if self.allow_oracle_row_number => {
-                        ident.quote_style.is_none()
-                            && ident.value.eq_ignore_ascii_case("row_number")
-                            && matches!(&function.parameters, FunctionArguments::None)
-                            && matches!(&function.args, FunctionArguments::List(args)
-                                if args.args.is_empty() && args.clauses.is_empty() && args.duplicate_treatment.is_none())
-                            && window.window_name.is_none()
-                            && !window.order_by.is_empty()
-                            && window.window_frame.is_none()
-                    }
-                    _ => false,
+                && parts.last().and_then(|part| part.as_ident()).is_some_and(|ident| {
+                    self.allowed_functions.iter().any(|candidate| ident.value.eq_ignore_ascii_case(candidate))
                 });
             if !allowed {
                 self.rejected = true;
@@ -1505,26 +1486,6 @@ impl Visitor for ProofFunctionVisitor<'_> {
 mod tests {
     use super::*;
     use crate::query_execution_sql::is_write_sql_for_database;
-
-    #[test]
-    fn temporary_oracle_sessions_allow_ranked_reads_and_reject_writes() {
-        let sql = "SELECT label FROM (
-            SELECT label, ROW_NUMBER() OVER (PARTITION BY category ORDER BY id DESC) AS rn
-            FROM sample_rows
-        ) ranked WHERE rn = 1";
-        assert_eq!(prove_plugin_temporary_read_only(sql, DatabaseType::Oracle), ReadProof::ProvenReadOnly);
-        assert_eq!(prove_read_only_for_database(sql, DatabaseType::Oracle), ReadProof::Unproven);
-
-        for sql in [
-            "UPDATE sample_rows SET label = 'updated'",
-            "SELECT label FROM sample_rows FOR UPDATE",
-            "SELECT 1 FROM dual; DELETE FROM sample_rows",
-            "SELECT ROW_NUMBER() OVER (ORDER BY sample_function(id)) FROM sample_rows",
-            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM sample_rows@remote",
-        ] {
-            assert_eq!(prove_plugin_temporary_read_only(sql, DatabaseType::Oracle), ReadProof::Unproven, "{sql}");
-        }
-    }
 
     #[test]
     fn mysql_proof_accepts_plain_reads_and_allowlisted_functions() {

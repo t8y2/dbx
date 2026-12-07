@@ -637,7 +637,7 @@ DBX asks for consent per workbench before it invokes the plugin backend's `conne
 | `database` | Optional MySQL database, or required Oracle service name. |
 | `ssl` | Optional Boolean to enable the driver's TLS configuration. |
 
-Connection errors reject the request. Credentials stay in the native session; the workbench only receives the opening status. DBX checks SQL with its read-only proof, blocks write unlock, and releases the connection when its last tab closes. Temporary connections stay in the main desktop workspace. The database account should enforce its own read-only permissions.
+Connection errors reject the request. Credentials stay in the native session; the workbench only receives the opening status. DBX applies its existing connection read-only protection, blocks write unlock, and releases the connection when its last tab closes. Temporary connections stay in the main desktop workspace. The database account should enforce its own read-only permissions.
 
 ### System Clipboard
 

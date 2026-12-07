@@ -6014,6 +6014,11 @@ const snippetLastUploadDisplay = computed(() => {
 const legacySnippetId = ref("");
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
+const snippetCredentialLabels = computed(() => ({
+  rememberToken: t(isWeb ? "settings.syncSnippetRememberTokenWeb" : "settings.syncSnippetRememberToken"),
+  rememberPassphrase: t(isWeb ? "settings.syncSnippetRememberPassphraseWeb" : "settings.syncSnippetRememberPassphrase"),
+  rememberPassphraseDescription: t(isWeb ? "settings.syncSnippetRememberPassphraseDescriptionWeb" : "settings.syncSnippetRememberPassphraseDescription"),
+}));
 
 watch(syncMethodTab, (value) => writeSyncMethod(value), { immediate: true });
 
@@ -12684,10 +12689,10 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-3' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
-                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
@@ -12981,7 +12986,7 @@ LIMIT 100;</pre>
                       </div>
                       <label class="flex items-center gap-2 text-xs text-muted-foreground">
                         <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRememberToken") }}</span>
+                        <span>{{ snippetCredentialLabels.rememberToken }}</span>
                       </label>
                       <p class="text-xs text-muted-foreground">
                         {{ t("settings.syncSnippetTokenDescription") }}
@@ -12993,7 +12998,7 @@ LIMIT 100;</pre>
                       <div class="flex items-center justify-between gap-3">
                         <label class="flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span>
+                          <span>{{ snippetCredentialLabels.rememberPassphrase }}</span>
                         </label>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
@@ -13004,10 +13009,10 @@ LIMIT 100;</pre>
                         {{ t("settings.syncSnippetPassphraseDescription") }}
                       </p>
                       <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncSnippetRememberPassphraseDescription") }}
+                        {{ snippetCredentialLabels.rememberPassphraseDescription }}
                       </p>
                     </div>
-                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                    <div v-if="!isWeb" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
                       <label class="flex items-center gap-2 text-xs">
                         <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
                         <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>

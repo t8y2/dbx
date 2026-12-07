@@ -1748,6 +1748,10 @@ export default withEnglishFallback({
       findReplace: "Tap/əvəz et",
       deleteEmptyLines: "Boş sətirləri sil",
       selectAll: "Hamısını seç",
+      executeCodeBlock: "Kod blokunu icra et",
+      executeCodeBlockNamed: "Kod blokunu icra et: {name}",
+      defineCodeBlock: "Kod bloku kimi təyin et",
+      removeCodeBlock: "Kod blokunu ləğv et",
     },
     delimitedList: {
       title: "Ayırıcı ilə ayrılmış siyahıya çevir",
@@ -1806,6 +1810,11 @@ export default withEnglishFallback({
       allStatements: "Bütün SQL",
       currentCommand: "Cari əmr",
       allCommands: "Bütün əmrlər",
+    },
+    codeBlock: {
+      execute: "Kod blokunu icra et",
+      executeNamed: "Kod blokunu icra et: {name}",
+      defaultName: "Kod bloku",
     },
   },
   tabs: {

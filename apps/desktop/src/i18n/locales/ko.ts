@@ -2479,6 +2479,10 @@ export default withEnglishFallback({
       addSnippet: "스니펫 추가",
       executeScriptFromHere: "여기서 SQL 스크립트 실행",
       compareWithClipboard: "클립보드와 비교",
+      executeCodeBlock: "코드 블록 실행",
+      executeCodeBlockNamed: "코드 블록 실행: {name}",
+      defineCodeBlock: "코드 블록으로 정의",
+      removeCodeBlock: "코드 블록 해제",
     },
     delimitedList: {
       title: "구분자 목록으로 변환",
@@ -2566,6 +2570,11 @@ export default withEnglishFallback({
       copyClipboard: "클립보드 내용 복사",
       copied: "복사됨",
       clipboardEmpty: "클립보드가 비어 있습니다.",
+    },
+    codeBlock: {
+      execute: "코드 블록 실행",
+      executeNamed: "코드 블록 실행: {name}",
+      defaultName: "코드 블록",
     },
   },
   tabs: {

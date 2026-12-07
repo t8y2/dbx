@@ -2709,6 +2709,10 @@ export default withEnglishFallback({
       addSnippet: "เพิ่มสแนปเป็ต",
       executeScriptFromHere: "เรียกใช้สคริปต์ SQL จากที่นี่",
       compareWithClipboard: "เปรียบเทียบกับคลิปบอร์ด",
+      executeCodeBlock: "เรียกใช้บล็อกโค้ด",
+      executeCodeBlockNamed: "เรียกใช้บล็อกโค้ด: {name}",
+      defineCodeBlock: "กำหนดเป็นบล็อกโค้ด",
+      removeCodeBlock: "ยกเลิกบล็อกโค้ด",
     },
     delimitedList: {
       title: "แปลงเป็นรายการคั่น",
@@ -2794,6 +2798,11 @@ export default withEnglishFallback({
       copyClipboard: "คัดลอกเนื้อหาคลิปบอร์ด",
       copied: "คัดลอกแล้ว",
       clipboardEmpty: "คลิปบอร์ดว่างเปล่า",
+    },
+    codeBlock: {
+      execute: "เรียกใช้บล็อกโค้ด",
+      executeNamed: "เรียกใช้บล็อกโค้ด: {name}",
+      defaultName: "บล็อกโค้ด",
     },
   },
   tabs: {

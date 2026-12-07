@@ -2638,6 +2638,10 @@ export default withEnglishFallback({
       addSnippet: "Adicionar snippet",
       executeScriptFromHere: "Executar script SQL a partir daqui",
       compareWithClipboard: "Comparar com a área de transferência",
+      executeCodeBlock: "Executar bloco de código",
+      executeCodeBlockNamed: "Executar bloco de código: {name}",
+      defineCodeBlock: "Definir como bloco de código",
+      removeCodeBlock: "Remover bloco de código",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",
@@ -2731,6 +2735,11 @@ export default withEnglishFallback({
       copyClipboard: "Copiar conteúdo da área de transferência",
       copied: "Copiado",
       clipboardEmpty: "A área de transferência está vazia.",
+    },
+    codeBlock: {
+      execute: "Executar bloco de código",
+      executeNamed: "Executar bloco de código: {name}",
+      defaultName: "Bloco de código",
     },
   },
   tabs: {

@@ -2810,6 +2810,10 @@ export default withEnglishFallback({
       addSnippet: "スニペットを追加",
       executeScriptFromHere: "ここから SQL スクリプトを実行",
       compareWithClipboard: "クリップボードと比較",
+      executeCodeBlock: "コードブロックを実行",
+      executeCodeBlockNamed: "コードブロックを実行: {name}",
+      defineCodeBlock: "コードブロックとして定義",
+      removeCodeBlock: "コードブロックを解除",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",
@@ -2905,6 +2909,11 @@ export default withEnglishFallback({
       copyClipboard: "クリップボードの内容をコピー",
       copied: "コピーしました",
       clipboardEmpty: "クリップボードは空です。",
+    },
+    codeBlock: {
+      execute: "コードブロックを実行",
+      executeNamed: "コードブロックを実行: {name}",
+      defaultName: "コードブロック",
     },
   },
   tabs: {

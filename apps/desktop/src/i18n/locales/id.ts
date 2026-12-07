@@ -2009,6 +2009,10 @@ export default withEnglishFallback({
       findReplace: "Cari/Ganti",
       deleteEmptyLines: "Hapus baris kosong",
       selectAll: "Pilih semua",
+      executeCodeBlock: "Jalankan blok kode",
+      executeCodeBlockNamed: "Jalankan blok kode: {name}",
+      defineCodeBlock: "Definisikan sebagai blok kode",
+      removeCodeBlock: "Batalkan blok kode",
     },
     delimitedList: {
       title: "Konversi ke Daftar Berpemisah",
@@ -2067,6 +2071,11 @@ export default withEnglishFallback({
       allStatements: "Semua SQL",
       currentCommand: "Perintah saat ini",
       allCommands: "Semua perintah",
+    },
+    codeBlock: {
+      execute: "Jalankan blok kode",
+      executeNamed: "Jalankan blok kode: {name}",
+      defaultName: "Blok kode",
     },
   },
   tabs: {

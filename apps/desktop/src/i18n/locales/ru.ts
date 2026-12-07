@@ -2557,6 +2557,10 @@ export default withEnglishFallback({
       addSnippet: "Добавить сниппет",
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
       compareWithClipboard: "Сравнить с буфером обмена",
+      executeCodeBlock: "Выполнить блок кода",
+      executeCodeBlockNamed: "Выполнить блок кода: {name}",
+      defineCodeBlock: "Определить как блок кода",
+      removeCodeBlock: "Удалить блок кода",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",
@@ -2643,6 +2647,11 @@ export default withEnglishFallback({
       copyClipboard: "Копировать содержимое буфера обмена",
       copied: "Скопировано",
       clipboardEmpty: "Буфер обмена пуст.",
+    },
+    codeBlock: {
+      execute: "Выполнить блок кода",
+      executeNamed: "Выполнить блок кода: {name}",
+      defaultName: "Блок кода",
     },
   },
   tabs: {

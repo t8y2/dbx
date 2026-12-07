@@ -1746,6 +1746,10 @@ export default withEnglishFallback({
       findReplace: "Bul/Değiştir",
       deleteEmptyLines: "Boş satırları sil",
       selectAll: "Tümünü seç",
+      executeCodeBlock: "Kod bloğunu çalıştır",
+      executeCodeBlockNamed: "Kod bloğunu çalıştır: {name}",
+      defineCodeBlock: "Kod bloğu olarak tanımla",
+      removeCodeBlock: "Kod bloğunu kaldır",
     },
     delimitedList: {
       title: "Ayırıcılı Listeye Dönüştür",
@@ -1804,6 +1808,11 @@ export default withEnglishFallback({
       allStatements: "Tüm SQL",
       currentCommand: "Geçerli komut",
       allCommands: "Tüm komutlar",
+    },
+    codeBlock: {
+      execute: "Kod bloğunu çalıştır",
+      executeNamed: "Kod bloğunu çalıştır: {name}",
+      defaultName: "Kod bloğu",
     },
   },
   tabs: {

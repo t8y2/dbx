@@ -2040,6 +2040,10 @@ export default withEnglishFallback({
       findReplace: "Znajdź i zamień",
       deleteEmptyLines: "Usuń puste wiersze",
       selectAll: "Zaznacz wszystko",
+      executeCodeBlock: "Wykonaj blok kodu",
+      executeCodeBlockNamed: "Wykonaj blok kodu: {name}",
+      defineCodeBlock: "Zdefiniuj jako blok kodu",
+      removeCodeBlock: "Usuń blok kodu",
     },
     delimitedList: {
       title: "Aktualizacja zabezpieczeń danych",
@@ -2097,6 +2101,11 @@ export default withEnglishFallback({
       allStatements: "Wszystkie instrukcje SQL",
       currentCommand: "Bieżące polecenie",
       allCommands: "Wszystkie polecenia",
+    },
+    codeBlock: {
+      execute: "Wykonaj blok kodu",
+      executeNamed: "Wykonaj blok kodu: {name}",
+      defaultName: "Blok kodu",
     },
   },
   tabs: {

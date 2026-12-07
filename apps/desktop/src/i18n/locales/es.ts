@@ -2640,6 +2640,10 @@ export default withEnglishFallback({
       addSnippet: "Agregar fragmento",
       executeScriptFromHere: "Ejecutar script SQL desde aquí",
       compareWithClipboard: "Comparar con el portapapeles",
+      executeCodeBlock: "Ejecutar bloque de código",
+      executeCodeBlockNamed: "Ejecutar bloque de código: {name}",
+      defineCodeBlock: "Definir como bloque de código",
+      removeCodeBlock: "Quitar bloque de código",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",
@@ -2733,6 +2737,11 @@ export default withEnglishFallback({
       copyClipboard: "Copiar contenido del portapapeles",
       copied: "Copiado",
       clipboardEmpty: "El portapapeles está vacío.",
+    },
+    codeBlock: {
+      execute: "Ejecutar bloque de código",
+      executeNamed: "Ejecutar bloque de código: {name}",
+      defaultName: "Bloque de código",
     },
   },
   tabs: {

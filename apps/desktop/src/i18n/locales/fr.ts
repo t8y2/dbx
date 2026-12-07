@@ -2512,6 +2512,10 @@ export default withEnglishFallback({
       compareWithClipboard: "Comparer avec le presse-papiers",
       copyCurrentStatement: "Copier la commande actuelle",
       executeScriptFromHere: "Exécuter le script à partir d'ici",
+      executeCodeBlock: "Exécuter le bloc de code",
+      executeCodeBlockNamed: "Exécuter le bloc de code : {name}",
+      defineCodeBlock: "Définir comme bloc de code",
+      removeCodeBlock: "Supprimer le bloc de code",
     },
     delimitedList: {
       title: "Convertir en liste délimitée",
@@ -2599,6 +2603,11 @@ export default withEnglishFallback({
       saved: 'Extrait "{label}" ajouté',
     },
     writeTimeoutDetached: "Toujours en cours après {seconds} s. La commande continue sur le serveur et son résultat est inconnu — vérifiez les données avant de réessayer. Rien n'a été annulé.",
+    codeBlock: {
+      execute: "Exécuter le bloc de code",
+      executeNamed: "Exécuter le bloc de code : {name}",
+      defaultName: "Bloc de code",
+    },
   },
   tabs: {
     sql: "SQL",

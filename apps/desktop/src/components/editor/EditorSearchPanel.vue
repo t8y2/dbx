@@ -16,6 +16,7 @@ const props = defineProps<{
   view: EditorView | null;
   tone?: "app" | "editor";
   docked?: boolean;
+  switchToResults?: (text: string) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -36,7 +37,6 @@ const wholeWord = ref(false);
 const matchCount = ref(0);
 const currentMatchIndex = ref(0);
 const searchInputRef = ref<HTMLInputElement>();
-const replaceInputRef = ref<HTMLInputElement>();
 const selectionLimitReached = ref(false);
 
 // Scoped search: restrict find/replace to the original selection range
@@ -285,7 +285,8 @@ function scheduleDocumentSearchUpdate() {
   }, DOCUMENT_SEARCH_UPDATE_DELAY_MS);
 }
 
-function openSearch(): boolean {
+function openSearch(text?: string): boolean {
+  if (text !== undefined) searchText.value = text;
   searchVisible.value = true;
   emit("open");
   const v = props.view;
@@ -293,11 +294,11 @@ function openSearch(): boolean {
     cmOpenSearchPanel(v);
     const sel = v.state.selection.main;
     const selText = v.state.sliceDoc(sel.from, sel.to);
-    if (selText) {
+    if (text === undefined && selText) {
       searchText.value = selText;
     }
     // Set scope when there's a multi-line selection
-    if (!sel.empty && selText.includes("\n")) {
+    if (text === undefined && !sel.empty && selText.includes("\n")) {
       searchScopeFrom = sel.from;
       searchScopeTo = sel.to;
       inSelectionScope.value = true;
@@ -315,17 +316,17 @@ function openSearch(): boolean {
   return true;
 }
 
+function switchSearchToResults() {
+  if (props.switchToResults?.(searchText.value)) closeSearch(false);
+}
+
 function openReplace(): boolean {
   openSearch();
   showReplace.value = true;
-  nextTick(() => {
-    replaceInputRef.value?.focus();
-    replaceInputRef.value?.select();
-  });
   return true;
 }
 
-function closeSearch() {
+function closeSearch(restoreFocus = true) {
   const wasVisible = searchVisible.value;
   // Escape also reaches this command while editing. A hidden panel must not
   // dispatch a selection reset, which would dismiss completion before its
@@ -341,7 +342,7 @@ function closeSearch() {
   const v = props.view;
   if (v) {
     clearSearchQuery();
-    v.focus();
+    if (restoreFocus) v.focus();
   }
   if (wasVisible) emit("close");
   return wasVisible;
@@ -603,7 +604,10 @@ defineExpose({
         <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.nextMatch')" @click="nextMatch">
           <ChevronDown class="h-4 w-4" />
         </button>
-        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch">
+        <button v-if="switchToResults" type="button" class="h-7 shrink-0 rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="switchSearchToResults">
+          {{ t("editor.search.switchToResults") }}
+        </button>
+        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch()">
           <X class="h-4 w-4" />
         </button>
       </div>
@@ -611,7 +615,6 @@ defineExpose({
         <div class="h-7 w-7 shrink-0" />
         <div class="flex h-8 w-64 items-center rounded-md border border-input bg-background focus-within:bg-background-solid focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
           <input
-            ref="replaceInputRef"
             v-model="replaceText"
             v-naming-style-support
             autocapitalize="off"

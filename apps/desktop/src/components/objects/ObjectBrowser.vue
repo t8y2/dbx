@@ -14,6 +14,9 @@ import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserAction
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
+import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -97,6 +100,7 @@ import * as api from "@/lib/backend/api";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { oraclePackageMemberSourceRequest, type OraclePackageSourceContext } from "@/lib/sql/oraclePackageMemberNavigation";
 import type { QueryTab } from "@/types/database";
 import type {
   ColumnInfo,
@@ -119,6 +123,7 @@ import type {
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
 import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities, type TableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
@@ -175,7 +180,7 @@ import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepar
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { autoRevealExportedPathIfConfigured, promptExportSavePath } from "@/lib/export/exportPath";
 import { generateDatabaseExportId } from "@/lib/export/databaseExport";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -223,6 +228,7 @@ import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
+import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -252,6 +258,7 @@ import {
   type ObjectBrowserSortKey,
 } from "@/lib/table/objectBrowserRows";
 import { isSourceOnlyObjectBrowserRow, resolveRowClickAction, shouldDeferSingleClick, singleClickRowAction, type ObjectBrowserRowAction } from "@/lib/table/objectBrowserRowAction";
+import { computeNearestVirtualScrollTop, resolveObjectBrowserArrowIndex } from "@/lib/table/objectBrowserArrowNavigation";
 import { objectBrowserTableSelectionAnchor, objectBrowserTableSelectionRange } from "@/lib/table/objectBrowserSelection";
 import { customTypeCapabilities, isOracleFamilyTypeSource, sidebarObjectKindsForDatabase, supportsOracleFamilyTypeManagement, supportsSchemaIndexManagement, supportsTypeObjectSource, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
@@ -276,7 +283,7 @@ import { completeOracleInvalidObjectCompile, type OracleInvalidObjectCompileScop
 import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@/lib/database/oracleInvalidObjects";
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -441,11 +448,17 @@ const sourceRow = ref<ObjectBrowserRow | null>(null);
 const sourceEditing = ref(false);
 const sourceCanEdit = ref(true);
 const showCompileErrorDialog = ref(false);
+const compilingDamengViews = ref(false);
 const compileErrorTitle = ref("");
 const compileErrorMessage = ref("");
 // --- Right-side panel state ---
 // Unified panel: either "table-info" (for tables) or "source" (for views/procedures/etc.)
 const sidePanelRow = ref<ObjectBrowserRow | null>(null);
+const { target: structurePeekTarget, columns: structurePeekColumns, loading: structurePeekLoading, error: structurePeekError, open: openStructurePeek, close: closeStructurePeek } = useTableStructurePeek();
+watch([() => props.connection.id, () => props.database, () => props.catalog, selectedSchema], closeStructurePeek);
+onDeactivated(closeStructurePeek);
+onBeforeUnmount(closeStructurePeek);
+const pendingArrowTable = shallowRef<ObjectBrowserRow | null>(null);
 const openedInitialEvent = ref("");
 const isEventEditor = computed(() => sidePanelMode.value === "event-editor");
 const isSidePanelOpen = computed(() => !!sidePanelRow.value || isEventEditor.value);
@@ -505,7 +518,7 @@ watch(tableInfoSearchQuery, () => {
 });
 
 watch(
-  () => [sidePanelMode.value === "table-info", tableInfoTab.value, sidePanelRow.value?.name],
+  () => [sidePanelMode.value === "table-info" && !pendingArrowTable.value, tableInfoTab.value, sidePanelRow.value?.name],
   async ([shown]) => {
     if (!shown) {
       disconnectTableInfoHeader();
@@ -520,7 +533,9 @@ watch(
 const tableInfoDdlPreRef = ref<HTMLPreElement | null>(null);
 const tableInfoDdlMatchCount = ref(0);
 const tableInfoDdlMatchIndex = ref(0);
+const probingTableInfo = computed(() => tableInfoTab.value !== "relations" && !tablePartitionStatusResolved.value);
 const activeTableInfoLoading = computed(() => {
+  if (probingTableInfo.value) return true;
   if (tableInfoTab.value === "info") return tableOverviewLoading.value;
   if (tableInfoTab.value === "ddl") return tableDdlLoading.value;
   if (tableInfoTab.value === "columns") return tableColumnsLoading.value;
@@ -639,11 +654,13 @@ function toggleTableDdlWordWrap() {
   });
 }
 
-function gaussdbMColumnType(dataType: string): string {
+function tableInfoColumnType(dataType: string): string {
   if (isGaussdbM.value) {
     return gaussdbMTypeDisplayName(dataType);
   }
-  return dataType;
+  // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
+  // (udt_name) so the column list agrees with query-result types (#15861).
+  return displayColumnDataType(effectiveDatabaseType.value, dataType);
 }
 const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
 const sourceEditableText = ref("");
@@ -1061,6 +1078,25 @@ const isListView = computed(() => viewMode.value === "list");
 const isGridView = computed(() => viewMode.value === "grid");
 const isCompactView = computed(() => viewMode.value === "compact");
 const compactCardWidth = computed(() => normalizeObjectBrowserCompactWidth(settingsStore.editorSettings.objectBrowserCompactWidth));
+const objectToolbarOverflowRef = ref<HTMLElement>();
+let openObjectColumnConfigAfterOverflow = false;
+
+function onObjectToolbarOverflowCloseAutoFocus(event: Event) {
+  if (!openObjectColumnConfigAfterOverflow) return;
+  openObjectColumnConfigAfterOverflow = false;
+  if (!isListView.value || isEventEditor.value) return;
+  // Let the menu finish closing before transferring focus to the popover.
+  event.preventDefault();
+  objectColumnConfigOpen.value = true;
+}
+
+function onObjectColumnConfigEscape() {
+  if (showToolbarOverflow.value) void nextTick(() => objectToolbarOverflowRef.value?.querySelector("button")?.focus());
+}
+
+watch([isListView, isEventEditor], ([listView, eventEditor]) => {
+  if (!listView || eventEditor) objectColumnConfigOpen.value = false;
+});
 
 function setCompactCardWidth(width: ObjectBrowserCompactWidth) {
   settingsStore.updateEditorSettings({ objectBrowserCompactWidth: width });
@@ -1071,6 +1107,7 @@ type ObjectBrowserScroller =
   | {
       scrollToItem?: (index: number) => void;
       scrollToPosition?: (position: number) => void;
+      updateVisibleItems?: (itemsChanged: boolean) => void;
       $el?: HTMLElement;
       el?: HTMLElement | { value?: HTMLElement | null };
     };
@@ -1388,13 +1425,37 @@ const gridRows = computed(() => {
   return rows;
 });
 const visibleSelectableRows = computed(() => filteredRows.value);
+const canSelectVisibleTables = computed(() => supportsBatchTableActions.value && visibleSelectableRows.value.length > 0);
 const selectedTableRows = computed(() => {
   const ids = selectedTableIds.value;
   return selectableRows.value.filter((row) => ids.has(row.id));
 });
 const selectedTableCount = computed(() => selectedTableRows.value.length);
+const canCompileSelectedDamengViews = computed(() => effectiveDatabaseType.value === "dameng" && selectedTableCount.value > 1 && selectedTableRows.value.every((row) => row.type === "VIEW"));
+const hiddenSelectedObjectCount = computed(() => {
+  if (selectedTableCount.value === 0) return 0;
+  const selected = selectedTableIds.value;
+  const visibleSelectedCount = visibleSelectableRows.value.reduce((count, row) => count + Number(selected.has(row.id)), 0);
+  return selectedTableCount.value - visibleSelectedCount;
+});
 const hasSelectedSchemaIndexes = computed(() => selectedTableRows.value.some((row) => row.type === "INDEX"));
 const hasSelectedTablesOnly = computed(() => selectedTableRows.value.length > 0 && selectedTableRows.value.every((row) => row.type === "TABLE"));
+// The table export request carries a database and schema, with no catalog field.
+const canExportSelectedTablesXlsx = computed(() => hasSelectedTablesOnly.value && selectedTableCount.value > 1 && !props.catalog);
+const { exportDataXlsx: exportSelectedTablesXlsx } = useSidebarTreeExportRuntime({
+  connectionStore,
+  settingsStore,
+  selectedTables: () =>
+    canExportSelectedTablesXlsx.value
+      ? selectedTableRows.value.map((row) => ({
+          id: row.id,
+          label: row.name,
+          connectionId: props.connection.id,
+          database: props.database,
+          schema: row.schema || selectedSchema.value,
+        }))
+      : [],
+});
 const batchDropConfirmTitle = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropTitle") : t("contextMenu.confirmBatchDropTitle")));
 const batchDropConfirmMessage = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropMessage", { count: selectedTableCount.value }) : t("contextMenu.confirmBatchDropMessage", { count: selectedTableCount.value })));
 const canBatchDropCascade = computed(() => supportsDropTableCascade(effectiveDatabaseType.value) && selectedTableRows.value.some((row) => row.type === "TABLE"));
@@ -1702,7 +1763,12 @@ function selectTableRangeFromAnchor(row: ObjectBrowserRow) {
 }
 
 function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
+  const hadPendingArrow = pendingArrowTable.value !== null;
+  clearArrowSyncTimer();
   selectedRowId.value = row.id;
+  if (event.currentTarget instanceof HTMLElement) {
+    event.currentTarget.querySelector<HTMLElement>("[data-object-table-focus]")?.focus({ preventScroll: true });
+  }
   if (event.shiftKey) {
     selectTableRangeFromAnchor(row);
     return;
@@ -1730,6 +1796,9 @@ function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
     return;
   }
   if (settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel === false && !isSidePanelOpen.value) {
+    return;
+  }
+  if (hadPendingArrow && action === "table-info" && sidePanelMode.value === "table-info" && sidePanelRow.value?.id === row.id) {
     return;
   }
   // Single click: defer when the row has a distinct double-click action so a
@@ -1831,7 +1900,7 @@ function copyTableInfoColumnDetails() {
   const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
   if (ordered.length === 0) return;
   const headers = ["#", t("grid.columnName"), t("grid.columnType"), t("grid.tableInfoNullable"), t("structureEditor.defaultValue"), t("grid.columnComment")];
-  const rows = ordered.map((column) => [String(sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1), column.name, gaussdbMColumnType(column.data_type), column.is_nullable ? "YES" : "NO", tableColumnDefaultDisplayValue(column.column_default), column.comment ?? ""]);
+  const rows = ordered.map((column) => [String(sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1), column.name, tableInfoColumnType(column.data_type), column.is_nullable ? "YES" : "NO", tableColumnDefaultDisplayValue(column.column_default), column.comment ?? ""]);
   const text = [headers, ...rows].map((row) => row.map(encodeSpreadsheetTsvCell).join("\t")).join("\n");
   void copyToClipboard(text)
     .then(() => toast(t("contextMenu.copyAdvancedInfo"), 2000))
@@ -1879,8 +1948,8 @@ const tableOverviewRows = computed(() => {
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
     { label: t("grid.tableInfoEngine"), value: stats?.engine ?? "" },
-    { label: t("grid.tableInfoCreatedAt"), value: stats?.created_at ?? "" },
-    { label: t("grid.tableInfoUpdatedAt"), value: stats?.updated_at ?? "" },
+    { label: t("grid.tableInfoCreatedAt"), value: formatObjectBrowserTimestamp(stats?.created_at?.trim() ? stats.created_at : index ? null : source?.created_at) },
+    { label: t("grid.tableInfoUpdatedAt"), value: formatObjectBrowserTimestamp(stats?.updated_at?.trim() ? stats.updated_at : index ? null : source?.updated_at) },
     { label: t("grid.tableInfoCollation"), value: stats?.collation ?? "" },
     { label: t("grid.tableInfoRowFormat"), value: stats?.row_format ?? "" },
     { label: t("grid.tableInfoAvgRowLength"), value: formatObjectBrowserBytes(stats?.avg_row_length) },
@@ -1978,8 +2047,8 @@ watch(
   { flush: "post" },
 );
 
-async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, focusObject?: NonNullable<QueryTab["objectPropertiesRequest"]>["focusObject"]) {
-  if (!confirmTriggerDraftDiscard()) return;
+async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, focusObject?: NonNullable<QueryTab["objectPropertiesRequest"]>["focusObject"], options?: { fromKeyboard?: boolean }) {
+  if (!options?.fromKeyboard && !confirmTriggerDraftDiscard()) return;
   if (row.type === "INDEX" && (!supportsSchemaIndexes.value || !schemaIndexIdentity(row))) {
     toast(t("schemaIndex.parentUnavailable"), 4000);
     return;
@@ -1988,7 +2057,7 @@ async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, f
   selectedRowId.value = row.id;
   // Toggle off if clicking the same table
   if (sidePanelRow.value?.id === row.id && sidePanelMode.value === "table-info" && !initialTab) {
-    if (settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel === false) {
+    if (options?.fromKeyboard || settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel === false) {
       return;
     }
     closeSidePanel();
@@ -2436,6 +2505,7 @@ function confirmTriggerDraftDiscard() {
 }
 
 function closeSidePanel() {
+  clearArrowSyncTimer();
   selectedTableInfoColumns.value = [];
   sidePanelRow.value = null;
   sourceRow.value = null;
@@ -2505,6 +2575,37 @@ function openTableStructureEditor() {
   const row = sidePanelRow.value;
   if (!row || row.type !== "TABLE" || !canOpenTableStructureEditor.value) return;
   queryStore.openTableStructure(props.connection.id, props.database, row.schema || selectedSchema.value, row.name, tableInfoTab.value === "relations" ? "columns" : tableInfoTab.value, undefined, props.catalog);
+}
+
+/**
+ * 源码面板显示的包。编辑器拿它把包内的裸名解析成这个包的成员，而不是去数据字典里
+ * 找一个同名的独立过程 —— 包成员不是独立对象，那样只会取回空源码。
+ */
+const sourcePackageIdentity = computed<OraclePackageSourceContext | undefined>(() => {
+  const row = sourceRow.value;
+  if (!row || (row.type !== "PACKAGE" && row.type !== "PACKAGE_BODY")) return undefined;
+  const type = effectiveDatabaseType.value;
+  if (type !== "oracle" && type !== "oceanbase-oracle" && type !== "dameng") return undefined;
+  return { name: row.name, schema: row.schema || selectedSchema.value || props.database, objectType: row.type };
+});
+
+/**
+ * 包头里 Ctrl+点击一个成员声明。面板本身只装得下一个对象的源码，所以把包体开成源码
+ * tab，并让光标落在该成员的实现上。
+ */
+function openPackageMemberSource(target: SqlObjectNavigationTarget) {
+  const request = oraclePackageMemberSourceRequest(target, selectedSchema.value || props.database);
+  if (!request) return;
+  queryStore.openObjectSourceTabPending({
+    connectionId: props.connection.id,
+    database: props.database,
+    title: `Source - ${request.name}`,
+    schema: request.schema || props.database,
+    catalog: props.catalog,
+    initialEditing: false,
+    request: { name: request.name, objectType: request.objectType },
+    focusMember: request.focusMember,
+  });
 }
 
 /**
@@ -3514,6 +3615,11 @@ function openViewData(row: ObjectBrowserRow) {
   emit("openTable", { tableName: row.name, schema: row.schema, tableType: objectBrowserOpenTableType(row), catalog: props.catalog, comment: row.comment });
 }
 
+function peekTableStructure(row: ObjectBrowserRow) {
+  const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
+  void openStructurePeek({ id: row.id, type: "table", label: tableName, connectionId, database, schema, catalog });
+}
+
 function openStructureEditor(row: ObjectBrowserRow) {
   if (row.type !== "TABLE") return;
   queryStore.openTableStructure(props.connection.id, props.database, row.schema || selectedSchema.value, row.name, undefined, undefined, props.catalog);
@@ -3701,14 +3807,27 @@ function toggleTableSelection(row: ObjectBrowserRow) {
   setSelectedTableIds(next);
 }
 
-function toggleVisibleTableSelection() {
+function selectVisibleTables() {
   const next = new Set(selectedTableIds.value);
-  if (allVisibleTablesSelected.value) {
-    for (const row of visibleSelectableRows.value) next.delete(row.id);
-  } else {
-    for (const row of visibleSelectableRows.value) next.add(row.id);
-  }
+  for (const row of visibleSelectableRows.value) next.add(row.id);
   setSelectedTableIds(next);
+}
+
+function toggleVisibleTableSelection() {
+  if (!allVisibleTablesSelected.value) {
+    selectVisibleTables();
+    return;
+  }
+  const next = new Set(selectedTableIds.value);
+  for (const row of visibleSelectableRows.value) next.delete(row.id);
+  setSelectedTableIds(next);
+}
+
+function onObjectListKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !canSelectVisibleTables.value || !eventTargetAllowsAppClipboardShortcut(event, "a")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectVisibleTables();
 }
 
 function clearTableSelection() {
@@ -4299,7 +4418,7 @@ async function exportDataXlsx(row: ObjectBrowserRow) {
 
   const exportOptions = await showObjectBrowserXlsxHeaderDialog(hasXlsxHeaderComments(columnInfos?.map((column) => column.comment)));
   if (exportOptions === null) return;
-  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode);
+  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode, exportOptions.bigintAsText);
 }
 
 function captureTableDataExport(row: ObjectBrowserRow) {
@@ -4329,6 +4448,7 @@ async function exportTableData(
   insertDialect: SqlInsertDialect = "source",
   captured = captureTableDataExport(row),
   selectedMode?: ManualExportMode,
+  bigintAsText?: boolean,
 ) {
   const { connectionId, database, schema, catalog, tableName, identifierQuote, databaseType, settings } = captured;
   columnInfos = columnInfos?.map((column) => ({ ...column }));
@@ -4433,7 +4553,21 @@ async function exportTableData(
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
-          await read(() => api.exportQueryResultXlsx(filePath, tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, settings.globalDateTimeExportFormat || undefined, xlsxHeaderUsesCommentRows(headerMode)));
+          await read(() =>
+            api.exportQueryResultXlsx(
+              filePath,
+              tableName,
+              result.columns,
+              result.column_types ?? result.columns.map(() => ""),
+              headerOverrides,
+              result.rows,
+              undefined,
+              autoFilter,
+              settings.globalDateTimeExportFormat || undefined,
+              xlsxHeaderUsesCommentRows(headerMode),
+              ...xlsxBigintAsTextArgument(bigintAsText),
+            ),
+          );
         }
         if (task) {
           task.status = "Done";
@@ -4487,8 +4621,10 @@ async function exportTableData(
         csvQuoteMode: settings.csvQuoteMode,
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         columns,
+        ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
         columnComments: format === "xlsx" ? columnComments : undefined,
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+        ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
         skipCount: format === "sql",
@@ -4929,8 +5065,137 @@ function openPasteTableDialog() {
   showPasteDialog.value = true;
 }
 
+const ARROW_SYNC_DEBOUNCE_MS = 120;
+let arrowSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearArrowSyncTimer() {
+  clearTimeout(arrowSyncTimer);
+  arrowSyncTimer = undefined;
+  pendingArrowTable.value = null;
+}
+
+watch([search, objectFilter, selectedSchema, viewMode, sortKey, sortDirection, sidePanelRow, sidePanelMode], clearArrowSyncTimer, { flush: "sync" });
+onDeactivated(clearArrowSyncTimer);
+
+function canFocusObjectTable(row: ObjectBrowserRow) {
+  return row.type === "TABLE" && singleClickRowAction(row, effectiveDatabaseType.value) === "table-info";
+}
+
+const objectTableRenderRange = shallowRef<{ start: number; end: number }>();
+
+function updateObjectTableRenderRange(start: number, end: number) {
+  const columns = isListView.value ? 1 : gridColumns.value;
+  start *= columns;
+  end *= columns;
+  const range = objectTableRenderRange.value;
+  if (range?.start !== start || range.end !== end) {
+    objectTableRenderRange.value = { start, end };
+  }
+}
+
+watch(viewMode, () => {
+  objectTableRenderRange.value = undefined;
+});
+
+const objectTableTabStopId = computed(() => {
+  const range = objectTableRenderRange.value;
+  const renderedRows = range ? filteredRows.value.slice(range.start, range.end) : filteredRows.value;
+  const selected = renderedRows.find((row) => row.id === selectedRowId.value && canFocusObjectTable(row));
+  return selected?.id ?? renderedRows.find(canFocusObjectTable)?.id;
+});
+
+function objectTableFocusAttrs(row: ObjectBrowserRow, active: boolean | undefined) {
+  if (active === false || !canFocusObjectTable(row)) return;
+  return {
+    "data-object-table-focus": row.id,
+    tabindex: row.id === objectTableTabStopId.value ? 0 : -1,
+  };
+}
+
+function onObjectTableFocus(event: FocusEvent) {
+  const rowId = event.target instanceof HTMLElement ? event.target.dataset.objectTableFocus : undefined;
+  if (rowId && rowId !== selectedRowId.value) {
+    clearArrowSyncTimer();
+    selectedRowId.value = rowId;
+  }
+}
+
+function scrollObjectRowIntoView(itemIndex: number) {
+  const scroller = activeScroller();
+  const el = scrollerElement(scroller);
+  if (!el) return;
+  const nextScrollTop = computeNearestVirtualScrollTop({
+    itemIndex,
+    totalItems: filteredRows.value.length,
+    itemHeight: isListView.value ? 34 : objectGridRowHeight.value,
+    columns: isListView.value ? 1 : gridColumns.value,
+    viewportHeight: el.clientHeight,
+    currentScrollTop: el.scrollTop,
+  });
+  if (nextScrollTop === null) return;
+  applyObjectBrowserScrollTop(nextScrollTop);
+  if (scroller && !(scroller instanceof HTMLElement)) scroller.updateVisibleItems?.(false);
+}
+
+function confirmKeyboardTableSwitch() {
+  if (!sourceRow.value || !sourceEditing.value || sourceDraft.value === sourceEditableText.value) return true;
+  return sourceTriggerRequested.value ? confirmTriggerDraftDiscard() : window.confirm(t("objectDependencies.navigateDiscardConfirm"));
+}
+
+function onObjectTableArrow(event: KeyboardEvent, origin: HTMLElement): boolean {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+  const rows = filteredRows.value;
+  const currentIndex = rows.findIndex((row) => row.id === origin.dataset.objectTableFocus);
+  const nextIndex = resolveObjectBrowserArrowIndex({
+    rowCount: rows.length,
+    currentIndex,
+    key: event.key,
+    viewMode: viewMode.value,
+    gridColumns: gridColumns.value,
+    canFocus: (index) => canFocusObjectTable(rows[index]),
+  });
+  if (nextIndex === null) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  if (nextIndex === currentIndex) return true;
+
+  const syncDetails = isSidePanelOpen.value && !isEventEditor.value;
+  if (syncDetails && !pendingArrowTable.value && !confirmKeyboardTableSwitch()) return true;
+  if (singleClickTimer) {
+    clearTimeout(singleClickTimer);
+    singleClickTimer = null;
+  }
+  const nextRow = rows[nextIndex];
+  selectedRowId.value = nextRow.id;
+  scrollObjectRowIntoView(nextIndex);
+  const scroller = activeScroller();
+  void nextTick(() => {
+    if (selectedRowId.value !== nextRow.id || activeScroller() !== scroller) return;
+    if (document.activeElement !== origin && document.activeElement !== document.body) return;
+    const target = scrollerElement(scroller)?.querySelector<HTMLElement>(`[data-object-table-focus="${CSS.escape(nextRow.id)}"]`);
+    target?.focus({ preventScroll: true });
+  });
+
+  clearArrowSyncTimer();
+  if (!syncDetails || (sidePanelMode.value === "table-info" && sidePanelRow.value?.id === nextRow.id)) return true;
+  if (!event.repeat) {
+    void openTableInfo(nextRow, undefined, undefined, { fromKeyboard: true });
+    return true;
+  }
+  // Keep the committed panel intact until the last repeated key settles.
+  pendingArrowTable.value = nextRow;
+  arrowSyncTimer = setTimeout(() => {
+    clearArrowSyncTimer();
+    const row = filteredRows.value.find((row) => row.id === nextRow.id);
+    if (row && selectedRowId.value === row.id) void openTableInfo(row, undefined, undefined, { fromKeyboard: true });
+  }, ARROW_SYNC_DEBOUNCE_MS);
+  return true;
+}
+
 function onObjectBrowserKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return;
+  const origin = event.target;
+  if (event.key.startsWith("Arrow") && origin instanceof HTMLElement && origin.dataset.objectTableFocus && onObjectTableArrow(event, origin)) return;
   const selectedIndex = rows.value.find((row) => row.id === selectedRowId.value && row.type === "INDEX");
   const target = event.target;
   if (event.key === "Delete" && target instanceof Element && !target.closest("input, textarea, select, [contenteditable='true']") && selectedTableCount.value > 1 && selectedTableRows.value.some((row) => row.type === "INDEX")) {
@@ -5197,6 +5462,59 @@ async function compileDamengView(row: ObjectBrowserRow) {
     compileErrorTitle.value = t("contextMenu.compileObjectFailedTitle");
     compileErrorMessage.value = t("contextMenu.compileObjectFailedMessage", { name: row.name, message: e?.message || String(e) });
     showCompileErrorDialog.value = true;
+  }
+}
+
+async function compileSelectedDamengViews() {
+  if (compilingDamengViews.value || !canCompileSelectedDamengViews.value) return;
+  const { connection, database } = props;
+  const fingerprint = connectionConfigFingerprint(connection);
+  const targets = selectedTableRows.value.flatMap((row) => {
+    const schema = row.schema || selectedSchema.value;
+    const sql = buildDamengCompileViewSql({ schema, name: row.name });
+    return sql ? [{ schema, name: row.name, sql }] : [];
+  });
+  if (!targets.length) return;
+
+  compilingDamengViews.value = true;
+  browserTriggerFeedback.value = undefined;
+  try {
+    const results = await executeObjectBrowserSqlWithProductionGuard(
+      targets.map(({ sql }) => sql).join("\n"),
+      async () => {
+        let succeeded = 0;
+        const failures: string[] = [];
+        for (const { schema, name, sql } of targets) {
+          const current = connectionStore.getConfig(connection.id);
+          if (!current || connectionConfigFingerprint(current) !== fingerprint) break;
+          try {
+            await api.executeQuery(connection.id, database, sql, schema);
+            succeeded++;
+          } catch (error) {
+            failures.push([schema, name].filter(Boolean).join(".") + " — " + translateBackendError(t, error));
+          }
+        }
+        return { succeeded, failures };
+      },
+      { connection, database },
+    );
+    if (!results) return;
+    const { succeeded, failures } = results;
+    const skipped = targets.length - succeeded - failures.length;
+    if (failures.length || skipped) {
+      compileErrorTitle.value = t("objects.batchCompileViewsResult", { succeeded, failed: failures.length, skipped });
+      compileErrorMessage.value = [...failures, ...(skipped ? [t("objects.batchCompileViewsConnectionChanged")] : [])].join("\n");
+      showCompileErrorDialog.value = true;
+    } else {
+      toast(t("objects.batchCompileViewsSuccess", { count: succeeded }));
+    }
+    const attemptedSchemas = new Set(targets.slice(0, targets.length - skipped).map(({ schema }) => schema));
+    if (!objectBrowserUnmounted && props.connection.id === connection.id && props.database === database) await reload();
+    await Promise.all([...attemptedSchemas].map((schema) => connectionStore.refreshObjectListTreeNode(connection.id, database, schema)));
+  } catch (error) {
+    toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    compilingDamengViews.value = false;
   }
 }
 
@@ -6055,8 +6373,8 @@ function mergeObjectStatistics(stats: ObjectStatistics[], fallbackSchema: string
       ...row,
       estimatedRows: normalizeStatisticNumber(stat.estimated_rows),
       totalBytes: normalizeStatisticNumber(stat.total_bytes),
-      created_at: stat.created_at ?? row.created_at ?? null,
-      updated_at: stat.updated_at ?? row.updated_at ?? null,
+      created_at: stat.created_at?.trim() ? stat.created_at : (row.created_at ?? null),
+      updated_at: stat.updated_at?.trim() ? stat.updated_at : (row.updated_at ?? null),
       ...(effectiveDatabaseType.value === "mysql" ? { characterSet: mysqlTableCharsetFromCollation(stat.collation) || null, collation: stat.collation?.trim() || null, engine: stat.engine?.trim() || null, autoIncrement: stat.auto_increment?.trim() || null } : {}),
     };
   });
@@ -6406,6 +6724,7 @@ onBeforeUnmount(() => {
   invalidObjectsDialogGeneration++;
   invalidObjectSourceRequestGeneration++;
   clearTimeout(objectSearchTimer);
+  clearArrowSyncTimer();
   sidePanelGuard.bump();
   objectBrowserRowsLoadGuard.invalidate();
   schemaListLoadGuard.invalidate();
@@ -6484,6 +6803,38 @@ function exportDataSubmenu(item: ObjectBrowserRow): ContextMenuItem {
     icon: Upload,
     children: formats,
   };
+}
+
+function structureCopyTargetName(item: ObjectBrowserRow): string {
+  return item.schema ? `${item.schema}.${item.name}` : item.name;
+}
+
+function copyStructureAsSubmenu(item: ObjectBrowserRow): ContextMenuItem {
+  return {
+    sidebarActionId: "contextMenu.copyStructureAs",
+    label: t("contextMenu.copyStructureAs"),
+    icon: Clipboard,
+    children: [
+      { sidebarActionId: "contextMenu.copyStructureAsTsv", label: t("contextMenu.copyStructureAsTsv"), action: () => void copyTableStructureAs(item, "tsv") },
+      { sidebarActionId: "contextMenu.copyStructureAsMarkdown", label: t("contextMenu.copyStructureAsMarkdown"), action: () => void copyTableStructureAs(item, "markdown") },
+    ],
+  };
+}
+
+async function copyTableStructureAs(item: ObjectBrowserRow, format: TableStructureCopyFormat) {
+  try {
+    const request = tableMetadataRequest(item);
+    const databaseType = effectiveDatabaseType.value;
+    const gaussdbM = isGaussdbM.value;
+    await connectionStore.ensureConnected(request.connectionId);
+    const columns = await api.getColumns(request.connectionId, request.database, request.schema || request.database, request.tableName, request.catalog);
+    const columnType = (column: ColumnInfo) => (gaussdbM ? gaussdbMTypeDisplayName(column.data_type) : displayColumnDataType(databaseType, column.data_type));
+    const text = buildTableStructureCopyText(format, [{ name: structureCopyTargetName(item), columns, columnType }], t);
+    await copyToClipboard(text);
+    toast(t("contextMenu.structureDocCopied"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
 }
 
 function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
@@ -6591,6 +6942,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       action: () => openTableInfo(item, "ddl"),
       icon: FileCode,
     },
+    ...(tableMetadataCapabilities.value.columns ? [{ sidebarActionId: "contextMenu.peekStructure", label: t("contextMenu.peekStructure"), action: () => peekTableStructure(item), icon: ListTree }] : []),
     ...(canOpenStructureEditor.value ? [{ sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: () => openStructureEditor(item), icon: PencilRuler }] : []),
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
@@ -6602,6 +6954,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     { sidebarActionId: "contextMenu.duplicateStructure", label: t("contextMenu.duplicateStructure"), action: () => requestCopyAsNewTable(item), icon: CopyPlus },
@@ -6628,7 +6981,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...oracleObjectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "dameng" && item.type === "VIEW" && buildDamengCompileViewSql({ schema: item.schema || selectedSchema.value, name: item.name })
-      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench }]
+      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench, disabled: compilingDamengViews.value }]
       : []),
     {
       sidebarActionId: "contextMenu.viewDdl",
@@ -6643,6 +6996,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     {
@@ -6878,7 +7232,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       }
     "
   />
-  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @keydown="onObjectBrowserKeydown">
+  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
@@ -6970,6 +7324,49 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           <option v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" :value="width" class="bg-background text-foreground">{{ width }}px</option>
         </select>
       </div>
+      <Popover v-if="isListView" v-model:open="objectColumnConfigOpen">
+        <PopoverTrigger v-if="!showToolbarOverflow" as-child>
+          <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground" :title="t('objects.configureColumns')" :aria-label="t('objects.configureColumns')">
+            <Settings2 class="h-3.5 w-3.5" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverAnchor v-else-if="objectToolbarOverflowRef" as="span" class="hidden" :reference="objectToolbarOverflowRef" />
+        <PopoverContent align="end" class="w-64 p-1" :aria-label="t('objects.configureColumns')" @escape-key-down="onObjectColumnConfigEscape">
+          <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ t("objects.configureColumns") }}</div>
+          <div ref="objectColumnListRef">
+            <div v-for="column in objectColumnDefinitions" :key="column.key" :data-object-column-key="column.key" class="relative flex select-none items-center gap-1" :class="{ 'opacity-40': objectColumnDrag?.active && objectColumnDrag.key === column.key }">
+              <span v-if="objectColumnDropTarget?.key === column.key" class="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary" :class="objectColumnDropTarget.after ? 'bottom-0' : 'top-0'" />
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :disabled="column.key === 'name'" @click="toggleObjectColumnVisibility(column.key)">
+                <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="isObjectColumnVisible(column.key) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'"><Check class="h-3 w-3 stroke-[3]" /></span>
+                <span class="truncate">{{ column.label }}</span>
+              </button>
+              <button
+                type="button"
+                class="flex h-7 w-7 shrink-0 touch-none items-center justify-center rounded text-muted-foreground hover:bg-accent"
+                :class="objectColumnDrag?.active ? 'cursor-grabbing' : 'cursor-grab'"
+                :title="t('objects.columnReorder', { column: column.label })"
+                :aria-label="t('objects.columnReorder', { column: column.label })"
+                @pointerdown.stop.prevent="startObjectColumnDrag($event, column.key)"
+                @pointermove.stop="updateObjectColumnDrag"
+                @pointerup.stop.prevent="finishObjectColumnDrag"
+                @pointercancel="cancelObjectColumnDrag"
+                @lostpointercapture="cancelObjectColumnDrag"
+                @keydown.esc="cancelObjectColumnDrag"
+                @keydown.up.stop.prevent="moveObjectColumn(column.key, -1)"
+                @keydown.down.stop.prevent="moveObjectColumn(column.key, 1)"
+                @click.stop
+              >
+                <GripVertical class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+          <div class="mt-1 flex justify-end border-t pt-1">
+            <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="objectColumnOrder.length === 0" @click="resetObjectColumnOrder">
+              {{ t("grid.resetColumnOrder") }}
+            </Button>
+          </div>
+        </PopoverContent>
+      </Popover>
       <Button v-if="showInlineCheckboxToggle && supportsBatchTableActions" variant="ghost" size="icon" class="h-7 w-7" :class="{ 'text-primary': settingsStore.editorSettings.objectBrowserShowCheckbox }" :title="t('objects.toggleCheckbox')" @click="toggleCheckboxColumn">
         <CheckSquare v-if="settingsStore.editorSettings.objectBrowserShowCheckbox" class="h-3.5 w-3.5" />
         <Square v-else class="h-3.5 w-3.5" />
@@ -7023,69 +7420,97 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <ToolbarOverflowMenu v-if="showToolbarOverflow" :label="t('toolbar.moreActions')" button-class="h-7 w-7">
-        <DropdownMenuSub v-if="!usesServerObjectPaging">
-          <DropdownMenuSubTrigger>
-            <ArrowDown class="h-3.5 w-3.5" />
-            {{ t("objects.sortBy") }}
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuItem v-for="key in sortKeyOptions" :key="key" @select="onSortKeyChange(key)">
-              <Check v-if="sortKey === key" class="h-3.5 w-3.5" />
-              {{ sortKeyLabel(key) }}
-            </DropdownMenuItem>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuItem v-if="!usesServerObjectPaging" @select="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'">
-          <ArrowUp v-if="sortDirection === 'asc'" class="h-3.5 w-3.5" />
-          <ArrowDown v-else class="h-3.5 w-3.5" />
-          {{ sortDirection === "asc" ? t("objects.sortDesc") : t("objects.sortAsc") }}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="setViewMode('list')">
-          <List class="h-3.5 w-3.5" />
-          {{ t("objects.viewList") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem @select="setViewMode('grid')">
-          <LayoutGrid class="h-3.5 w-3.5" />
-          {{ t("objects.viewGrid") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem @select="setViewMode('compact')">
-          <Grid3X3 class="h-3.5 w-3.5" />
-          {{ t("objects.viewCompact") }}
-        </DropdownMenuItem>
-        <DropdownMenuSub v-if="isCompactView">
-          <DropdownMenuSubTrigger>{{ t("objects.compactCardWidth") }}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuItem v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" @select="setCompactCardWidth(width)">
-              <Check v-if="compactCardWidth === width" class="h-3.5 w-3.5" />
-              {{ width }}px
-            </DropdownMenuItem>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuCheckboxItem v-if="supportsBatchTableActions" :model-value="settingsStore.editorSettings.objectBrowserShowCheckbox" @select.prevent @update:model-value="toggleCheckboxColumn()">{{ t("objects.toggleCheckbox") }}</DropdownMenuCheckboxItem>
-        <DropdownMenuItem @select="toggleSidePanel">
-          <PanelRight class="h-3.5 w-3.5" />
-          {{ isSidePanelOpen ? t("objects.closeDetailPanel") : t("objects.openDetailPanel") }}
-        </DropdownMenuItem>
-        <DropdownMenuCheckboxItem :model-value="settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel !== false" @select.prevent @update:model-value="toggleAutoOpenDetailPanel()">{{ t("objects.autoOpenDetailPanel") }}</DropdownMenuCheckboxItem>
-        <template v-if="showObjectFilter && toolbarTier >= 2">
+      <div v-if="showToolbarOverflow" ref="objectToolbarOverflowRef" class="shrink-0">
+        <ToolbarOverflowMenu :label="t('toolbar.moreActions')" button-class="h-7 w-7" @close-auto-focus="onObjectToolbarOverflowCloseAutoFocus">
+          <DropdownMenuSub v-if="!usesServerObjectPaging">
+            <DropdownMenuSubTrigger>
+              <ArrowDown class="h-3.5 w-3.5" />
+              {{ t("objects.sortBy") }}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem v-for="key in sortKeyOptions" :key="key" @select="onSortKeyChange(key)">
+                <Check v-if="sortKey === key" class="h-3.5 w-3.5" />
+                {{ sortKeyLabel(key) }}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-if="!usesServerObjectPaging" @select="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'">
+            <ArrowUp v-if="sortDirection === 'asc'" class="h-3.5 w-3.5" />
+            <ArrowDown v-else class="h-3.5 w-3.5" />
+            {{ sortDirection === "asc" ? t("objects.sortDesc") : t("objects.sortAsc") }}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem v-for="filter in objectFilters" :key="filter" :model-value="displayedObjectFilter === filter" @select.prevent @update:model-value="selectObjectFilter(filter)">{{ filterLabel(filter) }} </DropdownMenuCheckboxItem>
-        </template>
-        <template v-else-if="singleKindFilter && toolbarTier >= 2">
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel data-object-filter-count>{{ filterLabel(singleKindFilter) }}</DropdownMenuLabel>
-        </template>
-      </ToolbarOverflowMenu>
+          <DropdownMenuItem @select="setViewMode('list')">
+            <List class="h-3.5 w-3.5" />
+            {{ t("objects.viewList") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="setViewMode('grid')">
+            <LayoutGrid class="h-3.5 w-3.5" />
+            {{ t("objects.viewGrid") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="setViewMode('compact')">
+            <Grid3X3 class="h-3.5 w-3.5" />
+            {{ t("objects.viewCompact") }}
+          </DropdownMenuItem>
+          <DropdownMenuSub v-if="isCompactView">
+            <DropdownMenuSubTrigger>{{ t("objects.compactCardWidth") }}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" @select="setCompactCardWidth(width)">
+                <Check v-if="compactCardWidth === width" class="h-3.5 w-3.5" />
+                {{ width }}px
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-if="isListView" @select="openObjectColumnConfigAfterOverflow = true">
+            <Settings2 class="h-3.5 w-3.5" />
+            {{ t("objects.configureColumns") }}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem v-if="supportsBatchTableActions" :model-value="settingsStore.editorSettings.objectBrowserShowCheckbox" @select.prevent @update:model-value="toggleCheckboxColumn()">
+            <Square class="h-3.5 w-3.5" />
+            {{ t("objects.toggleCheckbox") }}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuItem @select="toggleSidePanel">
+            <PanelRight class="h-3.5 w-3.5" />
+            {{ isSidePanelOpen ? t("objects.closeDetailPanel") : t("objects.openDetailPanel") }}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem :model-value="settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel !== false" @select.prevent @update:model-value="toggleAutoOpenDetailPanel()">{{ t("objects.autoOpenDetailPanel") }}</DropdownMenuCheckboxItem>
+          <template v-if="showObjectFilter && toolbarTier >= 2">
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem v-for="filter in objectFilters" :key="filter" :model-value="displayedObjectFilter === filter" @select.prevent @update:model-value="selectObjectFilter(filter)">{{ filterLabel(filter) }} </DropdownMenuCheckboxItem>
+          </template>
+          <template v-else-if="singleKindFilter && toolbarTier >= 2">
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel data-object-filter-count>{{ filterLabel(singleKindFilter) }}</DropdownMenuLabel>
+          </template>
+        </ToolbarOverflowMenu>
+      </div>
     </div>
     <div v-if="selectedTableCount > 0 && supportsBatchTableActions" class="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-muted/30 px-3 text-xs">
-      <div class="min-w-0 flex-1 truncate text-muted-foreground">
+      <div class="mr-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
         {{ t(hasSelectedTablesOnly ? "objects.selectedTables" : "objects.selectedObjects", { count: selectedTableCount }) }}
+        <span v-if="hiddenSelectedObjectCount > 0" class="text-warning">· {{ t("objects.hiddenSelectedObjects", { count: hiddenSelectedObjectCount }) }}</span>
       </div>
-      <Button v-if="supportsBatchTableActions && !hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
+      <DropdownMenu v-if="canExportSelectedTablesXlsx">
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs">
+            <Upload class="mr-1.5 h-3.5 w-3.5" />
+            {{ t("objects.exportSelected") }}
+            <ChevronDown class="ml-1 h-3 w-3" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem @select="openBatchDatabaseExport">SQL</DropdownMenuItem>
+          <DropdownMenuItem @select="exportSelectedTablesXlsx">Excel (.xlsx)</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button v-else-if="!hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
         <Upload class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.exportSelected") }}
+      </Button>
+      <Button v-if="canCompileSelectedDamengViews" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="compilingDamengViews" @click="compileSelectedDamengViews">
+        <Loader2 v-if="compilingDamengViews" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
+        <Wrench v-else class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("objects.compileSelectedViews") }}
       </Button>
       <Button v-if="supportsBatchTableActions && supportsTruncateTable && hasSelectedTablesOnly" variant="ghost" size="sm" class="h-7 px-2 text-xs text-destructive" @click="requestBatchTruncateTables">
         <Scissors class="mr-1.5 h-3.5 w-3.5" />
@@ -7124,7 +7549,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring" :data-object-browser-select-all="canSelectVisibleTables ? '' : undefined" :tabindex="canSelectVisibleTables ? 0 : undefined" @keydown="onObjectListKeydown">
         <div v-if="isListView" class="object-browser-table flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div class="flex h-7 shrink-0 border-b bg-muted/40">
             <div ref="objectListHeaderRef" class="min-w-0 flex-1 overflow-hidden" :style="{ marginRight: `${objectListScrollbarWidth}px` }">
@@ -7311,53 +7736,20 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 </template>
               </div>
             </div>
-            <div class="flex w-8 shrink-0 items-center justify-center border-l">
-              <Popover v-if="filteredRows.length > 0" v-model:open="objectColumnConfigOpen">
-                <PopoverTrigger as-child>
-                  <button type="button" class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :title="t('objects.configureColumns')" :aria-label="t('objects.configureColumns')">
-                    <Settings2 class="h-3.5 w-3.5" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent align="end" class="w-64 p-1">
-                  <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ t("objects.configureColumns") }}</div>
-                  <div ref="objectColumnListRef">
-                    <div v-for="column in objectColumnDefinitions" :key="column.key" :data-object-column-key="column.key" class="relative flex select-none items-center gap-1" :class="{ 'opacity-40': objectColumnDrag?.active && objectColumnDrag.key === column.key }">
-                      <span v-if="objectColumnDropTarget?.key === column.key" class="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary" :class="objectColumnDropTarget.after ? 'bottom-0' : 'top-0'" />
-                      <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :disabled="column.key === 'name'" @click="toggleObjectColumnVisibility(column.key)">
-                        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="isObjectColumnVisible(column.key) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'"><Check class="h-3 w-3 stroke-[3]" /></span>
-                        <span class="truncate">{{ column.label }}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="flex h-7 w-7 shrink-0 touch-none items-center justify-center rounded text-muted-foreground hover:bg-accent"
-                        :class="objectColumnDrag?.active ? 'cursor-grabbing' : 'cursor-grab'"
-                        :title="t('objects.columnReorder', { column: column.label })"
-                        :aria-label="t('objects.columnReorder', { column: column.label })"
-                        @pointerdown.stop.prevent="startObjectColumnDrag($event, column.key)"
-                        @pointermove.stop="updateObjectColumnDrag"
-                        @pointerup.stop.prevent="finishObjectColumnDrag"
-                        @pointercancel="cancelObjectColumnDrag"
-                        @lostpointercapture="cancelObjectColumnDrag"
-                        @keydown.esc="cancelObjectColumnDrag"
-                        @keydown.up.stop.prevent="moveObjectColumn(column.key, -1)"
-                        @keydown.down.stop.prevent="moveObjectColumn(column.key, 1)"
-                        @click.stop
-                      >
-                        <GripVertical class="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div class="mt-1 flex justify-end border-t pt-1">
-                    <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="objectColumnOrder.length === 0" @click="resetObjectColumnOrder">
-                      {{ t("grid.resetColumnOrder") }}
-                    </Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            </div>
           </div>
-          <RecycleScroller ref="listScrollerRef" class="object-browser-scroller mr-8 min-h-0 flex-1" :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }" :items="filteredRows" :item-size="34" :buffer="600" :skip-hover="true" key-field="id">
-            <template #default="{ item }">
+          <RecycleScroller
+            ref="listScrollerRef"
+            class="object-browser-scroller min-h-0 flex-1"
+            :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }"
+            :items="filteredRows"
+            :item-size="34"
+            :buffer="600"
+            :skip-hover="true"
+            key-field="id"
+            emit-update
+            @update="updateObjectTableRenderRange"
+          >
+            <template #default="{ item, active }">
               <CustomContextMenu :items="() => getObjectBrowserMenuItems(item)" v-slot="{ onContextMenu, isOpen }">
                 <div
                   class="grid h-[34px] cursor-default items-center gap-3 border-b px-3"
@@ -7391,7 +7783,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                         <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" />
                         <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                       </span>
-                      <ObjectNameLabel :row="item" class="truncate text-[13px] font-medium text-foreground" />
+                      <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
                       <span v-if="item.partitionCount" class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                         {{ t("objects.partitions", { count: item.partitionCount }) }}
                       </span>
@@ -7527,8 +7919,8 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </RecycleScroller>
         </div>
         <div v-else ref="gridContainerRef" class="object-browser-grid-wrapper min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
-          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key">
-            <template #default="{ item: row }">
+          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
+            <template #default="{ item: row, active }">
               <div class="object-browser-grid-row" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP}px`, height: `${objectGridRowHeight - (isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP)}px` }">
                 <CustomContextMenu v-for="item in row.cards" :key="item.id" :items="() => getObjectBrowserMenuItems(item)" v-slot="{ onContextMenu, isOpen }">
                   <div
@@ -7550,7 +7942,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" class="w-full truncate text-sm font-medium leading-tight text-foreground" />
+                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">
@@ -7594,7 +7986,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <Square v-else class="h-3.5 w-3.5" />
                     </button>
                     <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" aria-hidden="true" />
-                    <ObjectNameLabel :row="item" class="min-w-0 truncate font-medium" />
+                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
                   </div>
                 </CustomContextMenu>
               </div>
@@ -7618,8 +8010,21 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         :style="{ width: `min(${sidePanelWidth}px, 100%)` }"
       >
         <div class="absolute left-0 top-0 bottom-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize hover:bg-primary/30" @mousedown.prevent="onSidePanelResizeStart" />
+        <template v-if="pendingArrowTable">
+          <div class="table-info-header flex h-9 shrink-0 min-w-0 items-center gap-2 border-b bg-muted/20 px-3">
+            <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span class="table-info-title min-w-0 flex-1 truncate text-xs font-medium">{{ pendingArrowTable.name }}</span>
+            <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('common.close')" @click="closeSidePanel">
+              <X class="h-3 w-3" />
+            </Button>
+          </div>
+          <div role="status" class="flex flex-1 items-center justify-center">
+            <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
+            <span class="sr-only">{{ t("common.loading") }}</span>
+          </div>
+        </template>
         <!-- Table info mode -->
-        <template v-if="sidePanelMode === 'table-info'">
+        <template v-else-if="sidePanelMode === 'table-info'">
           <div ref="tableInfoHeaderRef" class="table-info-header flex min-w-0 items-center gap-2 px-3 py-1.5 border-b shrink-0 bg-muted/20 h-9 overflow-hidden" :class="{ 'table-info-header--compact': tableInfoActionLabelsCompact }">
             <TableProperties class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
             <span class="table-info-title min-w-0 flex-1 truncate text-xs font-medium">{{ sidePanelRow?.name }}</span>
@@ -7693,7 +8098,11 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" />
           </div>
           <p v-if="propertyFocus && (tableInfoTab === 'indexes' || tableInfoTab === 'relations')" class="break-all border-b px-3 py-2 font-mono text-sm text-muted-foreground">{{ propertyFocus.owner }}.{{ propertyFocus.name }}</p>
-          <ObjectDependenciesPanel v-if="tableInfoTab === 'relations'" :target="dependencyTarget" v-model:section="tableRelationsSection" :include-source="false" @view-sql="viewRelationSql" @open-object="openRelationObject" />
+          <div v-if="probingTableInfo" role="status" class="flex flex-1 items-center justify-center">
+            <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
+            <span class="sr-only">{{ t("common.loading") }}</span>
+          </div>
+          <ObjectDependenciesPanel v-else-if="tableInfoTab === 'relations'" :target="dependencyTarget" v-model:section="tableRelationsSection" :include-source="false" @view-sql="viewRelationSql" @open-object="openRelationObject" />
           <div v-else-if="tableInfoTab === 'info'" class="flex-1 min-h-0 overflow-auto">
             <div v-if="tableOverviewLoading" class="h-full flex items-center justify-center">
               <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
@@ -7760,7 +8169,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                         {{ column.comment }}
                       </div>
                     </td>
-                    <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">{{ gaussdbMColumnType(column.data_type) }}</td>
+                    <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">{{ tableInfoColumnType(column.data_type) }}</td>
                     <td class="px-3 py-2">{{ column.is_nullable ? "YES" : "NO" }}</td>
                     <td data-table-info-column-default class="max-w-56 px-3 py-2 font-mono text-[11px]" :class="{ 'text-muted-foreground/70': column.column_default == null }" :title="column.column_default ?? undefined">
                       <span class="block max-w-56 truncate">{{ tableColumnDefaultDisplayValue(column.column_default) }}</span>
@@ -7950,8 +8359,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 :database-type="props.connection.db_type"
                 :dialect="sourceDialect"
                 :format-dialect="sourceFormatDialect"
+                :package-source="sourcePackageIdentity"
                 force-word-wrap
                 @save="sourceSection === 'source' && saveSource()"
+                @open-object-source="openPackageMemberSource"
               />
             </div>
             <QueryEditor
@@ -7965,9 +8376,11 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               :database-type="props.connection.db_type"
               :dialect="sourceDialect"
               :format-dialect="sourceFormatDialect"
+              :package-source="sourcePackageIdentity"
               force-word-wrap
               read-only
               data-object-source-preview
+              @open-object-source="openPackageMemberSource"
             />
             <div v-if="sourceSaveError" class="shrink-0 whitespace-pre-wrap break-words border-t px-3 py-2 text-xs text-destructive">
               {{ sourceSaveError }}
@@ -8319,6 +8732,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+
+  <TableStructurePeekDialog
+    v-if="structurePeekTarget"
+    :key="structurePeekTarget.id"
+    :table-name="structurePeekTarget.label"
+    :schema="structurePeekTarget.schema"
+    :columns="structurePeekColumns"
+    :loading="structurePeekLoading"
+    :error="structurePeekError"
+    :database-type="effectiveDatabaseType"
+    :insert-enabled="false"
+    @close="closeStructurePeek"
+  />
 </template>
 
 <style scoped>

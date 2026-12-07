@@ -6,6 +6,7 @@ use std::{
 
 use dbx_core::storage::{
     AppAppearanceSettings, AppAppearanceSettingsPatch, DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState,
+    SavedSqlEditorPositionsUpdate,
 };
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
@@ -571,12 +572,37 @@ pub async fn load_saved_sql_editor_positions(
     state.storage.load_saved_sql_editor_positions().await
 }
 
+fn sql_bookmark_document_key(document_key: &str) -> String {
+    if cfg!(debug_assertions) {
+        format!("development:{document_key}")
+    } else {
+        document_key.to_string()
+    }
+}
+
+#[tauri::command]
+pub async fn load_sql_document_bookmarks(
+    state: State<'_, Arc<AppState>>,
+    document_key: String,
+) -> Result<Option<serde_json::Value>, String> {
+    state.storage.load_sql_document_bookmarks(&sql_bookmark_document_key(&document_key)).await
+}
+
+#[tauri::command]
+pub async fn save_sql_document_bookmarks(
+    state: State<'_, Arc<AppState>>,
+    document_key: String,
+    bookmarks: serde_json::Value,
+) -> Result<(), String> {
+    state.storage.save_sql_document_bookmarks(&sql_bookmark_document_key(&document_key), &bookmarks).await
+}
+
 #[tauri::command]
 pub async fn save_saved_sql_editor_positions(
     state: State<'_, Arc<AppState>>,
-    positions: serde_json::Value,
+    update: SavedSqlEditorPositionsUpdate,
 ) -> Result<(), String> {
-    state.storage.save_saved_sql_editor_positions(&positions).await
+    state.storage.save_saved_sql_editor_positions(update).await
 }
 
 #[tauri::command]

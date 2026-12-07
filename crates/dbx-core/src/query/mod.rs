@@ -7,10 +7,12 @@ pub mod mysql_data_charset_policy;
 #[cfg(test)]
 mod mysql_data_charset_tests;
 pub mod object_cache;
+pub mod oracle_datapump;
 pub mod pl_debug;
 pub mod plugin_data;
 pub mod plugin_plan;
 pub mod query_cancel;
+pub mod read_only_gate;
 pub mod redis_ops;
 pub mod snapshot_export;
 mod sqlserver_agent_batch;
@@ -2091,7 +2093,7 @@ async fn sqlserver_pool_is_current(
     matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(current)) if Arc::ptr_eq(&current, client))
 }
 
-fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
+pub(crate) fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
     if database.is_empty() || catalog.is_some() {
         None
     } else {
@@ -2403,7 +2405,8 @@ async fn do_execute_typed(
                         );
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                         state.remove_pool_by_key(pool_key).await;
-                        return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}").into());
+                        let statement_error = statement_result.as_ref().err().map(String::as_str);
+                        return Err(mysql_session_lost_message(statement_error, &error).into());
                     }
                 }
             }
@@ -4805,7 +4808,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             Ok(()) => {
                 let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
                 let mysql_catalog_dialect = connection_mysql_catalog_dialect(state, connection_id).await;
-                execute_multi_mysql(
+                let first = execute_multi_mysql(
                     state,
                     &pool_key,
                     db_type,
@@ -4815,12 +4818,61 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     mysql_catalog_dialect,
                     database,
                     &statements,
-                    cancel_token,
-                    options,
+                    cancel_token.clone(),
+                    options.clone(),
                     progress.as_ref(),
                 )
-                .await
-                .map_err(Into::into)
+                .await;
+                match first {
+                    Ok(results)
+                        if should_retry_mysql_batch_after_connection_error(
+                            db_type,
+                            &statements,
+                            &results,
+                            is_canceled(&cancel_token),
+                        ) =>
+                    {
+                        // The batch path used to surface a stale-connection error
+                        // directly while the single-statement path reconnected and
+                        // replayed ordinary reads. A proxy or server idle timeout
+                        // drops the socket between the checkout PING and the query,
+                        // which is indistinguishable here (#15668). Replay this
+                        // read-only batch once on a fresh pool. Progress is not
+                        // re-reported: the first attempt already published its
+                        // terminal.
+                        let pool_database = query_pool_database(database, options.catalog.as_deref());
+                        let reconnected = state
+                            .reconnect_pool_for_session(
+                                connection_id,
+                                pool_database,
+                                options.client_session_id.as_deref(),
+                            )
+                            .await;
+                        match reconnected {
+                            Ok(new_key) => match state.pool_handle(&new_key).await {
+                                Some(PoolKind::Mysql(new_pool, new_mode)) => execute_multi_mysql(
+                                    state,
+                                    &new_key,
+                                    db_type,
+                                    &new_pool,
+                                    new_mode,
+                                    mysql_dialect,
+                                    mysql_catalog_dialect,
+                                    database,
+                                    &statements,
+                                    cancel_token,
+                                    options,
+                                    None,
+                                )
+                                .await
+                                .map_err(Into::into),
+                                _ => Ok(results),
+                            },
+                            Err(_) => Ok(results),
+                        }
+                    }
+                    other => other.map_err(Into::into),
+                }
             }
         }
     } else {
@@ -5035,6 +5087,8 @@ trait MysqlBatchStatementExecutor {
         false
     }
 
+    fn on_non_result_batch_fewer_results(&mut self) {}
+
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String>;
 
     async fn execute_non_result_batch(
@@ -5054,16 +5108,24 @@ trait MysqlBatchStatementExecutor {
                     return db::mysql::MySqlNonResultBatchOutcome {
                         results,
                         error: Some("A non-result MySQL batch statement returned multiple results.".to_string()),
+                        fewer_results_than_expected: false,
                     };
                 }
-                Err(error) => return db::mysql::MySqlNonResultBatchOutcome { results, error: Some(error) },
+                Err(error) => {
+                    return db::mysql::MySqlNonResultBatchOutcome {
+                        results,
+                        error: Some(error),
+                        fewer_results_than_expected: false,
+                    };
+                }
             }
         }
-        db::mysql::MySqlNonResultBatchOutcome { results, error: None }
+        db::mysql::MySqlNonResultBatchOutcome { results, error: None, fewer_results_than_expected: false }
     }
 }
 
 struct MysqlBatchConnection<'a> {
+    pool: &'a db::mysql::MySqlPool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5096,6 +5158,10 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
 
     fn table_data_preview(&self) -> bool {
         self.table_data_preview
+    }
+
+    fn on_non_result_batch_fewer_results(&mut self) {
+        self.pool.record_multi_statement_batch_support(false);
     }
 
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -5138,7 +5204,11 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 resolve_query_timeout(self.statement_read_secs)
             };
         if let Err(error) = self.apply_session_timeout(statement_timeout).await {
-            return db::mysql::MySqlNonResultBatchOutcome { results: Vec::new(), error: Some(error) };
+            return db::mysql::MySqlNonResultBatchOutcome {
+                results: Vec::new(),
+                error: Some(error),
+                fewer_results_than_expected: false,
+            };
         }
         let mut completed_results = Vec::with_capacity(statements.len());
         let mut record_result = |statement_index: usize, result: &db::QueryResult| {
@@ -5153,7 +5223,11 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         .await
         {
             Ok(outcome) => outcome,
-            Err(error) => db::mysql::MySqlNonResultBatchOutcome { results: completed_results, error: Some(error) },
+            Err(error) => db::mysql::MySqlNonResultBatchOutcome {
+                results: completed_results,
+                error: Some(error),
+                fewer_results_than_expected: false,
+            },
         }
     }
 }
@@ -5188,6 +5262,32 @@ fn mysql_batch_backend_error(action: PoolErrorAction, error: &str) -> crate::bac
     } else {
         crate::backend_error::BackendError::from_legacy_backend(error)
     }
+}
+
+/// Whether a failed MySQL batch may be replayed once on a fresh connection.
+///
+/// A connection error does not prove the server missed a write, so only a
+/// batch that produced no successful result and consists entirely of ordinary
+/// reads is retried. This mirrors `query_pool_error_action` for the
+/// single-statement path; the batch path used to surface the stale-connection
+/// error directly after an idle proxy/server dropped the socket (#15668).
+fn should_retry_mysql_batch_after_connection_error(
+    db_type: Option<DatabaseType>,
+    statements: &[String],
+    results: &[ExecuteMultiResult],
+    canceled: bool,
+) -> bool {
+    if canceled || results.is_empty() || results.iter().any(|result| !result.execution_error) {
+        return false;
+    }
+    let Some(error) = results
+        .iter()
+        .find_map(|result| result.result.rows.first().and_then(|row| row.first()).and_then(|value| value.as_str()))
+    else {
+        return false;
+    };
+    mysql_batch_pool_error_action(db_type, error) == PoolErrorAction::ReconnectAndRetry
+        && statements.iter().all(|statement| !is_write_sql(statement))
 }
 
 fn mysql_non_result_batch_end(
@@ -5229,6 +5329,21 @@ fn mysql_non_result_pipeline_enabled(
     statement_count > 1 && !continue_on_error && mode == crate::connection::MysqlMode::Normal
 }
 
+fn mysql_statements_have_non_result_batch(statements: &[String], dialect: db::mysql::MySqlQueryDialect) -> bool {
+    let mut consecutive = 0usize;
+    for statement in statements {
+        if db::mysql::is_batchable_non_result_query(statement, dialect) {
+            consecutive += 1;
+            if consecutive >= 2 {
+                return true;
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+    false
+}
+
 async fn execute_mysql_batch_statements<E>(
     executor: &mut E,
     statements: &[String],
@@ -5262,12 +5377,19 @@ where
             };
             let outcome =
                 executor.execute_non_result_batch(&statements[statement_index..batch_end], &mut report_result).await;
+            if outcome.fewer_results_than_expected {
+                executor.on_non_result_batch_fewer_results();
+            }
             let completed = outcome.results.len();
             for (offset, result) in outcome.results.into_iter().enumerate() {
                 results.push(ExecuteMultiResult::success_with_index(result, statement_index + offset));
             }
             if let Some(error) = outcome.error {
-                let action = mysql_batch_pool_error_action(db_type, &error);
+                let action = if outcome.fewer_results_than_expected {
+                    PoolErrorAction::Keep
+                } else {
+                    mysql_batch_pool_error_action(db_type, &error)
+                };
                 if completed >= batch_end - statement_index {
                     return (results, Some(action));
                 }
@@ -5452,6 +5574,25 @@ fn mysql_cleanup_rollback_is_noop(
         && status.is_some_and(|status| !status.in_transaction && status.autocommit)
 }
 
+/// Message for a MySQL session that could not be settled after a statement.
+///
+/// The post-statement `ROLLBACK` runs on the same connection the statement just
+/// used, so when the server (or anything in between) closes the connection while
+/// the statement is still running, the rollback fails as well and the session
+/// looks unverifiable. Reporting only the rollback failure hid the error the
+/// user can act on (#15993).
+fn mysql_session_lost_message(statement_error: Option<&str>, rollback_error: &str) -> String {
+    match statement_error {
+        Some(statement_error) => format!(
+            "MYSQL_CLIENT_SESSION_LOST: {statement_error}. The MySQL session state could not be verified \
+             afterwards ({rollback_error}). The transaction outcome may be unknown."
+        ),
+        None => format!(
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}"
+        ),
+    }
+}
+
 /// Type-erased entry point for [`settle_mysql_auto_commit_transaction`].
 ///
 /// `do_execute_typed` is one of the largest async fns in the crate and is
@@ -5556,7 +5697,8 @@ async fn execute_multi_mysql(
     let max_rows = options.max_rows;
     let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
     let pipeline_non_result_statements =
-        mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode);
+        mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
+            && mysql_statements_have_non_result_batch(statements, dialect);
     let checkout_started_at = std::time::Instant::now();
     let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
         pool,
@@ -5592,16 +5734,54 @@ async fn execute_multi_mysql(
     .await?;
     let catalog_ms = catalog_started_at.elapsed().as_millis();
     let pipeline_non_result_max_bytes = if pipeline_non_result_statements {
-        db::mysql::max_allowed_packet_on_conn(&mut conn)
-            .await
-            .ok()
-            .and_then(db::mysql::mysql_sql_statement_hard_limit)
-            .map(|limit| limit.min(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES))
+        let multi_statement_supported = match pool.multi_statement_batch_support() {
+            db::mysql::MySqlMultiStatementBatchSupport::Supported => true,
+            db::mysql::MySqlMultiStatementBatchSupport::Unsupported => false,
+            db::mysql::MySqlMultiStatementBatchSupport::Unknown => {
+                if is_canceled(&cancel_token) {
+                    return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(canceled_error()))]);
+                }
+                match wait_for_result_opt(cancel_token.clone(), query_timeout, async {
+                    Ok::<_, String>(db::mysql::probe_non_result_batch_support_on_conn(&mut conn).await)
+                })
+                .await
+                {
+                    Ok(db::mysql::MySqlMultiStatementProbe::Supported) => {
+                        pool.record_multi_statement_batch_support(true);
+                        true
+                    }
+                    Ok(db::mysql::MySqlMultiStatementProbe::Unsupported) => {
+                        log::info!(
+                            "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe returned unsupported",
+                            trace_id
+                        );
+                        pool.record_multi_statement_batch_support(false);
+                        false
+                    }
+                    Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
+                    Err(error) => {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                        state.remove_pool_by_key(pool_key).await;
+                        return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
+                    }
+                }
+            }
+        };
+        if multi_statement_supported {
+            db::mysql::max_allowed_packet_on_conn(&mut conn)
+                .await
+                .ok()
+                .and_then(db::mysql::mysql_sql_statement_hard_limit)
+                .map(|limit| limit.min(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES))
+        } else {
+            None
+        }
     } else {
         None
     };
 
     let mut executor = MysqlBatchConnection {
+        pool,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -5697,7 +5877,9 @@ async fn execute_multi_mysql(
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                 state.remove_pool_by_key(pool_key).await;
-                return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}"));
+                let statement_error =
+                    results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
+                return Err(mysql_session_lost_message(statement_error, &error));
             }
         }
     }
@@ -7375,16 +7557,16 @@ fn mysql_error_is_syntax_error(error: &mysql_async::Error) -> bool {
 }
 
 /// Compute per-execution-statement proven-read-only markers for the sticky
-/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB).
-/// The user-facing classification SQL is split with the same dialect-aware
-/// splitter as the execution SQL — including the connection's compatibility
-/// mode, which is what a Kingbase or openGauss connection is actually split
-/// with — and paired by count/position; any mismatch is fail-closed (no
-/// markers). Oracle/OceanBase-Oracle reach the same AST proof as
+/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB,
+/// #15251 Dameng). The user-facing classification SQL is split with the same
+/// dialect-aware splitter as the execution SQL — including the connection's
+/// compatibility mode, which is what a Kingbase or openGauss connection is
+/// actually split with — and paired by count/position; any mismatch is
+/// fail-closed (no markers). Oracle/OceanBase-Oracle reach the same AST proof as
 /// the PostgreSQL family through `is_oracle_proven_read_only_statement`, which
-/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL and the
-/// PostgreSQL family use the strict `sql_risk` proof directly; every other
-/// dialect is unproven.
+/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL, the
+/// PostgreSQL family and Dameng use the strict `sql_risk` proof directly; every
+/// other dialect is unproven.
 fn classify_manual_transaction_statements(
     database_type: Option<DatabaseType>,
     execution_statement_count: usize,
@@ -7401,6 +7583,7 @@ fn classify_manual_transaction_statements(
                 | DatabaseType::Gaussdb
                 | DatabaseType::OpenGauss
                 | DatabaseType::Kingbase
+                | DatabaseType::Dameng
         )
     }) else {
         return Vec::new();
@@ -7424,7 +7607,8 @@ fn classify_manual_transaction_statements(
             | DatabaseType::Postgres
             | DatabaseType::Gaussdb
             | DatabaseType::OpenGauss
-            | DatabaseType::Kingbase => {
+            | DatabaseType::Kingbase
+            | DatabaseType::Dameng => {
                 crate::sql_risk::prove_read_only_for_database(statement, database_type)
                     == crate::sql_risk::ReadProof::ProvenReadOnly
             }
@@ -7632,15 +7816,54 @@ async fn begin_transaction_session(
 }
 
 pub struct ManualTransactionKeepAlive {
-    task: tokio::task::JoinHandle<()>,
+    /// Asks the keep-alive task to stop. The task is never aborted: aborting it
+    /// while a ping is in flight would cancel a request/response exchange half
+    /// way and leave the held connection out of sync with the server.
+    stop: Arc<tokio::sync::Notify>,
     sessions: Arc<tokio::sync::RwLock<std::collections::HashMap<String, TransactionSession>>>,
     txn_session_id: String,
 }
 
 impl Drop for ManualTransactionKeepAlive {
     fn drop(&mut self) {
-        self.task.abort();
+        // `notify_one` stores a permit when the task is not waiting yet, so the
+        // stop request is not lost while a ping is still running.
+        self.stop.notify_one();
         spawn_txn_idle_watcher_for_sessions(Arc::clone(&self.sessions), self.txn_session_id.clone());
+    }
+}
+
+/// Refresh cadence for a kept-alive session. It must stay well inside the
+/// session's own idle window for every configurable timeout: the minimum
+/// window is 30s, so a fixed 30s tick races the idle watcher and the session
+/// can expire while the guard is held.
+fn manual_transaction_keepalive_interval(idle_timeout: Duration) -> Duration {
+    (idle_timeout / 3).clamp(Duration::from_millis(10), Duration::from_secs(30))
+}
+
+/// Best-effort warm-up for a kept-alive session's held connection. Refreshing
+/// `last_activity` only convinces DBX's own idle watcher; a remote server or
+/// middlebox can still drop the idle physical connection while an export
+/// spends minutes on metadata, and the next stream then fails on a dead
+/// connection. A ping keeps the connection warm without touching the
+/// transaction snapshot. Failures are ignored: the next real operation
+/// surfaces the connection error itself.
+///
+/// The ping must run to completion. Dropping it half way (for example behind a
+/// timeout) abandons a request/response exchange on the held connection: the
+/// MySQL driver then marks the connection disconnected and a late reply could be
+/// read as the answer to the next command. A connection that never answers is
+/// already unusable for the export itself, so there is nothing to gain by
+/// cancelling.
+async fn ping_manual_txn_connection(conn: &mut TxnConnection) {
+    match conn {
+        TxnConnection::Mysql(Some(conn)) => {
+            let _ = conn.ping().await;
+        }
+        TxnConnection::Postgres(conn) => {
+            let _ = conn.execute_typed("SELECT 1", &[]).await;
+        }
+        _ => {}
     }
 }
 
@@ -7651,40 +7874,53 @@ pub async fn keep_manual_transaction_alive(
     state: &AppState,
     txn_session_id: &str,
 ) -> Result<ManualTransactionKeepAlive, String> {
-    {
+    let idle_timeout = {
         let mut sessions = state.transaction_sessions.write().await;
         let session =
             sessions.get_mut(txn_session_id).ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
         if !session.busy {
             session.last_activity = std::time::Instant::now();
         }
-    }
+        session.idle_timeout
+    };
 
     let sessions = Arc::clone(&state.transaction_sessions);
     let keep_alive_sessions = Arc::clone(&sessions);
     let txn_session_id = txn_session_id.to_string();
     let keep_alive_txn_session_id = txn_session_id.clone();
-    let task = tokio::spawn(async move {
-        const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+    let interval = manual_transaction_keepalive_interval(idle_timeout);
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let task_stop = Arc::clone(&stop);
+    tokio::spawn(async move {
         loop {
-            tokio::time::sleep(KEEPALIVE_INTERVAL).await;
-            let should_continue = {
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = task_stop.notified() => break,
+            }
+            let ping_connection = {
                 let mut guard = sessions.write().await;
                 if let Some(session) = guard.get_mut(&keep_alive_txn_session_id) {
-                    if !session.busy {
+                    if session.busy {
+                        None
+                    } else {
                         session.last_activity = std::time::Instant::now();
+                        Some(Arc::clone(&session.connection))
                     }
-                    true
                 } else {
-                    false
+                    break;
                 }
             };
-            if !should_continue {
-                break;
+            if let Some(connection) = ping_connection {
+                // `try_lock`: a stream that claimed the session after the
+                // busy check owns the connection; skip this tick instead of
+                // queueing behind the whole stream.
+                if let Ok(mut conn) = connection.try_lock() {
+                    ping_manual_txn_connection(&mut conn).await;
+                }
             }
         }
     });
-    Ok(ManualTransactionKeepAlive { task, sessions: keep_alive_sessions, txn_session_id })
+    Ok(ManualTransactionKeepAlive { stop, sessions: keep_alive_sessions, txn_session_id })
 }
 
 /// Clears a manual transaction session's `busy` flag when the execution that
@@ -7834,6 +8070,7 @@ pub async fn execute_in_manual_transaction_with_options(
                     | DatabaseType::Gaussdb
                     | DatabaseType::OpenGauss
                     | DatabaseType::Kingbase
+                    | DatabaseType::Dameng
             )
         ) {
             result = result.with_manual_transaction_no_statement();
@@ -8840,6 +9077,32 @@ mod tests {
     use crate::query_cancel::RunningTaskMetadata;
     use std::sync::atomic::Ordering;
     use tokio::time::timeout;
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_statement_error() {
+        let message = mysql_session_lost_message(
+            Some("Input/output error: Driver error: Connection to the server is closed."),
+            "Connection to the server is closed.",
+        );
+        assert!(message.starts_with("MYSQL_CLIENT_SESSION_LOST"), "{message}");
+        assert!(
+            message.contains("Input/output error: Driver error: Connection to the server is closed."),
+            "the statement error must survive the failed rollback: {message}"
+        );
+        assert!(
+            message.contains("could not be verified afterwards"),
+            "the rollback failure must still be named: {message}"
+        );
+    }
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_unverifiable_wording_without_a_statement_error() {
+        let message = mysql_session_lost_message(None, "Connection to the server is closed.");
+        assert_eq!(
+            message,
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
+        );
+    }
 
     #[test]
     fn statement_scope_checks_sqlserver_transaction_scripts_and_go_batches() {
@@ -10277,6 +10540,44 @@ for line in sys.stdin:
         assert!(guard.contains_key("long"), "a session with a longer window must survive the same wait");
     }
 
+    #[test]
+    fn keepalive_interval_stays_inside_the_idle_window() {
+        // The minimum configurable window is 30s; the tick must land well
+        // before it instead of racing the idle watcher at the same instant.
+        assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(30)), Duration::from_secs(10));
+        assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(300)), Duration::from_secs(30));
+        assert!(manual_transaction_keepalive_interval(Duration::from_millis(60)) < Duration::from_millis(60));
+    }
+
+    #[tokio::test]
+    async fn keep_alive_holds_a_short_window_session_until_the_guard_drops() {
+        let dir = std::env::temp_dir().join(format!("dbx-txn-keepalive-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        state
+            .transaction_sessions
+            .write()
+            .await
+            .insert("snapshot".to_string(), idle_test_session(Duration::from_millis(60)));
+        spawn_txn_idle_watcher(&state, "snapshot".to_string());
+
+        let guard = keep_manual_transaction_alive(&state, "snapshot").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            state.transaction_sessions.read().await.contains_key("snapshot"),
+            "a kept-alive session must survive well past its own idle window"
+        );
+
+        drop(guard);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            !state.transaction_sessions.read().await.contains_key("snapshot"),
+            "dropping the guard restores the normal idle rollback"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn manual_transaction_idle_timeout_follows_connection_config() {
         let dir = std::env::temp_dir().join(format!("dbx-txn-timeout-{}", uuid::Uuid::new_v4()));
@@ -10989,9 +11290,14 @@ for line in sys.stdin:
         statement_outcomes: std::collections::VecDeque<Result<Vec<db::mysql::MySqlQueryResult>, String>>,
         batches: Vec<Vec<String>>,
         statements: Vec<String>,
+        fewer_results_downgrades: usize,
     }
 
     impl MysqlBatchStatementExecutor for FakePipelinedMysqlBatchExecutor {
+        fn on_non_result_batch_fewer_results(&mut self) {
+            self.fewer_results_downgrades += 1;
+        }
+
         async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
             self.statements.push(statement.to_string());
             self.statement_outcomes.pop_front().expect("test outcome for single statement")
@@ -11632,6 +11938,7 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(2), empty_query_result(3)],
                 error: None,
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::from([
                 mysql_batch_result(empty_query_result(1)),
@@ -11657,6 +11964,7 @@ for line in sys.stdin:
             ]),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -11701,10 +12009,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(1)],
                 error: Some("Duplicate entry".to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -11751,10 +12061,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(QUERY_CANCELED.to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -11776,6 +12088,50 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_pipelined_batch_downgrades_and_does_not_replay_on_fewer_results() {
+        let statements = (1..=5).map(|i| format!("INSERT INTO users(id) VALUES ({i})")).collect::<Vec<_>>();
+        let real_error = db::mysql::mysql_batch_fewer_results_error(5, 1);
+        assert!(
+            !is_connection_error(&real_error),
+            "fewer-results error must not be classified as a connection error: {real_error}"
+        );
+        assert_eq!(mysql_batch_pool_error_action(Some(DatabaseType::Mysql), &real_error), PoolErrorAction::Keep);
+        let mut executor = FakePipelinedMysqlBatchExecutor {
+            batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
+                results: vec![empty_query_result(1)],
+                error: Some(real_error),
+                fewer_results_than_expected: true,
+            }]),
+            statement_outcomes: std::collections::VecDeque::new(),
+            batches: Vec::new(),
+            statements: Vec::new(),
+            fewer_results_downgrades: 0,
+        };
+
+        let (results, error_action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            None,
+            false,
+            Some(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES),
+            None,
+        )
+        .await;
+
+        assert_eq!(executor.fewer_results_downgrades, 1);
+        assert!(executor.statements.is_empty(), "remaining DML statements must not be replayed automatically");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(!results[0].execution_error);
+        assert_eq!(results[1].statement_index, Some(1));
+        assert!(results[1].execution_error);
+        assert_eq!(results[1].error.as_ref().map(|error| error.code()), Some("DBX-JDBC-4001"));
+        assert_eq!(error_action, Some(PoolErrorAction::Keep));
+    }
+
+    #[tokio::test]
     async fn mysql_pipelined_batch_does_not_add_a_failure_after_every_statement_completed() {
         let statements =
             vec!["INSERT INTO users(id) VALUES (1)".to_string(), "INSERT INTO users(id) VALUES (2)".to_string()];
@@ -11783,10 +12139,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(1), empty_query_result(1)],
                 error: Some(QUERY_CANCELED.to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -11908,6 +12266,28 @@ for line in sys.stdin:
         assert!(mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Normal));
         assert!(!mysql_non_result_pipeline_enabled(2, true, crate::connection::MysqlMode::Normal));
         assert!(!mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Bare));
+    }
+
+    #[test]
+    fn mysql_statements_have_non_result_batch_requires_adjacent_batchable_dml() {
+        let dialect = db::mysql::MySqlQueryDialect::default();
+        assert!(!mysql_statements_have_non_result_batch(&["SELECT 1".to_string(), "SELECT 2".to_string()], dialect));
+        assert!(!mysql_statements_have_non_result_batch(
+            &[
+                "SET @parent_id = 'p1'".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('1')".to_string(),
+                "SELECT 1".to_string(),
+            ],
+            dialect
+        ));
+        assert!(mysql_statements_have_non_result_batch(
+            &[
+                "SET @parent_id = 'p1'".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('1')".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('2')".to_string(),
+            ],
+            dialect
+        ));
     }
 
     #[tokio::test]
@@ -13688,6 +14068,54 @@ done
     }
 
     #[test]
+    fn mysql_batch_retries_only_read_only_connection_failures_without_results() {
+        let connection_error = ExecuteMultiResult::execution_error(error_query_result(
+            "Server error: `ERROR 1105 (HY000): execute in stream query error: write: broken pipe`".to_string(),
+        ));
+        let read = vec!["SELECT * FROM t".to_string()];
+        assert!(should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&connection_error),
+            false,
+        ));
+
+        // A write is never replayed from a connection error: the server may
+        // have applied it before the socket died.
+        let write = vec!["UPDATE t SET v = 1".to_string()];
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &write,
+            std::slice::from_ref(&connection_error),
+            false,
+        ));
+
+        // A batch that already returned a result must not replay: the caller
+        // would see that statement twice.
+        let results = vec![ExecuteMultiResult::success_with_index(empty_query_result(0), 0), connection_error.clone()];
+        assert!(!should_retry_mysql_batch_after_connection_error(Some(DatabaseType::Mysql), &read, &results, false,));
+
+        // A regular SQL error is not a stale connection and must surface as-is.
+        let sql_error = ExecuteMultiResult::execution_error(error_query_result(
+            "You have an error in your SQL syntax; check the manual".to_string(),
+        ));
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&sql_error),
+            false,
+        ));
+
+        // Cancellation wins over every retry condition.
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&connection_error),
+            true,
+        ));
+    }
+
+    #[test]
     fn external_driver_query_params_include_database_and_schema_context() {
         let config = ConnectionConfig {
             oracle_oci_nls_lang: None,
@@ -14301,6 +14729,33 @@ done
             ),
             vec![false]
         );
+        // Dameng joins the same proof (#15251): ordinary reads stay proven,
+        // while row locking, sequence pseudocolumns and dblinks fail it.
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                1,
+                Some("SELECT COUNT(*) FROM EMP"),
+                None
+            ),
+            vec![true]
+        );
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                2,
+                Some("SELECT * FROM EMP; SELECT * FROM EMP@LINK"),
+                None
+            ),
+            vec![true, false]
+        );
+        for sql in ["UPDATE EMP SET name = 'x'", "SELECT * FROM EMP FOR UPDATE", "SELECT seq.NEXTVAL FROM dual"] {
+            assert_eq!(
+                classify_manual_transaction_statements(Some(DatabaseType::Dameng), 1, Some(sql), None),
+                vec![false],
+                "expected unproven: {sql}"
+            );
+        }
     }
 
     /// A Kingbase connection reports the compatibility mode its server runs in,
@@ -14933,6 +15388,79 @@ for line in sys.stdin:
         .await
         .expect("unproven statement executes");
         assert!(serde_json::to_value(&unproven[0]).unwrap().get("manual_transaction_proven_read_only").is_none());
+
+        assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #15251: Dameng takes part in the same sticky proven-read-only mechanism,
+    /// so a manual session stays clean for ordinary reads and only dirties on a
+    /// statement the proof cannot clear.
+    #[tokio::test]
+    async fn dameng_manual_transaction_marks_only_proven_read_only_statements() {
+        async fn markers(state: &AppState, txn_session_id: &str, sql: &str) -> Vec<bool> {
+            execute_in_manual_transaction_with_options(
+                state,
+                txn_session_id,
+                sql,
+                "DAMENG",
+                None,
+                ManualTransactionExecutionOptions { classification_sql: Some(sql.to_string()), ..Default::default() },
+            )
+            .await
+            .expect("statement executes through the manual transaction session")
+            .into_iter()
+            .map(|result| result.manual_transaction_proven_read_only)
+            .collect()
+        }
+
+        let (state, txn_session_id, dir) = manual_transaction_test_state(DatabaseType::Dameng).await;
+
+        for sql in [
+            "SELECT * FROM users",
+            "SELECT COUNT(*) FROM users",
+            "SELECT LENGTH(name) FROM users",
+            "SELECT SUM(amount) FROM orders",
+            "SELECT * FROM users WHERE id IN (1, 2, 3)",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![true], "expected proven: {sql}");
+        }
+
+        for sql in [
+            "SELECT my_udf(id) FROM users",
+            "SELECT * FROM users FOR UPDATE",
+            "SELECT seq.NEXTVAL FROM dual",
+            "SELECT * FROM users@LINK",
+            "UPDATE users SET age = 20",
+            // OracleDialect cannot parse flashback syntax; Dameng fails closed
+            // instead of inheriting Oracle's legacy parse-failure fallback.
+            "SELECT * FROM users AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![false], "expected unproven: {sql}");
+        }
+
+        assert_eq!(
+            markers(&state, &txn_session_id, "SELECT COUNT(*) FROM users; UPDATE users SET age = 20").await,
+            vec![true, false]
+        );
+
+        let proven = execute_in_manual_transaction_with_options(
+            &state,
+            &txn_session_id,
+            "SELECT COUNT(*) FROM users",
+            "DAMENG",
+            None,
+            ManualTransactionExecutionOptions {
+                classification_sql: Some("SELECT COUNT(*) FROM users".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("proven statement executes");
+        assert_eq!(
+            serde_json::to_value(&proven[0]).unwrap()["manual_transaction_proven_read_only"],
+            serde_json::json!(true)
+        );
 
         assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
         let _ = std::fs::remove_dir_all(dir);

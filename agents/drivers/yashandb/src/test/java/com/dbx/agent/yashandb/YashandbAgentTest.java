@@ -2,6 +2,7 @@ package com.dbx.agent.yashandb;
 
 import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.ExecuteQueryOptions;
+import com.dbx.agent.JdbcExecutor;
 import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryPageOptions;
@@ -21,6 +22,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Struct;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -510,5 +512,27 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
 
     private interface MethodHandler {
         Object handle(Method method, Object[] args) throws Throwable;
+    }
+
+    @Test
+    void resultValueFormatsDateWithTimeAndPreservesNull() throws Exception {
+        YashandbAgent agent = new YashandbAgent();
+        ResultSet rs = (ResultSet) Proxy.newProxyInstance(
+            ResultSet.class.getClassLoader(),
+            new Class<?>[] { ResultSet.class },
+            (proxy, method, args) -> {
+                if ("getObject".equals(method.getName()) && args != null && args.length == 2 && args[1] == LocalDateTime.class) {
+                    int col = (Integer) args[0];
+                    if (col == 1) return LocalDateTime.of(2026, 12, 1, 14, 35, 59);
+                    if (col == 2) return LocalDateTime.of(2026, 12, 1, 0, 0, 0);
+                    return null;
+                }
+                throw new UnsupportedOperationException(method.getName());
+            }
+        );
+        JdbcExecutor.ColumnAwareResultValueReader reader = (JdbcExecutor.ColumnAwareResultValueReader) agent.resultValueReader();
+        Assertions.assertEquals("2026-12-01 14:35:59", reader.read(rs, 1, Types.DATE, "DATE"));
+        Assertions.assertEquals("2026-12-01 00:00:00", reader.read(rs, 2, Types.DATE, "DATE"));
+        Assertions.assertNull(reader.read(rs, 3, Types.DATE, "DATE"));
     }
 }

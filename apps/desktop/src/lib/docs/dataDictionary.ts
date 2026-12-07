@@ -1,10 +1,18 @@
 import type { ColumnInfo, DocTable, TableKind } from "@/docs/types";
 import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
 export type DictionaryOrientation = "portrait" | "landscape";
 export type DictionaryTemplateId = "standard" | "detailed" | "compact" | "catalog" | "reference";
+
+export const DICTIONARY_EXPORT_FORMATS = {
+  pdf: { label: "PDF", mimeType: "application/pdf" },
+  md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
+  xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+} as const;
+export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;
 
 export interface DataDictionaryLabels {
   column: string;
@@ -76,6 +84,7 @@ export interface DictionaryProfile {
   overwrite: boolean;
   continueOnError: boolean;
   fileName: string;
+  format?: DictionaryExportFormat;
 }
 
 export interface DictionaryTable extends DocTable {
@@ -160,9 +169,9 @@ export function appendTimestampToFileName(path: string, now = new Date()): strin
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
   const base = slash >= 0 ? path.slice(slash + 1) : path;
-  const extIndex = base.toLowerCase().endsWith(".pdf") ? base.length - 4 : -1;
-  const stem = extIndex >= 0 ? base.slice(0, extIndex) : base;
-  const ext = extIndex >= 0 ? base.slice(extIndex) : ".pdf";
+  const extension = /\.(?:pdf|md|xlsx)$/i.exec(base);
+  const stem = extension ? base.slice(0, extension.index) : base;
+  const ext = extension?.[0] ?? ".pdf";
   if (/_\d{14}$/.test(stem)) return `${dir}${stem}${ext}`;
   return `${dir}${stem}_${stamp}${ext}`;
 }
@@ -171,6 +180,15 @@ export function dataDictionaryFileName(database: string, appendTimestamp: boolea
   const safe = database.replace(/[\\/:*?"<>|]/g, "_").trim() || "DataDictionary";
   const name = `${safe}-data-dictionary.pdf`;
   return appendTimestamp ? appendTimestampToFileName(name, now) : name;
+}
+
+export function withDictionaryFileFormat(path: string, format: DictionaryExportFormat): string {
+  const name = path.trim();
+  if (!name) return "";
+  const separator = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  const extension = name.lastIndexOf(".");
+  const stem = extension > separator + 1 ? name.slice(0, extension) : name;
+  return `${stem}.${format}`;
 }
 
 /** Apply the timestamp choice to either a typed/browsed path or the fallback name. */
@@ -210,7 +228,14 @@ export function warningsForSelection<T extends { kind: string; table?: string }>
 export function isDictionaryProfile(value: unknown): value is DictionaryProfile {
   if (!value || typeof value !== "object") return false;
   const profile = value as Partial<DictionaryProfile>;
-  return profile.version === 1 && Array.isArray(profile.databases) && Array.isArray(profile.objects) && !!profile.layout && typeof profile.fileName === "string";
+  return (
+    profile.version === 1 &&
+    Array.isArray(profile.databases) &&
+    Array.isArray(profile.objects) &&
+    !!profile.layout &&
+    typeof profile.fileName === "string" &&
+    (profile.format === undefined || (typeof profile.format === "string" && Object.prototype.hasOwnProperty.call(DICTIONARY_EXPORT_FORMATS, profile.format)))
+  );
 }
 
 export function columnComment(table: DocTable, column: ColumnInfo): string {
@@ -233,4 +258,19 @@ export function typeLabel(column: ColumnInfo): string {
 export function qualifiedObjectName(table: Pick<DictionaryTable, "database" | "schema" | "name">): string {
   const schema = table.schema ? `${table.schema}.` : "";
   return table.database ? `${table.database}.${schema}${table.name}` : `${schema}${table.name}`;
+}
+
+/**
+ * Display-only copy of the selected tables with PostgreSQL type spellings
+ * normalized to `pg_type.typname` (`int8`, `varchar`, ...) so the dictionary
+ * agrees with query-result column headers (#15861). Never feed the result back
+ * into editing or SQL generation — the driver's canonical `data_type` stays the
+ * source of truth there.
+ */
+export function displayDictionaryTables(tables: DictionaryTable[], databaseType: DatabaseType | string | null | undefined): DictionaryTable[] {
+  if (!isPostgresDisplayTypeDatabase(databaseType)) return tables;
+  return tables.map((table) => ({
+    ...table,
+    columns: table.columns.map((column) => ({ ...column, data_type: postgresUdtTypeName(column.data_type) })),
+  }));
 }

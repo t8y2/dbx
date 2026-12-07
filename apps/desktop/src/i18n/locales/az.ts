@@ -300,6 +300,7 @@ export default withEnglishFallback({
     logoutConfirm: "Çıxış etmək istədiyinizdən əminsiniz?",
   },
   toolbar: {
+    executeAllSql: "Bütün SQL əmrlərini icra et",
     fileEncoding: "Fayl kodlaşdırması",
     encodingAuto: "Avtomatik",
     commitOutcomeUnknown: "Təsdiqləmə nəticəsi məlum deyil və sessiya artıq mövcud deyil. SQL-i yenidən icra etməzdən əvvəl məlumatları yoxlayın.",
@@ -1735,6 +1736,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Dəyişikliklərə önbaxış uğursuz oldu.",
     previewChangesNoStatement: "Dəyişikliklərə önbaxış üçün UPDATE / INSERT / DELETE ifadəsini seçin və ya kursoru onun üzərinə yerləşdirin.",
     contextMenu: {
+      executeScriptFromHere: "Skripti buradan icra et",
       executeSelection: "Seçimi icra et",
       executeCurrent: "SQL-i icra et",
       export: "İxrac et",
@@ -2014,6 +2016,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    exportResultScope: "Bütün nəticələr",
+    exportSelectedColumnsSqlUpdates: "Seçilmiş sütunları SQL UPDATE kimi ixrac et",
+    timingDetails: "Sorğunun vaxt göstəriciləri",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
@@ -7926,6 +7931,9 @@ export default withEnglishFallback({
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
   },
   settings: {
+    qualifyColumnCompletionsDescription:
+      "Bu seçim söndürüldükdə bir neçə cədvəli əhatə edən sorğularda və ləqəbi olan tək cədvəl üzrə sorğularda adı toqquşmayan sütunlar üçün yalnız sütun adı daxil edilir. Eyniadlı sütunlar cədvəl adı və ya ləqəblə göstərilir. Əl ilə yazılmış prefikslər saxlanılır.",
+    redisValuePreviewLimitDescription: "Redaktora yüklənən String və Bitmap dəyərlərinin maksimum ölçüsü. Standart hədd 1 MiB, aralıq 1–65536 KiB (64 MiB). Daha böyük dəyərləri bütöv endirmək mümkündür. Hədd dəyişdikdə yalnız saxlanılmamış redaktəsi olmayan açıq dəyər görünüşləri yenilənir.",
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionLimit: "MCP tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionDescription: "MCP çağırış tarixçəsinin sayını SQL tarixçəsindən müstəqil idarə edir.",

@@ -509,6 +509,7 @@ export default withEnglishFallback({
     logoutConfirm: "Czy na pewno chcesz się wylogować?",
   },
   toolbar: {
+    executeAllSql: "Wykonaj wszystkie polecenia SQL",
     fileEncoding: "Kodowanie pliku",
     encodingAuto: "Automatycznie",
     immediateSync: "Synchronizuj teraz",
@@ -2027,6 +2028,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Nie udało się wyświetlić podglądu zmian.",
     previewChangesNoStatement: "Zaznacz instrukcję UPDATE / INSERT / DELETE lub umieść na niej kursor, aby wyświetlić podgląd zmian.",
     contextMenu: {
+      executeScriptFromHere: "Wykonaj skrypt od tego miejsca",
       executeSelection: "Wykonaj zaznaczenie",
       executeCurrent: "Wykonaj SQL",
       export: "Eksportuj",
@@ -2344,6 +2346,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    exportResultScope: "Wszystkie wyniki",
+    exportSelectedColumnsSqlUpdates: "Eksportuj wybrane kolumny jako SQL UPDATE",
     savingBulkChanges: "Zapisywanie {count} zmian",
     rows: "Wiersze: {count}",
     totalRows: "Łącznie {count} wierszy",
@@ -8688,6 +8692,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
   },
   settings: {
+    qualifyColumnCompletionsDescription:
+      "Po wyłączeniu opcji w zapytaniach do wielu tabel oraz w zapytaniach do jednej tabeli z aliasem dla kolumn o jednoznacznych nazwach wstawiana jest tylko nazwa kolumny. Niejednoznaczne nazwy nadal otrzymują prefiks. Prefiksy wpisane ręcznie pozostają bez zmian.",
+    redisValuePreviewLimitDescription:
+      "Maksymalny rozmiar wartości String i Bitmap wczytywanych do edytora. Domyślny limit to 1 MiB, a zakres wynosi 1–65536 KiB (64 MiB). Większe wartości można pobrać w całości. Po zmianie limitu otwarte szczegóły odświeżą się tylko wtedy, gdy nie zawierają niezapisanych zmian.",
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",
     mcpCallSafety: "Bezpieczeństwo wywołań",
     mcpCallSafetyLegacy: "Starsza autoryzacja tymczasowa",

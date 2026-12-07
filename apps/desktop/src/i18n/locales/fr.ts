@@ -2852,6 +2852,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    copySelectedValuesInList: "Copier les valeurs sélectionnées dans une liste SQL IN",
     showStatusSql: "Afficher le SQL dans le pied de page",
     showStatusSqlHint: "Affiche le SQL dans le pied de page de tous les résultats de requêtes et grilles de données de tables.",
     rows: "{count} lignes",

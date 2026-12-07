@@ -300,6 +300,7 @@ export default withEnglishFallback({
     logoutConfirm: "Çıkış yapmak istediğinizden emin misiniz?",
   },
   toolbar: {
+    executeAllSql: "Tüm SQL'i çalıştır",
     fileEncoding: "Dosya kodlaması",
     encodingAuto: "Otomatik",
     commitOutcomeUnknown: "Onaylama sonucu bilinmiyor ve oturum artık mevcut değil. SQL'i yeniden çalıştırmadan önce verileri doğrulayın.",
@@ -1734,6 +1735,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Değişiklik önizlemesi başarısız.",
     previewChangesNoStatement: "Değişikliklerini önizlemek için bir UPDATE / INSERT / DELETE ifadesini seçin ya da imleci üzerine getirin.",
     contextMenu: {
+      executeScriptFromHere: "Betiği buradan çalıştır",
       executeSelection: "Seçimi çalıştır",
       executeCurrent: "SQL'i çalıştır",
       export: "Dışa Aktar",
@@ -2012,6 +2014,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    exportResultScope: "Tüm sonuçlar",
+    exportSelectedColumnsSqlUpdates: "Seçili sütunları SQL UPDATE olarak dışa aktar",
+    timingDetails: "Sorgu süresi ayrıntıları",
     savingBulkChanges: "{count} değişiklik kaydediliyor",
     setTablePageSizeDefault: "Bu tablo için varsayılan yap",
     resetTablePageSizeDefault: "Genel varsayılanı kullan",
@@ -7813,6 +7818,7 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
   },
   settings: {
+    qualifyColumnCompletionsDescription: "Bu seçenek kapalıyken, birden çok tablolu sorgularda ve takma adlı tek tablo sorgularında adı çakışmayan sütunlar için yalnızca sütun adı eklenir. Adı çakışan sütunlar önekli kalır. Elle yazılan önekler korunur.",
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",
     mcpHistoryRetentionLimit: "MCP geçmişi saklama sınırı",
     mcpHistoryRetentionDescription: "MCP çağrı geçmişi miktarını SQL geçmişinden bağımsız olarak denetler.",

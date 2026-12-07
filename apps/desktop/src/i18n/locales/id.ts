@@ -449,6 +449,7 @@ export default withEnglishFallback({
     logoutConfirm: "Apakah Anda yakin ingin keluar?",
   },
   toolbar: {
+    executeAllSql: "Eksekusi semua SQL",
     fileEncoding: "Pengodean berkas",
     encodingAuto: "Otomatis",
     commitOutcomeUnknown: "Hasil commit tidak diketahui dan sesi sudah tidak ada lagi. Verifikasi data sebelum menjalankan SQL ini lagi.",
@@ -1996,6 +1997,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Pratinjau perubahan gagal.",
     previewChangesNoStatement: "Pilih atau tempatkan kursor pada pernyataan UPDATE / INSERT / DELETE untuk melihat pratinjau perubahannya.",
     contextMenu: {
+      executeScriptFromHere: "Jalankan skrip dari sini",
       executeSelection: "Eksekusi pilihan",
       executeCurrent: "Eksekusi SQL",
       export: "Ekspor",
@@ -2275,6 +2277,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    exportResultScope: "Semua hasil",
+    exportSelectedColumnsSqlUpdates: "Ekspor kolom terpilih sebagai SQL UPDATE",
     savingBulkChanges: "Menyimpan {count} perubahan",
     showStatusSql: "Tampilkan SQL di Bagian Bawah",
     showStatusSqlHint: "Tampilkan SQL di bagian bawah semua hasil kueri dan data tabel.",
@@ -8640,6 +8644,7 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
   },
   settings: {
+    qualifyColumnCompletionsDescription: "Jika dinonaktifkan, pelengkapan menyisipkan nama kolom saja untuk kolom yang tidak ambigu pada kueri beberapa tabel atau kueri satu tabel dengan alias. Kolom yang ambigu tetap diberi prefiks. Prefiks yang diketik sendiri tetap dipertahankan.",
     historyRetentionLimit: "Retensi riwayat kueri",
     mcpHistoryRetentionLimit: "Retensi riwayat MCP",
     mcpHistoryRetentionDescription: "Mengontrol riwayat panggilan MCP secara independen dari riwayat SQL.",

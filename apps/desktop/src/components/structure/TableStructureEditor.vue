@@ -164,7 +164,16 @@ import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation
 import { PARTITION_TREE_INDENT_PX, flattenPgPartitionNodes, pgPartitionBoundText, pgPartitionKindLabelKey, pgPartitionNodeBoundText, pgPartitionRowHint, splitPgPartitionBoundValues, visiblePgPartitionRows, type PgPartitionTreeRow } from "@/lib/table/pgPartitionPresentation";
 import { formatBytes } from "@/lib/database/serverMetrics";
 import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visibleTableStructureRefreshScope, type TableStructureRefreshScope } from "@/lib/table/tableStructureMetadataLoading";
-import { canAddTableStructureColumn, getTableStructureCapabilities, hasLocalTableColumnOrderChange, isPhysicalTableColumnOrderChange, localTableColumnDatabaseOrder, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
+import {
+  canAddTableStructureColumn,
+  getTableStructureCapabilities,
+  hasLocalTableColumnOrderChange,
+  hasTableStructureDatabaseContext,
+  isPhysicalTableColumnOrderChange,
+  localTableColumnDatabaseOrder,
+  sanitizeStructureIndexesForCapabilities,
+  supportsLocalTableColumnReorder,
+} from "@/lib/table/tableStructureCapabilities";
 import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/lib/table/structureIndexSort";
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
@@ -613,7 +622,7 @@ function getStructureColumns(request: StructureDdlRequest) {
 async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
   const refreshAfterIndexChange = ddlNeedsRefresh.value;
   const forceLoad = force || refreshAfterIndexChange;
-  if (!props.connectionId || !props.database || !props.tableName || (!forceLoad && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
+  if (!props.connectionId || !hasStructureDatabaseContext.value || !props.tableName || (!forceLoad && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
   const initialDdlDraft = ddlDraft.value;
   const preserveDraft = options?.preserveDraft || refreshAfterIndexChange;
   const canReplaceDraft = () => {
@@ -2513,6 +2522,7 @@ const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqls
 const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
 const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
+const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
@@ -3434,7 +3444,7 @@ async function hydrateRestoredDraftFromDatabase(force = false): Promise<boolean>
   }
   if (hydratingRestoredDraft.value && !force) return false;
   const request = ddlRequest();
-  if (!request.connectionId || !request.database || !request.tableName) return false;
+  if (!request.connectionId || !hasStructureDatabaseContext.value || !request.tableName) return false;
   const identity = draftTargetIdentity();
   const dbType = databaseType.value;
   const requestId = ++draftHydrationRequestId;
@@ -3630,7 +3640,7 @@ async function loadDynamicDataTypeOptions() {
   const requestId = ++dataTypeOptionsRequestId;
   const connectionId = props.connectionId;
   const database = props.database;
-  if (!connectionId || !database) {
+  if (!connectionId || !hasStructureDatabaseContext.value) {
     dynamicDataTypeOptions.value = [];
     return;
   }
@@ -4377,7 +4387,7 @@ async function loadVisibleTableComment(force = false, preserveDraft = false) {
   const tableName = props.tableName;
   const catalog = props.catalog;
   const exactIdentity = props.exactIdentity === true;
-  if (!structureCapabilities.value.comment || !connectionId || !database || !tableName) return;
+  if (!structureCapabilities.value.comment || !connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   if (!force && loadedMetadataFacets.has("comment")) return;
   if (!force && tableCommentLoadPromise) return tableCommentLoadPromise;
 
@@ -4538,7 +4548,7 @@ async function loadStructure(
   const catalog = props.catalog;
   const schema = metadataSchema.value;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) return;
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   const oracleIndexContext = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
   const needsOracleIndexBaseline = oracleIndexContext && scope.indexes;
   const indexRefreshToken = scope.indexes ? pendingIndexRefreshToken() : undefined;
@@ -4870,7 +4880,7 @@ async function revalidateCachedStructureMetadata(loadRequestId: number, scope: {
   const catalog = props.catalog;
   const schema = metadataSchema.value;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) return;
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   if (scope.columns && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) invalidateOracleIndexReady();
   const revalidationId = ++structureMetadataRevalidationId;
   const exactIdentity = props.exactIdentity === true;
@@ -5281,7 +5291,7 @@ watch(
 );
 
 async function openCopyColumnsDialog() {
-  if (!canAddColumn.value || !props.connectionId || !props.database) return;
+  if (!canAddColumn.value || !props.connectionId || !hasStructureDatabaseContext.value) return;
   copyColumnsDialogOpen.value = true;
   await changeCopySourceScope("connection", props.connectionId, true);
 }
@@ -7897,7 +7907,7 @@ async function applyChanges() {
     errorMessage.value = indexWriteWarning;
     return false;
   }
-  if (!canApply.value || !props.connectionId || !props.database) return false;
+  if (!canApply.value || !props.connectionId || !hasStructureDatabaseContext.value) return false;
   if (oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget())) {
     errorMessage.value = "Index execution may have changed the database. Refresh index metadata before applying again.";
     return false;

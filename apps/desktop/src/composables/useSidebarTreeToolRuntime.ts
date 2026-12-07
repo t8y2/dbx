@@ -9,6 +9,7 @@ import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/sch
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import type { SqlServerMaintenanceSource } from "@/lib/database/sqlServerMaintenanceSql";
 
@@ -218,7 +219,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
 
   function openStructureEditor() {
     const node = activeNode.value;
-    if (!node.connectionId || !node.database) return;
+    if (!node.connectionId || !hasTableStructureDatabaseContext(connectionStore.getConfig(node.connectionId)?.db_type, node.database, node.schema)) return;
     if (node.type === "index" && node.objectScope === "schema") {
       const target = schemaIndexNodeIdentity(node);
       const config = connectionStore.getConfig(node.connectionId);

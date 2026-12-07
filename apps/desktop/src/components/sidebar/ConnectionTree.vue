@@ -2246,12 +2246,14 @@ async function openPinnedSidebarObject(key: string, entry: PinnedTreeNodeIdentit
 function tableLocateCandidateFromTarget(target: ActiveTabSidebarTarget | null, config: ReturnType<typeof store.getConfig>): QueryCursorTableCandidate | null {
   if (target?.type === "hbase-table") return { connectionId: target.connectionId, database: target.namespace, tableName: target.tableName };
   if (target?.type !== "table") return null;
+  // MySQL reports the database as the object's schema, but the sidebar has no schema level.
+  const schema = effectiveDatabaseTypeForConnection(config) === "mysql" && target.schema === target.database ? undefined : target.schema;
   return normalizeLocateCandidate(
     {
       connectionId: target.connectionId,
       database: target.database,
       catalog: target.catalog,
-      schema: target.schema,
+      schema,
       tableName: target.tableName,
     },
     store.treeNodes,

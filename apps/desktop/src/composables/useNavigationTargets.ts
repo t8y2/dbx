@@ -8,7 +8,7 @@ import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWi
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
 import { editableRowIdentifierColumns, isViewTableType, physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { captureRowIdLocatorScope, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { uuid } from "@/lib/common/utils";
 import { beginDataTabNavigation, endDataTabNavigation, isCurrentDataTabNavigation } from "@/lib/tabs/dataTabNavigationGeneration";
@@ -254,9 +254,8 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     }
     const eagerColumns = eagerMetadata?.metadata.columns ?? [];
     const eagerPrimaryKeys = eagerMetadata?.metadata.primaryKeys ?? [];
-    const locatorScope = captureRowIdLocatorScope(connectionStore, target.connectionId);
     const locatorTableKey = rowIdLocatorTableKey(target.connectionId, target.database, tableSchema, target.catalog, target.tableName);
-    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(locatorScope, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
+    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
     const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, physicalTablePrimaryKeys(eagerColumns, eagerMetadata?.metadata.indexes, effectiveDbType), identifierQuote);
     const tableSelectSqlOptions = {
       databaseType: effectiveDbType,
@@ -297,7 +296,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
       targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
     }
-    const published = await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
+    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
     if (!isCurrentTarget()) return;
     // 首次查询被停止/失败（executeTabSql 以 Error 结果表达，不抛出）时，
     // 后续不得自动启动第二次查询（synthetic row-id/TDengine 重查）——用户
@@ -311,20 +310,19 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     // ctid/xmin，#12647）：首查 SQL 带 __DBX_ROWID 而失败时，去掉定位器重试
     // 一次，表仍可打开（只读）；成功后记住该连接，后续打开直接跳过定位器。
     // 与侧边栏打开/数据页签刷新路径同一降级契约；用户主动停止不重试。
-    if (published !== false && tabAfterFirstExecute && !cancelRequestedDuringExecute && tabAfterFirstExecute.isCancelling !== true && shouldRetryWithoutRowIdLocator(sql, firstResult)) {
-      const firstGeneration = tabAfterFirstExecute.resultViewGeneration;
+    if (!cancelRequestedDuringExecute && tabAfterFirstExecute?.isCancelling !== true && shouldRetryWithoutRowIdLocator(sql, firstResult)) {
       const fallbackSql = await buildTableSelectSql({ ...tableSelectSqlOptions, includeRowId: false });
-      const currentTab = queryStore.tabs.find((tab) => tab.id === tabId);
-      if (!isCurrentTarget() || !isCurrentGeneration() || locatorScope?.isCurrent() === false || currentTab !== tabAfterFirstExecute || currentTab.isExecuting || currentTab.result !== firstResult || currentTab.resultViewGeneration !== firstGeneration) return;
+      if (!isCurrentTarget() || !isCurrentGeneration()) return;
       queryStore.updateSql(tabId, fallbackSql);
-      const fallbackPublished = await queryStore.executeTabSql(tabId, fallbackSql, { pagination: { limit: pageLimit, offset: 0 } });
-      if (fallbackPublished === false || !isCurrentTarget() || !isCurrentGeneration()) return;
+      await queryStore.executeTabSql(tabId, fallbackSql, { pagination: { limit: pageLimit, offset: 0 } });
+      if (!isCurrentTarget()) return;
       const retryTab = queryStore.tabs.find((tab) => tab.id === tabId);
-      if (retryTab === currentTab && !retryTab.isExecuting && shouldKeepRowIdLocatorDisabled(retryTab.result)) {
-        markRowIdLocatorUnsupported(locatorScope, locatorTableKey);
-      }
-    } else if (!cancelRequestedDuringExecute && tabAfterFirstExecute?.isCancelling !== true && shouldRetryWithoutTableDataQueryDefaults(savedQuery, firstResult)) {
-      // 清掉失效的默认筛选或排序后仅重试一次，用户主动停止时保留当前状态。
+      if (shouldKeepRowIdLocatorDisabled(retryTab?.result)) markRowIdLocatorUnsupported(target.connectionId, locatorTableKey);
+    }
+    // 保存的默认筛选/排序随首查执行失败（列被删/改名，schema 漂移）：镜像
+    // #12647 的降级契约——清掉过期默认值并不带它们重试一次，表仍能打开；
+    // 用户主动停止不重试（与上方行定位器降级同一取消判定）。
+    if (!cancelRequestedDuringExecute && tabAfterFirstExecute?.isCancelling !== true && shouldRetryWithoutTableDataQueryDefaults(savedQuery, firstResult)) {
       removeTableDataQueryDefaults({ ...target, schema: tableSchema });
       const plainSql = await buildTableSelectSql({ ...tableSelectSqlOptions, whereInput: undefined, orderBy: defaultSort.orderBy });
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
@@ -380,8 +378,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       // 异步窗口内 tab 可能已被复用为其他目标：旧请求的元数据不得落地、
       // 不得解除新目标的 pending
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
-      const useRowId =
-        shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && locatorScope?.isCurrent() !== false && !rowIdLocatorUnsupported(locatorScope, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
       queryStore.setTableMeta(tabId, {
         schema: tableSchema,
         catalog: target.catalog,

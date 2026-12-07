@@ -850,10 +850,6 @@ export const useConnectionStore = defineStore("connection", () => {
   const cancelledLocalConnectionAttempts = new Map<string, Set<number>>();
   const successfulLocalConnectionAttempts = new Map<string, number>();
   const connectionStateRevisions = new Map<string, number>();
-  const rowLocatorInvalidations = reactive(new Map<string, { generation?: bigint; revision: number }>());
-  const rowLocatorResyncRevision = ref(0);
-  const livenessTransportReady = ref(true);
-  let nextRowLocatorRevision = 0;
   // 每个连接最近一次「建立会话」的本地墙钟时间（Unix 毫秒）。用于识别后端空闲自动断开
   // 事件的迟到：若连接时间晚于事件里的 `closedAtMs`，说明事件描述的是上一个会话。
   const connectionConnectedAtMs = new Map<string, number>();
@@ -1257,15 +1253,6 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function connectionStateRevision(connectionId: string): number {
     return connectionStateRevisions.get(connectionId) ?? 0;
-  }
-
-  function rowIdLocatorRevision(connectionId: string): number | null {
-    if (!livenessTransportReady.value) return null;
-    return Math.max(rowLocatorResyncRevision.value, rowLocatorInvalidations.get(connectionId)?.revision ?? 0);
-  }
-
-  function invalidateRowIdLocator(connectionId: string, generation = rowLocatorInvalidations.get(connectionId)?.generation): void {
-    rowLocatorInvalidations.set(connectionId, { generation, revision: ++nextRowLocatorRevision });
   }
 
   function isCurrentConnectionStateRevision(connectionId: string, revision: number): boolean {
@@ -5149,18 +5136,6 @@ export const useConnectionStore = defineStore("connection", () => {
     return true;
   }
 
-  function replaceConnectionConfigs(nextConnections: ConnectionConfig[]) {
-    const nextById = new Map(nextConnections.map((config) => [config.id, config]));
-    for (const current of connections.value) {
-      const next = nextById.get(current.id);
-      if (next !== current && (!next || connectionConfigFingerprint(current) !== connectionConfigFingerprint(next))) {
-        // A configuration may return under the same ID after a change or removal.
-        bumpConnectionStateRevision(current.id);
-      }
-    }
-    connections.value = nextConnections;
-  }
-
   async function addConnection(config: ConnectionConfig, targetGroupId?: string | null) {
     const normalized = normalizeConnection(config);
     sidebarTableSearchIndexDeletedConnections.delete(normalized.id);
@@ -5191,7 +5166,7 @@ export const useConnectionStore = defineStore("connection", () => {
       sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
     }
     await persistConnections(nextConnections);
-    replaceConnectionConfigs(nextConnections);
+    connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     persistSidebarLayoutDebounced();
@@ -5407,7 +5382,7 @@ export const useConnectionStore = defineStore("connection", () => {
     for (const id of removedIds) void api.deleteTableVGroupsForConnection(id).catch(() => {});
   }
   function applyConnectionRemoval(removedIds: ReadonlySet<string>, nextConnections: ConnectionConfig[], nextLayout: SidebarLayout) {
-    replaceConnectionConfigs(nextConnections);
+    connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     let nextPinnedOrder = pinnedTreeNodeOrder.value;
     for (const id of removedIds) {
@@ -5484,7 +5459,6 @@ export const useConnectionStore = defineStore("connection", () => {
       idleDisconnect: config.idle_disconnect_inherit === true,
       keepalive: config.keepalive_interval_inherit === true,
     });
-    if (runtimeConfigChanged) bumpConnectionStateRevision(config.id);
     await persistConnections(nextConnections);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
@@ -6260,7 +6234,6 @@ export const useConnectionStore = defineStore("connection", () => {
     // A late confirm must not undo an explicit disconnect or a newer reconnect.
     if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) return;
     if (!connectedIds.value.has(connectionId)) return;
-    invalidateRowIdLocator(connectionId);
     markConnectionOffline(connectionId);
   }
 
@@ -6278,32 +6251,7 @@ export const useConnectionStore = defineStore("connection", () => {
    */
   async function handleConnectionLivenessMessage(message: ConnectionLivenessMessage): Promise<void> {
     if (!message) return;
-    if (message.kind === "invalidated") {
-      if (!livenessTransportReady.value || !getConfig(message.connectionId) || !/^\d{1,20}$/.test(message.generation)) return;
-      const generation = BigInt(message.generation);
-      const previous = rowLocatorInvalidations.get(message.connectionId)?.generation;
-      if (previous === undefined || generation > previous) {
-        invalidateRowIdLocator(message.connectionId, generation);
-      }
-      return;
-    }
-    if (message.kind === "transport_lost") {
-      if (livenessTransportReady.value) {
-        livenessTransportReady.value = false;
-        rowLocatorResyncRevision.value = ++nextRowLocatorRevision;
-      }
-      return;
-    }
-    if (message.kind === "transport_ready") {
-      if (!livenessTransportReady.value) {
-        // A new stream can come from a restarted backend with a fresh generation sequence.
-        rowLocatorInvalidations.clear();
-        livenessTransportReady.value = true;
-      }
-      return;
-    }
     if (message.kind === "resync") {
-      rowLocatorResyncRevision.value = ++nextRowLocatorRevision;
       // Sequential on purpose: resync only happens after a transport lag, and one probe in
       // flight at a time keeps a large connected set from stampeding the backend.
       // Snapshot the ids: the confirm below removes entries from this set as it flips them.
@@ -13039,7 +12987,7 @@ export const useConnectionStore = defineStore("connection", () => {
         // persistence. Keep them in the live list when an unrelated disk reload
         // (for example, the scheduled-backup poll) completes while they are open.
         const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
-        replaceConnectionConfigs([...loadedConnections, ...runtimeOneTimeConnections]);
+        connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
         if (
           loadedConnections.some(
             (connection, index) =>
@@ -13160,7 +13108,6 @@ export const useConnectionStore = defineStore("connection", () => {
     selectedConnectionGroupId,
     getConfig,
     connectionStateRevision,
-    rowIdLocatorRevision,
     isCurrentConnectionStateRevision,
     getEtcdAccessCapabilities,
     ensureEtcdAccessCapabilities,

@@ -94,7 +94,6 @@ import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
 import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "@/lib/history/tableMutationHistory";
 import { useQueryStore } from "@/stores/queryStore";
-import { otherTabWindowsMayUseSchema } from "@/lib/tabs/tabWindowTransfer";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -4865,22 +4864,21 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 
   const { connectionId, database, schema } = node;
-  const scope = { connectionId, database, schema };
-  async function ensureSchemaTabsAreClosed() {
-    if (queryStore.schemaIsInUse(scope) || (await otherTabWindowsMayUseSchema(scope)) || queryStore.schemaIsInUse(scope)) {
+  function ensureSchemaTabsAreClosed() {
+    if (queryStore.tabs.some((tab) => tab.connectionId === connectionId && tab.database === database && tab.schema === schema)) {
       throw new Error(t("contextMenu.renameSchemaCloseTabs"));
     }
   }
 
   viewRenameExecuting.value = true;
   try {
-    await ensureSchemaTabsAreClosed();
+    ensureSchemaTabsAreClosed();
     await connectionStore.ensureConnected(connectionId);
     const sql = buildRenamePostgresSchemaSql(schema, newName);
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
       database,
       schema: "",
-      beforeExecute: ensureSchemaTabsAreClosed,
+      beforeExecute: async () => ensureSchemaTabsAreClosed(),
     });
     if (executed === undefined) return;
   } catch (error) {

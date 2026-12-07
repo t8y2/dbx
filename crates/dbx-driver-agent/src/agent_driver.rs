@@ -1448,12 +1448,10 @@ pub enum AgentCapability {
     MongoBulkWrite,
     MongoRenameCollection,
     MongoFindCursor,
-    MongoExactDocumentId,
     NativeJobLegacyV1,
     NativeJobSessionV1,
     NativeJobLegacyObV1,
     DatapumpV1,
-    DatapumpScopedLifecycleV1,
     MultiSession,
     StructuredErrorV1,
 }
@@ -1536,7 +1534,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 35] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1564,12 +1562,10 @@ impl AgentCapability {
         Self::MongoBulkWrite,
         Self::MongoRenameCollection,
         Self::MongoFindCursor,
-        Self::MongoExactDocumentId,
         Self::NativeJobLegacyV1,
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
-        Self::DatapumpScopedLifecycleV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1585,7 +1581,6 @@ impl AgentCapability {
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
             Self::DatapumpV1 => "datapump_v1",
-            Self::DatapumpScopedLifecycleV1 => "datapump_scoped_lifecycle_v1",
             Self::Connect => "connect",
             Self::TestConnection => "test_connection",
             Self::Metadata => "metadata",
@@ -1612,7 +1607,6 @@ impl AgentCapability {
             Self::MongoBulkWrite => "mongo_bulk_write",
             Self::MongoRenameCollection => "mongo_rename_collection",
             Self::MongoFindCursor => "mongo_find_cursor",
-            Self::MongoExactDocumentId => "mongo_exact_document_id_v1",
             Self::MultiSession => "multi_session",
             Self::StructuredErrorV1 => "structured_error_v1",
         }
@@ -3988,8 +3982,6 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
             | AgentCapability::DatapumpV1
-            | AgentCapability::DatapumpScopedLifecycleV1
-            | AgentCapability::MongoExactDocumentId
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -7039,8 +7031,7 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
-        assert_eq!(AgentCapability::DatapumpScopedLifecycleV1.as_str(), "datapump_scoped_lifecycle_v1");
-        assert_eq!(AgentCapability::ALL.len(), 37);
+        assert_eq!(AgentCapability::ALL.len(), 35);
     }
 
     #[test]
@@ -7433,22 +7424,6 @@ for line in sys.stdin:
         assert!(!agent_supports_capability(Some(&handshake), AgentCapability::ExactMetadataIdentityV1));
         handshake.capabilities.push("exact_metadata_identity_v1".into());
         assert!(agent_supports_capability(Some(&handshake), AgentCapability::ExactMetadataIdentityV1));
-    }
-
-    #[test]
-    fn datapump_scoped_lifecycle_requires_explicit_support() {
-        let mut handshake = AgentHandshake {
-            protocol_version: AGENT_PROTOCOL_VERSION,
-            agent_protocol_version: AGENT_PROTOCOL_VERSION,
-            capabilities: vec![AgentCapability::DatapumpV1.as_str().into()],
-            pl_debug: None,
-        };
-        let scoped = AgentCapability::DatapumpScopedLifecycleV1;
-        assert!(!agent_supports_capability(None, scoped));
-        assert!(agent_supports_capability(Some(&handshake), AgentCapability::DatapumpV1));
-        assert!(!agent_supports_capability(Some(&handshake), scoped));
-        handshake.capabilities.push(scoped.as_str().into());
-        assert!(agent_supports_capability(Some(&handshake), scoped));
     }
 
     #[test]

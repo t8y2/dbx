@@ -4,8 +4,6 @@ import { createApp, defineComponent, h, nextTick, type App, type ComputedRef, ty
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const backend = vi.hoisted(() => ({
-  targetHost: "mongo-a",
-  targetRevision: 0,
   getColumns: vi.fn(),
   documentFindDocuments: vi.fn(),
   documentCountDocuments: vi.fn(),
@@ -92,8 +90,6 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: backend.ensureConnected,
-    getConfig: (id: string) => ({ id, name: "Mongo", host: backend.targetHost, port: 27017, db_type: "mongodb" }),
-    connectionStateRevision: () => backend.targetRevision,
   }),
 }));
 
@@ -328,8 +324,6 @@ async function setSearchInput(value: string) {
 }
 
 beforeEach(async () => {
-  backend.targetHost = "mongo-a";
-  backend.targetRevision = 0;
   storedValues = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storedValues.get(key) ?? null,
@@ -355,7 +349,7 @@ beforeEach(async () => {
   documentJsonEditor.openSearch.mockClear();
   clipboard.copyToClipboard.mockReset();
   clipboard.copyToClipboard.mockResolvedValue(undefined);
-  backend.documentDeleteDocument.mockResolvedValue(1);
+  backend.documentDeleteDocument.mockResolvedValue(undefined);
   backend.documentInsertDocument.mockResolvedValue("created");
   backend.documentUpdateDocument.mockResolvedValue(1);
   backend.documentSaveMeilisearchBatch.mockResolvedValue(0);
@@ -864,7 +858,6 @@ describe("DocumentBrowser MongoDB filter value types", () => {
     backend.documentFindDocuments
       .mockResolvedValueOnce({
         documents: [{ _id: "visible", name: "Visible" }],
-        mongo_write_source: "read-scope-a",
         extended_documents: [{ _id: { $oid: "000000000000000000000001" }, name: "Visible" }],
         total: 5,
         total_is_exact: true,
@@ -874,7 +867,6 @@ describe("DocumentBrowser MongoDB filter value types", () => {
           { _id: "one", name: "First" },
           { _id: "two", name: "Second" },
         ],
-        mongo_write_source: "read-scope-a",
         extended_documents: [
           { _id: { $oid: "000000000000000000000002" }, name: "First" },
           { _id: { $oid: "000000000000000000000003" }, name: "Second" },
@@ -884,7 +876,6 @@ describe("DocumentBrowser MongoDB filter value types", () => {
       })
       .mockResolvedValueOnce({
         documents: [{ _id: "three", later: { $numberLong: "9007199254740993" } }],
-        mongo_write_source: "read-scope-a",
         extended_documents: [{ _id: { $oid: "000000000000000000000004" }, later: { $numberLong: "9007199254740993" } }],
         total: 5,
         total_is_exact: true,
@@ -1232,57 +1223,10 @@ describe("DocumentBrowser MongoDB filter value types", () => {
     expect(buttonWithText("grid.save")).toBeDefined();
   });
 
-  it("keeps the BSON target across a refresh that reverses two identical-looking IDs", async () => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    const hex = "507f1f77bcf86cd799439011";
-    const object = { _id: hex, label: "ObjectId fixture" };
-    const text = { _id: hex, label: "String fixture" };
-    const typed = { ...object, _id: { $oid: hex } };
-    backend.documentFindDocuments.mockResolvedValueOnce({ documents: [object, text], mongo_write_source: "read-scope-a", extended_documents: [typed, text], total: 2 }).mockResolvedValue({ documents: [text, object], mongo_write_source: "read-scope-a", extended_documents: [text, typed], total: 2 });
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-    [...root!.querySelectorAll<HTMLElement>(".group")].find((el) => el.textContent?.includes("ObjectId fixture"))!.click();
-    root!.querySelector<HTMLElement>(".lucide-refresh-cw")!.closest<HTMLButtonElement>("button")!.click();
-    await flushUi();
-    buttonWithText("mongo.edit").click();
-    await flushUi();
-    buttonWithText("grid.save").click();
-    await flushUi();
-    expect(backend.documentUpdateDocument.mock.calls.at(-1)?.[3]).toBe(JSON.stringify(typed._id));
-    expect(backend.documentInsertDocument).not.toHaveBeenCalled();
-    expect(backend.documentDeleteDocument).not.toHaveBeenCalled();
-  });
-
-  it("preserves a document with an embedded ID when refreshing the selection", async () => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    const document = { _id: { tenant: "acme", order: 7 }, label: "compound-key fixture" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [document], total: 1, total_is_exact: true });
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-
-    const row = [...root!.querySelectorAll<HTMLElement>(".group")].find((element) => element.textContent?.includes("compound-key fixture"))!;
-    row.click();
-    await flushUi();
-    const refreshButton = root!.querySelector<HTMLElement>(".lucide-refresh-cw")!.closest<HTMLButtonElement>("button")!;
-    backend.documentFindDocuments.mockClear();
-    refreshButton.click();
-    await flushUi();
-
-    expect(backend.documentFindDocuments).toHaveBeenCalledOnce();
-    expect(root!.querySelector<HTMLInputElement>('input[aria-label^="_id:"]')?.value).toBe('{"tenant":"acme","order":7}');
-    expect(refreshButton.querySelector(".animate-spin")).toBeNull();
-  });
-
   it("deletes a document without opening the danger dialog when confirmation is disabled", async () => {
     app?.unmount();
     settings.editorSettings.mongoViewMode = "document";
     settings.editorSettings.confirmDangerousSqlExecution = false;
-    const document = { _id: "document-1", name: "fixture" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [document], mongo_write_source: "read-scope-a", extended_documents: [document], total: 1 });
     app = createApp(DocumentBrowser, {
       connectionId: "mongo-1",
       database: "test",
@@ -1296,111 +1240,13 @@ describe("DocumentBrowser MongoDB filter value types", () => {
     await flushUi();
 
     expect(backend.documentDeleteDocument).toHaveBeenCalledOnce();
-    expect(backend.documentDeleteDocument).toHaveBeenCalledWith("mongo-1", "test", "typed_ids", '__dbx_mongo_string_id__"document-1"', undefined, undefined, "read-scope-a");
-  });
-
-  it.each([0, undefined, "1"])("keeps the selection when MongoDB reports an invalid delete count %s", async (receipt) => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    settings.editorSettings.confirmDangerousSqlExecution = false;
-    const document = { _id: "document-1", name: "delete-receipt fixture" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [document], mongo_write_source: "read-scope-a", extended_documents: [document], total: 1 });
-    backend.documentDeleteDocument.mockResolvedValueOnce(receipt);
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-
-    [...root!.querySelectorAll<HTMLElement>(".group")].find((row) => row.textContent?.includes("delete-receipt fixture"))!.click();
-    await flushUi();
-    backend.documentFindDocuments.mockClear();
-    root!.querySelector<HTMLElement>(".lucide-trash-2")!.closest<HTMLButtonElement>("button")!.click();
-    await flushUi();
-
-    expect(backend.documentDeleteDocument).toHaveBeenCalledOnce();
-    expect(root!.querySelector<HTMLInputElement>('input[aria-label^="_id:"]')?.value).toBe("document-1");
-    expect(root!.textContent).toContain("MongoDB did not confirm deleting exactly one document");
-    expect(backend.documentFindDocuments).not.toHaveBeenCalled();
-  });
-
-  it.each(["edit", "delete"] as const)("refuses to %s a displayed document after the connection ID is retargeted", async (action) => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    settings.editorSettings.confirmDangerousSqlExecution = false;
-    const document = { _id: "same-id", name: "read from Mongo A" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [document], mongo_write_source: "read-scope-a", extended_documents: [document], total: 1 });
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-    [...root!.querySelectorAll<HTMLElement>(".group")].find((row) => row.textContent?.includes("read from Mongo A"))!.click();
-    await flushUi();
-
-    backend.targetHost = "mongo-b";
-    backend.targetRevision++;
-    if (action === "edit") {
-      buttonWithText("mongo.edit").click();
-      await flushUi();
-      buttonWithText("grid.save").click();
-    } else {
-      root!.querySelector<HTMLElement>(".lucide-trash-2")!.closest<HTMLButtonElement>("button")!.click();
-    }
-    await flushUi();
-
-    expect(backend.documentUpdateDocument).not.toHaveBeenCalled();
-    expect(backend.documentDeleteDocument).not.toHaveBeenCalled();
-    expect(root!.textContent).toContain("Refresh the MongoDB results before writing");
-  });
-
-  it("keeps the document when the backend rejects a read receipt from a different window's old pool", async () => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    settings.editorSettings.confirmDangerousSqlExecution = false;
-    const document = { _id: "document-1", name: "Receipt from Mongo A" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [document], mongo_write_source: "read-scope-a", extended_documents: [document], total: 1 });
-    backend.documentDeleteDocument.mockRejectedValueOnce(new Error("The MongoDB connection changed. Refresh the results before writing."));
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-    root!.querySelector<HTMLElement>(".lucide-trash-2")!.closest<HTMLButtonElement>("button")!.click();
-    await flushUi();
-
-    expect(backend.documentDeleteDocument).toHaveBeenCalledExactlyOnceWith("mongo-1", "test", "typed_ids", '__dbx_mongo_string_id__"document-1"', undefined, undefined, "read-scope-a");
-    expect(root!.textContent).toContain("Receipt from Mongo A");
-    expect(root!.textContent).toContain("Refresh the results before writing");
-  });
-
-  it("does not update or delete a MongoDB document whose displayed ID has no canonical BSON copy", async () => {
-    app?.unmount();
-    settings.editorSettings.mongoViewMode = "document";
-    settings.editorSettings.confirmDangerousSqlExecution = false;
-    const display = { _id: "507f1f77bcf86cd799439011", label: "Display-only fixture" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [display], total: 1 });
-    app = createApp(DocumentBrowser, { connectionId: "mongo-1", database: "test", collection: "typed_ids", databaseType: "mongodb" });
-    app.mount(root!);
-    await flushUi();
-    [...root!.querySelectorAll<HTMLElement>(".group")].find((row) => row.textContent?.includes("Display-only fixture"))!.click();
-    await flushUi();
-    buttonWithText("mongo.edit").click();
-    await flushUi();
-    buttonWithText("grid.save").click();
-    await flushUi();
-    expect(backend.documentUpdateDocument).not.toHaveBeenCalled();
-    expect(backend.documentInsertDocument).not.toHaveBeenCalled();
-    expect(root!.textContent).toContain("The original BSON document ID is unavailable");
-
-    buttonWithText("grid.discard").click();
-    await flushUi();
-    root!.querySelector<HTMLElement>(".lucide-trash-2")!.closest<HTMLButtonElement>("button")!.click();
-    await flushUi();
-    expect(backend.documentDeleteDocument).not.toHaveBeenCalled();
-    expect(root!.textContent).toContain("The original BSON document ID is unavailable");
+    expect(backend.documentDeleteDocument).toHaveBeenCalledWith("mongo-1", "test", "typed_ids", '__dbx_mongo_string_id__"document-1"', undefined, undefined);
   });
 
   it("waits for danger confirmation before deleting a document when confirmation is enabled", async () => {
     app?.unmount();
     settings.editorSettings.mongoViewMode = "document";
     settings.editorSettings.confirmDangerousSqlExecution = true;
-    const fixture = { _id: "document-1", title: "Example" };
-    backend.documentFindDocuments.mockResolvedValue({ documents: [fixture], mongo_write_source: "read-scope-a", extended_documents: [fixture], total: 1 });
     app = createApp(DocumentBrowser, {
       connectionId: "mongo-1",
       database: "test",

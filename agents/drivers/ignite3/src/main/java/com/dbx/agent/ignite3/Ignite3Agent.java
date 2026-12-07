@@ -150,7 +150,8 @@ public final class Ignite3Agent extends AbstractJdbcAgent {
 
     @Override
     public String setSchemaSQL(String schema) {
-        return null; // JdbcConnection changes schema through Connection.setSchema.
+        // JdbcConnection implements Connection.setSchema, so no SQL switch is needed.
+        return "";
     }
 
     static String buildUrl(ConnectParams params) {

@@ -655,7 +655,6 @@ async fn serve() -> Result<(), String> {
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
-        relational_import_channels: RwLock::new(HashMap::new()),
         sql_file_executions: RwLock::new(HashMap::new()),
         sql_file_failure_logs: Default::default(),
         managed_sql_previews: Default::default(),

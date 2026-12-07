@@ -61,7 +61,7 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 
 vi.mock("@/stores/connectionStore", () => ({
-  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected, getConfig: backend.getConfig, connectionStateRevision: () => 0 }),
+  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected, getConfig: backend.getConfig }),
 }));
 
 vi.mock("@/stores/settingsStore", () => ({

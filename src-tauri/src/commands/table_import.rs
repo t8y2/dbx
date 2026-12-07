@@ -1,7 +1,9 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::RwLock;
 
 use crate::commands::connection::{ensure_connection_writable, AppState};
 use crate::commands::transfer::get_db_type;
@@ -10,6 +12,12 @@ use crate::commands::transfer::get_db_type;
 pub use dbx_core::table_import::{
     TableImportPreview, TableImportPreviewRequest, TableImportProgress, TableImportRequest, TableImportSummary,
 };
+
+static CANCELLED_IMPORTS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+fn cancelled_imports() -> &'static RwLock<HashSet<String>> {
+    CANCELLED_IMPORTS.get_or_init(|| RwLock::new(HashSet::new()))
+}
 
 fn emit_progress(app: &AppHandle, state: &AppState, progress: TableImportProgress) {
     crate::commands::observability::publish_transfer_progress(state, "table-import", &progress.import_id, &progress);
@@ -35,6 +43,14 @@ fn split_command_progress(
     }
 }
 
+async fn is_cancelled(import_id: &str) -> bool {
+    cancelled_imports().read().await.contains(import_id)
+}
+
+async fn clear_cancelled(import_id: &str) {
+    cancelled_imports().write().await.remove(import_id);
+}
+
 #[tauri::command]
 pub async fn preview_table_import_file(
     state: State<'_, Arc<AppState>>,
@@ -50,14 +66,12 @@ pub async fn import_table_file(
     request: TableImportRequest,
 ) -> Result<TableImportSummary, String> {
     let command_started_at = Instant::now();
-    let task_key = dbx_core::table_import::table_import_task_key(&request.import_id);
-    let task = dbx_core::table_import::claim_table_import(&state, task_key)?;
-    let cancellation = task.token();
+    clear_cancelled(&request.import_id).await;
     // Reject import early if the connection is read-only — importing is inherently a write operation
     ensure_connection_writable(&state, &request.connection_id, "Import").await?;
     let db_type = get_db_type(&state, &request.connection_id).await?;
     let database = (!request.database.trim().is_empty()).then_some(request.database.as_str());
-    let client_session_id = dbx_core::table_import::table_import_client_session_id(&uuid::Uuid::new_v4().to_string());
+    let client_session_id = dbx_core::table_import::table_import_client_session_id(&request.import_id);
     let pool_key =
         state.get_or_create_pool_for_session(&request.connection_id, database, Some(&client_session_id)).await?;
 
@@ -68,7 +82,7 @@ pub async fn import_table_file(
         &request,
         &db_type,
         &pool_key,
-        |_| Box::pin(std::future::ready(cancellation.is_cancelled())),
+        |import_id| Box::pin(is_cancelled(import_id)),
         |progress| {
             let (immediate, terminal) = split_command_progress(progress);
             if let Some(progress) = immediate {
@@ -100,6 +114,7 @@ pub async fn import_table_file(
     if let Ok(summary) = &mut result {
         summary.elapsed_ms = summary.elapsed_ms.max(command_ms);
     }
+    clear_cancelled(&request.import_id).await;
     log::info!(
         "[table-import:command] import_id={} core_ms={} command_ms={} cleanup_detach_ms={} cleanup_scheduled=true",
         request.import_id,
@@ -111,8 +126,9 @@ pub async fn import_table_file(
 }
 
 #[tauri::command]
-pub async fn cancel_table_import(state: State<'_, Arc<AppState>>, import_id: String) -> Result<bool, String> {
-    Ok(dbx_core::table_import::cancel_table_import(&state, &import_id))
+pub async fn cancel_table_import(import_id: String) -> Result<bool, String> {
+    cancelled_imports().write().await.insert(import_id);
+    Ok(true)
 }
 
 #[cfg(test)]

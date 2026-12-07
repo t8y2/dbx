@@ -374,7 +374,6 @@ public interface DatabaseAgent {
         return BatchExecutor.executeBatchStatements(conn, statements, schema, this::setSchemaSQL, this::resetSchemaSQL);
     }
 
-    /** Returns the switch SQL, an empty string for managed context, or null for Connection.setSchema. */
     default String setSchemaSQL(String schema) {
         return "SET SCHEMA " + JdbcIdentifiers.INSTANCE.doubleQuote(schema);
     }

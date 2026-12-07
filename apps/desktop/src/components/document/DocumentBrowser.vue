@@ -25,7 +25,6 @@ import * as api from "@/lib/backend/api";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { captureMongoWriteLocation, mongoCollectionExpression, mongoQueryWriteSource, prepareMongoQueryResultWrite, registerMongoQueryWriteSource, sameMongoWriteLocation, type MongoQueryWriteLocation, type MongoReadSource } from "@/lib/mongo/mongoQueryResultEditing";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { getDataGridConditionSuggestionPosition, type DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
@@ -95,7 +94,6 @@ import {
   formatMongoDeleteIdCondition,
   mongoDocumentIdForGrid,
   parseMongoDocumentInputValue,
-  requireMongoSingleDeleteReceipt,
   serializeMongoDeleteId,
   serializeMongoDocumentId,
   type MongoInputValue,
@@ -171,8 +169,6 @@ const gridRows = shallowRef<QueryResult["rows"]>([]);
 // genuine append apart from a stale/failed one.
 const appendedFromRowCount = ref<number | undefined>(undefined);
 const mongoCopyDocumentsAvailable = ref(false);
-const mongoWriteDocumentsAvailable = ref(false);
-let mongoLoadedSource: MongoReadSource | undefined;
 const lastGridColumns = ref<string[]>([]);
 const lastGridColumnTypes = ref<string[]>([]);
 const total = ref<number | undefined>(undefined);
@@ -219,7 +215,7 @@ const filterInputRef = ref<HTMLTextAreaElement>();
 const sortInputRef = ref<HTMLTextAreaElement>();
 const dataGridRef = ref<InstanceType<typeof DataGrid>>();
 const viewOptionsOpen = ref(false);
-const mongoUpdateTarget = computed(() => (props.databaseType === "mongodb" && mongoWriteDocumentsAvailable.value ? { collection: props.collection, idColumn: "_id" as const } : undefined));
+const mongoUpdateTarget = computed(() => (props.databaseType === "mongodb" && mongoCopyDocumentsAvailable.value ? { collection: props.collection, idColumn: "_id" as const } : undefined));
 const documentJsonEditorRef = ref<{ openSearch: () => boolean }>();
 const documentViewerSearchActive = ref(false);
 
@@ -323,7 +319,7 @@ const documentStoreLabels = computed(() => ({
   queryPreview: documentQueryPreview.value,
 }));
 
-type PendingDelete = { kind: "document"; index: number; mongoIdentity?: string } | { kind: "field"; index: number; name: string };
+type PendingDelete = { kind: "document"; index: number } | { kind: "field"; index: number; name: string };
 type LocalFilterSummary = {
   columnIndex: number;
   columnName: string;
@@ -532,8 +528,6 @@ const dynamodbSelectedKey = computed(() => {
 });
 
 const pendingDelete = ref<PendingDelete | null>(null);
-let mongoEditorIdentity: string | undefined;
-let mongoNewEditorSource: MongoReadSource | undefined;
 const documentFilterComposingEditors = new Set<string>();
 const documentFilterCompositionEndedAt = new Map<string, number>();
 const DOCUMENT_FILTER_IME_COMPOSITION_END_GRACE_MS = 120;
@@ -623,7 +617,7 @@ function sameGridColumns(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((column, index) => column === right[index]);
 }
 
-function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: JsonRecord[], hasTypePreservingCopyDocuments: boolean, append: boolean, kind: DocumentStoreKind, mongoWriteSource?: MongoReadSource) {
+function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: JsonRecord[], hasTypePreservingCopyDocuments: boolean, append: boolean, kind: DocumentStoreKind) {
   const previousDocumentCount = documents.value.length;
   const combinedDocuments = append ? [...documents.value, ...nextDocuments] : nextDocuments;
   // A collection that has never returned any document (as opposed to one that
@@ -637,12 +631,6 @@ function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: J
   documents.value = combinedDocuments;
   copyDocuments.value = append ? [...copyDocuments.value, ...nextCopyDocuments] : nextCopyDocuments;
   mongoCopyDocumentsAvailable.value = append ? mongoCopyDocumentsAvailable.value && hasTypePreservingCopyDocuments : hasTypePreservingCopyDocuments;
-  mongoLoadedSource = mongoWriteSource;
-  const hasWriteDocuments = !!mongoWriteSource && kind === "mongodb" && hasTypePreservingCopyDocuments;
-  if (hasWriteDocuments) {
-    for (const document of nextCopyDocuments) registerMongoQueryWriteSource(document, mongoWriteSource);
-  }
-  mongoWriteDocumentsAvailable.value = hasWriteDocuments && (!append || previousDocumentCount === 0 || mongoWriteDocumentsAvailable.value);
 
   if (combinedDocuments.length > 0 || !hasEstablishedColumns) {
     lastGridColumns.value = nextColumns;
@@ -666,7 +654,7 @@ const gridResult = computed<QueryResult>(() => {
     return {
       columns: lastGridColumns.value,
       column_types: columnTypes,
-      rows: gridRows.value,
+      rows: [],
       affected_rows: 0,
       execution_time_ms: 0,
       truncated: false,
@@ -1595,29 +1583,11 @@ function documentRoutingFromGridRow(row: MongoInputValue[] | undefined, columns:
   return routingColIdx >= 0 ? normalizeDocumentStoreRouting(row?.[routingColIdx]) : undefined;
 }
 
-function documentStoreWriteApis(documentType?: string, mongoSource?: MongoReadSource) {
-  const { connectionId, database, collection } = props;
-  const kind = documentStoreProvider.value.kind;
-  const assertCurrentLocation = () => {
-    if (kind === "mongodb" && !sameMongoWriteLocation(mongoSource?.location, currentMongoWriteLocation())) {
-      throw new Error("The MongoDB connection changed. Refresh the results before writing.");
-    }
-  };
+function documentStoreWriteApis(documentType?: string) {
   return {
-    insert: (docJson: string, routing?: string) => {
-      assertCurrentLocation();
-      return mongoSource ? api.documentInsertDocument(connectionId, database, collection, docJson, routing, undefined, mongoSource.token) : api.documentInsertDocument(connectionId, database, collection, docJson, routing);
-    },
-    update: (id: string, docJson: string, routing?: string) => {
-      assertCurrentLocation();
-      return mongoSource ? api.documentUpdateDocument(connectionId, database, collection, id, docJson, routing, mongoSource.token) : api.documentUpdateDocument(connectionId, database, collection, id, docJson, routing);
-    },
-    delete: async (id: string, routing?: string) => {
-      assertCurrentLocation();
-      const count = await (mongoSource ? api.documentDeleteDocument(connectionId, database, collection, id, routing, documentType, mongoSource.token) : api.documentDeleteDocument(connectionId, database, collection, id, routing, documentType));
-      if (kind === "mongodb") requireMongoSingleDeleteReceipt(count);
-      return count;
-    },
+    insert: (docJson: string, routing?: string) => api.documentInsertDocument(props.connectionId, props.database, props.collection, docJson, routing),
+    update: (id: string, docJson: string, routing?: string) => api.documentUpdateDocument(props.connectionId, props.database, props.collection, id, docJson, routing),
+    delete: (id: string, routing?: string) => api.documentDeleteDocument(props.connectionId, props.database, props.collection, id, routing, documentType),
   };
 }
 
@@ -1641,62 +1611,6 @@ function prepareDynamoDbDocumentIdentity(document: JsonRecord): { document: Json
   return { document: next, id: serializeDocumentStoreId(identity, "dynamodb") };
 }
 
-function prepareMongoCollectionGridSave(changes: DocumentGridChanges) {
-  const { connectionId, database, collection, stateKey } = props;
-  const writeLocation = currentMongoWriteLocation();
-  const generation = documentRequestGeneration;
-  const sourceRows = gridRows.value;
-  const sources = copyDocuments.value;
-  const sourceDocuments = documents.value;
-  const stillCurrent = () =>
-    documentStoreEditable.value &&
-    documentStoreProvider.value.kind === "mongodb" &&
-    props.connectionId === connectionId &&
-    props.database === database &&
-    props.collection === collection &&
-    props.stateKey === stateKey &&
-    documentRequestGeneration === generation &&
-    sameMongoWriteLocation(writeLocation, currentMongoWriteLocation()) &&
-    gridRows.value === sourceRows &&
-    copyDocuments.value === sources &&
-    documents.value === sourceDocuments;
-  if (!stillCurrent() || changes.rows !== sourceRows) throw new Error("The MongoDB result changed. Refresh and verify any pending edits before saving.");
-  if (!changes.columns.includes("_id")) throw new Error("No _id column");
-
-  for (const rowIndex of [...changes.dirtyRows.keys(), ...changes.deletedRows]) {
-    requireMongoDocumentSource(rowIndex, writeLocation);
-  }
-  const inserts = changes.newRows.map((row, index) => {
-    const meta = changes.newRowMeta[index];
-    const doc = buildMongoGridInsertDocument(row, changes.columns, meta);
-    const insert = JSON.stringify(doc);
-    const preserveBsonTypes = meta?.sourceIndex !== undefined && sources[meta.sourceIndex] !== undefined;
-    const source = meta?.sourceIndex === undefined ? mongoLoadedSource : requireMongoDocumentSource(meta.sourceIndex, writeLocation);
-    if (!source || !sameMongoWriteLocation(source.location, writeLocation)) {
-      throw new Error("Refresh the MongoDB results before inserting documents.");
-    }
-    return {
-      preview: `${mongoCollectionExpression(collection)}.insertOne(${formatMongoShellLiteral(doc)})`,
-      dispatch: () => api.documentInsertDocument(connectionId, database, collection, insert, undefined, preserveBsonTypes, source.token),
-    };
-  });
-  return prepareMongoQueryResultWrite(
-    changes,
-    {
-      idColumn: "_id",
-      collection,
-      stillCurrent,
-      documentAt: (rowIndex) => mongoQueryWriteSource(sources[rowIndex], writeLocation)?.document,
-      writeTokenAt: (rowIndex) => mongoQueryWriteSource(sources[rowIndex], writeLocation)?.token,
-    },
-    {
-      delete: (id, token) => api.documentDeleteDocument(connectionId, database, collection, id, undefined, undefined, token),
-      update: (id, update, token) => api.documentUpdateDocument(connectionId, database, collection, id, update, undefined, token),
-    },
-    inserts,
-  );
-}
-
 async function gridSave(changes: DocumentGridChanges) {
   if (!documentStoreEditable.value) {
     throw new Error(documentStoreEditDisabledReason.value);
@@ -1705,11 +1619,7 @@ async function gridSave(changes: DocumentGridChanges) {
   const idColIdx = cols.indexOf("_id");
   if (idColIdx < 0) throw new Error("No _id column");
   const kind = documentStoreProvider.value.kind;
-  if (kind === "mongodb") {
-    await prepareMongoCollectionGridSave(changes).save();
-    await reloadDocumentsAfterGridSave();
-    return;
-  }
+  const isPathIdentityStore = kind !== "mongodb";
   const isEs = kind === "elasticsearch";
 
   if (kind === "meilisearch") {
@@ -1754,19 +1664,27 @@ async function gridSave(changes: DocumentGridChanges) {
     const id = row?.[idColIdx];
     if (id == null) continue;
 
-    const doc = documents.value[rowIdx];
-    if (!doc) continue;
-    const routing = isEs ? documentRoutingFromDocument(doc) : undefined;
-    const updated = buildPathIdentityUpdatedDocument(doc, dirtyCols, cols, kind);
-    const documentId = serializeDocumentStoreId(doc._id ?? id, kind);
-    if (kind === "dynamodb") {
-      const normalized = prepareDynamoDbDocumentIdentity(updated);
-      const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind, mode: "update" });
-      await api.documentUpdateDocument(props.connectionId, props.database, props.collection, documentId, stringifyDocumentStoreValue(writeDocument, kind));
+    if (isPathIdentityStore) {
+      const doc = documents.value[rowIdx];
+      if (!doc) continue;
+      const routing = isEs ? documentRoutingFromDocument(doc) : undefined;
+      const updated = buildPathIdentityUpdatedDocument(doc, dirtyCols, cols, kind);
+      const documentId = serializeDocumentStoreId(doc._id ?? id, kind);
+      if (kind === "dynamodb") {
+        const normalized = prepareDynamoDbDocumentIdentity(updated);
+        const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind, mode: "update" });
+        await api.documentUpdateDocument(props.connectionId, props.database, props.collection, documentId, stringifyDocumentStoreValue(writeDocument, kind));
+        continue;
+      }
+      const writeDocument = prepareDocumentStoreWriteDocument(updated, { kind, mode: "update" });
+      await api.documentUpdateDocument(props.connectionId, props.database, props.collection, documentId, stringifyDocumentStoreValue(writeDocument, kind), routing);
       continue;
     }
-    const writeDocument = prepareDocumentStoreWriteDocument(updated, { kind, mode: "update" });
-    await api.documentUpdateDocument(props.connectionId, props.database, props.collection, documentId, stringifyDocumentStoreValue(writeDocument, kind), routing);
+
+    const updateDoc = buildMongoUpdateDocument(dirtyCols, cols, mongoTypedSourceDocument(rowIdx));
+    if (Object.keys(updateDoc).length === 0) continue;
+    const documentId = documents.value[rowIdx]?._id ?? id;
+    await api.documentUpdateDocument(props.connectionId, props.database, props.collection, serializeMongoDocumentId(documentId), JSON.stringify(updateDoc));
   }
 
   for (const rowIdx of changes.deletedRows) {
@@ -1777,24 +1695,32 @@ async function gridSave(changes: DocumentGridChanges) {
     const routing = isEs ? documentRoutingFromDocument(document) : undefined;
     const documentType = isEs ? documentTypeFromDocument(document) : undefined;
     const documentId = document?._id ?? id;
-    await api.documentDeleteDocument(props.connectionId, props.database, props.collection, serializeDocumentStoreId(documentId, kind), routing, documentType);
+    const deleteId = isPathIdentityStore ? serializeDocumentStoreId(documentId, kind) : serializeMongoDeleteId(documentId, mongoCopyDocumentsAvailable.value ? copyDocuments.value[rowIdx]?._id : undefined);
+    await api.documentDeleteDocument(props.connectionId, props.database, props.collection, deleteId, routing, documentType);
   }
 
-  for (const newRow of changes.newRows) {
-    const doc = buildPathIdentityInsertDocument(newRow, cols, kind);
-    const idValue = newRow[idColIdx];
-    const id = idValue === null || idValue === undefined || idValue === "" ? null : serializeDocumentStoreId(parseDocumentStoreInputValue(idValue, kind), kind);
-    const routing = isEs ? documentRoutingFromGridRow(newRow, cols) : undefined;
-    if (kind === "dynamodb") {
-      if (idValue !== null && idValue !== undefined && idValue !== "") doc._id = parseDocumentStoreInputValue(idValue, kind);
-      const normalized = prepareDynamoDbDocumentIdentity(doc);
-      const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind, mode: "insert" });
-      await api.documentInsertDocument(props.connectionId, props.database, props.collection, stringifyDocumentStoreValue(writeDocument, kind));
-    } else if (id) {
-      await api.documentUpdateDocument(props.connectionId, props.database, props.collection, id, stringifyDocumentStoreValue(doc, kind), routing);
-    } else {
-      await api.documentInsertDocument(props.connectionId, props.database, props.collection, stringifyDocumentStoreValue(doc, kind), routing);
+  for (const [newRowIndex, newRow] of changes.newRows.entries()) {
+    const newRowMeta = changes.newRowMeta[newRowIndex];
+    const doc = isPathIdentityStore ? buildPathIdentityInsertDocument(newRow, cols, kind) : buildMongoGridInsertDocument(newRow, cols, newRowMeta);
+    if (isPathIdentityStore) {
+      const idValue = newRow[idColIdx];
+      const id = idValue === null || idValue === undefined || idValue === "" ? null : serializeDocumentStoreId(parseDocumentStoreInputValue(idValue, kind), kind);
+      const routing = isEs ? documentRoutingFromGridRow(newRow, cols) : undefined;
+      if (kind === "dynamodb") {
+        if (idValue !== null && idValue !== undefined && idValue !== "") doc._id = parseDocumentStoreInputValue(idValue, kind);
+        const normalized = prepareDynamoDbDocumentIdentity(doc);
+        const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind, mode: "insert" });
+        await api.documentInsertDocument(props.connectionId, props.database, props.collection, stringifyDocumentStoreValue(writeDocument, kind));
+      } else if (id) {
+        await api.documentUpdateDocument(props.connectionId, props.database, props.collection, id, stringifyDocumentStoreValue(doc, kind), routing);
+      } else {
+        await api.documentInsertDocument(props.connectionId, props.database, props.collection, stringifyDocumentStoreValue(doc, kind), routing);
+      }
+      continue;
     }
+    const sourceIndex = newRowMeta?.sourceIndex;
+    const preserveBsonTypes = sourceIndex !== undefined && copyDocuments.value[sourceIndex] !== undefined;
+    await api.documentInsertDocument(props.connectionId, props.database, props.collection, JSON.stringify(doc), undefined, preserveBsonTypes);
   }
 
   if (isEs) resetElasticsearchTotals({ preservePaginationTotal: true });
@@ -1832,34 +1758,9 @@ function mongoTypedSourceDocument(rowIdx: number): JsonRecord | undefined {
   return (mongoCopyDocumentsAvailable.value ? copyDocuments.value[rowIdx] : undefined) ?? documents.value[rowIdx];
 }
 
-function currentMongoWriteLocation(): MongoQueryWriteLocation | undefined {
-  return captureMongoWriteLocation(connectionStore, props.connectionId, props.database, props.collection);
-}
-
-function canonicalMongoDocumentSource(rowIndex: number, location = currentMongoWriteLocation()) {
-  return mongoWriteDocumentsAvailable.value ? mongoQueryWriteSource(copyDocuments.value[rowIndex], location) : undefined;
-}
-
-function requireMongoDocumentSource(rowIndex: number, location = currentMongoWriteLocation()) {
-  const source = canonicalMongoDocumentSource(rowIndex, location);
-  if (!source) {
-    throw new Error("The original BSON document ID is unavailable. Refresh the MongoDB results before writing.");
-  }
-  return source;
-}
-
-function requireCanonicalMongoDocument(rowIndex: number): JsonRecord {
-  return requireMongoDocumentSource(rowIndex).document;
-}
-
-function mongoWriteIdentity(rowIndex: number): string {
-  const source = requireMongoDocumentSource(rowIndex);
-  return JSON.stringify([source.location, source.token, source.document._id]);
-}
-
 function buildMongoGridInsertDocument(row: MongoInputValue[], columns: string[], meta?: GridNewRowMeta): Record<string, unknown> {
   const sourceIndex = meta?.sourceIndex;
-  const sourceDocument = sourceIndex === undefined ? undefined : requireCanonicalMongoDocument(sourceIndex);
+  const sourceDocument = sourceIndex === undefined ? undefined : copyDocuments.value[sourceIndex];
   if (!sourceDocument) return buildMongoInsertDocument(row, columns);
   const editedColumns = new Set(meta?.editedColumns);
   return (
@@ -1934,10 +1835,8 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
         stmts.push(kind === "solr" ? formatSolrDocumentOperationPreview({ action: "update", core: coll, id: documentId, document: writeDocument }) : formatMeilisearchDocumentOperationPreview({ action: "update", index: coll, id: documentId, document: writeDocument }));
       }
     } else {
-      const source = requireCanonicalMongoDocument(rowIdx);
-      serializeMongoDocumentId(source._id); // Reject the same ambiguous IDs as save.
-      const updateDoc = buildMongoUpdateDocument(dirtyCols, columns, source);
-      stmts.push(`db.${coll}.updateOne({_id: ${formatMongoShellLiteral(source._id)}}, ${formatMongoShellLiteral(updateDoc)})`);
+      const updateDoc = buildMongoUpdateDocument(dirtyCols, columns, mongoTypedSourceDocument(rowIdx));
+      stmts.push(`db.${coll}.updateOne({_id: ${formatMongoShellLiteral(documents.value[rowIdx]?._id ?? id)}}, ${formatMongoShellLiteral(updateDoc)})`);
     }
   }
 
@@ -1957,8 +1856,8 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
       const routing = documentRoutingFromGridRow(row, columns);
       stmts.push(`DELETE /${coll}/_doc/${elasticsearchPathIdPreview(String(id))}${elasticsearchRoutingPreview(routing)}`);
     } else {
-      const documentId = requireCanonicalMongoDocument(rowIdx)._id;
-      const deleteId = serializeMongoDeleteId(undefined, documentId);
+      const documentId = documents.value[rowIdx]?._id ?? id;
+      const deleteId = serializeMongoDeleteId(documentId, mongoCopyDocumentsAvailable.value ? copyDocuments.value[rowIdx]?._id : undefined);
       const condition = formatMongoDeleteIdCondition(documentId, deleteId);
       stmts.push(`db.${coll}.deleteOne({_id: ${condition}})`);
     }
@@ -1998,7 +1897,6 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
 const customSaveHandler = computed<CustomSaveHandler>(() => ({
   save: gridSave,
   preview: previewDocumentChanges,
-  ...(documentStoreProvider.value.kind === "mongodb" ? { prepare: prepareMongoCollectionGridSave, afterSave: reloadDocumentsAfterGridSave } : {}),
   supportsInsert: true,
   readonlyColumns: documentStoreProvider.value.kind === "elasticsearch" ? ["_routing"] : undefined,
   targetLabel: props.collection,
@@ -2132,14 +2030,12 @@ async function load(options: { page?: number; append?: boolean; offset?: number;
   error.value = "";
   const requestPage = options.page ?? page.value;
   const previousSelectedIdx = selectedIdx.value;
+  const previousSelectedId = previousSelectedIdx === null ? null : documentIdentity(documents.value[previousSelectedIdx]);
   try {
-    const previousSelectedId = previousSelectedIdx === null ? null : documentIdentity(previousSelectedIdx);
     const connectionId = props.connectionId;
     const database = props.database;
     const collection = props.collection;
     const storeKind = documentStoreProvider.value.kind;
-    const mongoWriteLocation = storeKind === "mongodb" ? captureMongoWriteLocation(connectionStore, connectionId, database, collection) : undefined;
-    const mongoWriteSource = (result: Awaited<ReturnType<typeof api.documentFindDocuments>>): MongoReadSource | undefined => (mongoWriteLocation && result.mongo_write_source ? { location: mongoWriteLocation, token: result.mongo_write_source } : undefined);
     const filter = currentDocumentFilter();
     if (storeKind === "dynamodb") {
       const countKey = dynamodbCountFilterKey(filter);
@@ -2187,7 +2083,7 @@ async function load(options: { page?: number; append?: boolean; offset?: number;
         // Commit each chunk as it arrives: the first one already gives the filter
         // builder its fields, and a later failure keeps the rows already loaded.
         if (options.page !== undefined) page.value = options.page;
-        commitLoadedDocuments(chunkDocuments, chunkHasTypePreservingCopyDocuments ? chunk.extended_documents!.map(asRecord) : chunkDocuments, chunkHasTypePreservingCopyDocuments, options.append === true || loadedRowCount > 0, storeKind, mongoWriteSource(chunk));
+        commitLoadedDocuments(chunkDocuments, chunkHasTypePreservingCopyDocuments ? chunk.extended_documents!.map(asRecord) : chunkDocuments, chunkHasTypePreservingCopyDocuments, options.append === true || loadedRowCount > 0, storeKind);
         loadedRowCount += chunkDocuments.length;
         if (chunkDocuments.length < chunkLimit) break;
       }
@@ -2210,7 +2106,7 @@ async function load(options: { page?: number; append?: boolean; offset?: number;
       const nextCopyDocuments = hasTypePreservingCopyDocuments ? result.extended_documents!.map(asRecord) : nextDocuments;
       // Commit page + rows together so stale rows never briefly show last-page indexes.
       if (options.page !== undefined) page.value = options.page;
-      commitLoadedDocuments(nextDocuments, nextCopyDocuments, hasTypePreservingCopyDocuments, options.append === true, storeKind, mongoWriteSource(result));
+      commitLoadedDocuments(nextDocuments, nextCopyDocuments, hasTypePreservingCopyDocuments, options.append === true, storeKind);
       loadedRowCount = nextDocuments.length;
     }
     // Mark which conditions these rows belong to, so the unmount capture can
@@ -2432,11 +2328,10 @@ function asRecord(value: unknown): JsonRecord {
   return {};
 }
 
-function documentIdentity(index: number): string | null {
-  const kind = documentStoreProvider.value.kind;
-  const id = (kind === "mongodb" ? mongoTypedSourceDocument(index) : documents.value[index])?._id;
+function documentIdentity(doc: JsonRecord | undefined): string | null {
+  const id = doc?._id;
   if (id === null || id === undefined) return null;
-  return kind === "mongodb" ? JSON.stringify(id) : serializeDocumentStoreId(id, kind);
+  return serializeDocumentStoreId(id, documentStoreProvider.value.kind);
 }
 
 function syncSelectedDocumentAfterLoad(previousSelectedIdx: number | null, previousSelectedId: string | null) {
@@ -2447,7 +2342,7 @@ function syncSelectedDocumentAfterLoad(previousSelectedIdx: number | null, previ
     return;
   }
 
-  const nextIdx = previousSelectedId ? documents.value.findIndex((_, index) => documentIdentity(index) === previousSelectedId) : previousSelectedIdx < documents.value.length ? previousSelectedIdx : -1;
+  const nextIdx = previousSelectedId ? documents.value.findIndex((doc) => documentIdentity(doc) === previousSelectedId) : previousSelectedIdx < documents.value.length ? previousSelectedIdx : -1;
   if (nextIdx < 0) {
     selectedIdx.value = null;
     if (!isEditing.value) editJson.value = "";
@@ -2547,7 +2442,6 @@ function selectDoc(idx: number) {
 
 function startNew() {
   if (!documentStoreEditable.value) return;
-  mongoNewEditorSource = documentStoreProvider.value.kind === "mongodb" ? mongoLoadedSource : undefined;
   selectedIdx.value = null;
   editJson.value = emptyDocumentJson();
   editFields.value = [createEditNode("", "", false, false)];
@@ -2559,14 +2453,8 @@ function startNew() {
 
 function startEdit() {
   if (!documentStoreEditable.value) return;
-  const selected = selectedDoc.value;
-  if (!selected) return;
-  const source = documentStoreProvider.value.kind === "mongodb" && selectedIdx.value !== null ? mongoTypedSourceDocument(selectedIdx.value) : undefined;
-  mongoEditorIdentity = undefined;
-  if (source && selectedIdx.value !== null && canonicalMongoDocumentSource(selectedIdx.value)) {
-    mongoEditorIdentity = mongoWriteIdentity(selectedIdx.value);
-  }
-  const doc = source ? { ...selected, _id: source._id } : selected;
+  const doc = selectedDoc.value;
+  if (!doc) return;
   // Issue #2952: open whole-document JSON editing by default (DBeaver-style), not field tree.
   editJson.value = stringifyDocumentStoreValue(doc, documentStoreProvider.value.kind, 2);
   editFields.value = buildEditFieldsFromDocument(doc);
@@ -2755,10 +2643,7 @@ async function saveDoc() {
     const writeDocument = kind === "dynamodb" ? prepareDynamoDbDocumentIdentity(doc).document : doc;
 
     if (isNew.value) {
-      if (kind === "mongodb" && !sameMongoWriteLocation(mongoNewEditorSource?.location, currentMongoWriteLocation())) {
-        throw new Error("The MongoDB connection changed. Reopen the editor before inserting.");
-      }
-      const apis = documentStoreWriteApis(undefined, mongoNewEditorSource);
+      const apis = documentStoreWriteApis();
       const explicitId = kind === "mongodb" || writeDocument._id === undefined || writeDocument._id === null || writeDocument._id === "" ? null : resolveDocumentStorePathId(writeDocument._id);
       await insertDocumentStoreDocumentCore({
         kind,
@@ -2769,11 +2654,7 @@ async function saveDoc() {
       });
     } else if (selectedIdx.value !== null) {
       const current = documents.value[selectedIdx.value];
-      const source = kind === "mongodb" ? requireMongoDocumentSource(selectedIdx.value) : undefined;
-      const currentId = source ? source.document._id : current?._id;
-      if (kind === "mongodb" && mongoEditorIdentity !== mongoWriteIdentity(selectedIdx.value)) {
-        throw new Error("The selected MongoDB document changed. Reopen it before saving.");
-      }
+      const currentId = current?._id;
       if (currentId === undefined || currentId === null) {
         error.value = "No _id field";
         return;
@@ -2785,7 +2666,7 @@ async function saveDoc() {
         return;
       }
       const currentRouting = documentRoutingFromDocument(current);
-      const apis = documentStoreWriteApis(kind === "elasticsearch" ? documentTypeFromDocument(current) : undefined, source);
+      const apis = documentStoreWriteApis(kind === "elasticsearch" ? documentTypeFromDocument(current) : undefined);
       const write = resolveWriteIdentityFromEditor(writeDocument, currentId, currentRouting);
       if (!write) {
         error.value = t("mongo.jsonIdRequired");
@@ -2821,23 +2702,15 @@ async function saveDoc() {
   }
 }
 
-async function applyDeleteDoc(idx: number, mongoIdentity?: string) {
+async function applyDeleteDoc(idx: number) {
   const doc = documents.value[idx];
+  const id = doc._id;
+  if (id === undefined || id === null || id === "") return;
   error.value = "";
   try {
     const kind = documentStoreProvider.value.kind;
-    if (mongoIdentity !== undefined && (kind !== "mongodb" || mongoIdentity !== mongoWriteIdentity(idx))) {
-      throw new Error("The selected MongoDB document changed. Select it again before deleting.");
-    }
-    const id = doc?._id;
-    if (kind !== "mongodb" && (id === undefined || id === null || id === "")) return;
-    const source = kind === "mongodb" ? requireMongoDocumentSource(idx) : undefined;
-    const deleteId = source ? serializeMongoDeleteId(undefined, source.document._id) : serializeDocumentStoreId(id, kind);
-    const documentType = kind === "elasticsearch" ? documentTypeFromDocument(doc) : undefined;
-    const count = await (source
-      ? api.documentDeleteDocument(props.connectionId, props.database, props.collection, deleteId, documentRoutingFromDocument(doc), documentType, source.token)
-      : api.documentDeleteDocument(props.connectionId, props.database, props.collection, deleteId, documentRoutingFromDocument(doc), documentType));
-    if (kind === "mongodb") requireMongoSingleDeleteReceipt(count);
+    const deleteId = kind === "mongodb" ? serializeMongoDeleteId(id, mongoCopyDocumentsAvailable.value ? copyDocuments.value[idx]?._id : undefined) : serializeDocumentStoreId(id, kind);
+    await api.documentDeleteDocument(props.connectionId, props.database, props.collection, deleteId, documentRoutingFromDocument(doc), kind === "elasticsearch" ? documentTypeFromDocument(doc) : undefined);
     if (selectedIdx.value === idx) {
       selectedIdx.value = null;
       editJson.value = "";
@@ -2859,13 +2732,7 @@ function requestDeleteDoc(idx: number) {
     void applyDeleteDoc(idx);
     return;
   }
-  try {
-    const mongoIdentity = documentStoreProvider.value.kind === "mongodb" ? mongoWriteIdentity(idx) : undefined;
-    pendingDelete.value = { kind: "document", index: idx, mongoIdentity };
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-    return;
-  }
+  pendingDelete.value = { kind: "document", index: idx };
   showDeleteConfirm.value = true;
 }
 
@@ -2873,7 +2740,7 @@ async function confirmDelete() {
   const pending = pendingDelete.value;
   if (!pending) return;
   if (pending.kind === "document") {
-    await applyDeleteDoc(pending.index, pending.mongoIdentity);
+    await applyDeleteDoc(pending.index);
   } else {
     applyRemoveField(pending.index);
   }

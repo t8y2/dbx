@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
-import { captureRowIdLocatorScope, resetRowIdLocatorStateForTests, rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
-import { useConnectionStore } from "@/stores/connectionStore";
 import type { QueryTab } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
@@ -11,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   activeTabId: "",
   buildTableSelectSql: vi.fn(),
   databaseType: "postgres" as string,
-  host: "first.example",
   tableOpenSortMode: "none" as "none" | "database" | "local",
   ensureConnected: vi.fn(),
   executeTabSql: vi.fn(),
@@ -33,11 +30,10 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     activeConnectionId: "",
-    getConfig: () => ({ id: "connection-1", db_type: mocks.databaseType, database_info: mocks.databaseInfo, host: mocks.host }),
+    getConfig: () => ({ id: "connection-1", db_type: mocks.databaseType, database_info: mocks.databaseInfo }),
     ensureConnected: mocks.ensureConnected,
     connectionIdentifierQuote: () => undefined,
     metadataGenerationFor: () => 0,
-    connectionStateRevision: () => 0,
     refreshObjectListTreeNode: vi.fn(),
     refreshTableColumnsTree: mocks.refreshTableColumnsTree,
     invalidateCompletionTableCache: mocks.invalidateCompletionTableCache,
@@ -120,7 +116,6 @@ describe("useNavigationTargets openTableTarget", () => {
     vi.clearAllMocks();
     mocks.tabs.length = 0;
     mocks.databaseType = "postgres";
-    mocks.host = "first.example";
     mocks.tableOpenSortMode = "none";
     mocks.databaseInfo = undefined;
     mocks.ensureConnected.mockResolvedValue(undefined);
@@ -360,41 +355,27 @@ describe("useNavigationTargets openTableTarget", () => {
     expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
   });
 
-  it.each([false, true])("retries a rejected synthetic locator (host changes during fallback: %s)", async (retargetDuringFallback) => {
+  it("retries without the synthetic row-id locator when the engine rejects system columns (Hologres, #12647)", async () => {
+    const { resetRowIdLocatorStateForTests, rowIdLocatorTableKey, rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
     resetRowIdLocatorStateForTests();
+    expect(rowIdLocatorUnsupported("connection-1")).toBe(false);
     // Hologres-like: keyless PostgreSQL base table; the engine rejects every
     // locator-bearing SELECT (tableoid/ctid/xmin do not exist there).
     mocks.databaseType = "postgres";
     mocks.getColumns.mockResolvedValue([{ ...column("payload"), is_primary_key: false }]);
     mocks.listIndexes.mockResolvedValue([]);
     mocks.buildTableSelectSql.mockImplementation(async ({ tableName, includeRowId }: { tableName: string; includeRowId?: boolean }) => (includeRowId ? `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM ${tableName}` : `SELECT * FROM ${tableName}`));
-    let resolveFallback!: () => void;
-    const fallbackGate = new Promise<void>((resolve) => {
-      resolveFallback = resolve;
-    });
     mocks.executeTabSql.mockImplementation(async (id: string, sql?: string) => {
       const tab = mocks.tabs.find((item) => item.id === id);
       if (!tab || typeof sql !== "string") return;
       if (sql.includes("__DBX_ROWID")) {
-        tab.result = { columns: ["db error"], rows: [["ERROR: Variable tableoid can't be found in query translation"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
+        tab.result = { columns: ["db error"], rows: [['ERROR: column "tableoid" does not exist']], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
       } else {
-        if (retargetDuringFallback) await fallbackGate;
         tab.result = { columns: ["payload"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"];
       }
-      tab.isExecuting = false;
-      tab.executionId = undefined;
-      return true;
     });
 
-    const navigation = useNavigationTargets(dialogs);
-    const target = { connectionId: "connection-1", database: "app", tableName: "users", tableType: "TABLE" };
-    const opening = navigation.openTableTarget(target);
-    if (retargetDuringFallback) {
-      await vi.waitFor(() => expect(mocks.executeTabSql).toHaveBeenCalledTimes(2));
-      mocks.host = "second.example";
-      resolveFallback();
-    }
-    await opening;
+    await useNavigationTargets(dialogs).openTableTarget({ connectionId: "connection-1", database: "app", tableName: "users", tableType: "TABLE" });
 
     const executedSql = mocks.executeTabSql.mock.calls.map((call) => String(call[1]));
     expect(executedSql.some((sql) => sql.includes("__DBX_ROWID"))).toBe(true);
@@ -403,13 +384,7 @@ describe("useNavigationTargets openTableTarget", () => {
     // table so later opens skip the locator up front (#15865: the memory is
     // per table, so heap tables on the same connection keep theirs).
     expect(executedSql.some((sql) => !sql.includes("__DBX_ROWID") && sql.includes("FROM users"))).toBe(true);
-    const scope = captureRowIdLocatorScope(useConnectionStore(), "connection-1");
-    expect(rowIdLocatorUnsupported(scope, rowIdLocatorTableKey("connection-1", "app", undefined, undefined, "users"))).toBe(!retargetDuringFallback);
-    if (retargetDuringFallback) {
-      mocks.executeTabSql.mockClear();
-      await navigation.openTableTarget(target);
-      expect(mocks.executeTabSql.mock.calls[0]?.[1]).toContain("__DBX_ROWID");
-    }
+    expect(rowIdLocatorUnsupported("connection-1", rowIdLocatorTableKey("connection-1", "app", undefined, undefined, "users"))).toBe(true);
     resetRowIdLocatorStateForTests();
   });
 });

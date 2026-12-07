@@ -68,7 +68,6 @@ struct RunningTask {
     token: CancellationToken,
     completion: watch::Sender<bool>,
     remember_completion: bool,
-    exclusive: bool,
     metadata: RunningTaskMetadata,
     pool_key: Option<String>,
     interrupt: Option<InterruptFn>,
@@ -165,12 +164,7 @@ impl RunningQueries {
         metadata: RunningTaskMetadata,
         remember_completion: bool,
     ) -> RegisteredQuery {
-        self.register_task_with_token(execution_id, metadata, remember_completion, CancellationToken::new(), false)
-            .expect("ordinary registrations may replace existing tasks")
-    }
-
-    pub(crate) fn claim_task(&self, execution_id: String) -> Option<RegisteredQuery> {
-        self.register_task_with_token(execution_id, Default::default(), true, CancellationToken::new(), true)
+        self.register_task_with_token(execution_id, metadata, remember_completion, CancellationToken::new())
     }
 
     /// Bind a controlled write to its original connection lifecycle. Cancelling
@@ -181,8 +175,7 @@ impl RunningQueries {
         metadata: RunningTaskMetadata,
         parent: &CancellationToken,
     ) -> RegisteredQuery {
-        self.register_task_with_token(execution_id, metadata, true, parent.child_token(), false)
-            .expect("ordinary registrations may replace existing tasks")
+        self.register_task_with_token(execution_id, metadata, true, parent.child_token())
     }
 
     fn register_task_with_token(
@@ -191,17 +184,13 @@ impl RunningQueries {
         metadata: RunningTaskMetadata,
         remember_completion: bool,
         token: CancellationToken,
-        exclusive: bool,
-    ) -> Option<RegisteredQuery> {
+    ) -> RegisteredQuery {
         let registration_id = self.next_registration_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (completion, _) = watch::channel(false);
         let previous = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
             completed.retain(|_, (completed_at, _)| completed_at.elapsed() < DETACHED_REGISTRATION_GRACE_PERIOD);
-            if exclusive && (inner.contains_key(&execution_id) || completed.contains_key(&execution_id)) {
-                return None;
-            }
             completed.remove(&execution_id);
             inner.insert(
                 execution_id.clone(),
@@ -210,7 +199,6 @@ impl RunningQueries {
                     token: token.clone(),
                     completion,
                     remember_completion,
-                    exclusive,
                     metadata,
                     pool_key: None,
                     interrupt: None,
@@ -225,14 +213,14 @@ impl RunningQueries {
             }
         }
 
-        Some(RegisteredQuery {
+        RegisteredQuery {
             execution_id,
             registration_id,
             token,
             running_queries: self.clone(),
             detached: false,
             database_terminal: false,
-        })
+        }
     }
 
     fn completed_execution_result(&self, execution_id: &str) -> CancellationWaitResult {
@@ -423,7 +411,6 @@ impl RunningQueries {
     }
 
     fn remove(&self, execution_id: &str, registration_id: u64, database_terminal: bool) {
-        let finished_at = std::time::Instant::now();
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let should_remove = inner.get(execution_id).is_some_and(|task| task.registration_id == registration_id);
@@ -434,25 +421,12 @@ impl RunningQueries {
                 self.completed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(execution_id.to_string(), (finished_at, database_terminal));
+                    .insert(execution_id.to_string(), (std::time::Instant::now(), database_terminal));
             }
             inner.remove(execution_id)
         };
         if let Some(task) = removed {
             task.completion.send_replace(true);
-            if task.exclusive {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    let completed = self.completed.clone();
-                    let execution_id = execution_id.to_owned();
-                    runtime.spawn(async move {
-                        tokio::time::sleep(DETACHED_REGISTRATION_GRACE_PERIOD).await;
-                        let mut completed = completed.lock().unwrap_or_else(|error| error.into_inner());
-                        if completed.get(&execution_id).is_some_and(|(when, _)| *when == finished_at) {
-                            completed.remove(&execution_id);
-                        }
-                    });
-                }
-            }
         }
     }
 }
@@ -565,23 +539,6 @@ mod tests {
     use super::{RunningQueries, RunningTaskKind, RunningTaskMetadata, DETACHED_REGISTRATION_GRACE_PERIOD};
     use std::time::{Duration, Instant};
     use tokio_util::sync::CancellationToken;
-
-    #[test]
-    fn exclusive_task_rejects_duplicates_while_running_cancelled_and_recently_finished() {
-        let running = RunningQueries::default();
-        let id = "exclusive-import".to_string();
-        let active = running.claim_task(id.clone()).unwrap();
-        assert!(running.claim_task(id.clone()).is_none());
-        assert!(!active.token().is_cancelled());
-        assert!(running.cancel(&id));
-        assert!(active.token().is_cancelled());
-        assert!(running.claim_task(id.clone()).is_none());
-        drop(active);
-        assert!(!running.cancel(&id));
-        assert!(running.claim_task(id.clone()).is_none());
-        running.completed.lock().unwrap().get_mut(&id).unwrap().0 -= DETACHED_REGISTRATION_GRACE_PERIOD;
-        assert!(running.claim_task(id).is_some());
-    }
 
     #[tokio::test(start_paused = true)]
     async fn wait_only_does_not_cancel_and_requires_a_real_database_result() {

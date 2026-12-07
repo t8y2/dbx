@@ -123,7 +123,7 @@ public final class JdbcExecutor {
                     boolean hasResult = stmt.execute(sql);
                     while (true) {
                         if (hasResult) {
-                            try (ResultSet rs = requireResultSet(stmt)) {
+                            try (ResultSet rs = stmt.getResultSet()) {
                                 QueryResult result = readResultSet(rs, System.currentTimeMillis() - start, retainedRows, valueReader);
                                 while (rs.next()) { /* fully consume rows beyond the UI limit */ }
                                 results.add(result);
@@ -298,7 +298,7 @@ public final class JdbcExecutor {
                 }
                 QueryResult result;
                 if (hasResultSet) {
-                    try (ResultSet rs = requireResultSet(stmt)) {
+                    try (ResultSet rs = stmt.getResultSet()) {
                         result = readResultSet(rs, elapsed, effectiveMaxRows, valueReader);
                     }
                     appendStatementReaderMessages(result, stmt, statementMessageReader);
@@ -651,7 +651,7 @@ public final class JdbcExecutor {
                 }
 
                 phaseStarted = System.nanoTime();
-                ResultSet rs = requireResultSet(stmt);
+                ResultSet rs = stmt.getResultSet();
                 ResultSetMetaData meta = rs.getMetaData();
                 String sessionId = UUID.randomUUID().toString();
                 int colCount = meta.getColumnCount();
@@ -1135,14 +1135,6 @@ public final class JdbcExecutor {
         } catch (Exception e) {
             throw new SQLException(e);
         }
-    }
-
-    private static ResultSet requireResultSet(Statement stmt) throws SQLException {
-        ResultSet result = stmt.getResultSet();
-        if (result == null) {
-            throw new SQLException("The JDBC driver did not return a result set for the submitted statement.", "HY000");
-        }
-        return result;
     }
 
     private static void applyQueryTimeout(Statement stmt, int timeoutSecs) throws SQLException {

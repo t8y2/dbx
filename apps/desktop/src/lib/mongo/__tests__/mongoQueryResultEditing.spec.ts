@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview, mongoQueryWriteDocument, prepareMongoQueryResultWrite, registerMongoQueryWriteSource, type MongoQueryResultGridChanges } from "@/lib/mongo/mongoQueryResultEditing";
+import { describe, expect, it } from "vitest";
+import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview, type MongoQueryResultGridChanges } from "@/lib/mongo/mongoQueryResultEditing";
 import type { MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 
 const COLUMNS = ["_id", "name", "score"];
@@ -33,70 +33,6 @@ function dirty(entries: [number, [number, MongoInputValue][]][]): Map<number, Ma
 }
 
 describe("MongoDB query result grid mutations", () => {
-  it("requires the current raw BSON document and checks its exact source and ID", () => {
-    const location = { connectionId: "conn", database: "db", collection: "users", revision: 1, fingerprint: "mongo-a" };
-    const id = "507f1f77bcf86cd799439011";
-    const text = { _id: id };
-    const object = { _id: { $oid: id } as unknown };
-    registerMongoQueryWriteSource(text, { location, token: "read-source" });
-    registerMongoQueryWriteSource(object, { location, token: "read-source" });
-
-    expect(mongoQueryWriteDocument({ ...object }, location)).toBeUndefined();
-    expect(mongoQueryWriteDocument(text, { ...location, collection: "elsewhere" })).toBeUndefined();
-    expect(mongoQueryWriteDocument(text, { ...location, revision: 2 })).toBeUndefined();
-    expect(mongoQueryWriteDocument(text, { ...location, fingerprint: "mongo-b" })).toBeUndefined();
-    registerMongoQueryWriteSource(text, { location: { ...location, fingerprint: "mongo-b" }, token: "source-b" });
-    expect(mongoQueryWriteDocument(text, { ...location, fingerprint: "mongo-b" })).toBeUndefined();
-    expect(mongoQueryWriteDocument(text, location)?._id).toBe(id);
-    expect(mongoQueryWriteDocument(object, location)?._id).toEqual({ $oid: id });
-    object._id = id;
-    expect(mongoQueryWriteDocument(object, location)).toBeUndefined();
-  });
-
-  it("freezes write values and stops the remaining operations when the source changes", async () => {
-    let stillCurrent = true;
-    const id = "507f1f77bcf86cd799439011";
-    const edit = changes({ dirtyRows: dirty([[0, [[1, "confirmed name"]]]]), deletedRows: new Set([1]) });
-    const dispatch = {
-      update: vi.fn(async () => {
-        stillCurrent = false;
-      }),
-      delete: vi.fn(async () => 1),
-    };
-    const plan = prepareMongoQueryResultWrite(
-      edit,
-      {
-        ...target([{ _id: id }, { _id: { $oid: id } }]),
-        collection: "users",
-        stillCurrent: () => stillCurrent,
-      },
-      dispatch,
-    );
-    edit.dirtyRows.get(0)!.set(1, "changed while confirming");
-
-    await expect(plan.save()).rejects.toThrow("MongoDB confirmed 1 of 2 changes");
-    expect(dispatch.update).toHaveBeenCalledExactlyOnceWith(`__dbx_mongo_string_id__"${id}"`, '{"$set":{"name":"confirmed name"}}');
-    expect(dispatch.delete).not.toHaveBeenCalled();
-    await expect(plan.save()).rejects.toThrow("The MongoDB result changed");
-    expect(dispatch.update).toHaveBeenCalledOnce();
-  });
-
-  it.each([0, undefined, "1"])("stops a multi-row save at a malformed delete receipt %s", async (receipt) => {
-    const dispatch = { update: vi.fn(), delete: vi.fn().mockResolvedValue(receipt) };
-    const plan = prepareMongoQueryResultWrite(
-      changes({ deletedRows: new Set([0, 1]) }),
-      {
-        ...target(),
-        collection: "users",
-        stillCurrent: () => true,
-      },
-      dispatch,
-    );
-
-    await expect(plan.save()).rejects.toThrow("MongoDB did not confirm deleting exactly one document");
-    expect(dispatch.delete).toHaveBeenCalledExactlyOnceWith('{"$oid":"507f1f77bcf86cd799439011"}');
-  });
-
   it("turns rows marked for deletion into deleteOne operations keyed by the document _id", () => {
     const operations = buildMongoQueryResultOperations(changes({ deletedRows: new Set([1]) }), target());
 
@@ -112,10 +48,13 @@ describe("MongoDB query result grid mutations", () => {
     ]);
   });
 
-  it("refuses a display-only ID before emitting either an update or a deletion", () => {
-    for (const edit of [{ deletedRows: new Set([0]) }, { dirtyRows: dirty([[0, [[1, "new"]]]]) }]) {
-      expect(() => buildMongoQueryResultOperations(changes(edit), target([]))).toThrow("original _id");
-    }
+  it("falls back to the grid cell when no raw document backs the row", () => {
+    const operations = buildMongoQueryResultOperations(changes({ deletedRows: new Set([0, 1]) }), target([]));
+
+    expect(operations).toEqual([
+      { kind: "delete", rowIndex: 0, id: "507f1f77bcf86cd799439011" },
+      { kind: "delete", rowIndex: 1, id: "507f1f77bcf86cd799439012" },
+    ]);
   });
 
   it.each([

@@ -3,8 +3,7 @@ import { effectScope, nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridStructuredFilterStates, loadDataGridStructuredFilterState, saveDataGridStructuredFilterState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
-import { captureRowIdLocatorScope, resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
-import { useConnectionStore } from "@/stores/connectionStore";
+import { resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import { canGoNextDataGridPage } from "@/lib/dataGrid/dataGridPagination";
 import type { TableColumnsLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
@@ -39,8 +38,6 @@ vi.mock("@/stores/connectionStore", () => ({
     getConfig: mocks.getConnectionConfig,
     recordConnectionLostError: vi.fn(),
     metadataGenerationFor: () => mocks.metadataGeneration,
-    connectionStateRevision: () => mocks.metadataGeneration,
-    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === mocks.metadataGeneration,
   }),
 }));
 
@@ -1264,7 +1261,7 @@ describe("queryStore table data refresh", () => {
         releaseFallbackSql = resolve;
       }),
     );
-    mocks.executeMulti.mockRejectedValueOnce(new Error("System column tableoid is not supported"));
+    mocks.executeMulti.mockRejectedValueOnce(new Error("column tableoid does not exist"));
 
     const refresh = store.refreshDataTab(tabId);
     await vi.waitFor(() => expect(mocks.buildTableSelectSql).toHaveBeenCalledTimes(2));
@@ -1288,7 +1285,7 @@ describe("queryStore table data refresh", () => {
     } else {
       expect(store.tabs.some((candidate) => candidate.id === tabId)).toBe(false);
     }
-    expect(rowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), "pg-1"))).toBe(false);
+    expect(rowIdLocatorUnsupported("pg-1")).toBe(false);
   });
 
   it("returns false for SQL build failures, stores an error result, and clears the busy state", async () => {

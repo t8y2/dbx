@@ -30,32 +30,6 @@ beforeEach(() => {
 
 const notice: QueryMessage = { severity: "NOTICE", message: "running output" };
 
-it("reserves the real schema during a multi-database worker's first query", async () => {
-  let complete!: (results: QueryResult[]) => void;
-  mocks.executeMulti.mockReturnValueOnce(
-    new Promise<QueryResult[]>((resolve) => {
-      complete = resolve;
-    }),
-  );
-  const { useQueryStore } = await import("../queryStore");
-  const store = useQueryStore();
-  const source = store.createTab("editor", "editor_db", "Query");
-  const target = { connectionId: "pg", database: "app", schema: "schema_used_by_worker" };
-  const worker = store.createMultiDbExecutionWorker(source, target, "scope")!;
-  const pending = store.executeTabSql(worker, "DO $$ BEGIN RAISE NOTICE 'running output'; END $$");
-  await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledOnce());
-
-  expect(store.tabs).toHaveLength(1);
-  expect(store.tabs[0].resultRuns ?? []).toHaveLength(0);
-  expect(store.schemaIsInUse(target)).toBe(true);
-  expect(store.schemaIsInUse({ ...target, database: "other" })).toBe(false);
-
-  complete([{ columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 }]);
-  await pending;
-  await store.removeMultiDbExecutionWorker(worker, "scope");
-  expect(store.schemaIsInUse(target)).toBe(false);
-});
-
 it.each([false, true])("retains streamed output and cleans up listeners (failed=%s)", async (failed) => {
   let resolve!: (results: QueryResult[]) => void;
   let reject!: (error: Error) => void;

@@ -7406,6 +7406,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "การดำเนินการข้างต้นจะเสร็จสิ้นภายในทรานแซกชันเดียว หากขั้นตอนใดล้มเหลวจะถูกย้อนกลับ ดำเนินการต่อหรือไม่?",
     postgresViewRebuildConfirm: "สร้างวิวใหม่",
     postgresViewRebuildDeclined: "ไม่ได้สร้างวิวใหม่ การแก้ไขยังไม่ได้บันทึก กรุณาคงชื่อ ลำดับ และประเภทของคอลัมน์ที่มีอยู่เดิมไว้ หรือยืนยันการสร้างใหม่แล้วลองอีกครั้ง",
+    postgresViewRebuildBlocked: "มี materialized view ที่พึ่งพา view นี้ ({objects}) การสร้างใหม่จำเป็นต้องลบและสร้าง materialized view เหล่านี้ใหม่ก่อน DBX จะไม่จัดการให้อัตโนมัติ โปรดลบ materialized view เหล่านี้ก่อนแล้วลองอีกครั้ง",
   },
   postgresForeignTable: {
     tableKind: "ประเภทตาราง",

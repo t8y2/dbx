@@ -6774,6 +6774,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "上記の操作は 1 つのトランザクション内で実行され、いずれかの手順が失敗するとロールバックされます。続行しますか？",
     postgresViewRebuildConfirm: "ビューを再作成",
     postgresViewRebuildDeclined: "ビューは再作成されず、変更は保存されていません。既存の列の名前、順序、型を変更しないようにするか、再作成を確認してから再試行してください。",
+    postgresViewRebuildBlocked: "このビューに依存しているマテリアライズドビュー（{objects}）があります。再構築するには、それらを先に削除して再作成する必要があり、DBX は自動処理しません。これらのマテリアライズドビューを削除してから再試行してください。",
   },
   postgresForeignTable: {
     tableKind: "テーブルの種類",

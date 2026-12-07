@@ -6653,6 +6653,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "위 작업은 하나의 트랜잭션에서 수행되며, 어느 단계든 실패하면 롤백됩니다. 계속하시겠습니까?",
     postgresViewRebuildConfirm: "뷰 재생성",
     postgresViewRebuildDeclined: "뷰가 재생성되지 않았으며 변경 사항이 저장되지 않았습니다. 기존 필드의 이름, 순서, 유형을 그대로 유지하거나 재생성을 확인한 후 다시 시도하세요.",
+    postgresViewRebuildBlocked: "이 뷰에 의존하는 구체화된 뷰가 있습니다({objects}). 재생성하려면 먼저 해당 뷰를 삭제하고 다시 만들어야 하며, DBX는 이를 자동으로 처리하지 않습니다. 먼저 이 구체화된 뷰를 삭제한 후 다시 시도하세요.",
   },
   postgresForeignTable: {
     tableKind: "테이블 유형",

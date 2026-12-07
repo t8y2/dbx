@@ -5893,6 +5893,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "以上操作會在一個交易內完成，任一步驟失敗都會回滾。是否繼續？",
     postgresViewRebuildConfirm: "重建檢視表",
     postgresViewRebuildDeclined: "未重建檢視表，修改未儲存。請保持既有欄位的名稱、順序和類型不變，或確認重建後重試。",
+    postgresViewRebuildBlocked: "有實體化檢視依賴此檢視（{objects}），重建需要先刪除並重新產生它們，DBX 不會自動處理。請先刪除這些實體化檢視後重試。",
   },
   postgresForeignTable: {
     tableKind: "資料表類型",

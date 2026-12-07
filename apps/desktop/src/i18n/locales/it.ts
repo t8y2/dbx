@@ -6378,6 +6378,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "Queste operazioni vengono eseguite in un'unica transazione; se un passaggio fallisce, verrà eseguito il rollback. Continuare?",
     postgresViewRebuildConfirm: "Ricostruisci vista",
     postgresViewRebuildDeclined: "Vista non ricostruita; le modifiche non sono state salvate. Mantieni invariati i nomi, l'ordine e i tipi delle colonne esistenti oppure conferma la ricostruzione e riprova.",
+    postgresViewRebuildBlocked: "Ci sono viste materializzate che dipendono da questa vista ({objects}); per ricostruirla è necessario eliminarle e ricrearle, DBX non lo gestirà automaticamente. Elimina prima queste viste materializzate e riprova.",
   },
   postgresForeignTable: {
     tableKind: "Tipo di tabella",

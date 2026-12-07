@@ -6668,6 +6668,7 @@ export default withEnglishFallback({
     postgresViewRebuildOutro: "As operações acima são executadas em uma única transação; se qualquer etapa falhar, tudo será revertido. Deseja continuar?",
     postgresViewRebuildConfirm: "Recriar view",
     postgresViewRebuildDeclined: "A view não foi recriada e as alterações não foram salvas. Mantenha o nome, a ordem e o tipo das colunas existentes inalterados ou confirme a recriação e tente novamente.",
+    postgresViewRebuildBlocked: "Há visualizações materializadas que dependem desta visualização ({objects}); para recriá-las, é necessário excluí-las e criá-las novamente primeiro. O DBX não fará isso automaticamente. Exclua essas visualizações materializadas e tente novamente.",
   },
   postgresForeignTable: {
     tableKind: "Tipo de tabela",

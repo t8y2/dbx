@@ -7,7 +7,6 @@ import type { QueryResult } from "@/types/database";
 import "../useDataGridExport";
 
 const mocks = vi.hoisted(() => ({
-  mode: vi.fn(),
   start: vi.fn(),
   queryStart: vi.fn(),
   queryCancel: vi.fn(),
@@ -26,7 +25,6 @@ const mocks = vi.hoisted(() => ({
   config: { id: "oracle-1", name: "Oracle", db_type: "oracle", host: "test-instance" },
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/lib/export/exportExecutionMode", () => ({ showExportExecutionModeDialog: mocks.mode }));
 vi.mock("@/lib/export/sqlInsertMode", () => ({ showSqlInsertModeDialog: mocks.sqlMode }));
 vi.mock("@/lib/export/exportPath", () => ({ promptExportSavePath: mocks.save, autoRevealExportedPathIfConfigured: vi.fn() }));
 vi.mock("@/lib/backend/api", () => ({
@@ -49,7 +47,7 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 vi.mock("@tauri-apps/plugin-fs", () => ({ writeTextFile: mocks.memoryWrite }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig: () => mocks.config, ensureConnected: mocks.ensure, connectionStateRevision: () => 0, isCurrentConnectionStateRevision: () => true }) }));
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { exportBatchSize: 1000, exportRowLimitEnabled: false, csvQuoteMode: "minimal", csvNullMode: "empty", numericColumnRightAlign: true } }) }));
+vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { defaultExportMode: "queued", exportBatchSize: 1000, exportRowLimitEnabled: false, csvQuoteMode: "minimal", csvNullMode: "empty", numericColumnRightAlign: true } }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/i18n", () => ({ default: { install() {} } }));
@@ -102,7 +100,6 @@ describe("data grid queued table export", () => {
     pending.length = 0;
     snapshots.length = 0;
     reads.length = 0;
-    mocks.mode.mockResolvedValue("queued");
     let file = 0;
     mocks.save.mockImplementation(async () => `C:/exports/report-${++file}.csv`);
     mocks.cancel.mockResolvedValue(undefined);
@@ -706,7 +703,6 @@ describe("data grid queued table export", () => {
     memory.options.completeLocalResult = computed(() => original.value);
     mocks.sqlMode.mockResolvedValue({ insertMode: "single", executionMode: "queued" });
     await useDataGridExport(memory.options).exportSql();
-    expect(mocks.mode).toHaveBeenCalledTimes(1);
     expect(mocks.buildInsert).not.toHaveBeenCalled();
     expect(mocks.memoryWrite).not.toHaveBeenCalled();
     memory.source.table = "OTHER";
@@ -786,7 +782,6 @@ describe("data grid queued table export", () => {
     const grid = useDataGridExport(memory.options);
     const opening = format === "xlsx" ? grid.openXlsx() : grid.exportHtml(undefined, true);
     await vi.waitFor(() => expect(mocks.memoryWrite).toHaveBeenCalledOnce());
-    expect(mocks.mode).toHaveBeenCalledOnce();
     expect(mocks.createTemp).toHaveBeenCalledWith(format);
     await useDataGridExport(fixture().options).exportCsv();
     finish(0);
@@ -979,6 +974,54 @@ describe("data grid queued table export", () => {
     expect(snapshots).toHaveLength(0);
   });
 
+  it("keeps a queued selected-record Markdown export transposed after materializing its captured LOB", async () => {
+    const { useDataGridExport } = await import("../useDataGridExport");
+    await useDataGridExport(fixture().options).exportCsv();
+    const lob = lobFixture(true);
+    lob.snapshot.value = {
+      ...lob.snapshot.value,
+      columns: ["ID", "BODY"],
+      column_types: ["NUMBER", "CLOB"],
+      rows: [
+        [7, "preview"],
+        [8, "unselected preview"],
+      ],
+      large_value_cells: [
+        { row_index: 0, column_index: 1, original_bytes: 10, value_ref: "original-lob" },
+        { row_index: 1, column_index: 1, original_bytes: 20, value_ref: "unselected-lob" },
+      ],
+    };
+    const items = ref([
+      { id: 42, sourceIndex: 0, data: [7, "preview"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "normal" },
+      { id: 99, sourceIndex: 1, data: [8, "unselected preview"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "normal" },
+    ]);
+    lob.options.columns = computed(() => lob.snapshot.value.columns);
+    lob.options.columnTypes = computed(() => lob.snapshot.value.column_types);
+    lob.options.displayItems = computed(() => items.value);
+    lob.options.hasColumnFormatter = (index) => index === 1;
+    const target = { rowIds: [42], columnIndexes: [1, 0], transposeRecords: true };
+    await useDataGridExport(lob.options).exportMarkdown(target);
+    expect(lob.progress.value.status).toBe("Queued");
+    expect(reads).toHaveLength(0);
+    expect(mocks.memoryWrite).not.toHaveBeenCalled();
+
+    target.rowIds[0] = 99;
+    target.columnIndexes.reverse();
+    target.transposeRecords = false;
+    items.value[0]!.data[0] = 999;
+    lob.formatter.value = "changed";
+    finish(0);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    expect(mocks.readChunk).toHaveBeenCalledWith(expect.objectContaining({ valueRef: "original-lob" }), true);
+    reads[0]!.resolve({ status: "ok", data: "complete", next_offset: 8, eof: true, value_kind: "text" });
+    await vi.waitFor(() => expect(mocks.memoryWrite).toHaveBeenCalledOnce());
+    expect(mocks.memoryWrite).toHaveBeenCalledWith(expect.any(String), ["BODY", "ID"], [["original:complete", 7]], { field: "common.column", data: "settings.dataTab" });
+    expect(mocks.readChunk).toHaveBeenCalledOnce();
+    expect(snapshots).toHaveLength(0);
+    expect(mocks.start).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(lob.progress.value.status).toBe("Done"));
+  });
+
   it("retains an unformatted XLSX LOB read after cancellation until the original response returns", async () => {
     const { useDataGridExport } = await import("../useDataGridExport");
     const { useExportTracker } = await import("../useExportTracker");
@@ -1047,7 +1090,6 @@ describe("data grid queued table export", () => {
     );
     const opening = useDataGridExport(lobFixture().options).openXlsx();
     await vi.waitFor(() => expect(reads).toHaveLength(1));
-    expect(mocks.mode).toHaveBeenCalledTimes(1);
     expect(mocks.createTemp).toHaveBeenCalledWith("xlsx");
     await useDataGridExport(fixture().options).exportCsv();
     finish(0);

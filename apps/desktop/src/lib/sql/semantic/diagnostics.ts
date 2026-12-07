@@ -1,5 +1,5 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
@@ -26,6 +26,13 @@ export interface SqlSemanticDiagnosticVisibleRange {
   to: number;
 }
 
+/**
+ * Maximum single-statement length sent to semantic/reference diagnostics (IPC + SQL parser +
+ * semantic model). Multi-hundred-KB generated statements (batch INSERTs, giant IN lists) would
+ * otherwise choke IPC serialization, rust sqlparser and main-thread tokenization on paste/restore.
+ */
+export const MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH = 100_000;
+
 export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }): SqlTextRange[] {
   const statements = databaseType === "sqlserver" ? sqlServerSemanticDiagnosticRanges(sql) : (cachedStatements ?? executableStatementRanges(sql, databaseType, parameterOptions));
   if (statements.length === 0 || visibleRanges.length === 0) return [];
@@ -33,6 +40,7 @@ export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRange
   const selected: SqlTextRange[] = [];
   const seen = new Set<string>();
   for (const statement of statements) {
+    if (statement.to - statement.from > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH) continue;
     if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) continue;
     if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     const key = `${statement.from}:${statement.to}`;
@@ -265,11 +273,33 @@ function sqlServerStatementNeedsBatchContext(sql: string): boolean {
   return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 
+function irisArrowPropertyOffsets(sql: string): Set<number> {
+  const offsets = new Set<number>();
+  const tokens = tokenizeSqlSemantic(sql, "iris").filter((token) => token.kind !== "comment");
+  for (let index = 3; index < tokens.length; index += 1) {
+    const source = tokens[index - 3];
+    const dash = tokens[index - 2]!;
+    const angle = tokens[index - 1]!;
+    const target = tokens[index];
+    if (dash.text !== "-" || angle.text !== ">" || dash.span.end !== angle.span.start || !tokenIsIdentifier(source) || !tokenIsIdentifier(target)) continue;
+    offsets.add(target.span.start);
+    if (target.kind === "quoted_identifier") offsets.add(target.span.start + 1);
+  }
+  return offsets;
+}
+
+function isIrisArrowPropertyOffset(sql: string, span: SqlTextSpan, arrowPropertyOffsets: Set<number>): boolean {
+  const range = sqlTextSpanToOffsetRange(sql, span);
+  return !!range && arrowPropertyOffsets.has(range.from);
+}
+
 export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, schema: SqlSemanticDiagnosticSchema): SqlSemanticDiagnostic[] {
   const diagnostics: SqlSemanticDiagnostic[] = [];
-  const tables = analysis.tables.filter((table) => table.name.trim()).map((table) => (schema.databaseType === "oceanbase-oracle" && schema.sql ? oceanBaseDiagnosticTableReference(table, schema.sql) : table));
+  const tables = analysis.tables.filter((table) => table.name.trim()).map((table) => ((schema.databaseType === "oceanbase-oracle" || schema.databaseType === "oracle") && schema.sql ? oracleDiagnosticTableReference(table, schema.sql) : table));
   const knownTables = new Map<string, SqlTableReference>();
   const scopesById = scopesByIdMap(analysis.scopes);
+  const sql = schema.sql;
+  const arrowPropertyOffsets = schema.databaseType === "iris" && sql?.includes("->") ? irisArrowPropertyOffsets(sql) : undefined;
   let tdengineStableTables: Set<string> | undefined;
 
   for (const table of tables) {
@@ -288,17 +318,31 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
     });
   }
 
+  // A two-part qualifier that names neither a table nor an alias in scope
+  // (`b.id` when only `a` is declared) is an error on its own: the column
+  // itself cannot be checked, because no relation owns it.
+  for (const unknown of analysis.unknown_qualifiers ?? []) {
+    diagnostics.push({
+      span: trimSqlTextSpanWhitespace(schema.sql, unknown.span),
+      message: `Unknown table alias ${unknown.qualifier}`,
+      severity: "error",
+    });
+  }
+
   for (const column of analysis.columns) {
     if (isUnquotedOracleBuiltinReference(column, schema)) continue;
     const table = resolveColumnTable(column, tables, knownTables, schema.sql, scopesById);
     if (!table) continue;
     if (schema.missingTables?.has(tableReferenceKey(table))) continue;
 
-    const columns = columnsForTable(table, schema.columnsByTable, schema.loadedColumnTables, schema.currentSchema);
+    const columns = columnsForTable(table, schema);
     if (!columns) continue;
 
     const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
     if (columnNames.has(normalizeName(column.name))) continue;
+    // Caché/IRIS arrow syntax refers to another table. The base-table
+    // columns cannot establish whether that property exists.
+    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
     if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
       tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
       if (tdengineStableTables.has(tableReferenceKey(table))) continue;
@@ -321,6 +365,9 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
   }
 
   for (const violation of analysis.group_by_violations ?? []) {
+    // The generic analyzer records the arrow right-hand side as a plain
+    // column there too, so the same Caché/IRIS filter must apply.
+    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, violation.span, arrowPropertyOffsets)) continue;
     diagnostics.push(buildSqlGroupByViolationDiagnostic(violation, schema.sql, schema.databaseType));
   }
 
@@ -413,7 +460,9 @@ function trimSqlTextSpanWhitespace(sql: string | undefined, span: SqlTextSpan): 
  * Both `start_column` and `end_column` are 1-based and inclusive.
  * For a single-line span, `from` is `span.start_column - 1` and `to` is `span.end_column`.
  * For example, a token from col 8 to 14 (`USER_ID`) maps to `[7, 14)` without overshooting
- * into a following delimiter such as `,` or `;`.
+ * into a following delimiter such as `,` or `;`. Columns count Unicode code points (Rust
+ * sqlparser advances the column once per `char`), so a non-BMP character before the token
+ * shifts the resulting UTF-16 range by one extra unit per character.
  */
 export function sqlTextSpanToOffsetRange(sql: string, span: SqlTextSpan): { from: number; to: number } | null {
   if (!span.start_line || !span.start_column) return null;
@@ -425,14 +474,32 @@ export function sqlTextSpanToOffsetRange(sql: string, span: SqlTextSpan): { from
   return { from, to };
 }
 
-function sqlTextPositionToOffset(sql: string, line: number, column: number): number | null {
+/**
+ * Converts a 0-based `column` on a 1-based `line` into a UTF-16 offset in `sql`.
+ *
+ * Columns are Unicode code points: the Rust sqlparser tokenizer advances the
+ * column by 1 per `char`, while JS string offsets are UTF-16 code units, so a
+ * non-BMP character (e.g. U+1F600) advances the column by 1 but occupies two
+ * units. BMP-only lines keep the previous 1:1 behavior.
+ */
+export function sqlTextPositionToOffset(sql: string, line: number, column: number): number | null {
   const lines = sql.split(/\r?\n/);
   if (line < 1 || line > lines.length) return null;
   let offset = 0;
   for (let index = 0; index < line - 1; index += 1) {
-    offset += lines[index].length + 1;
+    offset = sql.indexOf("\n", offset) + 1;
   }
-  return Math.min(offset + Math.max(column, 0), offset + lines[line - 1].length);
+  const lineText = lines[line - 1];
+  let units = 0;
+  let remaining = Math.max(column, 0);
+  let index = 0;
+  while (index < lineText.length && remaining > 0) {
+    const advance = (lineText.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+    units += advance;
+    index += advance;
+    remaining -= 1;
+  }
+  return Math.min(offset + units, offset + lineText.length);
 }
 
 function offsetToSqlTextStartPosition(sql: string, offset: number): { line: number; column: number } | null {
@@ -444,19 +511,37 @@ function offsetToSqlTextEndPosition(sql: string, offset: number): { line: number
   return offsetToLineColumn(sql, offset);
 }
 
-function offsetToLineColumn(sql: string, offset: number): { line: number; column: number } | null {
+/**
+ * Inverse of `sqlTextPositionToOffset`: converts a UTF-16 offset into a
+ * 1-based line and a 0-based code-point column, so line/column stay expressed
+ * in Rust sqlparser's char-based columns on lines containing non-BMP
+ * characters. BMP-only lines are unchanged, where code points and UTF-16
+ * units are 1:1.
+ */
+export function offsetToLineColumn(sql: string, offset: number): { line: number; column: number } | null {
   if (offset < 0 || offset > sql.length) return null;
   const lines = sql.split(/\r?\n/);
   let remaining = offset;
   for (let index = 0; index < lines.length; index += 1) {
     const lineLength = lines[index].length;
     if (remaining <= lineLength) {
-      return { line: index + 1, column: remaining };
+      return { line: index + 1, column: codePointColumn(lines[index], remaining) };
     }
     remaining -= lineLength + 1;
   }
   const lastLine = lines[lines.length - 1] ?? "";
-  return { line: lines.length, column: lastLine.length };
+  return { line: lines.length, column: codePointColumn(lastLine, lastLine.length) };
+}
+
+function codePointColumn(line: string, units: number): number {
+  let column = 0;
+  let index = 0;
+  while (index < units) {
+    const advance = (line.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+    index += advance;
+    column += 1;
+  }
+  return column;
 }
 
 export function buildSqlParserErrorDiagnostic(error: unknown, sql: string): SqlSemanticDiagnostic | null {
@@ -533,10 +618,21 @@ export function isSqlSemanticDiagnosticInputContext(sql: string, cursor: number,
 }
 
 function resolveColumnTable(column: SqlColumnReference, tables: SqlTableReference[], knownTables: Map<string, SqlTableReference>, sql?: string, scopesById?: Map<number, SqlReferenceScope>): SqlTableReference | null {
-  const candidateTables = candidateTablesForColumn(tables, column, sql, scopesById);
   if (column.qualifier) {
-    return tableLookupFor(candidateTables).get(normalizeName(column.qualifier)) ?? (sql ? null : (knownTables.get(normalizeName(column.qualifier)) ?? null));
+    const qualifier = normalizeName(column.qualifier);
+    if (column.scope_id != null && scopesById?.size) {
+      // The nearest binding shadows the same qualifier in an enclosing query.
+      for (const scopeId of scopeAndParents(column.scope_id, scopesById)) {
+        const table = tableLookupFor(tables.filter((candidate) => candidate.scope_id === scopeId)).get(qualifier);
+        if (table) return table;
+      }
+    } else {
+      const table = tableLookupFor(sql ? tablesInSameStatement(tables, column, sql) : tables).get(qualifier);
+      if (table) return table;
+    }
+    return sql ? null : (knownTables.get(qualifier) ?? null);
   }
+  const candidateTables = candidateTablesForColumn(tables, column, sql, scopesById);
   if (candidateTables.length !== 1) return null;
   return candidateTables[0];
 }
@@ -549,10 +645,8 @@ function candidateTablesForColumn(tables: SqlTableReference[], column: SqlColumn
 
 function tablesInVisibleScopes(tables: SqlTableReference[], column: SqlColumnReference, scopesById?: Map<number, SqlReferenceScope>): SqlTableReference[] | null {
   if (column.scope_id == null || !scopesById || scopesById.size === 0) return null;
-  if (!column.qualifier) {
-    const currentScopeTables = tables.filter((table) => table.scope_id === column.scope_id);
-    if (currentScopeTables.length > 0) return currentScopeTables;
-  }
+  const currentScopeTables = tables.filter((table) => table.scope_id === column.scope_id);
+  if (currentScopeTables.length > 0) return currentScopeTables;
   const visibleScopeIds = scopeAndParents(column.scope_id, scopesById);
   if (visibleScopeIds.size === 0) return null;
   return tables.filter((table) => table.scope_id != null && visibleScopeIds.has(table.scope_id));
@@ -613,13 +707,15 @@ function statementIndexAt(sql: string, offset: number): number {
   return statementIndex;
 }
 
-export function oceanBaseDiagnosticTableReference(table: SqlTableReference, sql: string) {
+export function oracleDiagnosticTableReference(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, sql: string) {
+  if (table.nameQuoted !== undefined) return table;
   const range = sqlTextSpanToOffsetRange(sql, table.span);
   const identifiers = range ? tokenizeSqlSemantic(sql.slice(range.from, range.to), "oracle").filter(tokenIsIdentifier) : [];
   return { ...table, nameQuoted: !!identifiers[table.schema ? 1 : 0]?.quote, schemaQuoted: !!table.schema && !!identifiers[0]?.quote };
 }
 
-function columnsForTable(table: SqlTableReference, columnsByTable: Map<string, SqlCompletionColumn[]>, loadedColumnTables?: Set<string>, currentSchema?: string): SqlCompletionColumn[] | null {
+function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, schema: SqlSemanticDiagnosticSchema): SqlCompletionColumn[] | null {
+  const { columnsByTable, loadedColumnTables, currentSchema } = schema;
   const inlineColumns = (table as SqlTableReference & { columns?: string[] }).columns;
   if (inlineColumns && inlineColumns.length > 0) {
     return inlineColumns.map((name) => ({
@@ -627,6 +723,12 @@ function columnsForTable(table: SqlTableReference, columnsByTable: Map<string, S
       table: table.name,
       schema: table.schema ?? undefined,
     }));
+  }
+  if (schema.databaseType === "oracle") {
+    const columns = columnsByTable.get(oracleCompletionCacheKey(table, currentSchema));
+    if (columns || table.nameQuoted || table.schemaQuoted) return columns ?? null;
+    // Standalone diagnostic callers can supply metadata under the original SQL spelling.
+    return columnsByTable.get(table.schema ? `${table.schema}.${table.name}` : table.name) ?? null;
   }
   const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table, currentSchema));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? scopedColumns[0]![1] : null;

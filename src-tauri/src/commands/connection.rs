@@ -4,7 +4,7 @@ use tauri::{Emitter, State};
 
 pub use dbx_core::agent_connection::{
     agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver, oracle_alternate_connect_config,
-    oracle_error_with_driver_hint, should_retry_mongo_with_legacy_driver,
+    oracle_error_with_driver_hint, should_retry_mongo_with_legacy_driver, with_zookeeper_endpoint_routes,
 };
 pub use dbx_core::connection::{
     agent_connect_timeout, clickhouse_http_proxy, connect_bare_metadata_pool, connect_mysql_metadata_pool,
@@ -111,8 +111,12 @@ async fn test_agent_connection(
     host: &str,
     port: u16,
     agent_env: &[(String, String)],
+    routes: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<ConnectionTestResult, String> {
-    let connect_params = agent_connect_params(config, host, port, config.database.as_deref().unwrap_or(""))?;
+    let connect_params = with_zookeeper_endpoint_routes(
+        agent_connect_params(config, host, port, config.database.as_deref().unwrap_or(""))?,
+        routes,
+    );
     let result = state
         .agent_manager
         .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
@@ -177,8 +181,12 @@ async fn connect_agent_pool(
     host: &str,
     port: u16,
     agent_env: &[(String, String)],
+    routes: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<PoolKind, String> {
-    let connect_params = agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?;
+    let connect_params = with_zookeeper_endpoint_routes(
+        agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?,
+        routes,
+    );
     let mut client =
         state.agent_manager.spawn_with_env(&config.db_type, config.driver_profile.as_deref(), agent_env).await?;
     let connect_result = client
@@ -459,6 +467,41 @@ mod tests {
         assert_eq!(state.configs.read().await.len(), 0);
     }
 
+    #[tokio::test]
+    async fn sqlserver_authentication_rejected_before_desktop_endpoint_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let mut config = mongodb_config();
+        config.db_type = DatabaseType::SqlServer;
+        // Authentication errors must take precedence over this invalid endpoint.
+        config.host.clear();
+        config.port = 0;
+        let mut cases = vec![
+            ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
+            ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+        ];
+        if cfg!(windows) {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "only available in the Windows desktop app"));
+        } else {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
+        }
+        for (profile, params, expected) in cases {
+            config.driver_profile = Some(profile.to_owned());
+            config.url_params = Some(params.to_owned());
+            let error = test_connection_with_info_inner(&state, config.clone()).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected test-connection error: {error}");
+            let error = connect_db(app.state::<Arc<AppState>>(), config.clone(), None).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected connect error: {error}");
+        }
+        assert!(state.configs.read().await.is_empty());
+        assert!(state.pool_handle(&config.id).await.is_none());
+    }
+
     fn mongodb_config() -> ConnectionConfig {
         ConnectionConfig {
             oracle_oci_nls_lang: None,
@@ -477,7 +520,6 @@ mod tests {
             username: "mongouser".to_string(),
             password: "secret".to_string(),
             database: Some("RestCloud_V45PUB_Gateway".to_string()),
-            auth_method: None,
             default_schema: None,
             visible_databases: None,
             visible_database_patterns: None,
@@ -493,6 +535,8 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: dbx_core::models::connection::default_connect_timeout_secs(),
             query_timeout_secs: dbx_core::models::connection::default_query_timeout_secs(),
+
+            write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
@@ -535,6 +579,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -575,12 +620,8 @@ mod tests {
                 request.extend_from_slice(&byte);
             }
             let request = String::from_utf8(request).unwrap();
-            let target = if proxy_type == ProxyType::Socks5 {
-                "/?query=SELECT%201"
-            } else {
-                "http://clickhouse.desktop.invalid:8123/?query=SELECT%201"
-            };
-            assert!(request.starts_with(&format!("GET {target} HTTP/1.1\r\n")));
+            let target = if proxy_type == ProxyType::Socks5 { "/" } else { "http://clickhouse.desktop.invalid:8123/" };
+            assert!(request.starts_with(&format!("POST {target} HTTP/1.1\r\n")));
             assert!(request.lines().any(|line| line.eq_ignore_ascii_case("host: clickhouse.desktop.invalid:8123")));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n").await.unwrap();
         });
@@ -1233,6 +1274,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 保存任意连接都会重发整张连接表，`sync_connection_configs` 因此会在每次保存时
+    /// 重新比较所有连接。插件连接的池条目持有 sidecar 会话句柄，销毁池会发
+    /// connection/disconnect 杀掉该连接全部会话——一旦比较被派生字段/密钥差异判成
+    /// “已变更”，就会连带拆掉其他 tab 的活跃终端（dbx-plugin-ssh#251）。插件连接的
+    /// 自身配置变更由前端显式重连路径处理，持久化同步不得销毁插件池。
+    #[tokio::test]
+    async fn sync_connection_configs_never_drops_open_plugin_pools() {
+        let dir = std::env::temp_dir().join(format!("dbx-tauri-plugin-sync-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.join("plugins"));
+        let mut plugin = mongodb_config();
+        plugin.id = "ssh-a".to_string();
+        plugin.db_type = DatabaseType::Plugin;
+        plugin.plugin_id = Some("io.dbx.ssh".to_string());
+        plugin.plugin_connection_provider = Some("io.dbx.ssh.connection".to_string());
+        state.configs.write().await.insert(plugin.id.clone(), plugin.clone());
+
+        // 即使端点变化（会被 pool_equivalent 判为不同），插件池也不得由同步销毁。
+        let mut changed = plugin.clone();
+        changed.host = "other-host".to_string();
+        let sync = sync_connection_configs(&state, std::slice::from_ref(&changed)).await;
+        assert!(sync.connection_pool_ids_to_drop.is_empty());
+        assert_eq!(state.configs.read().await.get("ssh-a").map(|c| c.host.as_str()), Some("other-host"));
+
+        // 删除（不再出现在持久化列表）仍必须清理池，删除语义不受本豁免影响。
+        let sync_deleted = sync_connection_configs(&state, &[]).await;
+        assert_eq!(sync_deleted.connection_pool_ids_to_drop.as_slice(), &["ssh-a".to_string()]);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn sync_connection_configs_preserves_nacos_session_password_for_scope_updates() {
         let dir = std::env::temp_dir().join(format!("dbx-tauri-nacos-scope-{}", uuid::Uuid::new_v4()));
@@ -1358,6 +1431,19 @@ async fn sync_connection_configs(state: &AppState, configs: &[ConnectionConfig])
             }
             if previous.db_type == DatabaseType::MessageQueue {
                 mq_adapter_ids_to_drop.insert(config.id.clone());
+            }
+            // 插件连接的池条目持有 sidecar 会话句柄：关闭池会向插件发
+            // connection/disconnect（删注册表 + 杀掉该连接全部会话）。保存任意
+            // 连接都会重发整张连接表，这里一旦因派生字段/密钥差异把插件连接判成
+            // “已变更”，就会连带拆掉其他 tab 的活跃终端（dbx-plugin-ssh#251）。
+            // 插件连接自身的配置变更由前端显式重连路径负责——connect_db_inner 对
+            // Plugin 走 upsert-without-close 再建新会话；显式断开/删除仍走完整关闭
+            // 路径。因此持久化同步只清理会话凭据、绝不销毁插件池。
+            if config.db_type == DatabaseType::Plugin && previous.db_type == DatabaseType::Plugin {
+                if !connection_configs_session_credentials_compatible(&previous, config) {
+                    state.session_credentials.clear_connection(&config.id);
+                }
+                continue;
             }
             if !connection_configs_session_credentials_compatible(&previous, config) {
                 // 端点或认证身份变化后，旧密码不能安全复用。显示范围等本地设置
@@ -1551,6 +1637,14 @@ pub async fn test_ssh_tunnel(state: State<'_, Arc<AppState>>, config: Connection
     state.test_connection_ssh_tunnel(&config.canonicalized()).await
 }
 
+#[tauri::command]
+pub async fn connection_parameters(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+) -> Result<dbx_core::connection::parameters::ConnectionParameterMetadata, String> {
+    state.connection_parameter_metadata(&config).await
+}
+
 async fn test_connection_with_info_inner(
     state: &Arc<AppState>,
     config: ConnectionConfig,
@@ -1582,18 +1676,25 @@ async fn test_connection_with_info_impl(
     } else {
         config
     };
+    if config.db_type == DatabaseType::SqlServer {
+        state.validate_connection_runtime_options(&config)?;
+    }
     let tunnel_id = format!("{}:test", config.id);
     let has_transport_layers = config.has_effective_transport_layers();
     let connection_id = if has_transport_layers { tunnel_id.as_str() } else { config.id.as_str() };
     let prepared = state.connection_endpoint_attempt(connection_id, &config).await?;
+    let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state, connection_id, &prepared);
     let result = async {
         let endpoint = prepared.endpoint?;
         let (host, port) = (endpoint.host.clone(), endpoint.port);
         let runtime_proxy = endpoint.proxy;
         // SOCKS-routed plugin tests dial through the route themselves; probing the
         // logical endpoint (possibly empty host/port) would mislead.
-        let probe_result =
-            if runtime_proxy.is_some() { Ok(()) } else { probe_connection_endpoint(&config, &host, port).await };
+        let probe_result = if runtime_proxy.is_some() || endpoint.zookeeper_endpoint_routes.is_some() {
+            Ok(())
+        } else {
+            probe_connection_endpoint(&config, &host, port).await
+        };
         let url = connection_url_for_endpoint(&config, &host, port);
         let target = redacted_connection_url_for_endpoint(&config, &host, port);
         let connect_timeout = std::time::Duration::from_secs(config.effective_connect_timeout_secs());
@@ -1698,6 +1799,17 @@ async fn test_connection_with_info_impl(
                 | DatabaseType::Questdb
                 | DatabaseType::OpenGauss => match db::postgres::connect(&url, connect_timeout).await {
                     Ok(pool) => {
+                        // Non-DWS native GaussDB reports its real version only through
+                        // `pg_settings`; surface it in the test result so the connection
+                        // dialog shows the server and hot-patch versions.
+                        if config.db_type == DatabaseType::Gaussdb
+                            && !dbx_core::query::plugin_plan::is_explicit_gaussdb_dws_profile(&config)
+                        {
+                            database_info = Some(
+                                dbx_core::connection::gaussdb_native_database_info(&pool, config.effective_database())
+                                    .await,
+                            );
+                        }
                         pool.close();
                         Ok("Connection successful".to_string())
                     }
@@ -1760,13 +1872,9 @@ async fn test_connection_with_info_impl(
                             })));
                     }
 
-                    let native_err = match db::mongo_driver::connect_with_oidc(
-                        &url,
-                        connect_timeout,
-                        idle_timeout,
-                        state.mongo_oidc_browser_opener(),
-                    )
-                    .await
+                    let native_err = match state
+                        .connect_native_mongodb(&url, connect_timeout, idle_timeout, runtime_proxy.as_ref())
+                        .await
                     {
                         Ok(client) => {
                             match db::mongo_driver::test_connection_for_url(
@@ -1793,7 +1901,7 @@ async fn test_connection_with_info_impl(
                         }
                         Err(e) => e,
                     };
-                    if !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
+                    if runtime_proxy.is_none() && !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
                         let mut client =
                             spawn_mongo_legacy_fallback_agent(state.as_ref(), &config.db_type, &native_err).await?;
                         client.connect(mongo_legacy_connect_params(&config, &host, port)?).await.map_err(|err| {
@@ -2065,10 +2173,10 @@ async fn test_connection_with_info_impl(
                     let validate_agent_target = consul_config.agent_target.is_some();
                     let original_host = consul_config.base_url.host_str().unwrap_or_default();
                     let original_port = consul_config.base_url.port_or_known_default().unwrap_or(config.port);
-                    if host != original_host || port != original_port {
+                    if runtime_proxy.is_some() || host != original_host || port != original_port {
                         consul_config = consul_config.with_connect_override(&host, port);
                     }
-                    let client = dbx_core::consul::ConsulClient::new(consul_config).await?;
+                    let client = dbx_core::consul::ConsulClient::new_with_proxy(consul_config, runtime_proxy).await?;
                     client.probe().await?;
                     let identity = if validate_agent_target {
                         Some(client.validate_configured_agent_target().await?)
@@ -2131,7 +2239,16 @@ async fn test_connection_with_info_impl(
                     Err("MQTT support is not compiled in this build. Rebuild with the 'mq-admin' feature.".to_string())
                 }
                 db_type if database_capabilities::is_agent_type(&db_type) => {
-                    match test_agent_connection(state, &config, &host, port, prepared.stamp.agent_launch_env()).await {
+                    match test_agent_connection(
+                        state,
+                        &config,
+                        &host,
+                        port,
+                        prepared.stamp.agent_launch_env(),
+                        endpoint.zookeeper_endpoint_routes.as_ref(),
+                    )
+                    .await
+                    {
                         Ok(details) => {
                             database_info = details.database_info;
                             Ok(details.message)
@@ -2167,6 +2284,7 @@ async fn test_connection_with_info_impl(
     }
     .await;
     state.reset_connection_transport_if_current(connection_id, &prepared.stamp).await;
+    cancellation.disarm();
     result
 }
 
@@ -2214,6 +2332,13 @@ pub async fn connect_db(
 ) -> Result<String, String> {
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
+    // Observation context must be captured before `config` moves into the
+    // inner call. The core pool funnel never runs on this explicit path, so
+    // the reason discriminator cannot produce duplicate open events.
+    let observed_connection_id = config.id.clone();
+    let observed_database = config.database.clone();
+    let observed_db_type = config.db_type;
+    let observed_started = std::time::Instant::now();
     let access = dbx_core::query::pl_debug::PlDebugAccess::desktop();
     let permit = dbx_core::query::pl_debug::pl_debug_claim_mutation_core(
         &app,
@@ -2224,6 +2349,44 @@ pub async fn connect_db(
         .after_debug_cleanup(async {
             let token = password.as_deref().and_then(|password| app.session_credentials.set("", &config.id, password));
             let result = connect_db_inner(state, config, client_attempt).await;
+            if app.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_OPENED)
+                || app.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_OPEN_FAILED)
+            {
+                use dbx_core::models::observability::{
+                    cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED,
+                };
+                let duration_ms = observed_started.elapsed().as_millis() as u64;
+                let db_type = serde_json::to_value(observed_db_type).unwrap_or(serde_json::Value::Null);
+                let (kind, payload) = match &result {
+                    Ok(_) => (
+                        KIND_CONNECTION_OPENED,
+                        serde_json::json!({
+                            "dbType": db_type,
+                            "reason": "explicit",
+                            "durationMs": duration_ms,
+                        }),
+                    ),
+                    Err(error) => {
+                        let (message, truncated) = cap_observation_text(error);
+                        (
+                            KIND_CONNECTION_OPEN_FAILED,
+                            serde_json::json!({
+                                "dbType": db_type,
+                                "reason": "explicit",
+                                "durationMs": duration_ms,
+                                "error": message,
+                                "errorTruncated": truncated,
+                            }),
+                        )
+                    }
+                };
+                app.host_observations.publish(
+                    kind,
+                    Some(observed_connection_id.clone()),
+                    observed_database.clone(),
+                    payload,
+                );
+            }
             if result.is_err() {
                 if let Some(token) = token {
                     // A stale failed attempt must not remove a newer attempt's credential.
@@ -2241,6 +2404,9 @@ async fn connect_db_inner(
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
     let mut config = config.canonicalized();
+    if config.db_type == DatabaseType::SqlServer {
+        state.validate_connection_runtime_options(&config)?;
+    }
     dbx_core::query::plugin_plan::invalidate_gaussdb_dws_product_version(&mut config);
     if config.db_type == DatabaseType::Sqlite && !db::sqlite_worker::sqlite_remote_worker_requested(&config) {
         db::sqlite::validate_persistent_attachments(
@@ -2270,12 +2436,13 @@ async fn connect_db_inner(
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
+    let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
         let endpoint = prepared.endpoint?;
         let (host, port) = (endpoint.host, endpoint.port);
         let runtime_proxy = endpoint.proxy;
         state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
-        if db_config.db_type != DatabaseType::Plugin {
+        if db_config.db_type != DatabaseType::Plugin && endpoint.zookeeper_endpoint_routes.is_none() {
             probe_connection_endpoint(&db_config, &host, port).await?;
         }
         state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
@@ -2338,13 +2505,9 @@ async fn connect_db_inner(
                     state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
                     PoolKind::agent(client)
                 } else {
-                    let native_err = match db::mongo_driver::connect_with_oidc(
-                        &url,
-                        connect_timeout,
-                        idle_timeout,
-                        state.mongo_oidc_browser_opener(),
-                    )
-                    .await
+                    let native_err = match state
+                        .connect_native_mongodb(&url, connect_timeout, idle_timeout, runtime_proxy.as_ref())
+                        .await
                     {
                         Ok(client) => {
                             state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
@@ -2381,7 +2544,7 @@ async fn connect_db_inner(
                         }
                         Err(e) => e,
                     };
-                    if !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
+                    if runtime_proxy.is_none() && !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
                         log::info!("Native MongoDB driver failed ({native_err}), falling back to agent driver");
                         let mut client =
                             spawn_mongo_legacy_fallback_agent(state.inner().as_ref(), &db_config.db_type, &native_err)
@@ -2624,10 +2787,10 @@ async fn connect_db_inner(
                 let mut consul_config = dbx_core::consul::ConsulConfig::from_connection(&db_config)?;
                 let original_host = consul_config.base_url.host_str().unwrap_or_default();
                 let original_port = consul_config.base_url.port_or_known_default().unwrap_or(db_config.port);
-                if host != original_host || port != original_port {
+                if runtime_proxy.is_some() || host != original_host || port != original_port {
                     consul_config = consul_config.with_connect_override(&host, port);
                 }
-                let client = dbx_core::consul::ConsulClient::new(consul_config).await?;
+                let client = dbx_core::consul::ConsulClient::new_with_proxy(consul_config, runtime_proxy).await?;
                 client.probe().await?;
                 PoolKind::Consul(client)
             }
@@ -2664,7 +2827,15 @@ async fn connect_db_inner(
                 );
             }
             db_type if database_capabilities::is_agent_type(&db_type) => {
-                connect_agent_pool(state.inner(), &db_config, &host, port, prepared.stamp.agent_launch_env()).await?
+                connect_agent_pool(
+                    state.inner(),
+                    &db_config,
+                    &host,
+                    port,
+                    prepared.stamp.agent_launch_env(),
+                    endpoint.zookeeper_endpoint_routes.as_ref(),
+                )
+                .await?
             }
             DatabaseType::PrestoSql => {
                 let jdbc_config = prestosql_jdbc_config_for_endpoint(&db_config, &host, port)?;
@@ -2716,6 +2887,7 @@ async fn connect_db_inner(
     if result.is_err() {
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
+    cancellation.disarm();
     result
 }
 
@@ -2805,17 +2977,33 @@ pub async fn disconnect_db(
     if !should_disconnect {
         return Ok(());
     }
-    permit
+    // Observation gate: a disconnect of a never-connected id still succeeds,
+    // but it has nothing to "close" — only report a closed lifecycle when the
+    // connection actually held pools.
+    let had_pools = state.has_connection_pools(&connection_id).await;
+    let result = permit
         .after_debug_cleanup(async {
             state.running_queries.cancel_connection(&connection_id);
-            state.remove_connection_pools_detached_checked(&connection_id).await?;
+            state.remove_connection_pools_checked(&connection_id).await?;
             drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&connection_id)).await;
             drop_mq_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&connection_id)).await;
             state.reset_connection_transport_checked(&connection_id).await?;
             release_runtime_config_on_disconnect(state.inner(), &connection_id).await;
             Ok(())
         })
-        .await
+        .await;
+    if result.is_ok()
+        && had_pools
+        && state.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_CLOSED)
+    {
+        state.host_observations.publish(
+            dbx_core::models::observability::KIND_CONNECTION_CLOSED,
+            Some(connection_id),
+            None,
+            serde_json::json!({ "reason": "explicit" }),
+        );
+    }
+    result
 }
 
 #[tauri::command]
@@ -2901,10 +3089,27 @@ pub async fn connection_is_open(state: State<'_, Arc<AppState>>, connection_id: 
 pub fn install_connection_liveness_bridge(app: &tauri::AppHandle, state: Arc<AppState>) {
     let app_handle = app.clone();
     let mut events = state.subscribe_connection_liveness();
+    // Mirror the same transitions onto the observability bus. The read-only
+    // sidebar status still comes from the Tauri event below; this tap only
+    // feeds plugins that declared `host.observe:connections`.
+    let observations = state.host_observations.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(message) => {
+                    if observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_LIVENESS_LOST) {
+                        if let ConnectionLivenessMessage::Lost { connection_id, failure_kind } = &message {
+                            observations.publish(
+                                dbx_core::models::observability::KIND_CONNECTION_LIVENESS_LOST,
+                                Some(connection_id.clone()),
+                                None,
+                                serde_json::json!({
+                                    "failureKind": serde_json::to_value(failure_kind)
+                                        .unwrap_or(serde_json::Value::Null),
+                                }),
+                            );
+                        }
+                    }
                     let _ = app_handle.emit("dbx-connection-liveness", message);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -2949,10 +3154,20 @@ pub fn install_connection_idle_closed_bridge(app: &tauri::AppHandle, state: Arc<
 
     let app_handle = app.clone();
     let mut events = state.subscribe_connection_idle_closed();
+    // Mirror idle closes onto the observability bus (see the liveness bridge).
+    let observations = state.host_observations.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    if observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_IDLE_CLOSED) {
+                        observations.publish(
+                            dbx_core::models::observability::KIND_CONNECTION_IDLE_CLOSED,
+                            Some(event.connection_id.clone()),
+                            None,
+                            serde_json::json!({ "closedAtMs": event.closed_at_ms }),
+                        );
+                    }
                     let _ = app_handle.emit("dbx:connection-idle-closed", event);
                 }
                 // 丢弃事件不影响正确性：前端下次触发查询时会经 `ensureConnected` 自动重连，

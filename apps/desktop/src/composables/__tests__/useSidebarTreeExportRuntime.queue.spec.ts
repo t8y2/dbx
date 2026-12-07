@@ -17,7 +17,7 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "C:/exports") }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/lib/export/exportExecutionMode", () => ({ showExportExecutionModeDialog: mocks.mode }));
+vi.mock("@/lib/export/exportExecutionMode", () => ({ getDefaultExportExecutionMode: mocks.mode }));
 vi.mock("@/lib/export/exportPath", () => ({ promptExportSavePath: mocks.save, autoRevealExportedPathIfConfigured: vi.fn() }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -32,7 +32,7 @@ describe("sidebar Mongo manual export queue", () => {
     vi.clearAllMocks();
     operations.length = 0;
     tables.length = 0;
-    mocks.mode.mockResolvedValue("queued");
+    mocks.mode.mockReturnValue("queued");
     mocks.save.mockResolvedValue("C:/exports/original.bson.gz");
     mocks.ensure.mockResolvedValue(undefined);
     mocks.cancel.mockResolvedValue(true);
@@ -284,8 +284,13 @@ describe("sidebar Mongo manual export queue", () => {
     else expect(next).not.toHaveBeenCalled();
   });
 
-  it("captures the collection and waits for the actual summary rather than a terminal progress event", async () => {
+  it.each([
+    { output: "bsonGzip", format: "bson", extension: "bson.gz", gzip: true },
+    { output: "js", format: "js", extension: "js", gzip: false },
+  ] as const)("captures the collection and waits for the $output export summary", async ({ output, format, extension, gzip }) => {
     const { runtime, tracker, activeNode } = await fixture();
+    const filePath = `C:/exports/original.${extension}`;
+    mocks.save.mockResolvedValueOnce(filePath);
     let release!: () => void;
     const blocker = tracker.addTask("blocker", "csv", "first.csv");
     tracker.submitExportTask(
@@ -296,7 +301,8 @@ describe("sidebar Mongo manual export queue", () => {
           release = () => resolve("settled");
         }),
     );
-    await runtime.exportMongoCollection("bsonGzip");
+    await runtime.exportMongoCollection(output);
+    expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ defaultFileName: `docs.${extension}` }));
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(operations).toHaveLength(0);
     activeNode.value = { ...activeNode.value, connectionId: "other", database: "private", label: "other" };
@@ -305,7 +311,7 @@ describe("sidebar Mongo manual export queue", () => {
     release();
     await vi.waitFor(() => expect(operations).toHaveLength(1));
     const operation = operations[0]!;
-    expect(operation.request).toMatchObject({ connectionId: "mongo-1", database: "original", collection: "docs", format: "bson", gzip: true, filePath: "C:/exports/original.bson.gz" });
+    expect(operation.request).toMatchObject({ connectionId: "mongo-1", database: "original", collection: "docs", format, gzip, filePath });
     operation.progress({ exportId: operation.request.exportId, status: "done", documentsRead: 2, bytesWritten: 20, elapsedMs: 1 });
     expect(tracker.tasks.value[1]!.status).toBe("Writing");
     expect(next).not.toHaveBeenCalled();

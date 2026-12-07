@@ -1,6 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
@@ -8,9 +9,6 @@ import type { GraphResult } from "@/lib/graph/graphResult";
 import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
 
 export type { DatabaseType } from "@/types/generated/databaseTypes";
-
-/** SQL Server login mode stored on {@link ConnectionConfig.auth_method}. */
-export type SqlServerAuthMethod = "sql" | "windows-integrated" | "windows";
 
 export interface OracleViewRenameSourceInput {
   source: string;
@@ -100,7 +98,7 @@ export interface SqlShortcutAction {
 
 export type CompletionAssistantObjectKind = "database" | "schema" | "table" | "view" | "routine" | "procedure" | "function" | "column" | "sequence";
 
-export type CompletionAssistantCandidateKind = "database" | "schema" | "table" | "view" | "procedure" | "function" | "column" | "sequence" | "object";
+export type CompletionAssistantCandidateKind = "database" | "schema" | "table" | "view" | "materialized_view" | "procedure" | "function" | "column" | "sequence" | "object";
 
 export type CompletionAssistantMatchMode = "prefix" | "contains";
 
@@ -132,6 +130,10 @@ export interface CompletionAssistantCandidate {
   data_type?: string | null;
   signature?: string | null;
   routine_id?: string | null;
+  /** For synonyms: the object the synonym resolves to. */
+  target_schema?: string | null;
+  target_name?: string | null;
+  target_type?: string | null;
 }
 
 export interface CompletionAssistantResponse {
@@ -144,7 +146,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -156,13 +158,6 @@ export interface ConnectionConfig {
   username: string;
   password: string;
   database?: string;
-  /**
-   * SQL Server login mode. Absent/`sql` keeps SQL Server authentication;
-   * `windows-integrated` uses the Windows user running DBX (no password);
-   * `windows` uses the explicit Windows credentials in username/password
-   * (a plain account name or `DOMAIN\user`). Ignored by the legacy driver.
-   */
-  auth_method?: SqlServerAuthMethod;
   default_schema?: string;
   visible_databases?: string[];
   visible_database_patterns?: string[];
@@ -187,6 +182,9 @@ export interface ConnectionConfig {
   connect_timeout_secs?: number;
   connect_timeout_inherit?: boolean;
   query_timeout_secs?: number;
+  /** Timeout for data writes. 0 (default) means unlimited; schema changes ignore it. */
+  write_timeout_secs?: number;
+  write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
@@ -199,7 +197,9 @@ export interface ConnectionConfig {
    * 不会关闭整个连接池；本字段关闭的是整个连接池。所有方言均适用（与方言无关）。
    */
   idle_disconnect_secs?: number;
+  idle_disconnect_inherit?: boolean;
   keepalive_interval_secs?: number;
+  keepalive_interval_inherit?: boolean;
   ssl?: boolean;
   ca_cert_path?: string;
   client_cert_path?: string;
@@ -253,8 +253,18 @@ export interface ConnectionConfig {
   production_databases?: string[];
   /** Sidebar presentation only; absent means database/schema rows plus sticky context. */
   production_badge_scope?: ProductionBadgeScope;
+  watermark?: ConnectionWatermarkConfig;
   /** Metadata captured from the latest successful connection test for the saved config. */
   database_info?: DatabaseConnectionInfo;
+}
+
+export type ConnectionWatermarkMode = "auto" | "custom" | "off";
+
+export interface ConnectionWatermarkConfig {
+  mode: ConnectionWatermarkMode;
+  text?: string;
+  font_size?: number;
+  color?: string;
 }
 
 export type ProductionBadgeScope = "connection" | "database" | "table";
@@ -414,7 +424,7 @@ export interface HttpTunnelConfig {
   enabled?: boolean;
   url: string;
   token?: string;
-  protocol?: "dbx_tcp" | "navicat_mysql";
+  protocol?: "dbx_tcp" | "navicat_mysql" | "sqlyog_mysql";
   connect_timeout_secs?: number;
   /** See {@link SshTunnelConfig.profile_id}. */
   profile_id?: string;
@@ -626,13 +636,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {
@@ -889,11 +911,30 @@ export interface PluginMarketplaceArtifact {
   size?: number;
 }
 
+/** Host verdict for one catalog version, computed by the backend from the catalog's compatibility table. */
+export interface PluginVersionCompatibility {
+  compatible: boolean;
+  /** Declared `engines.dbx` requirement, echoed for display. */
+  dbx?: string;
+  /** Declared `engines.host_api` requirement, echoed for display. */
+  hostApi?: string;
+  /** Which requirement failed; absent when the version is compatible. */
+  blockedBy?: "dbx" | "hostApi";
+  /**
+   * `true` when a newer DBX could satisfy the failing requirement, `false` when it could not
+   * (upper bound such as `<0.7.0`, exact older version, or an unsatisfied host API range);
+   * absent when the version is compatible.
+   */
+  upgradeRequired?: boolean;
+}
+
 export interface PluginMarketplaceVersion {
   version: string;
   releasedAt?: string;
   releaseNotes?: string;
   artifacts: PluginMarketplaceArtifact[];
+  /** Absent when the catalog declares no engine requirement for this version (treated as compatible). */
+  compatibility?: PluginVersionCompatibility;
 }
 
 export interface PluginMarketplacePlugin {
@@ -1103,6 +1144,11 @@ export interface TableInfo {
   /** Optional validity populated by status-aware object loaders. */
   valid?: boolean | null;
   comment?: string | null;
+  /**
+   * Schema that owns this object. The backend list does not return it (it is the
+   * schema that was queried), so the sidebar table index fills it in.
+   */
+  schema?: string | null;
   parent_schema?: string | null;
   parent_name?: string | null;
 }
@@ -1149,6 +1195,16 @@ export interface ObjectStatistics {
 }
 
 export type ObjectSourceKind = "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT" | "SEQUENCE" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
+
+/**
+ * 包内某个子程序的身份：打开包源码后用它把光标定位到该子程序上。
+ * `signature` 是数据字典给出的形参文本，仅用于重载消歧。
+ */
+export interface PackageMemberFocus {
+  name: string;
+  kind: "procedure" | "function";
+  signature?: string;
+}
 
 export type RoutineParameterMetadataMode = "IN" | "OUT" | "INOUT" | "RETURN" | "UNKNOWN";
 
@@ -1605,6 +1661,7 @@ export interface TriggerInfo {
 
 /** Missing metadata means a provider has not established exact identity. */
 export interface MetadataReadOptions {
+  lightweight?: boolean;
   identityMode?: "exact";
   catalog?: string;
 }
@@ -1948,6 +2005,7 @@ export interface BatchStatementExecutionItem {
 export interface BatchSqlExecution {
   executionId: string;
   submittedSql: string;
+  mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;
   completed: number;
@@ -2005,6 +2063,8 @@ export interface QueryResultRun {
    * disk eviction/restore. See `dataGridViewStateCache.ts`.
    */
   resultViewGeneration?: string;
+  /** Identifies the latest successful refresh for automatic column sizing. */
+  resultColumnWidthRevision?: string;
   result?: QueryResult;
   results?: QueryResult[];
   activeResultIndex?: number;
@@ -2105,6 +2165,16 @@ export interface SqlGroupByViolation {
   qualifier?: string | null;
 }
 
+/**
+ * A two-part column qualifier that names neither a table nor an alias visible
+ * in the statement, e.g. `b.id` when only `a` and `qb` are declared.
+ * The span covers the qualifier itself.
+ */
+export interface SqlUnknownQualifier {
+  qualifier: string;
+  span: SqlTextSpan;
+}
+
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
@@ -2115,6 +2185,7 @@ export interface SqlReferenceAnalysis {
   columns: SqlColumnReference[];
   scopes?: SqlReferenceScope[];
   group_by_violations?: SqlGroupByViolation[];
+  unknown_qualifiers?: SqlUnknownQualifier[];
 }
 
 export type TreeNodeType =
@@ -2158,6 +2229,7 @@ export type TreeNodeType =
   | "group-materialized-views"
   | "group-procedures"
   | "group-functions"
+  | "postgres-aggregate-functions"
   | "group-internal-functions"
   | "group-udf-functions"
   | "group-types"
@@ -2225,6 +2297,7 @@ export interface ConnectionGroup {
   id: string;
   name: string;
   collapsed: boolean;
+  color?: string;
 }
 
 export type SidebarOrderEntry = { type: "group"; id: string; children?: SidebarOrderEntry[]; connectionIds?: string[] } | { type: "connection"; id: string };
@@ -2248,6 +2321,8 @@ export interface TreeNode {
   id: string;
   label: string;
   type: TreeNodeType;
+  /** Color of a sidebar connection group or the color inherited by a connection row. */
+  sidebarColor?: string;
   /** Additional values matched by sidebar search without rendering them. */
   searchAliases?: string[];
   children?: TreeNode[];
@@ -2269,7 +2344,10 @@ export interface TreeNode {
   nacosNamespaceName?: string;
   schema?: string;
   tableName?: string;
+  columnIndexKind?: "primary" | "unique" | "index";
   objectName?: string;
+  /** Native PostgreSQL sequence identifiers were read without display normalization. Absent on legacy cached nodes. */
+  postgresSequenceExactIdentity?: true;
   /** Distinguishes schema indexes from the existing table-child index actions. */
   objectScope?: "schema";
   signature?: string;
@@ -2299,6 +2377,7 @@ export interface TreeNode {
   partitionParentName?: string;
   hiddenChildren?: TreeNode[];
   tableSearchParentId?: string;
+  indexSearchOnly?: boolean;
   savedSqlId?: string;
   savedSqlFolderId?: string;
   /** Set on synthetic table virtual-group container nodes. */
@@ -2449,7 +2528,12 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
+  /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
+  indexMetadataReadError?: string;
   scrollPositions?: Partial<Record<TableInfoTab, TableStructureEditorViewport>>;
   /** Request id of the structureInitialTab the editor already applied; remounts must not replay a consumed initial tab over the restored draft. */
   appliedInitialTabRequestId?: number;
@@ -2508,6 +2592,7 @@ export interface TabUiState {
   activeOutputView?: TabOutputView;
   /** Redis query results default to grid; a per-tab override selects command-line output. */
   redisResultViewMode?: RedisResultViewMode;
+  resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
   /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
   autoSwitchedToMessagesDuringExecution?: boolean;
@@ -2546,6 +2631,7 @@ export interface DatabaseSearchTableTask {
 export interface DatabaseSearchTabState {
   keyword: string;
   searchScope?: DatabaseSearchScope;
+  selectedObjects?: string[];
   perTableLimit: number;
   progressDone: number;
   progressTotal: number;
@@ -2609,6 +2695,8 @@ export interface QueryTab {
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** An explicit tab rename takes precedence over the external file display name. */
+  externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";
   externalSqlFileVersion?: ExternalSqlFileVersion;
   externalSqlIgnoredFileVersion?: ExternalSqlFileVersion;
@@ -2666,6 +2754,7 @@ export interface QueryTab {
   resultGridRevision?: string;
   /** Logical-result identity for the tab-switch view snapshot cache; see QueryResultRun. */
   resultViewGeneration?: string;
+  resultColumnWidthRevision?: string;
   resultRuns?: QueryResultRun[];
   activeResultRunId?: string;
   /** Undefined inherits the default on open; false preserves an explicit per-tab opt-out. */
@@ -2689,6 +2778,12 @@ export interface QueryTab {
     scrollTop: number;
     scrollLeft: number;
   };
+  /** One-based bookmarked lines, saved with the open SQL tab. */
+  editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
+  /** Runtime-only document associated with mapped bookmark lines; not session data. */
+  editorBookmarksDocument?: string;
   editorSelection?: {
     anchor: number;
     head: number;
@@ -2788,7 +2883,7 @@ export interface QueryTab {
   structureTableName?: string;
   structureExactIdentity?: boolean;
   /** Navigation type of the opened structure object; views matter for "view data" routing. */
-  structureTableType?: "table" | "view";
+  structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
   structureInitialTarget?: TableStructureEditorTarget;
@@ -2815,7 +2910,7 @@ export interface QueryTab {
     eventOpenRequestId?: number;
     /** 显式的"新建事件"请求：单调递增，用于让已复用 tab 也能重复进入 CREATE 编辑器 */
     eventCreateRequestId?: number;
-    initialObjectFilter?: "tables" | "events" | "indexes";
+    initialObjectFilter?: ObjectBrowserFilter;
     indexRequestSequence?: number;
     indexCreateRequestId?: number;
     initialViewTarget?: SchemaIndexIdentity;
@@ -2864,6 +2959,39 @@ export interface QueryTab {
     objectType: ObjectSourceKind;
     signature?: string;
   };
+  /**
+   * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
+   * 错误带着行列号躺在 readback 里，以前只被拼成一行塞进 toast，一闪而过；留在 tab 上
+   * 才能列出来、点着跳到出错行、交给 AI 修。
+   *
+   * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
+   * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
+   */
+  objectSourceCompileErrors?: {
+    name: string;
+    objectType: ObjectSourceKind;
+    messages: { attribute: string; line: number; position: number; text: string }[];
+  };
+  /**
+   * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次
+   * 后端往返，合起来能到十几秒；在此期间编辑器原样可见，没有这个字段就完全没有反馈，
+   * 用户只能干等到成功或失败的 toast（issue：保存点下去像没反应）。
+   *
+   * 纯运行期字段，不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceSave?: {
+    startedAt: number;
+    /** 当前阶段；`verifying` 覆盖提交 DDL 之后的读回校验。 */
+    stage: "validating" | "preparing" | "executing" | "verifying";
+  };
+  /**
+   * 源码落地后要把光标定位到的包成员（树上点中某个子程序时写入）。编辑区解析出
+   * 它在源码里的偏移、移动光标后立刻清空：这是一次导航意图，不是 tab 的状态，
+   * 留着会让后续的刷新/切回重新跳一次，把用户自己挪过的光标又拽走。
+   *
+   * 纯运行期字段，刻意不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceFocusMember?: PackageMemberFocus;
   /** Durable TYPE definitions and step records; restored plans require fresh verification. */
   typeManagementDraft?: import("@/lib/table/oracleTypeManagement").OracleTypeManagementDraft;
   /** Explicit edit mode; TYPE source opens read-only and restores read-only. */
@@ -3011,6 +3139,12 @@ export interface QueryTab {
   resultEvicted?: boolean;
   whereInput?: string;
   previewSql?: string;
+  /** Session restore truncated this tab's SQL because it exceeded the persistence cap. */
+  sqlTruncated?: boolean;
+  /** Original SQL length before truncation. */
+  sqlTruncatedChars?: number;
+  /** Path of the recovery file that holds the full SQL, when it was spilled. */
+  sqlRecoveryPath?: string;
   /** Whether to use auto-commit mode (default true). When false, multiple statements are
    *  wrapped in a single transaction. */
   autoCommit?: boolean;
@@ -3109,6 +3243,8 @@ export interface TransferTaskConfig {
   operationTimeoutSecs?: number;
   /** Optional per-source-table transfer filter (bare WHERE or a full SELECT). */
   tableFilters?: Record<string, string>;
+  /** Optional explicit target table name per source table. */
+  targetTableNames?: Record<string, string>;
   /** Legacy-compatible rebuild flag; true takes precedence over the saved DML mode. */
   dropTargetBeforeCreate?: boolean;
   /** Legacy field only. Saved confirmation is always ignored and reset to false. */

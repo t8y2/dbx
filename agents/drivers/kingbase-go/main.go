@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,6 +164,13 @@ type server struct {
 	nextSessionID                   uint64
 	activeCancelMu                  sync.Mutex
 	activeCancel                    context.CancelFunc
+	// manualConn pins the physical connection that carries an interactive
+	// transaction. The agent gives every protocol session one connection, so
+	// pinning it keeps BEGIN, the following statements and COMMIT on the same
+	// session instead of letting the pool hand out another one. manualTxOpen
+	// tracks whether an explicit transaction is currently open on it.
+	manualConn   *sql.Conn
+	manualTxOpen bool
 }
 
 type agentSession struct {
@@ -412,6 +421,14 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return result, false, err
 	case "get_columns":
 		result, err := s.getColumns(stringParam(params, "schema"), stringParam(params, "table"))
+		if err != nil {
+			// Keep the capability error identifiable through the string-based metadata API.
+			var driverErr *gokb.Error
+			if errors.As(err, &driverErr) && driverErr.Code == "42703" &&
+				(isUndefinedColumn(err, "c.oid") || isUndefinedColumn(err, "rel.oid")) {
+				err = fmt.Errorf("KINGBASE_CATALOG_OID_UNAVAILABLE: %w", err)
+			}
+		}
 		return result, false, err
 	case "list_indexes":
 		result, err := s.listIndexes(stringParam(params, "schema"), stringParam(params, "table"))
@@ -467,10 +484,17 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		result, err := s.fetchQueryPage(stringParam(params, "sessionId"), intParam(params, "pageSize"))
 		return result, false, err
 	case "close_query_session", "close_table_read_session":
-		return s.closeQuerySession(stringParam(params, "sessionId")), false, nil
+		closed, _ := s.closeQuerySession(stringParam(params, "sessionId"))
+		return closed, false, nil
 	case "execute_transaction":
 		result, err := s.executeTransaction(params)
 		return result, false, err
+	case "begin_manual_transaction":
+		return map[string]bool{"ok": true}, false, s.beginManualTransaction(stringParam(params, "schema"))
+	case "commit_manual_transaction":
+		return map[string]bool{"ok": true}, false, s.commitManualTransaction()
+	case "rollback_manual_transaction":
+		return map[string]bool{"ok": true}, false, s.rollbackManualTransaction()
 	case "execute_batch":
 		result, err := s.executeBatch(params)
 		return result, false, err
@@ -697,6 +721,7 @@ func openDBWithSSLMode(cp connectParams, sslMode string) (*sql.DB, error) {
 func (s *server) disconnect() error {
 	s.cancelActiveQuery()
 	s.closeAllQuerySessions()
+	s.rollbackManualTransactionQuiet()
 	s.usePgDefaultExpression = false
 	s.usePgViewDefinition = false
 	s.usePgFunctionDefinition = false
@@ -726,12 +751,19 @@ func (s *server) disconnect() error {
 }
 
 func (s *server) validateConnection() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// The pool holds a single connection (SetMaxOpenConns(1)) and the open
+	// interactive transaction pinned it, so it is the only connection this
+	// session can use — and the only one that can be pinged without waiting
+	// for the pool.
+	if s.manualConn != nil {
+		return s.manualConn.PingContext(ctx)
+	}
 	db, err := s.requireDB()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	return db.PingContext(ctx)
 }
 
@@ -776,24 +808,17 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	start := time.Now()
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
-		rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
-		if err != nil {
-			return queryResult{}, err
+		result, resultErr = s.executeReadQuery(opts, sqlText, start)
+		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) {
+			// gokb flags the physical connection as bad when Kingbase sends a
+			// response sequence it does not expect (`unexpected message 'C' in
+			// simple query execution`). database/sql will not hand that
+			// connection out again, and replaying an ordinary read on the
+			// replacement session is safe. This turns a one-off protocol
+			// desync into a harmless retry instead of a failed statement.
+			return s.executeReadQuery(opts, sqlText, start)
 		}
-		defer func() {
-			_ = rows.Close()
-			result.Messages = messages.drain()
-			restore()
-			_ = conn.Close()
-			s.endOperation(cancel)
-		}()
-		maxRows := opts.MaxRows
-		if maxRows <= 0 {
-			maxRows = defaultMaxRows
-		}
-		result, err = readRows(rows, maxRows)
-		result.ExecutionTimeMS = time.Since(start).Milliseconds()
-		return result, err
+		return result, resultErr
 	}
 	conn, ctx, cancel, err := s.operationConn(opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -801,14 +826,14 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return queryResult{}, err
 	}
 	defer func() {
 		result.Messages = messages.drain()
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 	}()
 	execResult, err := conn.ExecContext(ctx, sqlText)
@@ -819,6 +844,49 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
+// executeReadQuery runs one read-only statement and fully drains its result.
+func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
+	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+	if err != nil {
+		return queryResult{}, err
+	}
+	defer func() {
+		// gokb surfaces errors raised after the first result set (e.g. a
+		// stored procedure that selects, then fails) only while draining
+		// the remaining protocol messages during Close, so the close error
+		// must replace an otherwise successful read.
+		if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
+			resultErr = closeErr
+		}
+		result.Messages = messages.drain()
+		restore()
+		s.releaseConn(conn)
+		s.endOperation(cancel)
+	}()
+	maxRows := opts.MaxRows
+	if maxRows <= 0 {
+		maxRows = defaultMaxRows
+	}
+	result, err = readRows(rows, maxRows)
+	result.ExecutionTimeMS = time.Since(start).Milliseconds()
+	return result, err
+}
+
+// isGokbProtocolDesync reports whether gokb aborted the connection because
+// Kingbase sent a response sequence it does not expect. The driver marks the
+// physical connection bad, so a read-only statement can be replayed safely on
+// a replacement session.
+func isGokbProtocolDesync(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")
+}
+
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {
 	conn, ctx, cancel, err := s.operationConn(schema, timeoutSecs)
 	if err != nil {
@@ -826,7 +894,7 @@ func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql
 	}
 	rows, err := conn.QueryContext(ctx, sqlText)
 	if err != nil {
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return nil, nil, nil, err
 	}
@@ -840,14 +908,14 @@ func (s *server) queryRowsWithMessages(sqlText string, schema string, timeoutSec
 	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return nil, nil, nil, nil, nil, err
 	}
 	rows, err := conn.QueryContext(ctx, sqlText)
 	if err != nil {
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return nil, nil, nil, nil, nil, err
 	}
@@ -865,15 +933,14 @@ func (s *server) executeQueryPage(opts queryOptions, pageSize int) (queryPageRes
 	if err != nil {
 		return queryPageResult{}, err
 	}
-	columns, err := rows.Columns()
+	columns, err := advanceToResultSetColumns(rows)
 	if err != nil {
 		_ = rows.Close()
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return queryPageResult{}, err
 	}
-	columns = nonNilStrings(columns)
 	maxRows := opts.MaxRows
 	if maxRows <= 0 {
 		maxRows = defaultMaxRows
@@ -885,7 +952,7 @@ func (s *server) executeQueryPage(opts queryOptions, pageSize int) (queryPageRes
 	if err != nil {
 		_ = rows.Close()
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return queryPageResult{}, err
 	}
@@ -895,10 +962,13 @@ func (s *server) executeQueryPage(opts queryOptions, pageSize int) (queryPageRes
 		s.sessions[id] = session
 		result.SessionID = &id
 	} else {
-		_ = rows.Close()
+		closeErr := rows.Close()
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
+		if closeErr != nil {
+			return queryPageResult{}, closeErr
+		}
 	}
 	return result, nil
 }
@@ -919,28 +989,32 @@ func (s *server) fetchQueryPage(id string, pageSize int) (queryPageResult, error
 	if result.HasMore {
 		result.SessionID = &id
 	} else {
-		s.closeQuerySession(id)
+		if _, closeErr := s.closeQuerySession(id); closeErr != nil {
+			return queryPageResult{}, closeErr
+		}
 	}
 	return result, nil
 }
 
-func (s *server) closeQuerySession(id string) bool {
+func (s *server) closeQuerySession(id string) (bool, error) {
 	session := s.sessions[id]
 	if session == nil {
-		return false
+		return false, nil
 	}
-	_ = session.rows.Close()
+	// Close drains the remaining protocol messages; errors raised after the
+	// rows already delivered (procedure selects, then fails) surface here.
+	closeErr := session.rows.Close()
 	if session.restoreMessages != nil {
 		session.restoreMessages()
 	}
 	if session.conn != nil {
-		_ = session.conn.Close()
+		s.releaseConn(session.conn)
 	}
 	if session.cancel != nil {
 		s.endOperation(session.cancel)
 	}
 	delete(s.sessions, id)
-	return true
+	return true, closeErr
 }
 
 func (s *server) closeAllQuerySessions() {
@@ -971,6 +1045,9 @@ func readQuerySessionPage(session *querySession, pageSize int) (queryPageResult,
 	}
 	capacity := minInt(pageSize, session.remaining)
 	result := queryPageResult{Columns: session.columns, ColumnTypes: session.columnTypes, Rows: make([][]any, 0, capacity)}
+	if len(session.columns) == 0 {
+		return result, session.rows.Err()
+	}
 	for len(result.Rows) < pageSize && session.remaining > 0 {
 		if session.pending != nil {
 			result.Rows = append(result.Rows, session.pending)
@@ -1003,14 +1080,30 @@ func readQuerySessionPage(session *querySession, pageSize int) (queryPageResult,
 	return result, session.rows.Err()
 }
 
-func readRows(rows *sql.Rows, maxRows int) (queryResult, error) {
+func advanceToResultSetColumns(rows *sql.Rows) ([]string, error) {
 	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	for len(columns) == 0 && rows.NextResultSet() {
+		columns, err = rows.Columns()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nonNilStrings(columns), nil
+}
+
+func readRows(rows *sql.Rows, maxRows int) (queryResult, error) {
+	columns, err := advanceToResultSetColumns(rows)
 	if err != nil {
 		return queryResult{}, err
 	}
-	columns = nonNilStrings(columns)
 	columnTypes := columnTypeNames(rows)
 	result := queryResult{Columns: columns, ColumnTypes: columnTypes, Rows: make([][]any, 0, minInt(maxRows, 1024))}
+	if len(columns) == 0 {
+		return result, rows.Err()
+	}
 	for rows.Next() {
 		if len(result.Rows) >= maxRows {
 			result.Truncated = true
@@ -1061,6 +1154,12 @@ func columnTypeNames(rows *sql.Rows) []string {
 }
 
 func (s *server) executeTransaction(params map[string]json.RawMessage) (result queryResult, resultErr error) {
+	if s.manualTxOpen {
+		// The one-shot transaction would open a second transaction on the
+		// pinned connection, and its COMMIT would end the interactive
+		// transaction the SQL editor is driving.
+		return queryResult{}, errors.New("cannot start a one-shot transaction while a manual transaction is open")
+	}
 	statements := stringSliceParam(params, "statements")
 	conn, ctx, cancel, err := s.operationConn(stringParam(params, "schema"), intParam(params, "timeoutSecs"))
 	if err != nil {
@@ -1068,14 +1167,14 @@ func (s *server) executeTransaction(params map[string]json.RawMessage) (result q
 	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 		return queryResult{}, err
 	}
 	defer func() {
 		result.Messages = messages.drain()
 		restore()
-		_ = conn.Close()
+		s.releaseConn(conn)
 		s.endOperation(cancel)
 	}()
 	start := time.Now()
@@ -1127,19 +1226,40 @@ func (s *server) operationConn(schema string, timeoutSecs int) (*sql.Conn, conte
 }
 
 func (s *server) schemaConn(ctx context.Context, schema string) (*sql.Conn, error) {
-	db, err := s.requireDB()
-	if err != nil {
-		return nil, err
-	}
-	conn, err := db.Conn(ctx)
+	conn, err := s.acquireConn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.setSchema(ctx, conn, schema); err != nil {
-		_ = conn.Close()
+		s.releaseConn(conn)
 		return nil, err
 	}
 	return conn, nil
+}
+
+// acquireConn returns the connection one operation must run on. While an
+// interactive transaction is open, every statement has to run on the pinned
+// connection: another connection would not see the open transaction and the
+// statement would silently commit on its own instead.
+func (s *server) acquireConn(ctx context.Context) (*sql.Conn, error) {
+	if s.manualConn != nil {
+		return s.manualConn, nil
+	}
+	db, err := s.requireDB()
+	if err != nil {
+		return nil, err
+	}
+	return db.Conn(ctx)
+}
+
+// releaseConn returns an operation's connection to the pool. The pinned
+// manual-transaction connection belongs to the transaction, so it has to
+// survive the statement that used it.
+func (s *server) releaseConn(conn *sql.Conn) {
+	if conn == nil || conn == s.manualConn {
+		return
+	}
+	_ = conn.Close()
 }
 
 func (s *server) setSchema(ctx context.Context, conn *sql.Conn, schema string) error {
@@ -1161,6 +1281,113 @@ func (s *server) setSchema(ctx context.Context, conn *sql.Conn, schema string) e
 	s.currentSchema = schema
 	s.schemaSet = schema != ""
 	return nil
+}
+
+// beginManualTransaction pins the session connection and opens an interactive
+// transaction on it. The SQL editor drives the transaction statement by
+// statement, so BEGIN, the following statements and COMMIT have to share one
+// physical connection: the agent gives every protocol session a single
+// connection, and pinning it keeps the transaction on that session.
+func (s *server) beginManualTransaction(schema string) error {
+	if s.manualTxOpen {
+		return errors.New("manual transaction already open")
+	}
+	db, err := s.requireDB()
+	if err != nil {
+		return err
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return fmt.Errorf("reserve connection for manual transaction: %w", err)
+	}
+	if err := s.setSchema(context.Background(), conn, schema); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), "BEGIN"); err != nil {
+		// The server may have started the transaction even though the client
+		// never got the response, so the connection must not go back to the
+		// pool with an open transaction on it.
+		discardConn(conn)
+		return fmt.Errorf("begin manual transaction: %w", err)
+	}
+	s.manualConn = conn
+	s.manualTxOpen = true
+	return nil
+}
+
+// commitManualTransaction commits the interactive transaction and releases the
+// pinned connection.
+func (s *server) commitManualTransaction() error {
+	conn := s.manualConn
+	if !s.manualTxOpen || conn == nil {
+		return errors.New("no manual transaction open")
+	}
+	_, err := conn.ExecContext(context.Background(), "COMMIT")
+	if err != nil {
+		// A failed COMMIT leaves the transaction open. Roll it back before the
+		// connection goes back to the pool, otherwise the pooled connection
+		// would carry that transaction into unrelated statements.
+		if _, rollbackErr := conn.ExecContext(context.Background(), "ROLLBACK"); rollbackErr != nil {
+			// The rollback failed too, so the server may still hold an open
+			// transaction on this connection. Drop the connection instead of
+			// handing it to the next statement.
+			discardConn(conn)
+		}
+	}
+	s.releaseManualTransaction(conn)
+	return err
+}
+
+// rollbackManualTransaction rolls the interactive transaction back and releases
+// the pinned connection.
+func (s *server) rollbackManualTransaction() error {
+	conn := s.manualConn
+	if !s.manualTxOpen || conn == nil {
+		return errors.New("no manual transaction open")
+	}
+	_, err := conn.ExecContext(context.Background(), "ROLLBACK")
+	if err != nil {
+		// The rollback failed, so the connection may still carry an open
+		// transaction. Drop it instead of returning it to the pool.
+		discardConn(conn)
+	}
+	s.releaseManualTransaction(conn)
+	return err
+}
+
+// rollbackManualTransactionQuiet ends an unfinished interactive transaction
+// without reporting an error. It runs when the session is closed, so a
+// transaction the user never committed never reaches the server.
+func (s *server) rollbackManualTransactionQuiet() {
+	conn := s.manualConn
+	if !s.manualTxOpen || conn == nil {
+		return
+	}
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		discardConn(conn)
+	}
+	s.releaseManualTransaction(conn)
+}
+
+// discardConn marks a pooled connection as broken so database/sql drops it
+// instead of handing it to the next statement.
+func discardConn(conn *sql.Conn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
+// releaseManualTransaction drops the pinned connection after the transaction
+// ended.
+func (s *server) releaseManualTransaction(conn *sql.Conn) {
+	s.manualConn = nil
+	s.manualTxOpen = false
+	if conn == nil {
+		return
+	}
+	_ = conn.Close()
 }
 
 func buildDSN(cp connectParams) string {
@@ -1707,6 +1934,14 @@ func normalizeValue(value any, columnTypeName string) any {
 	case nil:
 		return nil
 	case []byte:
+		// bit / bit varying 是位串，数据库自带工具和 DBX 内置驱动都按 `0`/`1`/`10101010`
+		// 展示。gokb 在文本协议下给出 `'0'`/`'1'` 文本，但 MySQL 兼容模式以及部分集群版本
+		// 会把位字段当裸字节返回，落到通用分支就成了 `$binary`（网格里表现为 `0x00`/`0x01`）。
+		if isKingbaseBitType(columnTypeName) {
+			if bits, ok := decodeKingbaseBitString(typed, kingbaseBitTypeWidth(columnTypeName)); ok {
+				return bits
+			}
+		}
 		if isTextBytes(typed) {
 			return string(typed)
 		}
@@ -1761,6 +1996,125 @@ func isKingbaseTimeOnlyType(columnTypeName string) bool {
 
 func normalizedKingbaseColumnType(columnTypeName string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(columnTypeName), " ", ""))
+}
+
+// isKingbaseBitType matches the type names a bit column can carry: the driver's
+// own name (`DatabaseTypeName` -> bit / varbit) as well as the catalog spelling
+// (`bit(1)`, `bit varying(8)`).
+func isKingbaseBitType(columnTypeName string) bool {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	if strings.HasSuffix(normalized, "[]") {
+		// 位串数组的元素由 gokb 解成文本数组，不走这里的字节解码。
+		return false
+	}
+	switch normalized {
+	case "BIT", "VARBIT", "BITVARYING":
+		return true
+	}
+	return strings.HasPrefix(normalized, "BIT(") || strings.HasPrefix(normalized, "VARBIT(") || strings.HasPrefix(normalized, "BITVARYING(")
+}
+
+// kingbaseBitTypeWidth reads the declared width out of `bit(n)` / `varbit(n)`;
+// 0 means the type name carries no width.
+func kingbaseBitTypeWidth(columnTypeName string) int {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	open := strings.IndexByte(normalized, '(')
+	if open < 0 || !strings.HasSuffix(normalized, ")") {
+		return 0
+	}
+	width, err := strconv.Atoi(normalized[open+1 : len(normalized)-1])
+	if err != nil || width < 0 {
+		return 0
+	}
+	return width
+}
+
+// decodeKingbaseBitString turns a bit column payload into its bit-string text and
+// mirrors DbxJdbcPlugin#bitStringFromPayload so the native agent and the JDBC path
+// render the same value for the same column:
+//
+//   - PostgreSQL binary payload (int32 bit length + packed bits) is expanded from the
+//     most significant bit of the first byte;
+//   - `'0'`/`'1'` text is what the text protocol already delivers, keep it verbatim;
+//   - anything else is a raw bit field (MySQL-compatible bit(1) -> 0x00/0x01), expanded
+//     right-aligned over the declared width, or the significant width when the catalog
+//     reported none.
+//
+// ok=false means the payload cannot be a value of that width; callers keep the
+// generic `$binary` encoding instead of silently truncating data.
+func decodeKingbaseBitString(raw []byte, declaredWidth int) (string, bool) {
+	if len(raw) == 0 {
+		return "", true
+	}
+	if len(raw) >= 4 {
+		bitLen := int(int32(binary.BigEndian.Uint32(raw[:4])))
+		payload := raw[4:]
+		if bitLen >= 0 && len(payload) == (bitLen+7)/8 {
+			return expandKingbaseBitsMSB(payload, bitLen), true
+		}
+	}
+	// Mirror the JDBC rule (DbxJdbcPlugin#bitStringFromPayload): an ASCII '0'/'1'
+	// payload is text only when it matches the declared width; otherwise a raw
+	// MySQL-compat bit(n>1) value of 0x30/0x31 must expand LSB over the full width
+	// instead of rendering a single '0'/'1'.
+	if isKingbaseBitText(raw) && (declaredWidth <= 0 || len(raw) == declaredWidth) {
+		return string(raw), true
+	}
+	width := declaredWidth
+	if width <= 0 {
+		width = kingbaseSignificantBitWidth(raw)
+	}
+	if width > len(raw)*8 {
+		return "", false
+	}
+	return expandKingbaseBitsLSB(raw, width), true
+}
+
+// expandKingbaseBitsMSB reads the PostgreSQL binary bit layout: bit 0 is the most
+// significant bit of the first byte, trailing bits of the last byte are padding.
+func expandKingbaseBitsMSB(payload []byte, width int) string {
+	var bits strings.Builder
+	bits.Grow(width)
+	for index := 0; index < width; index++ {
+		bits.WriteByte('0' + ((payload[index/8] >> (7 - index%8)) & 1))
+	}
+	return bits.String()
+}
+
+// expandKingbaseBitsLSB reads a raw bit field the way MySQL stores it: bit 0 is the
+// least significant bit of the last byte (`0x01` for bit(1) is `1`, `0xaa` for
+// bit(8) is `10101010`).
+func expandKingbaseBitsLSB(payload []byte, width int) string {
+	var bits strings.Builder
+	bits.Grow(width)
+	for bit := width - 1; bit >= 0; bit-- {
+		bits.WriteByte('0' + ((payload[len(payload)-1-bit/8] >> (bit % 8)) & 1))
+	}
+	return bits.String()
+}
+
+func isKingbaseBitText(payload []byte) bool {
+	for _, char := range payload {
+		if char != '0' && char != '1' {
+			return false
+		}
+	}
+	return true
+}
+
+// kingbaseSignificantBitWidth is the shortest width that still represents the
+// payload (`0x00` -> 1, `0xaa` -> 8).
+func kingbaseSignificantBitWidth(payload []byte) int {
+	for index, char := range payload {
+		if char != 0 {
+			width := 0
+			for value := char; value != 0; value >>= 1 {
+				width++
+			}
+			return (len(payload)-index-1)*8 + width
+		}
+	}
+	return 1
 }
 
 func isTextBytes(value []byte) bool {
@@ -1835,7 +2189,7 @@ func isQuerySQL(sqlText string) bool {
 		keyword = terminal
 		next = terminalEnd
 	}
-	if keyword == "select" || keyword == "show" || keyword == "explain" || keyword == "values" || keyword == "table" {
+	if keyword == "select" || keyword == "show" || keyword == "explain" || keyword == "values" || keyword == "table" || keyword == "call" || keyword == "exec" || keyword == "execute" {
 		return true
 	}
 	return isDMLKeyword(keyword) && hasTopLevelSQLKeyword(sqlText, next, "returning")

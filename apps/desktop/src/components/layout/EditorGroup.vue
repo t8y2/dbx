@@ -13,9 +13,12 @@ import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS } from "./editor
 import { createContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
 import { isPreviewTab } from "@/lib/tabs/tabPresentation";
 import { resolveExecutableSql } from "@/lib/sql/sqlExecutionTarget";
+import { mayContainDmlStatement } from "@/lib/sql/dmlChangePreview";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { firstResultCellValue } from "@/lib/query/queryResultFirstValue";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage } from "@/lib/sql/sqlFileOpen";
 import { GROUP_TAB_BAR_PORTAL } from "./groupTabBarPortal";
@@ -41,7 +44,7 @@ const props = defineProps<
   }
 >();
 
-const HOT_TAB_SURFACE_CACHE_SIZE = 3;
+const HOT_TAB_SURFACE_CACHE_SIZE = 6;
 
 const emit = defineEmits<
   ContentAreaSurfaceEmits & {
@@ -59,13 +62,11 @@ const groupClass = computed(() => (typeof attrs.class === "string" ? attrs.class
 const surfaceProps = computed<ContentAreaSurfaceProps>(() => ({
   activeTab: activeTab.value!,
   activeConnection: activeConnection.value,
-  executableSql: props.executableSql,
+  hasExecutableSql: props.hasExecutableSql,
   activeOutputView: props.activeOutputView,
   formatSqlRequest: props.formatSqlRequest,
   compressSqlRequest: props.compressSqlRequest,
   keywordCaseRequest: props.keywordCaseRequest,
-  selectedSql: props.selectedSql,
-  cursorPos: props.cursorPos,
   blockDangerousRedisCommands: props.blockDangerousRedisCommands,
   zenMode: props.zenMode,
 }));
@@ -74,8 +75,11 @@ const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits
 
 const activeSurfaceRef = ref<QueryEditorSurfaceHandle | null>(null);
 const toolbarRef = ref<InstanceType<typeof EditorToolbar> | null>(null);
+const tabBarRef = ref<InstanceType<typeof EditorGroupTabBar> | null>(null);
 
 defineExpose({
+  tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
+  focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
   openConnectionPicker: () => toolbarRef.value?.openConnectionPicker() ?? false,
   openDatabasePicker: () => toolbarRef.value?.openDatabasePicker() ?? false,
@@ -83,6 +87,15 @@ defineExpose({
   focusWhere: () => activeSurfaceRef.value?.focusWhere() ?? false,
   openGoToColumn: () => activeSurfaceRef.value?.openGoToColumn() ?? false,
   openTableStructureEditor: (initialTab?: TableInfoTab) => activeSurfaceRef.value?.openTableStructureEditor?.(initialTab) ?? false,
+  commitTransaction: () => toolbarRef.value?.commitFromToolbar() ?? false,
+  copyResultColumn: (column: number) => {
+    const cell = firstResultCellValue(activeTab.value?.result, column);
+    if (!cell) return false;
+    void copyToClipboard(cell.value)
+      .then(() => toast(t("grid.resultColumnCopied", { column: cell.column })))
+      .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), 5000));
+    return true;
+  },
   refreshData: () => activeSurfaceRef.value?.refreshData() ?? false,
   toggleResultsPane: () => activeSurfaceRef.value?.toggleResultsPane() ?? false,
   refreshQueryEditorCompletionCache: () => activeSurfaceRef.value?.refreshQueryEditorCompletionCache() ?? false,
@@ -175,12 +188,16 @@ const groupExecutableSql = computed(() => {
     cursorPos: selection?.head ?? 0,
   });
 });
+// The toolbar only needs these two facts; passing the SQL text itself would re-render it on every keystroke.
+const groupHasExecutableSql = computed(() => groupExecutableSql.value.trim().length > 0);
+const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(groupExecutableSql.value));
 </script>
 
 <template>
   <div class="editor-group flex min-h-0 min-w-0 overflow-hidden" :class="[contentSuppressed ? '' : 'h-full', groupClass, groupLayoutClass]" :data-group-id="groupId" @pointerdown.capture="$emit('focus-group', groupId)" @focusin="$emit('focus-group', groupId)">
     <Teleport defer v-if="showTabNavigation !== false" :to="tabBarTarget" :disabled="!tabBarPortal?.active.value || !tabBarTarget">
       <EditorGroupTabBar
+        ref="tabBarRef"
         :group-id="groupId"
         :tabs="groupTabs"
         :active-tab-id="activeTabId"
@@ -216,7 +233,8 @@ const groupExecutableSql = computed(() => {
         ref="toolbarRef"
         :active-tab="activeTab"
         :active-connection="activeConnection"
-        :executable-sql="groupExecutableSql"
+        :has-executable-sql="groupHasExecutableSql"
+        :executable-sql-may-contain-dml="groupExecutableSqlMayContainDml"
         :explain-mode="toolbar.explainMode.value"
         :block-dangerous-redis-commands="toolbar.blockDangerousRedisCommands.value"
         :sql-keyword-case="settingsStore.editorSettings.sqlFormatter.keywordCase"
@@ -255,9 +273,11 @@ const groupExecutableSql = computed(() => {
         @format-sql="activeTab && toolbar.formatSql(activeTab.id)"
         @compress-sql="activeTab && toolbar.compressSql(activeTab.id)"
         @fold-all="activeSurfaceRef?.foldAll?.()"
+        @toggle-line-comment="activeSurfaceRef?.toggleLineComment?.()"
         @unfold-all="activeSurfaceRef?.unfoldAll?.()"
         @toggle-sql-keyword-case="activeTab && toolbar.toggleSqlKeywordCase(activeTab.id)"
         @save-sql="(tabId: string) => toolbar.saveSql(tabId)"
+        @save-routine-to-database="(tabId: string) => toolbar.saveRoutineToDatabase(tabId)"
         @change-encoding="changeExternalSqlEncoding"
         @open-sql="toolbar.openSqlFile()"
         @import-result-archive="toolbar.importResultArchive()"

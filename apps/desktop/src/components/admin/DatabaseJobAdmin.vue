@@ -46,7 +46,7 @@ import {
   type NativeJobAdminSelection,
   type NativeJobDefinitionDraft,
 } from "@/lib/database/nativeJobAdmin";
-import { DAMENG_JOB_ENVIRONMENT_SQL, damengInitJobSystemSql, isDamengJobEnvironmentMissingError, parseDamengJobEnvironmentReady } from "@/lib/database/damengJobAdmin";
+import { DAMENG_JOB_ENVIRONMENT_SQL, damengInitJobSystemSql, isDamengJobAlreadyInitializedError, isDamengJobEnvironmentMissingError, parseDamengJobEnvironmentReady } from "@/lib/database/damengJobAdmin";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 
 const props = defineProps<{
@@ -142,6 +142,9 @@ const supported = computed(() => nativeJobAdminSupported(props.connection));
 const executionDatabase = computed(() => "");
 const engine = computed(() => context.value?.engine ?? nativeJobAdminEngine(props.connection) ?? "oracle");
 const kinds = computed(() => nativeJobAdminKinds(engine.value));
+// GaussDB/openGauss job writes need DBE_TASK/pkg_service semantics that this
+// transactional editor does not model yet; browsing stays read-only.
+const jobsReadOnly = computed(() => engine.value === "gaussdb");
 const connectionIdentity = computed(() => connectionConfigFingerprint(props.connection));
 const selectedJob = computed(() =>
   selectedIdentity.value
@@ -151,7 +154,7 @@ const selectedJob = computed(() =>
 const selectedTarget = computed(() => selectedJob.value?.ref);
 const selectedTargetKey = computed(() => (selectedTarget.value ? nativeJobRefKey(selectedTarget.value) : ""));
 const damengCatalogSelection = computed(() => engine.value === "dameng" && (selectedTarget.value?.kind === "dameng-native" || selectedTarget.value?.kind === "legacy"));
-const detailTabs = computed<DetailTab[]>(() => ["definition", ...(damengCatalogSelection.value ? (["steps", "schedules"] as const) : selectedTarget.value?.kind === "scheduler" ? (["arguments"] as const) : []), "running", "histories"]);
+const detailTabs = computed<DetailTab[]>(() => (jobsReadOnly.value ? ["definition"] : ["definition", ...(damengCatalogSelection.value ? (["steps", "schedules"] as const) : selectedTarget.value?.kind === "scheduler" ? (["arguments"] as const) : []), "running", "histories"]));
 const usableBaseline = computed(() => supported.value && !refreshingContext.value && !!details.value?.snapshot.revision && details.value.snapshot.definition.status === "available" && details.value.consistency.status === "available" && details.value.nativeIdentity.status === "available");
 const stopAvailable = computed(() => selectedTarget.value?.kind === "scheduler" || engine.value === "dameng");
 const selectedRunning = computed(() => (details.value?.running.status === "available" ? details.value.running.value.length > 0 : details.value?.running.status === "empty" ? false : undefined));
@@ -587,6 +590,15 @@ async function applyPendingSql() {
     await (pendingAfterApply.value?.() ?? Promise.resolve());
     await loadJobs();
   } catch (error: any) {
+    const message = error?.message || String(error);
+    if (isDameng.value && isDamengJobAlreadyInitializedError(message)) {
+      // SP_INIT_JOB_SYS 非幂等：环境已存在时达梦抛 -2124，语义上等于初始化意图已满足。
+      jobEnvironmentReady.value = true;
+      toast(t("damengJobAdmin.environmentReady"), 2500);
+      previewDialogOpen.value = false;
+      await loadJobs();
+      return;
+    }
     toast(t("damengJobAdmin.applyFailed", { message: error?.message || String(error) }), 5000);
   } finally {
     applying.value = false;
@@ -787,12 +799,13 @@ onScopeDispose(() => {
         <DatabaseZap class="h-3.5 w-3.5" />
         {{ jobEnvironmentReady ? t("damengJobAdmin.environmentReady") : t("damengJobAdmin.initEnvironment") }}
       </Button>
-      <Button size="sm" class="h-8 gap-1.5" :disabled="nativeBusy || !jobEnvironmentReady || !context" @click="openCreate">
+      <Button v-if="!jobsReadOnly" size="sm" class="h-8 gap-1.5" :disabled="nativeBusy || !jobEnvironmentReady || !context" @click="openCreate">
         <Plus class="h-3.5 w-3.5" />
         {{ t("damengJobAdmin.newJob") }}
       </Button>
     </div>
 
+    <div v-if="supported && jobsReadOnly" class="border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground">{{ t("nativeJobs.readOnlyNotice") }}</div>
     <div v-if="!supported" class="m-4 rounded border border-dashed p-4 text-sm text-muted-foreground">
       {{ t("nativeJobs.unsupported") }}
     </div>
@@ -879,8 +892,8 @@ onScopeDispose(() => {
               <span class="truncate">{{ selectedJob.comments || t("damengJobAdmin.noDescription") }}</span>
             </div>
           </div>
-          <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="editJob"> <Pencil class="h-3.5 w-3.5" />{{ t("nativeJobs.editJob") }} </Button>
-          <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl('run')">
+          <Button v-if="!jobsReadOnly" size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="editJob"> <Pencil class="h-3.5 w-3.5" />{{ t("nativeJobs.editJob") }} </Button>
+          <Button v-if="!jobsReadOnly" size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl('run')">
             <Play class="h-3.5 w-3.5" />
             {{ t(selectedTarget?.kind === "legacy" && engine !== "dameng" ? "nativeJobs.runForeground" : "damengJobAdmin.runAsync") }}
           </Button>
@@ -897,7 +910,7 @@ onScopeDispose(() => {
             {{ t("damengJobAdmin.stopRunning") }}
           </Button>
           <Button v-if="engine === 'oracle' && selectedTarget?.kind === 'scheduler'" size="sm" variant="outline" class="h-8" :disabled="!usableBaseline || stopBusy || (selectedRunning === false && !dispatchedRun)" @click="previewControl('stop', true)">{{ t("nativeJobs.forceStop") }}</Button>
-          <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl(selectedJob.enabled ? 'disable' : 'enable')">
+          <Button v-if="!jobsReadOnly" size="sm" variant="outline" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl(selectedJob.enabled ? 'disable' : 'enable')">
             <Power class="h-3.5 w-3.5" />
             {{ selectedJob.enabled ? t("damengJobAdmin.disable") : t("damengJobAdmin.enable") }}
           </Button>
@@ -905,7 +918,7 @@ onScopeDispose(() => {
             <XCircle class="h-3.5 w-3.5" />
             {{ t("damengJobAdmin.clearHistories") }}
           </Button>
-          <Button size="sm" variant="destructive" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl('drop')">
+          <Button v-if="!jobsReadOnly" size="sm" variant="destructive" class="h-8 gap-1.5" :disabled="!usableBaseline || nativeBusy" @click="previewControl('drop')">
             <Trash2 class="h-3.5 w-3.5" />
             {{ t("damengJobAdmin.dropJob") }}
           </Button>

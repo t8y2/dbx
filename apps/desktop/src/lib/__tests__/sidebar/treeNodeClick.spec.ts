@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { TreeNode } from "@/types/database";
 import {
   copyNameForTreeNode,
   isDirectNavigationTreeNode,
   isRepeatableNavigationTreeNode,
+  normalizeSidebarTableDoubleClickAction,
+  objectBrowserFilterForGroupNode,
   objectSourceKindForTreeNode,
   objectSourceTargetForTreeNode,
+  packageMemberFocusForTreeNode,
   shouldActivateTreeNodeOnSingleClick,
   shouldBrowseObjectsOnDatabaseActivation,
   shouldOpenQueryOnTreeNodeActivation,
@@ -20,6 +24,16 @@ describe("treeNodeClick", () => {
   it("opens DynamoDB tables in the document browser on single or double activation", () => {
     expect(treeNodeRowAction("dynamodb-table", false, "single", "dynamodb")).toBe("toggle");
     expect(treeNodeRowDoubleClickAction("dynamodb-table", false, "double", false, "dynamodb")).toBe("toggle");
+  });
+
+  it("opens the object browser for a database-level trigger group", () => {
+    expect(objectBrowserFilterForGroupNode("group-triggers")).toBe("triggers");
+  });
+
+  it("keeps a table-scoped trigger group on its table instead of the database object browser", () => {
+    expect(objectBrowserFilterForGroupNode("group-triggers", "orders")).toBeUndefined();
+    // Double-click activation falls through to the table node's expand behavior.
+    expect(treeNodeRowDoubleClickAction("group-triggers", true, "double", true, "mysql", false, false)).toBe("toggle");
   });
 
   it("opens synonym nodes as synonym source", () => {
@@ -117,11 +131,26 @@ describe("treeNodeClick", () => {
   });
 
   it("browses objects on single-click activation only when enabled", () => {
-    expect(treeNodeRowAction("database", true, "single", "postgres", true, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowAction("database", true, "single", "postgres", true, true, true)).toBe("open-object-browser-and-expand");
     expect(treeNodeRowAction("database", false, "single", "postgres", true, true)).toBe("open-object-browser");
-    expect(treeNodeRowAction("schema", true, "single", "postgres", true, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowAction("schema", true, "single", "postgres", true, true, true)).toBe("open-object-browser-and-expand");
     expect(treeNodeRowAction("database", true, "single", "postgres", false, true)).toBe("toggle");
     expect(treeNodeRowAction("schema", true, "single", "postgres", false, true)).toBe("toggle");
+  });
+
+  it.each(["database", "schema", "mongo-db"] as const)("expands %s by default and preserves expansion when opted out", (type) => {
+    expect(treeNodeRowAction(type, true, "single", "mysql", true, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowAction(type, true, "single", "mysql", true, true, false)).toBe("open-object-browser");
+    expect(treeNodeRowDoubleClickAction(type, true, "double", true, "mysql", false, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowDoubleClickAction(type, true, "double", true, "mysql", false, true, false)).toBe("open-object-browser");
+    for (const autoExpand of [false, true]) {
+      expect(treeNodeRowAction(type, true, "single", "mysql", false, true, autoExpand)).toBe("toggle");
+      expect(treeNodeRowDoubleClickAction(type, true, "double", true, "mysql", false, false, autoExpand)).toBe("toggle");
+      expect(treeNodeRowAction(type, true, "single", "mysql", true, false, autoExpand)).toBe("toggle");
+      expect(treeNodeRowDoubleClickAction(type, false, "double", true, "mysql", false, true, autoExpand)).toBe("toggle");
+      expect(treeNodeRowAction(type, false, "single", "mysql", true, true, autoExpand)).toBe("open-object-browser");
+      expect(treeNodeRowDoubleClickAction(type, true, "double", false, "mysql", false, true, autoExpand)).toBe("open-object-browser");
+    }
   });
 
   it("keeps the first click selection-only in double-click activation", () => {
@@ -137,7 +166,7 @@ describe("treeNodeClick", () => {
   });
 
   it("browses objects on double-click activation only when enabled", () => {
-    expect(treeNodeRowDoubleClickAction("database", true, "double", true, "postgres", false, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowDoubleClickAction("database", true, "double", true, "postgres", false, true, true)).toBe("open-object-browser-and-expand");
     expect(treeNodeRowDoubleClickAction("schema", true, "double", false, "postgres", false, true)).toBe("open-object-browser");
     expect(treeNodeRowDoubleClickAction("database", true, "double", true, "postgres", false, false)).toBe("toggle");
     expect(treeNodeRowDoubleClickAction("schema", true, "double", false, "postgres", false, false)).toBe("none");
@@ -161,10 +190,10 @@ describe("treeNodeClick", () => {
   });
 
   it("opens the MongoDB object browser from mongo-db nodes like SQL databases", () => {
-    expect(treeNodeRowAction("mongo-db", true, "single", "mongodb", true, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowAction("mongo-db", true, "single", "mongodb", true, true, true)).toBe("open-object-browser-and-expand");
     expect(treeNodeRowAction("mongo-db", true, "single", "mongodb", false, true)).toBe("toggle");
     expect(treeNodeRowDoubleClickAction("mongo-db", true, "single", true, "mongodb", false, true)).toBe("none");
-    expect(treeNodeRowDoubleClickAction("mongo-db", true, "double", true, "mongodb", false, true)).toBe("open-object-browser-and-expand");
+    expect(treeNodeRowDoubleClickAction("mongo-db", true, "double", true, "mongodb", false, true, true)).toBe("open-object-browser-and-expand");
   });
 
   it("expands package containers while preserving source behavior for leaf packages", () => {
@@ -193,9 +222,29 @@ describe("treeNodeClick", () => {
     ).toEqual({
       name: "business_api",
       schema: "app_schema",
-      objectType: "PACKAGE",
-      signature: "p_value IN INT",
+      objectType: "PACKAGE_BODY",
     });
+  });
+
+  it("keeps the member signature out of the package body source identity", () => {
+    const member: TreeNode = {
+      id: "pkg:member",
+      label: "calculate(p_value IN INT)",
+      type: "function",
+      objectName: "calculate",
+      parentName: "business_api",
+      parentSchema: "app_schema",
+      parentType: "package",
+      schema: "ignored_schema",
+      signature: "p_value IN INT",
+    };
+    // Same package body for every member: one tab, not one per overload.
+    expect(objectSourceTargetForTreeNode(member)?.signature).toBeUndefined();
+    expect(packageMemberFocusForTreeNode(member)).toEqual({ name: "calculate", kind: "function", signature: "p_value IN INT" });
+  });
+
+  it("reports no package member focus for a standalone routine", () => {
+    expect(packageMemberFocusForTreeNode({ id: "proc", label: "standalone_proc", type: "procedure", schema: "app" })).toBeNull();
   });
 
   it("routes the package body action to the owning package source", () => {
@@ -260,5 +309,17 @@ describe("treeNodeClick", () => {
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "table", connectionId: "c1" }, "postgres", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "nacos-namespace" }, "nacos", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "connection" }, undefined, true)).toBe(false);
+  });
+
+  it("normalizes the sidebar table double-click action and its legacy boolean", () => {
+    expect(normalizeSidebarTableDoubleClickAction("default")).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("new-tab")).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction("structure")).toBe("structure");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, true)).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, false)).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("structure", true)).toBe("structure");
+    for (const invalid of ["open", "", 0, 1, null, {}]) {
+      expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
+    }
   });
 });

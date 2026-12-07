@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ColumnInfo } from "@/docs/types";
-import { applyTemplate, dataDictionaryFileName, dictionaryCatalogNames, exportBlockedBySkippedTables, moveOrderedKey, objectKey, orderDictionaryTables, resolveDictionaryExportPath, toggleOrderedKey, warningsForSelection, type DictionaryLayout, type DictionaryTable } from "@/lib/docs/dataDictionary";
-import { buildDataDictionaryPdf, pdfUtf16Hex } from "@/lib/docs/dataDictionaryPdf";
+import {
+  applyTemplate,
+  dataDictionaryFileName,
+  dictionaryCatalogNames,
+  displayDictionaryTables,
+  exportBlockedBySkippedTables,
+  moveOrderedKey,
+  objectKey,
+  orderDictionaryTables,
+  resolveDictionaryExportPath,
+  toggleOrderedKey,
+  warningsForSelection,
+  type DictionaryLayout,
+  type DictionaryTable,
+} from "@/lib/docs/dataDictionary";
+import { buildDataDictionaryPdf, pdfUtf16Hex, rowTextFirstBaseline } from "@/lib/docs/dataDictionaryPdf";
 
 const labels = {
   column: "Column",
@@ -276,5 +290,92 @@ describe("buildDataDictionaryPdf", () => {
     );
     expect(textAt(pdf, ".orders")).toBeGreaterThan(-1);
     expect(textAt(pdf, "analytics.*")).toBe(-1);
+  });
+});
+
+describe("rowTextFirstBaseline", () => {
+  it("centers the wrapped ink block inside the row for single and multi-line cells", () => {
+    const size = 9;
+    const linePitch = size + 3;
+    const boxBottom = 100;
+    for (const lineCount of [1, 2, 3]) {
+      const rowHeight = lineCount * linePitch + 8;
+      const first = rowTextFirstBaseline(boxBottom, rowHeight, lineCount, linePitch, size);
+      const inkTop = first + 0.78 * size;
+      const inkBottom = first - (lineCount - 1) * linePitch - 0.22 * size;
+      expect((inkTop + inkBottom) / 2).toBeCloseTo(boxBottom + rowHeight / 2, 6);
+    }
+  });
+});
+
+describe("drawTable cell baselines", () => {
+  it("centers a short cell inside a row whose other cell wraps", () => {
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    const size = layout.bodySize;
+    const linePitch = size + 3;
+    // One column row where only the comment cell wraps: the name/type cells in
+    // the same row must still be centered in the taller row (#15861).
+    const mixed = table({
+      name: "rowmix",
+      columns: [column({ name: "id", data_type: "integer" }), column({ name: "note", data_type: "text", comment: "LONGTEXT ".repeat(30) })],
+    });
+    const pdf = pdfText(buildDataDictionaryPdf([mixed], labels, layout));
+
+    const rects = [...pdf.matchAll(/0\.90 0\.50 0\.18 RG 0\.7 w (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) re S/g)].map((match) => ({
+      x: Number(match[1]),
+      y: Number(match[2]),
+      width: Number(match[3]),
+      height: Number(match[4]),
+    }));
+    const note = /1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm \(note\) Tj/.exec(pdf);
+    expect(note).not.toBeNull();
+    const noteBaseline = Number(note![2]);
+    const row = rects.find((rect) => rect.y <= noteBaseline && noteBaseline <= rect.y + rect.height);
+    expect(row).toBeDefined();
+
+    // The comment wraps, so the row is taller than a single line.
+    const maxLines = Math.round((row!.height - 8) / linePitch);
+    expect(maxLines).toBeGreaterThan(1);
+
+    // The one-line cell is centered by its own line count, not glued to the
+    // tall cell's first-line baseline.
+    const own = rowTextFirstBaseline(row!.y, row!.height, 1, linePitch, size);
+    const shared = rowTextFirstBaseline(row!.y, row!.height, maxLines, linePitch, size);
+    expect(noteBaseline).toBeCloseTo(own, 1);
+    expect((noteBaseline + 0.78 * size + (noteBaseline - 0.22 * size)) / 2).toBeCloseTo(row!.y + row!.height / 2, 1);
+    expect(Math.abs(noteBaseline - shared)).toBeGreaterThan(linePitch / 2);
+
+    // The wrapped cell still starts at the multi-line centered baseline.
+    const tall = /1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm \(LONGTEXT /.exec(pdf);
+    expect(tall).not.toBeNull();
+    expect(Number(tall![2])).toBeCloseTo(shared, 1);
+  });
+});
+
+describe("PostgreSQL udt type labels", () => {
+  it("maps format_type spellings for PostgreSQL without mutating the source tables", () => {
+    const orders = table({
+      name: "orders",
+      columns: [column({ name: "id", data_type: "bigint" }), column({ name: "name", data_type: "character varying(64)", character_maximum_length: 64 })],
+    });
+
+    const [mapped] = displayDictionaryTables([orders], "postgres");
+    expect(mapped!.columns.map((item) => item.data_type)).toEqual(["int8", "varchar(64)"]);
+    expect(orders.columns[0]!.data_type).toBe("bigint");
+
+    const [untouched] = displayDictionaryTables([orders], "mysql");
+    expect(untouched).toBe(orders);
+  });
+
+  it("renders udt spellings in the PDF and drops the table-title rule", () => {
+    const orders = table({ name: "orders", columns: [column({ name: "id", data_type: "bigint" })] });
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    const pdf = pdfText(buildDataDictionaryPdf(displayDictionaryTables([orders], "postgres"), labels, layout));
+
+    expect(textAt(pdf, "int8")).toBeGreaterThan(-1);
+    expect(textAt(pdf, "bigint")).toBe(-1);
+    // `1.4 w` is the table-title rule stroke; the compact template has no
+    // contents/introduction heading left to draw one.
+    expect(pdf).not.toContain("1.4 w");
   });
 });

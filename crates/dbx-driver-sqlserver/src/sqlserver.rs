@@ -337,62 +337,62 @@ fn sqlserver_uses_named_instance_resolution(endpoint: &SqlServerEndpoint<'_>, po
     endpoint.instance_name.is_some() && (port == 0 || (port == SQLSERVER_DEFAULT_PORT && !port_explicit))
 }
 
+fn sqlserver_host_with_url_instance<'a>(
+    host: &'a str,
+    port: u16,
+    port_explicit: bool,
+    url_params: Option<&str>,
+) -> Result<Cow<'a, str>, String> {
+    use dbx_types::models::connection::{normalize_sqlserver_host_port, sqlserver_url_instance_name};
+
+    if port_explicit || !matches!(port, 0 | SQLSERVER_DEFAULT_PORT) || host.contains('\\') || url_params.is_none() {
+        return Ok(Cow::Borrowed(host));
+    }
+    let (normalized_host, embedded_port) = normalize_sqlserver_host_port(host);
+    if normalized_host.is_empty() || embedded_port.is_some() {
+        return Ok(Cow::Borrowed(host));
+    }
+
+    Ok(match sqlserver_url_instance_name(url_params)? {
+        Some(instance) => Cow::Owned(format!(r"{normalized_host}\{instance}")),
+        None => Cow::Borrowed(host),
+    })
+}
+
 fn query_result_row_limit(max_rows: Option<usize>) -> usize {
     max_rows.unwrap_or(MAX_ROWS).max(1)
 }
 
-/// How the TDS login authenticates to SQL Server.
+/// Splits a connection init script into the batches DBX executes on a new session.
 ///
-/// The Windows variants only exist when the crate is built with `windows-auth`
-/// on a Windows target; every other build rejects them with a platform message
-/// rather than silently falling back to SQL authentication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqlServerAuthMode<'a> {
-    /// SQL Server login (`sa`, an application login, ...).
-    Sql { user: &'a str, pass: &'a str },
-    /// Authenticate as the Windows user running the DBX process (SSPI).
-    WindowsIntegrated,
-    /// Authenticate with explicit Windows credentials. `user` is a plain account
-    /// name or `DOMAIN\\user`; tiberius splits the domain when present.
-    Windows { user: &'a str, pass: &'a str },
+/// SQL Server executes `GO`-separated chunks as independent batches; a module body
+/// (`CREATE PROCEDURE ...`) must stay in one batch, so this uses the same batch splitter
+/// as the editor instead of splitting on semicolons.
+fn sqlserver_init_script_batches(script: &str) -> Vec<String> {
+    dbx_sql_core::sql::split_sql_batches(script)
 }
 
-impl SqlServerAuthMode<'_> {
-    /// Resolves the tiberius auth method, or a platform error when a Windows
-    /// mode was requested on a build without SSPI support.
-    fn resolve(self) -> Result<AuthMethod, String> {
-        match self {
-            SqlServerAuthMode::Sql { user, pass } => Ok(AuthMethod::sql_server(user, pass)),
-            SqlServerAuthMode::WindowsIntegrated => windows_integrated_auth(),
-            SqlServerAuthMode::Windows { user, pass } => windows_credentials_auth(user, pass),
+/// Runs the connection init script on the just-opened physical session.
+///
+/// Every batch must succeed: a partially initialized session would silently keep the
+/// server defaults (for example `ARITHABORT OFF`), which is exactly the mismatch the init
+/// script exists to remove, so the connection fails with the failing batch number.
+async fn run_init_script(client: &mut SqlServerClient, script: &str) -> Result<(), String> {
+    for (index, batch) in sqlserver_init_script_batches(script).iter().enumerate() {
+        if batch.trim().is_empty() {
+            continue;
         }
+        let stream = client
+            .simple_query(batch.as_str())
+            .await
+            .map_err(|error| format!("Connection init script batch {} failed: {error}", index + 1))?;
+        stream
+            .into_results()
+            .await
+            .map_err(|error| format!("Connection init script batch {} failed: {error}", index + 1))?;
     }
+    Ok(())
 }
-
-#[cfg(all(windows, feature = "windows-auth"))]
-fn windows_integrated_auth() -> Result<AuthMethod, String> {
-    Ok(AuthMethod::Integrated)
-}
-
-#[cfg(not(all(windows, feature = "windows-auth")))]
-fn windows_integrated_auth() -> Result<AuthMethod, String> {
-    Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string())
-}
-
-#[cfg(all(windows, feature = "windows-auth"))]
-fn windows_credentials_auth(user: &str, pass: &str) -> Result<AuthMethod, String> {
-    Ok(AuthMethod::windows(user, pass))
-}
-
-#[cfg(not(all(windows, feature = "windows-auth")))]
-fn windows_credentials_auth(_user: &str, _pass: &str) -> Result<AuthMethod, String> {
-    Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string())
-}
-
-#[cfg(not(all(windows, feature = "windows-auth")))]
-const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
-    "Windows authentication requires DBX to run on Windows. Connect to this SQL Server with SQL Server
-     authentication, or run the desktop app on Windows.";
 
 pub async fn connect(
     host: &str,
@@ -403,39 +403,100 @@ pub async fn connect(
     url_params: Option<&str>,
     timeout: Duration,
 ) -> Result<SqlServerClient, String> {
-    connect_with_port_explicit(host, port, false, SqlServerAuthMode::Sql { user, pass }, database, url_params, timeout)
-        .await
+    connect_with_port_explicit(host, port, false, user, pass, database, url_params, timeout).await
 }
 
 /// Connect with an explicit port flag and optional JDBC-style URL params.
 ///
-/// When `encrypt=false` / `sqlserverEncryption=disabled` is present, skip the
-/// `EncryptionLevel::Required` attempt so non-TLS servers are not blocked for a
-/// full connect timeout before the Off/NotSupported fallbacks run.
+/// When `encrypt=false` / `sqlserverEncryption=disabled` is present for SQL Server
+/// username/password authentication, skip the `EncryptionLevel::Required` attempt so
+/// non-TLS servers are not blocked for a full connect timeout before the Off/NotSupported
+/// fallbacks run.
+/// `sqlserverAuth=windows` always requires TLS (`EncryptionLevel::Required`) and server
+/// certificate verification by default (unless `trustServerCertificate=true` is explicitly
+/// set to accept a self-signed certificate over TLS), and never falls back to `Off` or
+/// `NotSupported`.
 pub async fn connect_with_port_explicit(
     host: &str,
     port: u16,
     port_explicit: bool,
-    auth: SqlServerAuthMode<'_>,
+    user: &str,
+    pass: &str,
     database: Option<&str>,
     url_params: Option<&str>,
     timeout: Duration,
 ) -> Result<SqlServerClient, String> {
+    let auth_mode = sqlserver_authentication_mode(url_params)?;
+    let tls_policy = sqlserver_tls_policy(auth_mode, url_params)?;
+    let authentication = auth_mode.auth_method(user, pass)?;
+    let host = sqlserver_host_with_url_instance(host, port, port_explicit, url_params)?;
+    let host = host.as_ref();
+    match tls_policy {
+        SqlServerTlsPolicy::RequiredVerified(verification) => {
+            // Verified TLS connections (including Windows authentication by default) must never
+            // fall back to an unverified or unencrypted transport.
+            let encryption = tiberius::EncryptionLevel::Required;
+            return try_connect(
+                host,
+                port,
+                port_explicit,
+                &authentication,
+                database,
+                encryption,
+                Some(&verification),
+                timeout,
+            )
+            .await;
+        }
+        SqlServerTlsPolicy::RequiredTrustServerCertificate => {
+            // Explicit self-signed certificate opt-in for Windows authentication still requires
+            // TLS and must never fall back to Off or NotSupported.
+            let encryption = tiberius::EncryptionLevel::Required;
+            return try_connect(host, port, port_explicit, &authentication, database, encryption, None, timeout).await;
+        }
+        SqlServerTlsPolicy::LegacyCompatible => {}
+    }
     if sqlserver_native_encryption_disabled(url_params) {
         let skipped = "encryption was disabled by encrypt=false / sqlserverEncryption=disabled".to_string();
-        return try_connect_legacy_sqlserver_encryption(host, port, port_explicit, auth, database, timeout)
+        return try_connect_legacy_sqlserver_encryption(host, port, port_explicit, &authentication, database, timeout)
             .await
             .map_err(|fallback_errors| sqlserver_connect_failure_message(&skipped, &fallback_errors));
     }
 
-    match try_connect(host, port, port_explicit, auth, database, tiberius::EncryptionLevel::Required, timeout).await {
+    let encryption = tiberius::EncryptionLevel::Required;
+    match try_connect(host, port, port_explicit, &authentication, database, encryption, None, timeout).await {
         Ok(client) => Ok(client),
         Err(encrypted_error) => {
-            try_connect_legacy_sqlserver_encryption(host, port, port_explicit, auth, database, timeout)
+            try_connect_legacy_sqlserver_encryption(host, port, port_explicit, &authentication, database, timeout)
                 .await
                 .map_err(|fallback_errors| sqlserver_connect_failure_message(&encrypted_error, &fallback_errors))
         }
     }
+}
+
+/// Connect and run the connection-level init script on the new session.
+///
+/// SQL Server inherits SET options from the database unless the client sends them
+/// explicitly, so a client script is the only way to make every DBX session match the
+/// options another tool (SSMS sets `ARITHABORT ON`) uses. The script runs once per
+/// physical connection; pooled sessions each get their own copy of the settings.
+pub async fn connect_with_port_explicit_and_init_script(
+    host: &str,
+    port: u16,
+    port_explicit: bool,
+    user: &str,
+    pass: &str,
+    database: Option<&str>,
+    url_params: Option<&str>,
+    init_script: Option<&str>,
+    timeout: Duration,
+) -> Result<SqlServerClient, String> {
+    let mut client =
+        connect_with_port_explicit(host, port, port_explicit, user, pass, database, url_params, timeout).await?;
+    if let Some(script) = init_script.map(str::trim).filter(|script| !script.is_empty()) {
+        run_init_script(&mut client, script).await?;
+    }
+    Ok(client)
 }
 
 const SQLSERVER_LEGACY_TLS_HINT: &str = "This may be caused by an old SQL Server TLS/encryption configuration. \
@@ -525,13 +586,13 @@ async fn try_connect_legacy_sqlserver_encryption(
     host: &str,
     port: u16,
     port_explicit: bool,
-    auth: SqlServerAuthMode<'_>,
+    authentication: &AuthMethod,
     database: Option<&str>,
     timeout: Duration,
 ) -> Result<SqlServerClient, Vec<(&'static str, String)>> {
     let mut errors = Vec::new();
     for (label, encryption) in SQLSERVER_LEGACY_ENCRYPTION_FALLBACKS {
-        match try_connect(host, port, port_explicit, auth, database, encryption, timeout).await {
+        match try_connect(host, port, port_explicit, authentication, database, encryption, None, timeout).await {
             Ok(client) => return Ok(client),
             Err(error) => errors.push((label, error)),
         }
@@ -540,15 +601,127 @@ async fn try_connect_legacy_sqlserver_encryption(
     Err(errors)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SqlServerAuthenticationMode {
+    SqlServer,
+    Windows,
+}
+
+const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
+    "SQL Server Windows authentication requires DBX to run on Windows and uses the current Windows account.";
+
+impl SqlServerAuthenticationMode {
+    fn auth_method(self, user: &str, pass: &str) -> Result<AuthMethod, String> {
+        match self {
+            Self::SqlServer => Ok(AuthMethod::sql_server(user, pass)),
+            Self::Windows => {
+                #[cfg(windows)]
+                {
+                    Ok(AuthMethod::Integrated)
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string())
+                }
+            }
+        }
+    }
+}
+
+/// Split query-style and JDBC-style parameters without treating separators inside
+/// braced JDBC values (including escaped `}}`) as separate options.
+fn sqlserver_authentication_param_parts(params: &str) -> Result<Vec<&str>, String> {
+    let source = params.trim();
+    let source = source.strip_prefix('?').unwrap_or(source);
+    let bytes = source.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let mut in_braces = false;
+    while index < bytes.len() {
+        if in_braces {
+            if bytes[index] == b'}' && bytes.get(index + 1) == Some(&b'}') {
+                index += 1;
+            } else if bytes[index] == b'}' {
+                in_braces = false;
+            }
+        } else if bytes[index] == b'{' {
+            in_braces = true;
+        } else if matches!(bytes[index], b'&' | b';') {
+            parts.push(&source[start..index]);
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if in_braces {
+        return Err("Unterminated braced value in SQL Server URL parameters.".to_string());
+    }
+    parts.push(&source[start..]);
+    Ok(parts)
+}
+
+fn sqlserver_authentication_mode(url_params: Option<&str>) -> Result<SqlServerAuthenticationMode, String> {
+    let mut mode = None;
+    for part in sqlserver_authentication_param_parts(url_params.unwrap_or_default())? {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if !key.trim().eq_ignore_ascii_case("sqlserverAuth") {
+            continue;
+        }
+        let value = value.trim();
+        let value = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')).unwrap_or(value).trim();
+        let next = if value.eq_ignore_ascii_case("sql") {
+            SqlServerAuthenticationMode::SqlServer
+        } else if value.eq_ignore_ascii_case("windows") {
+            SqlServerAuthenticationMode::Windows
+        } else {
+            return Err("Unsupported SQL Server authentication mode. Use sqlserverAuth=sql or sqlserverAuth=windows."
+                .to_string());
+        };
+        if mode.is_some_and(|mode| mode != next) {
+            return Err("Conflicting sqlserverAuth parameters; specify a single authentication mode.".to_string());
+        }
+        mode = Some(next);
+    }
+    Ok(mode.unwrap_or(SqlServerAuthenticationMode::SqlServer))
+}
+
+/// Validate DBX's authentication option before selecting a native or legacy driver.
+/// JDBC's existing `integratedSecurity` option is intentionally left to that driver.
+pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profile: Option<&str>) -> Result<(), String> {
+    let mode = sqlserver_authentication_mode(url_params)?;
+    if mode == SqlServerAuthenticationMode::Windows {
+        if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
+            return Err(
+                "SQL Server Windows authentication requires the native SQL Server driver; disable legacy compatibility mode."
+                    .to_string(),
+            );
+        }
+        if !cfg!(windows) {
+            return Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string());
+        }
+        sqlserver_tls_policy(mode, url_params)?;
+    }
+    Ok(())
+}
+
+/// Whether DBX's native authentication option requests the current Windows process identity.
+pub fn sqlserver_uses_windows_authentication(url_params: Option<&str>) -> Result<bool, String> {
+    Ok(sqlserver_authentication_mode(url_params)? == SqlServerAuthenticationMode::Windows)
+}
+
 pub fn sqlserver_native_encryption_disabled(url_params: Option<&str>) -> bool {
     let Some(params) = url_params.map(str::trim).filter(|params| !params.is_empty()) else {
         return false;
     };
 
-    params.trim_start_matches('?').split(['&', ';']).filter_map(|pair| pair.split_once('=')).any(|(key, value)| {
+    let parts = sqlserver_authentication_param_parts(params)
+        .unwrap_or_else(|_| params.trim_start_matches('?').split(['&', ';']).collect());
+    parts.into_iter().filter_map(|pair| pair.split_once('=')).any(|(key, value)| {
         let key = key.trim();
-        let value = value.trim().to_ascii_lowercase();
-        let disabled = matches!(value.as_str(), "disabled" | "disable" | "false" | "0" | "off" | "no");
+        let value = value.trim();
+        let value = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')).unwrap_or(value).trim();
+        let disabled =
+            matches!(value.to_ascii_lowercase().as_str(), "disabled" | "disable" | "false" | "0" | "off" | "no");
         (key.eq_ignore_ascii_case("sqlserverEncryption") || key.eq_ignore_ascii_case("encrypt")) && disabled
     })
 }
@@ -558,18 +731,106 @@ fn is_sqlserver_tls_handshake_error(error: &str) -> bool {
     error.contains("tls") && (error.contains("handshake") || error.contains("eof") || error.contains("performing i/o"))
 }
 
+/// Server certificate verification requested with `trustServerCertificate=false`
+/// (or by default for Windows authentication).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SqlServerCertificateVerification {
+    /// CA certificate (`.pem`, `.crt` or `.der`) from `sslrootcert`; system roots when absent.
+    ca_file: Option<String>,
+    /// Name from `hostNameInCertificate`, used instead of the connection host for the TLS check.
+    host_name: Option<String>,
+}
+
+/// TLS policy for native SQL Server connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlServerTlsPolicy {
+    /// SQL Server username/password default: attempt TLS (trust_cert) and fall back to Off/NotSupported.
+    LegacyCompatible,
+    /// Require TLS (`EncryptionLevel::Required`) and verify the server certificate chain and host name.
+    /// Never falls back to `Off` or `NotSupported`.
+    RequiredVerified(SqlServerCertificateVerification),
+    /// Require TLS (`EncryptionLevel::Required`) with explicit opt-in (`trustServerCertificate=true`)
+    /// to accept a self-signed certificate. Never falls back to `Off` or `NotSupported`.
+    RequiredTrustServerCertificate,
+}
+
+fn parse_sqlserver_certificate_verification_options(
+    url_params: Option<&str>,
+) -> Result<SqlServerCertificateVerification, String> {
+    use dbx_types::models::connection::sqlserver_url_param;
+
+    let non_empty = |value: Option<String>| value.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty());
+    let ca_file = non_empty(sqlserver_url_param(url_params, "sslrootcert")?);
+    let host_name = non_empty(sqlserver_url_param(url_params, "hostNameInCertificate")?);
+    if let Some(name) = &host_name {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+            return Err("Invalid SQL Server hostNameInCertificate URL parameter".into());
+        }
+    }
+    Ok(SqlServerCertificateVerification { ca_file, host_name })
+}
+
+fn sqlserver_certificate_verification(
+    url_params: Option<&str>,
+) -> Result<Option<SqlServerCertificateVerification>, String> {
+    use dbx_types::models::connection::sqlserver_url_param;
+
+    let Some(trust) = sqlserver_url_param(url_params, "trustServerCertificate")? else {
+        return Ok(None);
+    };
+    match trust.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" => return Ok(None),
+        "false" | "no" | "0" => {}
+        _ => return Err("Invalid SQL Server trustServerCertificate URL parameter: expected true or false".into()),
+    }
+    if sqlserver_native_encryption_disabled(url_params) {
+        return Err("trustServerCertificate=false cannot be combined with encrypt=false".into());
+    }
+    Ok(Some(parse_sqlserver_certificate_verification_options(url_params)?))
+}
+
+fn sqlserver_tls_policy(
+    auth_mode: SqlServerAuthenticationMode,
+    url_params: Option<&str>,
+) -> Result<SqlServerTlsPolicy, String> {
+    use dbx_types::models::connection::sqlserver_url_param;
+
+    match auth_mode {
+        SqlServerAuthenticationMode::SqlServer => match sqlserver_certificate_verification(url_params)? {
+            Some(verification) => Ok(SqlServerTlsPolicy::RequiredVerified(verification)),
+            None => Ok(SqlServerTlsPolicy::LegacyCompatible),
+        },
+        SqlServerAuthenticationMode::Windows => {
+            if sqlserver_native_encryption_disabled(url_params) {
+                return Err(
+                    "SQL Server Windows authentication requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
+                        .to_string(),
+                );
+            }
+            let trust = sqlserver_url_param(url_params, "trustServerCertificate")?;
+            match trust.as_deref().map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+                None | Some("false" | "no" | "0") => Ok(SqlServerTlsPolicy::RequiredVerified(
+                    parse_sqlserver_certificate_verification_options(url_params)?,
+                )),
+                Some("true" | "yes" | "1") => Ok(SqlServerTlsPolicy::RequiredTrustServerCertificate),
+                Some(_) => {
+                    Err("Invalid SQL Server trustServerCertificate URL parameter: expected true or false".into())
+                }
+            }
+        }
+    }
+}
+
 async fn try_connect(
     host: &str,
     port: u16,
     port_explicit: bool,
-    auth: SqlServerAuthMode<'_>,
+    authentication: &AuthMethod,
     database: Option<&str>,
     encryption: tiberius::EncryptionLevel,
+    verification: Option<&SqlServerCertificateVerification>,
     timeout: Duration,
 ) -> Result<SqlServerClient, String> {
-    // Resolve the auth method once so a Windows-auth request on a non-Windows
-    // build fails immediately instead of degrading to SQL authentication.
-    let auth_method = auth.resolve()?;
     let deadline = tokio::time::Instant::now() + timeout;
     let (mut current_host, parsed_port) = dbx_types::models::connection::normalize_sqlserver_host_port(host);
     let mut current_port = parsed_port.unwrap_or(port);
@@ -587,11 +848,29 @@ async fn try_connect(
         } else {
             config.port(current_port);
         }
-        config.authentication(auth_method.clone());
+        config.authentication(authentication.clone());
         if let Some(db) = database {
             config.database(db);
         }
-        config.trust_cert();
+        // The TCP address is taken before `hostNameInCertificate` replaces the host used for the TLS check.
+        let addr = config.get_addr();
+        match verification {
+            Some(verification) => {
+                if let Some(ca_file) = &verification.ca_file {
+                    config.trust_cert_ca(ca_file);
+                }
+                // Routed connections are checked against the host the server redirected to.
+                if let Some(host_name) = verification.host_name.as_deref().filter(|_| redirects == 0) {
+                    if uses_named_instance_resolution {
+                        return Err("hostNameInCertificate cannot be used with a named instance resolved through \
+                                    SQL Server Browser; set the instance port explicitly"
+                            .into());
+                    }
+                    config.host(host_name);
+                }
+            }
+            None => config.trust_cert(),
+        }
         config.encryption(encryption);
 
         let remaining_connect = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -611,7 +890,7 @@ async fn try_connect(
                     }
                 })?
         } else {
-            tokio::time::timeout(remaining_connect, TcpStream::connect(config.get_addr()))
+            tokio::time::timeout(remaining_connect, TcpStream::connect(addr))
                 .await
                 .map_err(|_| format!("SQL Server connection timed out ({}s)", timeout.as_secs()))?
                 .map_err(|e| {
@@ -2808,10 +3087,16 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
         && object_kinds.iter().any(crate::types::CompletionAssistantObjectKind::is_table_like)
     {
         let object_like = sqlserver_completion_object_search_clause(request, &like_pattern);
+        // NOTE: Any session that creates a temp table inside an open transaction
+        // keeps its tempdb catalog rows locked until it commits. A READ COMMITTED
+        // scan of `tempdb.sys.all_objects` waits on those rows with no timeout,
+        // holding the only SQL Server metadata connection, so every later
+        // metadata request fails with the pool-busy error. Completion only needs
+        // candidate names, so dirty catalog reads are acceptable here.
         queries.push(format!(
             "SELECT TOP ({limit}) o.name, s.name AS schema_name, 'TABLE' AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type \
-             FROM tempdb.sys.all_objects o \
-             JOIN tempdb.sys.schemas s ON s.schema_id = o.schema_id \
+             FROM tempdb.sys.all_objects o WITH (NOLOCK) \
+             JOIN tempdb.sys.schemas s WITH (NOLOCK) ON s.schema_id = o.schema_id \
              WHERE o.type = 'U' {object_like}"
         ));
         return format!("SELECT * FROM ({}) AS dbx_completion ORDER BY name", queries.remove(0));
@@ -2871,7 +3156,17 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
         ));
     }
     if object_kinds.iter().any(|kind| matches!(kind, crate::types::CompletionAssistantObjectKind::Column)) {
-        let column_like = like_clause.replace("name_expr", "c.name");
+        // The shared object-search clause matches `o.name`/`ep.value`, which do
+        // not exist in the sys.columns query, so the column branch builds its
+        // own predicate and repeats the comment match against MS_Description
+        // when the caller asked for comment search (#15007).
+        let column_like = if like_pattern == "%" {
+            String::new()
+        } else if request.search_in_comments {
+            format!(" AND (LOWER(c.name) LIKE LOWER('{like_pattern}') ESCAPE '\\' OR LOWER(COALESCE(ep.value, '')) LIKE LOWER('{like_pattern}') ESCAPE '\\') ")
+        } else {
+            format!(" AND LOWER(c.name) LIKE LOWER('{like_pattern}') ESCAPE '\\' ")
+        };
         let parent_table_filter = request
             .parent_name
             .as_deref()
@@ -2880,10 +3175,11 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
             .unwrap_or_default();
         let object_visibility = sqlserver_visible_object_predicate();
         queries.push(format!(
-            "SELECT TOP ({limit}) c.name, s.name AS schema_name, 'COLUMN' AS object_type, s.name AS parent_schema, o.name AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, TYPE_NAME(c.user_type_id) AS data_type \
+            "SELECT TOP ({limit}) c.name, s.name AS schema_name, 'COLUMN' AS object_type, s.name AS parent_schema, o.name AS parent_name, ep.value AS object_comment, TYPE_NAME(c.user_type_id) AS data_type \
              FROM sys.columns c \
              JOIN sys.objects o ON o.object_id = c.object_id \
              JOIN sys.schemas s ON s.schema_id = o.schema_id \
+             OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
              WHERE o.type IN ('U','V') AND {object_visibility} {schema_filter} {parent_table_filter} {column_like} ORDER BY c.column_id"
         ));
     }
@@ -3024,12 +3320,34 @@ fn sqlserver_schema_name_predicate(schema: &str, schema_name_expression: &str) -
     format!("{schema_name_expression} = N'{}'", schema.replace('\'', "''"))
 }
 
-pub fn sqlserver_object_id_expression(schema: &str, table: &str) -> String {
+/// Resolves an unqualified object by name through `sys.objects`.
+///
+/// `OBJECT_SCHEMA_NAME` only exists from SQL Server 2008 on, so the blank-schema
+/// metadata used by DBX's SQL Server object tree failed on SQL Server 2005 with
+/// error 195 ("'OBJECT_SCHEMA_NAME' is not a recognized built-in function
+/// name") right after a table was created. The catalog lookup below keeps the
+/// same "find the object the caller means" semantics on every supported
+/// version: prefer the caller's default schema, then `dbo`, then any other
+/// schema.
+fn sqlserver_unqualified_object_lookup(table: &str, projection: &str) -> String {
     let table = table.replace('\'', "''");
+    format!(
+        "(SELECT TOP 1 {projection} FROM sys.objects dbx_object \
+         WHERE dbx_object.name = N'{table}' AND dbx_object.type IN ('U', 'V') \
+         ORDER BY CASE \
+             WHEN dbx_object.schema_id = SCHEMA_ID(SCHEMA_NAME()) THEN 0 \
+             WHEN dbx_object.schema_id = SCHEMA_ID(N'dbo') THEN 1 \
+             ELSE 2 END, \
+             dbx_object.schema_id)"
+    )
+}
+
+pub fn sqlserver_object_id_expression(schema: &str, table: &str) -> String {
     if schema.trim().is_empty() {
-        return format!("OBJECT_ID(QUOTENAME(N'{table}'))");
+        return sqlserver_unqualified_object_lookup(table, "dbx_object.object_id");
     }
 
+    let table = table.replace('\'', "''");
     let schema = schema.replace('\'', "''");
     format!("OBJECT_ID(QUOTENAME(N'{schema}') + N'.' + QUOTENAME(N'{table}'))")
 }
@@ -3037,8 +3355,8 @@ pub fn sqlserver_object_id_expression(schema: &str, table: &str) -> String {
 fn sqlserver_object_schema_name_predicate(schema: &str, table: &str, schema_name_expression: &str) -> String {
     if schema.trim().is_empty() {
         return format!(
-            "{schema_name_expression} = OBJECT_SCHEMA_NAME({})",
-            sqlserver_object_id_expression(schema, table)
+            "{schema_name_expression} = (SELECT dbx_schema.name FROM sys.schemas dbx_schema WHERE dbx_schema.schema_id = {})",
+            sqlserver_unqualified_object_lookup(table, "dbx_object.schema_id")
         );
     }
 
@@ -3170,7 +3488,63 @@ pub async fn list_object_statistics(
 }
 
 pub async fn get_columns(client: &mut SqlServerClient, schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
-    Ok(get_column_metadata(client, schema, table).await?.into_iter().map(|metadata| metadata.column).collect())
+    let mut metadata = get_column_metadata(client, schema, table).await?;
+    // A synonym has no columns of its own. The synonym lookup only runs when the
+    // name has no columns, so ordinary tables and views pay no extra round trip.
+    if metadata.is_empty() {
+        if let Some(target) = resolve_synonym_target(client, schema, table).await? {
+            metadata = get_column_metadata(client, &target.schema, &target.name).await?;
+        }
+    }
+    Ok(metadata.into_iter().map(|metadata| metadata.column).collect())
+}
+
+/// The table or view a synonym stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlServerSynonymTarget {
+    pub schema: String,
+    pub name: String,
+    pub is_view: bool,
+}
+
+fn sqlserver_synonym_target_sql() -> &'static str {
+    // Only a base object in the current database can be read with the local catalog
+    // views, so synonyms that name another database or a linked server resolve to nothing.
+    "SELECT SCHEMA_NAME(o.schema_id) AS target_schema, o.name AS target_name, o.type AS target_type \
+     FROM sys.synonyms sn \
+     JOIN sys.schemas s ON s.schema_id = sn.schema_id \
+     JOIN sys.objects o ON o.object_id = OBJECT_ID(sn.base_object_name) \
+     WHERE s.name = COALESCE(NULLIF(@P1, N''), SCHEMA_NAME()) \
+       AND sn.name = @P2 \
+       AND PARSENAME(sn.base_object_name, 4) IS NULL \
+       AND (PARSENAME(sn.base_object_name, 3) IS NULL OR PARSENAME(sn.base_object_name, 3) = DB_NAME()) \
+       AND o.type IN ('U', 'V')"
+}
+
+/// Resolves `schema.name` to the table or view behind it when it is a synonym.
+///
+/// Returns `None` for a name that is not a synonym, and for a synonym whose base object is
+/// missing, is not a table or view, or lives in another database or on a linked server.
+pub async fn resolve_synonym_target(
+    client: &mut SqlServerClient,
+    schema: &str,
+    name: &str,
+) -> Result<Option<SqlServerSynonymTarget>, String> {
+    let schema = schema.trim();
+    let rows = client
+        .query(sqlserver_synonym_target_sql(), &[&schema, &name])
+        .await
+        .map_err(|error| error.to_string())?
+        .into_first_result()
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(row) = rows.first() else { return Ok(None) };
+    let (Some(schema), Some(name)) = (row.get::<&str, _>(0), row.get::<&str, _>(1)) else { return Ok(None) };
+    Ok(Some(SqlServerSynonymTarget {
+        schema: schema.to_string(),
+        name: name.to_string(),
+        is_view: row.get::<&str, _>(2).is_some_and(|object_type| object_type.trim() == "V"),
+    }))
 }
 
 pub async fn get_column_metadata(
@@ -4261,7 +4635,112 @@ fn sqlserver_balanced_transaction_batch_can_use_execute(sql: &str) -> bool {
     saw_begin && saw_commit && transaction_depth == 0
 }
 
+/// Leading keywords of T-SQL statements that are not procedure calls. A name missing
+/// here only costs the simple-query path, so the list does not need to be exhaustive.
+const SQLSERVER_NON_PROCEDURE_LEADING_KEYWORDS: &[&str] = &[
+    "ADD",
+    "ALTER",
+    "BACKUP",
+    "BEGIN",
+    "BREAK",
+    "BULK",
+    "CHECKPOINT",
+    "CLOSE",
+    "COMMIT",
+    "CONTINUE",
+    "CREATE",
+    "DBCC",
+    "DEALLOCATE",
+    "DECLARE",
+    "DELETE",
+    "DENY",
+    "DISABLE",
+    "DROP",
+    "ELSE",
+    "ENABLE",
+    "END",
+    "EXEC",
+    "EXECUTE",
+    "FETCH",
+    "GOTO",
+    "GRANT",
+    "IF",
+    "INSERT",
+    "KILL",
+    "MERGE",
+    "OPEN",
+    "PRINT",
+    "RAISERROR",
+    "RECONFIGURE",
+    "RESTORE",
+    "RETURN",
+    "REVERT",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVE",
+    "SELECT",
+    "SET",
+    "SHUTDOWN",
+    "TABLE",
+    "THROW",
+    "TRUNCATE",
+    "UPDATE",
+    "USE",
+    "WAITFOR",
+    "WHILE",
+    "WITH",
+];
+
+fn skip_sqlserver_leading_trivia(sql: &str) -> &str {
+    let mut rest = sql.trim_start();
+    loop {
+        if rest.starts_with("--") {
+            rest = rest.split_once('\n').map_or("", |(_, tail)| tail).trim_start();
+        } else if rest.starts_with("/*") {
+            let mut comment_depth = 0usize;
+            let mut index = 0;
+            while index < rest.len() {
+                if rest[index..].starts_with("/*") {
+                    comment_depth += 1;
+                    index += 2;
+                } else if rest[index..].starts_with("*/") {
+                    comment_depth -= 1;
+                    index += 2;
+                    if comment_depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += next_char(rest, index).len_utf8();
+                }
+            }
+            rest = rest[index..].trim_start();
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// SQL Server runs a batch's first statement as a procedure call when it starts with a
+/// name instead of a keyword, so `dbo.list_users` behaves like `EXEC dbo.list_users`.
+fn sqlserver_batch_starts_with_implicit_procedure_call(sql: &str) -> bool {
+    let statements = crate::sql::split_sql_statements(sql);
+    let Some(first_statement) = statements.first() else {
+        return false;
+    };
+    let statement = skip_sqlserver_leading_trivia(first_statement);
+    // The token scan skips delimited identifiers, so `[dbo].[update]` must be recognized here.
+    if statement.starts_with(['[', '"']) {
+        return true;
+    }
+    top_level_sqlserver_tokens(statement).first().is_some_and(|token| {
+        token.start == 0 && !SQLSERVER_NON_PROCEDURE_LEADING_KEYWORDS.contains(&token.text.as_str())
+    })
+}
+
 fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
+    if sqlserver_batch_starts_with_implicit_procedure_call(sql) {
+        return true;
+    }
     crate::sql::split_sql_statements(sql).iter().any(|statement| {
         let tokens = top_level_sqlserver_tokens(statement);
         let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
@@ -4509,37 +4988,24 @@ fn first_sql_tokens(sql: &str, limit: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::SqlServerAuthMode;
-    #[cfg(not(all(windows, feature = "windows-auth")))]
-    use super::{windows_credentials_auth, windows_integrated_auth};
-
     #[test]
-    fn sql_auth_mode_resolves_without_any_platform_gate() {
-        let method = SqlServerAuthMode::Sql { user: "sa", pass: "secret" }.resolve();
-        assert!(method.is_ok());
+    fn init_script_splits_go_batches_and_keeps_module_batches() {
+        assert_eq!(
+            super::sqlserver_init_script_batches("SET ARITHABORT ON;\nSET ANSI_NULLS ON;"),
+            vec!["SET ARITHABORT ON;\nSET ANSI_NULLS ON;".to_string()]
+        );
+        let script = "CREATE PROCEDURE dbo.p AS\nBEGIN\n SELECT 1;\n SELECT 2;\nEND\nGO\nSET ARITHABORT ON";
+        let batches = super::sqlserver_init_script_batches(script);
+        assert_eq!(batches.len(), 2, "{batches:?}");
+        assert!(batches[0].starts_with("CREATE PROCEDURE dbo.p"));
+        assert_eq!(batches[1], "SET ARITHABORT ON");
     }
 
-    /// Windows auth is only usable on a Windows build with `windows-auth`
-    /// enabled. Everywhere else the driver must refuse instead of silently
-    /// degrading to SQL authentication.
-    #[cfg(not(all(windows, feature = "windows-auth")))]
     #[test]
-    fn windows_auth_modes_report_a_platform_error_without_windows_support() {
-        for error in [SqlServerAuthMode::WindowsIntegrated.resolve(), windows_integrated_auth()] {
-            let error = error.expect_err("Windows integrated auth must be rejected");
-            assert!(error.contains("requires DBX to run on Windows"), "{error}");
-        }
-        assert!(windows_credentials_auth("user", "secret").is_err());
-        assert!(SqlServerAuthMode::Windows { user: "user", pass: "secret" }.resolve().is_err());
-    }
-
-    #[cfg(all(windows, feature = "windows-auth"))]
-    #[test]
-    fn windows_auth_modes_resolve_on_windows() {
-        assert!(SqlServerAuthMode::WindowsIntegrated.resolve().is_ok());
-        assert!(SqlServerAuthMode::Windows { user: "DOMAIN\\user", pass: "secret" }.resolve().is_ok());
-        // A plain account name without a domain is accepted too.
-        assert!(SqlServerAuthMode::Windows { user: "user", pass: "secret" }.resolve().is_ok());
+    fn init_script_skips_blank_and_comment_only_input() {
+        let batches = super::sqlserver_init_script_batches("-- session options\n;\n\n");
+        assert!(batches.iter().all(|batch| !batch.trim().is_empty()), "{batches:?}");
+        assert!(super::sqlserver_init_script_batches("   \n\t").is_empty());
     }
 
     #[test]
@@ -4650,11 +5116,11 @@ mod tests {
         sqlserver_probe_explicit_alias, sqlserver_query_messages, sqlserver_query_transport_for_engine_edition,
         sqlserver_query_transport_for_request, sqlserver_referential_action, sqlserver_schema_name_predicate,
         sqlserver_spatial_marker, sqlserver_split_name_list, sqlserver_supports_session_database_switch,
-        sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
-        sqlserver_triggers_sql, sqlserver_visible_object_predicate, strip_dbx_sqlserver_row_number_column,
-        SqlServerDescribedColumn, SqlServerProbeOutputNameOverride, SqlServerQueryTransport, SqlServerRestoredColumn,
-        SqlServerResultSet, SqlServerSpatialColumn, SqlServerTdsEvent, SQLSERVER_COMPLETION_CONTEXT_SQL,
-        SQLSERVER_RESULT_TYPE_PROBE_SQL,
+        sqlserver_synonym_target_sql, sqlserver_table_comment_sql, sqlserver_table_objects_sql,
+        sqlserver_temporal_metadata_sql, sqlserver_triggers_sql, sqlserver_visible_object_predicate,
+        strip_dbx_sqlserver_row_number_column, SqlServerDescribedColumn, SqlServerProbeOutputNameOverride,
+        SqlServerQueryTransport, SqlServerRestoredColumn, SqlServerResultSet, SqlServerSpatialColumn,
+        SqlServerTdsEvent, SQLSERVER_COMPLETION_CONTEXT_SQL, SQLSERVER_RESULT_TYPE_PROBE_SQL,
     };
     use crate::types::{
         CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest, QueryResult,
@@ -4663,7 +5129,7 @@ mod tests {
     use chrono::NaiveDate;
     use std::time::Duration;
     use std::{borrow::Cow, time::Instant};
-    use tiberius::{Column, ColumnData, ColumnType, IntoSql};
+    use tiberius::{AuthMethod, Column, ColumnData, ColumnType, IntoSql};
 
     #[test]
     fn sqlserver_query_transport_detects_synapse_engine_editions() {
@@ -5104,6 +5570,90 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_host_with_url_instance_appends_instance_from_url_params() {
+        use std::borrow::Cow;
+
+        let host = "db.example.com";
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=SQLEXPRESS")),
+            Ok(Cow::Owned(r"db.example.com\SQLEXPRESS".to_string()))
+        );
+        // Semicolon-separated and case-insensitive keys, percent-encoded value.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 1433, false, Some(";InstanceName=SQL%45XPR%45SS")),
+            Ok(Cow::Owned(r"db.example.com\SQLEXPRESS".to_string()))
+        );
+        // Braced values keep whitespace and separators literally.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName={SQL EXPR}")),
+            Ok(Cow::Owned(r"db.example.com\SQL EXPR".to_string()))
+        );
+        // Duplicate keys: the last occurrence wins.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=OLD;instanceName=NEW")),
+            Ok(Cow::Owned(r"db.example.com\NEW".to_string()))
+        );
+        // No instanceName property leaves the host untouched.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("encrypt=true;applicationName=dbx")),
+            Ok(Cow::Borrowed(host))
+        );
+        // Empty instanceName is treated as absent.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=")),
+            Ok(Cow::Borrowed(host))
+        );
+        // Explicit port, non-default port, inline instance, or missing params all skip URL lookup.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 1433, true, Some("instanceName=SQLEXPRESS")),
+            Ok(Cow::Borrowed(host))
+        );
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 40030, false, Some("instanceName=SQLEXPRESS")),
+            Ok(Cow::Borrowed(host))
+        );
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(
+                r"db.example.com\INLINE",
+                0,
+                false,
+                Some("instanceName=SQLEXPRESS")
+            ),
+            Ok(Cow::Borrowed(r"db.example.com\INLINE"))
+        );
+        assert_eq!(super::sqlserver_host_with_url_instance(host, 0, false, None), Ok(Cow::Borrowed(host)));
+    }
+
+    #[test]
+    fn sqlserver_host_with_url_instance_validates_parsed_names() {
+        let host = "db.example.com";
+        // Host-embedded ports keep the host as-is instead of using the URL instance.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance("db.example.com,1433", 0, false, Some("instanceName=SQLEXPRESS")),
+            Ok(Cow::Borrowed("db.example.com,1433"))
+        );
+        // Names carrying host/port separators are rejected.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some(r"instanceName=BAD\NAME")),
+            Err("Invalid SQL Server instanceName URL parameter".to_string())
+        );
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=BAD:NAME")),
+            Err("Invalid SQL Server instanceName URL parameter".to_string())
+        );
+        // Control characters are rejected.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=BAD\u{0007}NAME")),
+            Err("Invalid SQL Server instanceName URL parameter".to_string())
+        );
+        // Undecodable percent sequences are rejected.
+        assert_eq!(
+            super::sqlserver_host_with_url_instance(host, 0, false, Some("instanceName=%FF%FE")),
+            Err("Invalid SQL Server instanceName URL parameter".to_string())
+        );
+    }
+
+    #[test]
     fn sqlserver_connect_uses_named_instance_resolution() {
         let source = include_str!("sqlserver.rs");
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
@@ -5120,6 +5670,212 @@ mod tests {
         assert!(super::sqlserver_native_encryption_disabled(Some("?sqlserverEncryption=false&applicationName=dbx")));
         assert!(super::sqlserver_native_encryption_disabled(Some("applicationName=dbx;encrypt=false")));
         assert!(super::sqlserver_native_encryption_disabled(Some("?Encrypt=0&applicationName=dbx")));
+    }
+
+    #[test]
+    fn sqlserver_certificate_verification_is_opt_in() {
+        use super::{sqlserver_certificate_verification, SqlServerCertificateVerification};
+
+        assert_eq!(sqlserver_certificate_verification(None), Ok(None));
+        assert_eq!(sqlserver_certificate_verification(Some("encrypt=true")), Ok(None));
+        assert_eq!(sqlserver_certificate_verification(Some("trustServerCertificate=true")), Ok(None));
+        assert_eq!(
+            sqlserver_certificate_verification(Some("encrypt=true;trustServerCertificate=false")),
+            Ok(Some(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+        // Desktop paths may contain spaces or separators: percent-encoded and brace-quoted values both work.
+        assert_eq!(
+            sqlserver_certificate_verification(Some(
+                "TrustServerCertificate=no&sslrootcert=C%3A%5Ccerts%5Cmy%20ca.pem&hostNameInCertificate=db.example.com"
+            )),
+            Ok(Some(SqlServerCertificateVerification {
+                ca_file: Some(r"C:\certs\my ca.pem".into()),
+                host_name: Some("db.example.com".into()),
+            }))
+        );
+        assert_eq!(
+            sqlserver_certificate_verification(Some("trustServerCertificate=false;sslrootcert={/certs/a;b.crt}")),
+            Ok(Some(SqlServerCertificateVerification { ca_file: Some("/certs/a;b.crt".into()), host_name: None }))
+        );
+    }
+
+    #[test]
+    fn sqlserver_certificate_verification_rejects_contradictions() {
+        use super::sqlserver_certificate_verification;
+
+        assert!(sqlserver_certificate_verification(Some("trustServerCertificate=maybe")).is_err());
+        assert!(sqlserver_certificate_verification(Some("trustServerCertificate=false;encrypt=false")).is_err());
+        assert!(sqlserver_certificate_verification(Some(
+            "trustServerCertificate=false&hostNameInCertificate=db.example.com%2Fx"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn sqlserver_verified_connections_do_not_fall_back() {
+        let source = include_str!("sqlserver.rs");
+        let connect = source.split("pub async fn connect_with_port_explicit(").nth(1).unwrap();
+        let connect = connect.split("const SQLSERVER_LEGACY_TLS_HINT").next().unwrap();
+        let guarded = connect.split("match tls_policy {").nth(1).unwrap();
+        let guarded = guarded.split("if sqlserver_native_encryption_disabled").next().unwrap();
+        assert!(guarded.contains("SqlServerTlsPolicy::RequiredVerified(verification)"));
+        assert!(guarded.contains("Some(&verification)"));
+        assert!(guarded.contains("SqlServerTlsPolicy::RequiredTrustServerCertificate"));
+        assert!(!guarded.contains("try_connect_legacy_sqlserver_encryption"));
+
+        let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
+        let try_connect = try_connect.split("fn row_to_json").next().unwrap();
+        let addr = try_connect.find("let addr = config.get_addr();").unwrap();
+        assert!(addr < try_connect.find("config.host(host_name)").unwrap());
+        assert!(try_connect.contains("TcpStream::connect(addr)"));
+    }
+
+    #[test]
+    fn sqlserver_windows_auth_uses_strict_tls_policy_by_default() {
+        use super::{
+            sqlserver_tls_policy, SqlServerAuthenticationMode as Mode, SqlServerCertificateVerification,
+            SqlServerTlsPolicy as Policy,
+        };
+
+        // Windows authentication defaults to TLS + server certificate verification.
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+        assert_eq!(
+            sqlserver_tls_policy(
+                Mode::Windows,
+                Some("sqlserverAuth=windows;sslrootcert={C:\\certs\\ca;1.pem};hostNameInCertificate=db.example.local")
+            ),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification {
+                ca_file: Some(r"C:\certs\ca;1.pem".into()),
+                host_name: Some("db.example.local".into()),
+            }))
+        );
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows;trustServerCertificate=false")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+
+        // Explicit opt-in allows self-signed certificates while still requiring TLS (never LegacyCompatible).
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows;trustServerCertificate=true")),
+            Ok(Policy::RequiredTrustServerCertificate)
+        );
+
+        // Disabling encryption or providing invalid TLS parameters is rejected for Windows auth.
+        for params in [
+            "sqlserverAuth=windows;encrypt=false",
+            "sqlserverAuth=windows;sqlserverEncryption=disabled",
+            "sqlserverAuth=windows;trustServerCertificate=true;encrypt=false",
+            "sqlserverAuth=windows;trustServerCertificate=maybe",
+            "sqlserverAuth=windows;hostNameInCertificate=bad/host",
+        ] {
+            assert!(sqlserver_tls_policy(Mode::Windows, Some(params)).is_err(), "expected error for {params}");
+        }
+
+        // SQL username/password authentication keeps existing compatibility behavior.
+        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, None), Ok(Policy::LegacyCompatible));
+        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, Some("encrypt=false")), Ok(Policy::LegacyCompatible));
+        assert_eq!(
+            sqlserver_tls_policy(Mode::SqlServer, Some("trustServerCertificate=true")),
+            Ok(Policy::LegacyCompatible)
+        );
+        assert_eq!(
+            sqlserver_tls_policy(Mode::SqlServer, Some("trustServerCertificate=false")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+    }
+
+    #[test]
+    fn sqlserver_authentication_defaults_to_existing_sql_credentials() {
+        use super::SqlServerAuthenticationMode as Mode;
+        for params in [None, Some(""), Some("applicationName=dbx"), Some("integratedSecurity=true")] {
+            assert_eq!(super::sqlserver_authentication_mode(params).unwrap(), Mode::SqlServer);
+        }
+        assert_eq!(Mode::SqlServer.auth_method("alice", "secret").unwrap(), AuthMethod::sql_server("alice", "secret"));
+    }
+
+    #[test]
+    fn sqlserver_authentication_accepts_query_and_jdbc_options() {
+        use super::SqlServerAuthenticationMode as Mode;
+        for params in [
+            "sqlserverAuth=windows",
+            "?SQLSERVERAUTH = WiNdOwS &applicationName=dbx",
+            "applicationName=dbx; sqlserverAuth = { windows }",
+            "sqlserverAuth=windows;SQLSERVERAUTH=WINDOWS",
+        ] {
+            assert_eq!(super::sqlserver_authentication_mode(Some(params)).unwrap(), Mode::Windows, "{params}");
+        }
+        assert_eq!(super::sqlserver_authentication_mode(Some("sqlserverAuth=SQL")).unwrap(), Mode::SqlServer);
+    }
+
+    #[test]
+    fn sqlserver_authentication_does_not_read_options_from_braced_values() {
+        use super::SqlServerAuthenticationMode as Mode;
+        for params in [
+            "applicationName={reports;sqlserverAuth=windows}",
+            "?applicationName={reports&sqlserverAuth=windows}&encrypt=false",
+            "applicationName={reports}};sqlserverAuth=windows};sqlserverAuth=sql",
+            "applicationName={报表;sqlserverAuth=windows};sqlserverAuth={sql}",
+        ] {
+            assert_eq!(super::sqlserver_authentication_mode(Some(params)).unwrap(), Mode::SqlServer, "{params}");
+        }
+        assert_eq!(
+            super::sqlserver_authentication_mode(Some(
+                "applicationName={reports;sqlserverAuth=sql};sqlserverAuth=windows"
+            ))
+            .unwrap(),
+            Mode::Windows
+        );
+    }
+
+    #[test]
+    fn sqlserver_authentication_rejects_invalid_or_conflicting_options() {
+        for params in ["sqlserverAuth=", "sqlserverAuth", "sqlserverAuth=kerberos", "sqlserverAuth={sql;windows}"] {
+            let error = super::sqlserver_authentication_mode(Some(params)).unwrap_err();
+            assert!(error.contains("Unsupported SQL Server authentication mode"), "{params}: {error}");
+        }
+        for params in ["sqlserverAuth=sql;sqlserverAuth=windows", "?sqlserverAuth=windows&SQLSERVERAUTH=sql"] {
+            let error = super::sqlserver_authentication_mode(Some(params)).unwrap_err();
+            assert!(error.contains("Conflicting sqlserverAuth"), "{params}: {error}");
+        }
+        assert!(super::sqlserver_authentication_mode(Some("applicationName={reports;sqlserverAuth=windows")).is_err());
+    }
+
+    #[test]
+    fn sqlserver_authentication_validates_driver_and_platform_before_connecting() {
+        use super::SqlServerAuthenticationMode as Mode;
+        for params in [None, Some("sqlserverAuth=sql"), Some("integratedSecurity=true")] {
+            assert!(super::validate_sqlserver_authentication(params, Some("sqlserver-legacy")).is_ok());
+        }
+        let params = Some("sqlserverAuth=windows");
+        let error = super::validate_sqlserver_authentication(params, Some("sqlserver-legacy")).unwrap_err();
+        assert!(error.contains("native SQL Server driver"));
+        #[cfg(windows)]
+        {
+            assert!(super::validate_sqlserver_authentication(params, None).is_ok());
+            assert!(super::validate_sqlserver_authentication(Some("sqlserverAuth=windows;encrypt=false"), None)
+                .unwrap_err()
+                .contains("requires TLS encryption"));
+            assert!(super::validate_sqlserver_authentication(
+                Some("sqlserverAuth=windows;trustServerCertificate=true"),
+                None
+            )
+            .is_ok());
+            assert_eq!(Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap(), AuthMethod::Integrated);
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                super::validate_sqlserver_authentication(params, None).unwrap_err(),
+                super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
+            );
+            assert_eq!(
+                Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap_err(),
+                super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
+            );
+        }
     }
 
     #[test]
@@ -5405,9 +6161,10 @@ mod tests {
             "127.0.0.1",
             hop1_port,
             true,
-            super::SqlServerAuthMode::Sql { user: "sa", pass: "password" },
+            &AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
+            None,
             Duration::from_secs(3),
         )
         .await;
@@ -5416,6 +6173,73 @@ mod tests {
         hop2_task.await.unwrap();
 
         assert!(client.is_ok(), "client connection failed: {:?}", client.err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sqlserver_windows_auth_never_falls_back_to_legacy_encryption() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+
+        for params in ["sqlserverAuth=windows", "sqlserverAuth=windows;trustServerCertificate=true"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let saw_plaintext_login = Arc::new(AtomicBool::new(false));
+            let attempts_server = Arc::clone(&attempts);
+            let login_flag = Arc::clone(&saw_plaintext_login);
+
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    attempts_server.fetch_add(1, Ordering::SeqCst);
+                    if read_mock_tds_packet(&mut socket).await.is_err() {
+                        continue;
+                    }
+                    // Advertise ENCRYPT_NOT_SUP (server does not support TLS).
+                    if socket.write_all(&mock_tds_prelogin_response()).await.is_err() {
+                        continue;
+                    }
+                    let _ = socket.flush().await;
+                    // Inspect the next packet (if any): Windows auth must attempt TLS (PreLogin-wrapped
+                    // ClientHello, packet type 0x12), never plaintext Login7 (packet type 0x10).
+                    if let Ok(packet) = read_mock_tds_packet(&mut socket).await {
+                        if packet.first() == Some(&0x10) {
+                            login_flag.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    // Close without completing TLS to simulate a server without TLS support.
+                    drop(socket);
+                }
+            });
+
+            let result = super::connect_with_port_explicit(
+                "127.0.0.1",
+                port,
+                true,
+                "",
+                "",
+                None,
+                Some(params),
+                Duration::from_secs(3),
+            )
+            .await;
+
+            server.abort();
+            assert!(result.is_err(), "Windows auth must fail when server does not support TLS ({params})");
+            assert_eq!(
+                attempts.load(Ordering::SeqCst),
+                1,
+                "Windows auth must not retry with Off/NotSupported legacy encryption fallbacks ({params})"
+            );
+            assert!(
+                !saw_plaintext_login.load(Ordering::SeqCst),
+                "Windows auth must never transmit Login7/SSPI without TLS ({params})"
+            );
+        }
     }
 
     #[tokio::test]
@@ -5465,9 +6289,10 @@ mod tests {
             "127.0.0.1",
             port1,
             true,
-            super::SqlServerAuthMode::Sql { user: "sa", pass: "password" },
+            &AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
+            None,
             Duration::from_secs(3),
         )
         .await;
@@ -5506,9 +6331,10 @@ mod tests {
             "127.0.0.1",
             hop1_port,
             true,
-            super::SqlServerAuthMode::Sql { user: "sa", pass: "password" },
+            &AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
+            None,
             Duration::from_secs(3),
         )
         .await;
@@ -5692,6 +6518,35 @@ mod tests {
             "UPDATE dbo.users SET note = 'BEGIN TRANSACTION; ROLLBACK' WHERE id = 1;"
         ));
         assert!(sqlserver_batch_can_use_execute("UPDATE dbo.users SET [rollback] = 1 WHERE id = 1;"));
+    }
+
+    #[test]
+    fn sqlserver_implicit_procedure_calls_keep_simple_query_path() {
+        for sql in [
+            "list_users",
+            "dbo.list_users;",
+            "[dbo].[list_users]",
+            "[dbo].[update] 1",
+            "\"dbo\".\"list_users\"",
+            "dbo.list_users @id = 1",
+            "-- run it\ndbo.list_users",
+            "/* outer /* inner */ UPDATE */ dbo.list_users",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        for sql in [
+            "-- comment only",
+            "/* [dbo].[list_users] */ UPDATE dbo.users SET active = 0;",
+            "-- dbo.list_users\nDELETE FROM dbo.users;",
+            "TRUNCATE TABLE dbo.users;",
+            "DROP TABLE dbo.users;",
+            "SET ANSI_NULLS ON;",
+            "USE [app];",
+            "GRANT INSERT ON dbo.users TO writer;",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
     }
 
     #[test]
@@ -5881,6 +6736,19 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_synonym_target_sql_reads_only_local_tables_and_views() {
+        let sql = sqlserver_synonym_target_sql();
+
+        assert!(sql.contains("FROM sys.synonyms sn"));
+        assert!(sql.contains("OBJECT_ID(sn.base_object_name)"));
+        assert!(sql.contains("COALESCE(NULLIF(@P1, N''), SCHEMA_NAME())"));
+        assert!(sql.contains("sn.name = @P2"));
+        assert!(sql.contains("PARSENAME(sn.base_object_name, 4) IS NULL"));
+        assert!(sql.contains("PARSENAME(sn.base_object_name, 3) = DB_NAME()"));
+        assert!(sql.contains("o.type IN ('U', 'V')"));
+    }
+
+    #[test]
     fn sqlserver_columns_sql_reads_computed_column_definitions() {
         let sql = sqlserver_columns_sql("dbo", "orders");
 
@@ -6054,9 +6922,37 @@ mod tests {
             "s.name = COALESCE((SELECT default_schema.name FROM sys.schemas default_schema WHERE default_schema.name = SCHEMA_NAME()), N'dbo')"
         );
         assert!(sqlserver_list_tables_sql("", None, None, None).contains(&predicate));
-        assert!(sqlserver_columns_sql("\t", "orders")
-            .contains("s.name = OBJECT_SCHEMA_NAME(OBJECT_ID(QUOTENAME(N'orders')))"),);
-        assert!(sqlserver_indexes_sql("", "orders").contains("OBJECT_ID(QUOTENAME(N'orders'))"));
+        let columns_sql = sqlserver_columns_sql("\t", "orders");
+        assert!(columns_sql.contains(
+            "s.name = (SELECT dbx_schema.name FROM sys.schemas dbx_schema WHERE dbx_schema.schema_id = (SELECT TOP 1 dbx_object.schema_id FROM sys.objects dbx_object"
+        ));
+        assert!(sqlserver_indexes_sql("", "orders")
+            .contains("(SELECT TOP 1 dbx_object.object_id FROM sys.objects dbx_object"));
+    }
+
+    #[test]
+    fn sqlserver_blank_schema_metadata_avoids_sql_server_2008_builtins() {
+        // OBJECT_SCHEMA_NAME is 2008+; SQL Server 2005 answers error 195, which broke
+        // column/index loads (including the refresh right after CREATE TABLE) there.
+        for sql in [
+            sqlserver_columns_sql("", "orders"),
+            sqlserver_indexes_sql("", "orders"),
+            sqlserver_indexes_sql("dbo", "orders"),
+            sqlserver_list_tables_sql("", None, None, None),
+            sqlserver_triggers_sql("", "orders"),
+            sqlserver_table_comment_sql("", "orders"),
+            sqlserver_synonym_target_sql().to_string(),
+        ] {
+            assert!(
+                !sql.to_ascii_uppercase().contains("OBJECT_SCHEMA_NAME"),
+                "SQL must stay SQL Server 2005 compatible: {sql}"
+            );
+        }
+
+        let columns_sql = sqlserver_columns_sql("", "orders");
+        assert!(columns_sql.contains("SCHEMA_ID(SCHEMA_NAME())"));
+        assert!(columns_sql.contains("SCHEMA_ID(N'dbo')"));
+        assert!(columns_sql.contains("dbx_object.name = N'orders'"));
     }
 
     #[test]
@@ -6270,9 +7166,37 @@ mod tests {
         assert!(sql.contains("FROM sys.columns c"));
         assert!(sql.contains("o.name = 'Users'"));
         assert!(sql.contains("LOWER(c.name) LIKE LOWER('%id%') ESCAPE '\\'"));
-        assert!(sql.contains("CAST(NULL AS NVARCHAR(MAX)) AS object_comment"));
+        assert!(sql.contains("ep.value AS object_comment"));
+        assert!(sql.contains("ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id"));
+        assert!(sql.contains("ep.name = N'MS_Description'"));
         assert!(sql.contains("ORDER BY c.column_id"));
         assert!(!sql.contains("AS dbx_completion ORDER BY name"));
+    }
+
+    #[test]
+    fn sqlserver_completion_assistant_column_search_can_match_comments() {
+        let request = CompletionAssistantRequest {
+            connection_id: "c1".to_string(),
+            database: "app".to_string(),
+            schema: Some("dbo".to_string()),
+            object_kinds: vec![CompletionAssistantObjectKind::Column],
+            mask: "order".to_string(),
+            case_sensitive: false,
+            global_search: false,
+            max_results: Some(50),
+            search_in_comments: true,
+            search_in_definitions: false,
+            parent_schema: Some("dbo".to_string()),
+            parent_name: Some("Users".to_string()),
+            match_mode: Some(CompletionAssistantMatchMode::Contains),
+        };
+
+        let sql = sqlserver_completion_assistant_sql(&request, 50);
+
+        // The comment predicate references the OUTER APPLY alias, so it must be
+        // valid inside the column query too (it previously had no ep source).
+        assert!(sql.contains("LOWER(COALESCE(ep.value, '')) LIKE LOWER('%order%') ESCAPE '\\'"));
+        assert!(sql.contains("OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep"));
     }
 
     #[test]
@@ -6320,7 +7244,8 @@ mod tests {
 
         let sql = sqlserver_completion_assistant_sql(&request, 100);
 
-        assert!(sql.contains("FROM tempdb.sys.all_objects o"));
+        assert!(sql.contains("FROM tempdb.sys.all_objects o WITH (NOLOCK)"));
+        assert!(sql.contains("JOIN tempdb.sys.schemas s WITH (NOLOCK)"));
         assert!(sql.contains("o.type = 'U'"));
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('#Temp%') ESCAPE '\\'"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(128)) AS parent_schema"));

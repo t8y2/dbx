@@ -445,6 +445,42 @@ describe("DataGrid custom page size persistence", () => {
 });
 
 describe("DataGrid SQL load-all exhaustion", () => {
+  it.each(["oracle", "oceanbase-oracle"])("reloads the first %s SQL page from offset zero when no cursor is available", async (databaseType) => {
+    const { host, paginate, settingsStore, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 145 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 1_000 });
+    gridState.value = {
+      context: "results",
+      databaseType,
+      pageSql: "SELECT * FROM (SELECT ID, DEF_TYPE FROM EVENTS ORDER BY DEF_TYPE) WHERE ROWNUM <= 100",
+      executedPageOffset: 0,
+      executedPageLimit: 100,
+      result: { columns: ["ID", "DEF_TYPE"], rows: Array.from({ length: 100 }, (_, i) => [i + 1, "02"]), has_more: false, affected_rows: 0, execution_time_ms: 0 },
+    };
+    await settle();
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
+    await settle();
+
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 1_000]);
+    expect(paginate.mock.calls[0]?.[4]).toBe(false);
+  });
+
+  it("keeps appending when there is an Oracle result cursor", async () => {
+    const { host, paginate, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 145 });
+    gridState.value = {
+      context: "results",
+      databaseType: "oracle",
+      result: { columns: ["ID"], rows: Array.from({ length: 100 }, (_, i) => [i + 1]), has_more: true, session_id: "oracle-cursor", affected_rows: 0, execution_time_ms: 0 },
+    };
+    await settle();
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
+    await settle();
+
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([100, 45]);
+    expect(paginate.mock.calls[0]?.[4]).toBe(true);
+  });
+
   it.each([0, 1])("stops after a %i-row tail and does not probe again", async (tailRows) => {
     const { host, paginate, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 100 });
     const result = (count: number, appended?: number) => ({ columns: ["id"], rows: Array.from({ length: count }, (_, i) => [i]), has_more: false, appended_from_row_count: appended, affected_rows: 0, execution_time_ms: 0 });
@@ -749,5 +785,95 @@ describe("DataGrid multi-chunk load-all run", () => {
     await settle();
 
     expect(paginate).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("DataGrid result column count", () => {
+  it.each(["results", "table-data"])("shows the returned column count for %s, including empty results", async (context) => {
+    const { host, gridState } = mountGrid();
+    gridState.value = { context, result: { columns: ["id", "name", "email"], rows: [[1, "Alice", "alice@example.test"]], affected_rows: 0, execution_time_ms: 1 } };
+    await settle();
+    const count = () => host.querySelector("[data-grid-column-count]")?.textContent;
+    expect(count()).toBe(i18n.global.t("grid.columnsCount", { count: 3 }));
+    gridState.value = { context, result: { columns: ["id", "name"], rows: [], affected_rows: 0, execution_time_ms: 1 } };
+    await settle();
+    expect(count()).toBe(i18n.global.t("grid.columnsCount", { count: 2 }));
+    gridState.value = { context, result: { columns: [], rows: [], affected_rows: 7, execution_time_ms: 1 } };
+    await settle();
+    expect(host.querySelector("[data-grid-column-count]")).toBeNull();
+    expect(host.textContent).toContain(i18n.global.t("grid.rowsAffected", { count: 7 }));
+  });
+});
+
+describe("total page count in the result footer (#13848)", () => {
+  function pageCount(host: HTMLElement) {
+    return host.querySelector("[data-pagination-total-pages]");
+  }
+
+  it("shows the total before the page-size menu and rounds a partial last page up", async () => {
+    const { host } = mountGrid({ totalRowCount: 251, pageOffset: 0 });
+    await settle();
+    const total = pageCount(host);
+    expect(total?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 3 }));
+    expect(total?.nextElementSibling?.textContent).toContain("100");
+  });
+
+  it("updates when the page size or exact result count changes", async () => {
+    const { host, gridState } = mountGrid({ totalRowCount: 251, pageOffset: 0 });
+    await settle();
+    gridState.value = { pageLimit: 200 };
+    await settle();
+    expect(pageCount(host)?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 2 }));
+    gridState.value = { pageLimit: 200, totalRowCount: 50 };
+    await settle();
+    expect(pageCount(host)?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 1 }));
+  });
+
+  it("does not invent a total when more rows exist and the count is unknown", async () => {
+    const { host, gridState } = mountGrid({ pageOffset: 0 });
+    gridState.value = {
+      totalRowCount: undefined,
+      result: markRaw({ columns: ["id"], rows: Array.from({ length: 100 }, (_, i) => [i]), affected_rows: 0, execution_time_ms: 0, has_more: true, page_has_more: true }),
+    };
+    await settle();
+    expect(pageCount(host)).toBeNull();
+  });
+
+  it("does not present an estimated count as an exact total", async () => {
+    const { host, gridState } = mountGrid({ totalRowCount: 1000, pageOffset: 0 });
+    gridState.value = {
+      totalRowCountIsExact: false,
+      result: markRaw({ columns: ["id"], rows: Array.from({ length: 100 }, (_, i) => [i]), affected_rows: 0, execution_time_ms: 0, has_more: true, page_has_more: true }),
+    };
+    await settle();
+    expect(pageCount(host)).toBeNull();
+  });
+
+  it("shows the last page once the backend confirms there are no more pages", async () => {
+    const { host, gridState } = mountGrid({ pageOffset: 200 });
+    gridState.value = {
+      totalRowCount: undefined,
+      result: markRaw({ columns: ["id"], rows: [[201]], affected_rows: 0, execution_time_ms: 0, page_has_more: false }),
+    };
+    await settle();
+    expect(pageCount(host)?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 3 }));
+  });
+
+  it("keeps empty results consistent with the existing single-page navigation", async () => {
+    const { host } = mountGrid({ totalRowCount: 0, pageOffset: 0, empty: true });
+    await settle();
+    expect(pageCount(host)?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 1 }));
+  });
+
+  it("hides the page count when pagination is disabled", async () => {
+    const { host } = mountGrid({ paginationEnabled: false });
+    await settle();
+    expect(pageCount(host)).toBeNull();
+  });
+
+  it("hides the page count in infinite-scroll mode", async () => {
+    const { host } = mountGrid({ infiniteScroll: true });
+    await settle();
+    expect(pageCount(host)).toBeNull();
   });
 });

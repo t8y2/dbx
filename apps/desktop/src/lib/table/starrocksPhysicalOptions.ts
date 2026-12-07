@@ -29,6 +29,8 @@ export interface StarRocksPhysicalOptionsDraft {
   bucketCount: string;
 }
 export interface CreateTableDialectOptions {
+  mysqlTableCharset?: import("@/lib/table/tableStructureEditorSql").MysqlTableCharsetChange;
+  paimon?: { partitionMode?: string; partitionTarget?: string; partitionGroups?: string; partitionRanges?: { name: string; lower: string; upper: string }[]; generatePartition?: boolean; partitionColumnIds: string[]; bucketColumnIds: string[]; bucketCount: string; propertyRows: [string, string][] };
   postgresForeignTable?: import("@/lib/table/postgresForeignTable").PostgresForeignTableCreateOptions;
   starrocks?: {
     timePartition?: { columnId: string; granularity: StarRocksTimeGranularity; interval?: number; additionalColumnIds: string[] };

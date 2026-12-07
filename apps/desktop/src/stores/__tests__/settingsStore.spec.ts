@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isProxy } from "vue";
 import {
   AI_PROVIDER_PARTNER_PRESETS,
+  AI_PROVIDER_VARIANT_PRESETS,
   CC_SWITCH_PROVIDER_ID,
   CC_SWITCH_PROVIDER_PRESET,
   AI_PROVIDER_PRESETS,
@@ -25,12 +26,61 @@ import {
   transitionRightSidebarPanels,
   WELCOME_PAGE_DEFAULT_VERSION,
   COMPACT_TAB_TITLE_DEFAULT_VERSION,
+  COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
 } from "@/stores/settingsStore";
 import type { AiConfigItem } from "@/types/ai";
-import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION } from "@/lib/dataGrid/dataGridCopyExtractor";
+import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION, DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { DEFAULT_MONO_FONT_FAMILY } from "@/lib/app/appFonts";
 
 describe("normalizeEditorSettings", () => {
+  it("defaults sidebar hover to enabled with a 300ms delay and validates saved values", () => {
+    const defaults = { sidebarHoverEnabled: true, sidebarHoverDelay: 300 };
+    expect(DEFAULT_EDITOR_SETTINGS).toMatchObject(defaults);
+    expect(normalizeEditorSettings({})).toMatchObject(defaults);
+    expect(normalizeEditorSettings({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 })).toMatchObject({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 });
+    expect(normalizeEditorSettings({ sidebarHoverEnabled: "false", sidebarHoverDelay: "500" } as any)).toMatchObject(defaults);
+    for (const invalid of [NaN, Infinity, null]) expect(normalizeEditorSettings({ sidebarHoverDelay: invalid } as any).sidebarHoverDelay).toBe(300);
+    expect(normalizeEditorSettings({ sidebarHoverDelay: 0 }).sidebarHoverDelay).toBe(100);
+    expect(normalizeEditorSettings({ sidebarHoverDelay: 9999 }).sidebarHoverDelay).toBe(2000);
+    expect(normalizeEditorSettings({ sidebarHoverDelay: 499.7 }).sidebarHoverDelay).toBe(500);
+  });
+
+  it("keeps manual export and toolbar preferences across updates and reloads", async () => {
+    const defaults = { defaultExportMode: "immediate", dataGridHideToolbarLabels: false };
+    expect(DEFAULT_EDITOR_SETTINGS).toMatchObject(defaults);
+    expect(normalizeEditorSettings({})).toMatchObject(defaults);
+    expect(normalizeEditorSettings({ defaultExportMode: "invalid", dataGridHideToolbarLabels: "true" } as any)).toMatchObject(defaults);
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    const changes = { defaultExportMode: "queued" as const, dataGridHideToolbarLabels: true };
+    settings.updateEditorSettings(changes);
+    expect(normalizeEditorSettings(JSON.parse(JSON.stringify(settings.editorSettings)))).toMatchObject(changes);
+    settings.updateEditorSettings(defaults as { defaultExportMode: "immediate"; dataGridHideToolbarLabels: boolean });
+    expect(settings.editorSettings).toMatchObject(defaults);
+  });
+
+  it("defaults dataGridOrderByVisible to true and dataGridWhereRatio to 0.5", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridOrderByVisible).toBe(true);
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridWhereRatio).toBe(0.5);
+    expect(normalizeEditorSettings({}).dataGridOrderByVisible).toBe(true);
+    expect(normalizeEditorSettings({}).dataGridWhereRatio).toBe(0.5);
+    expect(normalizeEditorSettings({ dataGridOrderByVisible: false }).dataGridOrderByVisible).toBe(false);
+    expect(normalizeEditorSettings({ dataGridWhereRatio: 0.7 }).dataGridWhereRatio).toBe(0.7);
+    expect(normalizeEditorSettings({ dataGridWhereRatio: 0.1 as any }).dataGridWhereRatio).toBe(0.5);
+    expect(normalizeEditorSettings({ dataGridWhereRatio: 0.95 as any }).dataGridWhereRatio).toBe(0.5);
+    expect(normalizeEditorSettings({ dataGridWhereRatio: "0.7" as any }).dataGridWhereRatio).toBe(0.5);
+  });
+
+  it("defaults the selection statistic to sum and validates every saved metric", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridSelectionSummaryMetric).toBe("sum");
+    expect(normalizeEditorSettings({}).dataGridSelectionSummaryMetric).toBe("sum");
+    expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: "unknown" as any }).dataGridSelectionSummaryMetric).toBe("sum");
+    for (const metric of ["sum", "average", "median", "min", "max", "count", "distinct", "cells", "rows"] as const) {
+      expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: metric }).dataGridSelectionSummaryMetric).toBe(metric);
+    }
+  });
+
   it("retains only an explicit legacy sidebar value without creating a global default", () => {
     expect(DEFAULT_EDITOR_SETTINGS).not.toHaveProperty("sidebarShowUserAdmin");
     expect(normalizeEditorSettings({})).not.toHaveProperty("sidebarShowUserAdmin");
@@ -67,6 +117,21 @@ describe("normalizeEditorSettings", () => {
     settings.updateEditorSettings({ includeDdlStorage: false, excludeDdlStorage: false } as any);
     expect(settings.editorSettings.includeDdlStorage).toBe(false);
     expect(settings.editorSettings).not.toHaveProperty("excludeDdlStorage");
+  });
+
+  it("migrates the legacy sidebar table click boolean in partial patches", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableClickNavigation: false } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableDoubleClickAction: "structure", sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("structure");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
   });
 
   it("migrates DDL storage choices to positive settings without retaining the legacy key", () => {
@@ -429,6 +494,12 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ sidebarDensity: 123 } as any).sidebarDensity).toBe("default");
   });
 
+  it("keeps original connection icons for missing or invalid saved preferences", () => {
+    expect(normalizeEditorSettings({}).sidebarConnectionIconStyle).toBe("classic");
+    expect(normalizeEditorSettings({ sidebarConnectionIconStyle: "badge" }).sidebarConnectionIconStyle).toBe("badge");
+    expect(normalizeEditorSettings({ sidebarConnectionIconStyle: "unknown" } as any).sidebarConnectionIconStyle).toBe("classic");
+  });
+
   it("uses inline comments by default and preserves legacy comment visibility", () => {
     expect(normalizeEditorSettings({}).sidebarObjectInfoMode).toBe("comment-inline");
     expect(normalizeEditorSettings({ sidebarObjectInfoMode: "comment-aligned" }).sidebarObjectInfoMode).toBe("comment-aligned");
@@ -456,6 +527,13 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ sidebarShowConnectionNotes: false }).sidebarShowConnectionNotes).toBe(false);
   });
 
+  it("hides connection endpoints by default and normalizes non-boolean values", () => {
+    expect(normalizeEditorSettings({}).sidebarShowConnectionEndpoints).toBe(false);
+    expect(normalizeEditorSettings({ sidebarShowConnectionEndpoints: true }).sidebarShowConnectionEndpoints).toBe(true);
+    expect(normalizeEditorSettings({ sidebarShowConnectionEndpoints: false }).sidebarShowConnectionEndpoints).toBe(false);
+    expect(normalizeEditorSettings({ sidebarShowConnectionEndpoints: "yes" } as any).sidebarShowConnectionEndpoints).toBe(false);
+  });
+
   it("shows sidebar tooltips by default and preserves an explicit opt-out", () => {
     expect(normalizeEditorSettings({}).sidebarShowTooltips).toBe(true);
     expect(normalizeEditorSettings({ sidebarShowTooltips: false }).sidebarShowTooltips).toBe(false);
@@ -481,6 +559,13 @@ describe("normalizeEditorSettings", () => {
 
   it("enables automatic table aliases by default", () => {
     expect(normalizeEditorSettings({}).autoAliasTables).toBe(true);
+  });
+
+  it("preserves legacy column comments by default and accepts an explicit opt-out", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments).toBe(true);
+    expect(normalizeEditorSettings({}).batchColumnSelectionIncludeComments).toBe(true);
+    expect(normalizeEditorSettings({ batchColumnSelectionIncludeComments: false }).batchColumnSelectionIncludeComments).toBe(false);
+    expect(normalizeEditorSettings({ batchColumnSelectionIncludeComments: "false" as any }).batchColumnSelectionIncludeComments).toBe(true);
   });
 
   it("preserves disabled automatic table aliases", () => {
@@ -655,6 +740,18 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ deepLinkConnectionConfirmMode: "sometimes" } as any).deepLinkConnectionConfirmMode).toBe("always");
   });
 
+  it("keeps duplicate tab titles on ordinal by default and accepts the connection-name mode", () => {
+    // 老配置文件没有这个字段时保持历史行为（序号），升级不该改变已有标签栏。
+    expect(normalizeEditorSettings({}).duplicateTabTitleMode).toBe("ordinal");
+    expect(DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode).toBe("ordinal");
+    expect(normalizeEditorSettings({ duplicateTabTitleMode: "ordinal" }).duplicateTabTitleMode).toBe("ordinal");
+    expect(normalizeEditorSettings({ duplicateTabTitleMode: "connection" }).duplicateTabTitleMode).toBe("connection");
+    // 非法值（含旧版布尔/数字）一律回落默认值。
+    for (const invalid of ["connection-name", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ duplicateTabTitleMode: invalid } as any).duplicateTabTitleMode).toBe("ordinal");
+    }
+  });
+
   it("remembers connection databases by default and sanitizes the stored map", () => {
     expect(normalizeEditorSettings({}).rememberConnectionDatabaseOnDelete).toBe(true);
     expect(normalizeEditorSettings({ rememberConnectionDatabaseOnDelete: false }).rememberConnectionDatabaseOnDelete).toBe(false);
@@ -719,6 +816,13 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ dataGridCopyExtractor: "invalid" as any }).dataGridCopyExtractor).toBe("smart");
   });
 
+  it("normalizes the persisted Smart Copy single-column format", () => {
+    expect(normalizeEditorSettings({}).dataGridSmartSingleColumnFormat).toBe("default");
+    expect(normalizeEditorSettings({ dataGridSmartSingleColumnFormat: "json" }).dataGridSmartSingleColumnFormat).toBe("json");
+    expect(normalizeEditorSettings({ dataGridSmartSingleColumnFormat: "sql-inserts" as any }).dataGridSmartSingleColumnFormat).toBe("default");
+    expect(normalizeEditorSettings({ dataGridSmartSingleColumnFormat: "invalid" as any }).dataGridSmartSingleColumnFormat).toBe("default");
+  });
+
   it("normalizes persistent extractor configuration fail-fast defaults", () => {
     const defaults = normalizeEditorSettings({}).dataGridExtractorOptions;
     expect(defaults.dsv).toMatchObject({
@@ -746,9 +850,24 @@ describe("normalizeEditorSettings", () => {
     expect(configured.dsv.quotePolicy).toBe("always");
     expect(configured.sql.insertMode).toBe("row-by-row");
     expect(configured.json.pretty).toBe(false);
-    const visible = normalizeEditorSettings({ dataGridVisibleCopyExtractors: ["php", "php", "unknown"] }).dataGridVisibleCopyExtractors;
+    const visible = normalizeEditorSettings({ dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION, dataGridVisibleCopyExtractors: ["php", "php", "unknown"] }).dataGridVisibleCopyExtractors;
     expect(visible).toEqual(["php"]);
     expect(normalizeEditorSettings({ dataGridVisibleCopyExtractors: [] }).dataGridVisibleCopyExtractors).toEqual([]);
+  });
+
+  it("adds SQL DELETE to legacy visible copy formats without restoring hidden formats", () => {
+    const legacy = normalizeEditorSettings({ dataGridVisibleCopyExtractors: ["raw", "php"] });
+    expect(legacy.dataGridVisibleCopyExtractors).toEqual(["raw", "sql-deletes", "php"]);
+    expect(legacy.dataGridVisibleCopyExtractorsMigrationVersion).toBe(DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION);
+
+    const current = normalizeEditorSettings({
+      dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
+      dataGridVisibleCopyExtractors: ["raw", "php"],
+    });
+    expect(current.dataGridVisibleCopyExtractors).toEqual(["raw", "php"]);
+
+    const intentionallyEmpty = normalizeEditorSettings({ dataGridVisibleCopyExtractors: [] });
+    expect(intentionallyEmpty.dataGridVisibleCopyExtractors).toEqual([]);
   });
 
   it("migrates the legacy NULL clipboard sentinel once", () => {
@@ -930,6 +1049,17 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ globalQueryTimeoutSecs: 3601 }).globalQueryTimeoutSecs).toBe(3600);
     expect(normalizeEditorSettings({ connectTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).connectTimeoutInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({ queryTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).queryTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({}).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: -1 }).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: 3601 }).globalWriteTimeoutSecs).toBe(3600);
+    expect(normalizeEditorSettings({}).globalIdleDisconnectSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalIdleDisconnectSecs: 90_000 }).globalIdleDisconnectSecs).toBe(86400);
+    expect(normalizeEditorSettings({}).globalKeepaliveIntervalSecs).toBe(30);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 0 }).globalKeepaliveIntervalSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 9999 }).globalKeepaliveIntervalSecs).toBe(3600);
+    expect(normalizeEditorSettings({ writeTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).writeTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ idleDisconnectInheritConnectionIds: ["one", "one", " ", "two"] }).idleDisconnectInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ keepaliveIntervalInheritConnectionIds: ["one", "one", " ", "two"] }).keepaliveIntervalInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({}).timeoutInheritanceMigrationVersion).toBe(0);
     expect(normalizeEditorSettings({ queryTimeoutInheritanceMigrationVersion: 1 } as any).timeoutInheritanceMigrationVersion).toBe(1);
     expect(normalizeEditorSettings({ timeoutInheritanceMigrationVersion: 2 }).timeoutInheritanceMigrationVersion).toBe(2);
@@ -1008,6 +1138,13 @@ describe("normalizeDesktopSettings", () => {
     expect(normalizeDesktopSettings({ metadata_cache_max_memory_mb: 1 }).metadata_cache_max_memory_mb).toBe(16);
     expect(normalizeDesktopSettings({ metadata_cache_max_memory_mb: 384 }).metadata_cache_max_memory_mb).toBe(384);
     expect(normalizeDesktopSettings({ metadata_cache_max_memory_mb: 513 }).metadata_cache_max_memory_mb).toBe(64);
+  });
+
+  it("falls back non-positive sidebar table page sizes to the default", () => {
+    expect(normalizeDesktopSettings({}).sidebar_table_page_size).toBe(1000);
+    expect(normalizeDesktopSettings({ sidebar_table_page_size: 500 }).sidebar_table_page_size).toBe(500);
+    expect(normalizeDesktopSettings({ sidebar_table_page_size: 0 }).sidebar_table_page_size).toBe(1000);
+    expect(normalizeDesktopSettings({ sidebar_table_page_size: -10 }).sidebar_table_page_size).toBe(1000);
   });
 
   it("defaults DuckDB worker process isolation to disabled for old settings", () => {
@@ -1295,6 +1432,14 @@ describe("normalizeEditorSettings - colorizeConnectionTabsScope", () => {
   });
 });
 
+describe("normalizeEditorSettings - crossWindowTabDragPreviewEnabled", () => {
+  it("defaults to enabled and only accepts booleans", () => {
+    expect(normalizeEditorSettings({}).crossWindowTabDragPreviewEnabled).toBe(true);
+    expect(normalizeEditorSettings({ crossWindowTabDragPreviewEnabled: false }).crossWindowTabDragPreviewEnabled).toBe(false);
+    expect(normalizeEditorSettings({ crossWindowTabDragPreviewEnabled: "false" } as any).crossWindowTabDragPreviewEnabled).toBe(true);
+  });
+});
+
 describe("normalizeEditorSettings - tabMaxWidth", () => {
   it("defaults tabMaxWidth to 0", () => {
     expect(normalizeEditorSettings({}).tabMaxWidth).toBe(0);
@@ -1459,21 +1604,9 @@ describe("settingsStore AI API key normalization", () => {
   });
 
   it("provides the current partner default models", () => {
-    expect(AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === "jalapeno-cloud")).toMatchObject({
-      model: "GLM-5.3",
-      models: [{ name: "GLM-5.3" }, { name: "DeepSeek-V4-Pro" }, { name: "MiniMax-M3" }],
-    });
     expect(AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === "hualong-ai")).toMatchObject({
       model: "deepseek-v4.1-flash",
       models: [{ name: "deepseek-v4.1-flash" }],
-    });
-    expect(AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === "aicodemirror")).toMatchObject({
-      endpoint: "https://api.aicodemirror.ai/v1",
-      provider: "openai-compatible",
-      authMethod: "bearer",
-      requiresApiKey: true,
-      websiteUrl: "https://www.aicodemirror.ai/register?invitecode=DK44NH",
-      badgeKey: "ai.aicodemirrorSponsored",
     });
   });
 
@@ -1514,31 +1647,6 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetOption("hualong-ai").model).toBe("deepseek-v4.1-flash");
   });
 
-  it("adds HiAPI as a sponsored partner preset", () => {
-    const preset = getAiProviderPresetOption("hiapi");
-
-    expect(AI_PROVIDER_PARTNER_PRESETS.find((candidate) => candidate.id === "hiapi")).toBe(preset);
-    expect(preset).toMatchObject({
-      id: "hiapi",
-      label: "HiAPI",
-      iconPath: "/icons/ai/hiapi.png",
-      group: "partner",
-      provider: "openai-compatible",
-      endpoint: "https://api.hiapi.ai/v1",
-      model: "",
-      models: [{ name: "glm-5.3" }, { name: "deepseek-v4-flash" }, { name: "deepseek-v4.1-flash" }, { name: "gpt-6-astra" }, { name: "claude-sonnet-4-6" }, { name: "kimi-k3" }],
-      apiStyle: "completions",
-      authMethod: "bearer",
-      requiresApiKey: true,
-      websiteUrl: "https://www.hiapi.ai/invite/dbx?utm_source=dbx&utm_medium=affiliate&utm_campaign=backlink&utm_content=ai-provider",
-      apiKeyUrl: "https://www.hiapi.ai/invite/dbx?utm_source=dbx&utm_medium=affiliate&utm_campaign=backlink&utm_content=ai-provider",
-      descriptionKey: "ai.hiapiDescription",
-      badgeKey: "ai.hiapiSponsored",
-    });
-    expect(getAiProviderPreset("openai-compatible", "https://api.hiapi.ai/v1")).toBe(preset);
-    expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.HIAPI.AI/v1/ ")).toBe("hiapi");
-  });
-
   it("adds PackyAPI as a sponsored partner preset without a default model", () => {
     const preset = getAiProviderPresetOption("packyapi");
 
@@ -1564,6 +1672,31 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
+    const preset = getAiProviderPresetOption("x6ai");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(preset).toMatchObject({
+      id: "x6ai",
+      label: "x6.ai",
+      iconPath: "/icons/ai/x6ai.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://api.x6.ai/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      apiKeyUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      descriptionKey: "ai.x6aiDescription",
+      badgeKey: "ai.x6aiSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
+  });
+
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-CN")).toBe("https://api.minimaxi.com/v1");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-TW")).toBe("https://api.minimax.io/v1");
@@ -1575,6 +1708,29 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "zh-CN")).toBe("https://open.bigmodel.cn/api/paas/v4");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "zh-TW")).toBe("https://api.z.ai/api/paas/v4");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "en")).toBe("https://api.z.ai/api/paas/v4");
+  });
+
+  it("offers a Zhipu Coding Plan variant that stays on the zhipu provider", () => {
+    const preset = getAiProviderPresetOption("zhipu-coding-plan");
+
+    expect(AI_PROVIDER_VARIANT_PRESETS).toContain(preset);
+    expect(preset).toMatchObject({
+      id: "zhipu-coding-plan",
+      provider: "zhipu",
+      endpoint: "https://open.bigmodel.cn/api/coding/paas/v4",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+    });
+    expect(getAiProviderPresetDefaultEndpoint(preset, "zh-CN")).toBe("https://open.bigmodel.cn/api/coding/paas/v4");
+    expect(getAiProviderPresetDefaultEndpoint(preset, "en")).toBe("https://api.z.ai/api/coding/paas/v4");
+
+    // Saved configs map back to the variant by endpoint, in either region, and the plain Zhipu endpoints stay on the plain preset.
+    expect(getAiProviderPresetId("zhipu", "https://open.bigmodel.cn/api/coding/paas/v4/")).toBe("zhipu-coding-plan");
+    expect(getAiProviderPresetId("zhipu", " HTTPS://API.Z.AI/api/coding/paas/v4 ")).toBe("zhipu-coding-plan");
+    expect(getAiProviderPresetId("zhipu", "https://open.bigmodel.cn/api/paas/v4")).toBe("zhipu");
+    expect(getAiProviderPreset("zhipu", "https://api.z.ai/api/paas/v4")).toBe(AI_PROVIDER_PRESETS.zhipu);
+    expect(normalizeAiConfig({ endpoint: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3" }).provider).toBe("zhipu");
   });
 
   it("keeps the CC-SWITCH provider entry UI-only", () => {
@@ -1733,6 +1889,51 @@ describe("settingsStore persisted settings initialization", () => {
     setActivePinia(createPinia());
   });
 
+  it("persists sidebar hover preferences across restarts and restores defaults", async () => {
+    let saved: Record<string, unknown> | null = null;
+    vi.doMock("@/lib/backend/api", () => ({
+      loadEditorSettings: async () => saved,
+      saveEditorSettings: async (settings: Record<string, unknown>) => {
+        saved = JSON.parse(JSON.stringify(settings));
+      },
+    }));
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 });
+    await store.persistEditorSettings();
+    setActivePinia(createPinia());
+    const restarted = useSettingsStore();
+    await restarted.initEditorSettings();
+    expect(restarted.editorSettings).toMatchObject({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 });
+    restarted.updateEditorSettings({ sidebarHoverDelay: 9999 });
+    expect(restarted.editorSettings.sidebarHoverDelay).toBe(2000);
+    restarted.updateEditorSettings({ sidebarHoverEnabled: DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled, sidebarHoverDelay: DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay });
+    expect(restarted.editorSettings).toMatchObject({ sidebarHoverEnabled: true, sidebarHoverDelay: 300 });
+  });
+
+  it("persists and restores the chosen selection statistic after restarting the store", async () => {
+    let persistedSettings: Record<string, unknown> | null = null;
+    const loadEditorSettings = vi.fn(async () => persistedSettings);
+    const saveEditorSettings = vi.fn(async (settings: Record<string, unknown>) => {
+      persistedSettings = JSON.parse(JSON.stringify(settings));
+    });
+    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
+
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    expect(store.editorSettings.dataGridSelectionSummaryMetric).toBe("sum");
+    store.updateEditorSettings({ dataGridSelectionSummaryMetric: "average" });
+    await store.persistEditorSettings();
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ dataGridSelectionSummaryMetric: "average" }));
+
+    setActivePinia(createPinia());
+    const restartedStore = useSettingsStore();
+    await restartedStore.initEditorSettings();
+    expect(restartedStore.editorSettings.dataGridSelectionSummaryMetric).toBe("average");
+  });
+
   it.each(["persisted", "legacy"])("preserves a %s global opt-out through unrelated saves until connection migration", async (source) => {
     const old = { sidebarShowUserAdmin: false, theme: "xcode-dark" };
     const data = new Map(source === "legacy" ? [["dbx-editor-settings", JSON.stringify(old)]] : []);
@@ -1881,6 +2082,46 @@ describe("settingsStore persisted settings initialization", () => {
     expect(store.editorSettings.compactTabTitle).toBe(false);
     await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledTimes(2));
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ compactTabTitle: false, compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION }));
+  });
+
+  it("migrates the legacy 500ms completion delay to the 50ms default but keeps deliberate values", () => {
+    const stamp = { completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION };
+    expect(DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs).toBe(50);
+    // Fresh blobs take the new default and the marker.
+    expect(normalizeEditorSettings({})).toMatchObject({ completionAutoActivationDelayMs: 50, ...stamp });
+    // An unstamped 500 is the old default rather than a choice.
+    expect(normalizeEditorSettings({ completionAutoActivationDelayMs: 500 })).toMatchObject({ completionAutoActivationDelayMs: 50, ...stamp });
+    // Any other unstamped value was set on purpose, including 0 and values near 500.
+    for (const value of [0, 100, 499, 501, 2000]) {
+      expect(normalizeEditorSettings({ completionAutoActivationDelayMs: value })).toMatchObject({ completionAutoActivationDelayMs: value, ...stamp });
+    }
+    // A stamped 500 is an explicit choice and survives.
+    expect(normalizeEditorSettings({ completionAutoActivationDelayMs: 500, ...stamp }).completionAutoActivationDelayMs).toBe(500);
+  });
+
+  it("persists the migrated completion delay and keeps a later explicit 500", async () => {
+    const loadEditorSettings = vi.fn().mockResolvedValueOnce({
+      completionAutoActivationDelayMs: 500,
+      executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
+      sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
+      dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
+    });
+    const saveEditorSettings = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
+
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(50);
+    await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledOnce());
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ completionAutoActivationDelayMs: 50, completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION }));
+
+    // Choosing 500 again must stick now that the marker is stamped.
+    store.updateEditorSettings({ completionAutoActivationDelayMs: 500 });
+    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(500);
+    await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledTimes(2));
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ completionAutoActivationDelayMs: 500, completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION }));
   });
 
   it("does not re-migrate an already stamped compact tab title", async () => {
@@ -2249,6 +2490,20 @@ describe("settingsStore persisted settings initialization", () => {
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarShowConnectionNotes: true }));
   });
 
+  it("persists sidebarShowConnectionEndpoints update", async () => {
+    const loadEditorSettings = vi.fn().mockResolvedValue({ sidebarShowConnectionEndpoints: false });
+    const saveEditorSettings = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
+
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    await store.updateEditorSettingsAndPersist({ sidebarShowConnectionEndpoints: true });
+    expect(store.editorSettings.sidebarShowConnectionEndpoints).toBe(true);
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarShowConnectionEndpoints: true }));
+  });
+
   it("persists preferredExportPath update", async () => {
     const loadEditorSettings = vi.fn().mockResolvedValue({ preferredExportPath: "" });
     const saveEditorSettings = vi.fn().mockResolvedValue(undefined);
@@ -2337,10 +2592,12 @@ describe("settingsStore editor settings persistence", () => {
   it("rolls back a failed atomic update and allows retry", async () => {
     const loadEditorSettings = vi.fn().mockResolvedValue({
       ignoredUpdateVersion: "",
+      updateChannel: "stable",
       executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockRejectedValueOnce(new Error("save failed")).mockResolvedValueOnce(undefined);
     vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
@@ -2386,10 +2643,12 @@ describe("settingsStore editor settings persistence", () => {
     let resolveFirstSave!: () => void;
     const loadEditorSettings = vi.fn().mockResolvedValue({
       ignoredUpdateVersion: "",
+      updateChannel: "stable",
       executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockImplementationOnce(
       () =>
@@ -2423,11 +2682,13 @@ describe("settingsStore editor settings persistence", () => {
     let rejectFirstSave!: (error: Error) => void;
     const loadEditorSettings = vi.fn().mockResolvedValue({
       ignoredUpdateVersion: "",
+      updateChannel: "stable",
       theme: "system",
       executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockImplementationOnce(
       () =>

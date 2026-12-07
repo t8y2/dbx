@@ -6,6 +6,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calendarDateTimeToUnixSeconds } from "@/components/ui/date-time-picker/dateTimePicker";
 import type { RedisKeyInfo } from "@/lib/backend/api";
+import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 
 const mocks = vi.hoisted(() => ({
   redisScanKeysBatch: vi.fn(),
@@ -1227,6 +1228,23 @@ describe("RedisKeyBrowser command completion", () => {
   });
 });
 
+describe("RedisKeyBrowser command terminal theme", () => {
+  it("uses readable light-mode colors while preserving the dark terminal palette", async () => {
+    mountBrowser();
+    await settle();
+    await openCommandPanel();
+
+    const input = requiredElement<HTMLInputElement>("[data-redis-command-input]");
+    const terminalShell = input.closest("form")?.parentElement;
+    expect(terminalShell?.className).toContain("bg-white");
+    expect(terminalShell?.className).toContain("text-slate-800");
+    expect(terminalShell?.className).toContain("dark:bg-[#171b21]");
+    expect(terminalShell?.className).toContain("dark:text-slate-200");
+    expect(input.className).toContain("text-slate-800");
+    expect(input.className).toContain("dark:text-slate-200");
+  });
+});
+
 describe("RedisKeyBrowser command console echo", () => {
   it("echoes the submitted command to the terminal before the response arrives, then fills in the result", async () => {
     const pending = deferred<{ value: unknown }>();
@@ -1348,7 +1366,7 @@ describe("RedisKeyBrowser expiry creation", () => {
     await submitCreate();
 
     expectWriterBefore(mocks.redisSetString, mocks.redisSetTtl);
-    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, 65536);
+    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, redisValuePreviewLimitBytes(undefined));
     expect(mocks.redisDeleteKey).not.toHaveBeenCalled();
     expect(mocks.redisDeleteKeys).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("TTL command failed", 5000);

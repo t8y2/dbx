@@ -1,5 +1,5 @@
 import { isMacShortcutPlatform, parseShortcutParts } from "@/lib/editor/shortcutDisplay";
-import { normalizeShortcutSettings, type ShortcutActionId, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
+import { readNormalizedShortcutSettings, DEFAULT_SHORTCUT_SETTINGS, type ShortcutActionId, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
 
 export interface ShortcutLikeEvent {
   key: string;
@@ -249,7 +249,7 @@ export function matchesShortcut(event: ShortcutLikeEvent, shortcut: string, plat
 }
 
 function actionShortcut(actionId: ShortcutActionId, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): string {
-  return normalizeShortcutSettings(shortcuts, platform)[actionId];
+  return readNormalizedShortcutSettings(shortcuts, platform)[actionId];
 }
 
 const SWITCH_TO_TAB_ACTIONS: ShortcutActionId[] = ["switchToTab1", "switchToTab2", "switchToTab3", "switchToTab4", "switchToTab5", "switchToTab6", "switchToTab7", "switchToTab8", "switchToTab9"];
@@ -276,6 +276,10 @@ export function isCloseTabShortcut(event: ShortcutLikeEvent, shortcuts?: Partial
 
 export function isReopenClosedTabShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("reopenClosedTab", shortcuts));
+}
+
+export function isOpenRecentTablesShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openRecentTables", shortcuts));
 }
 
 export function isCloseOtherTabsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): boolean {
@@ -335,8 +339,37 @@ export function isRefreshDataShortcut(event: ShortcutLikeEvent, shortcuts?: Part
   return matchesShortcut(event, actionShortcut("refreshData", shortcuts));
 }
 
+export function isCommitTransactionShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("commitTransaction", shortcuts));
+}
+
+/**
+ * Sidebar tree refresh predates the configurable `refreshData` binding and also
+ * accepted Ctrl/Cmd+R. Keep that alias only while the user runs the default
+ * binding: once the shortcut is customized (#14919), every other key — the old
+ * F5 included — must stop refreshing the tree.
+ */
+export function isSidebarRefreshShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  if (isRefreshDataShortcut(event, shortcuts)) return true;
+  const configured = shortcuts?.refreshData;
+  if (configured !== undefined && configured !== DEFAULT_SHORTCUT_SETTINGS.refreshData) return false;
+  return isModRShortcut(event);
+}
+
 export function isToggleResultsPaneShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("toggleResultsPane", shortcuts));
+}
+
+export function isFocusResultGridShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("focusResultGrid", shortcuts), platform);
+}
+
+export function isFocusSqlEditorShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("focusSqlEditor", shortcuts), platform);
+}
+
+export function isCopyActiveResultShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("copyActiveResult", shortcuts), platform);
 }
 
 export function isModRShortcut(event: ShortcutLikeEvent): boolean {
@@ -488,6 +521,14 @@ export function isEditSidebarTableStructureShortcut(event: ShortcutLikeEvent, sh
   return matchesShortcut(event, actionShortcut("editSidebarTableStructure", shortcuts, platform), platform);
 }
 
+export function isCreateSidebarTableShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("createSidebarTable", shortcuts));
+}
+
+export function isCreateSidebarDatabaseShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("createSidebarDatabase", shortcuts));
+}
+
 export function isQuickOpenShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("quickOpen", shortcuts));
 }
@@ -543,9 +584,18 @@ export function tabSwitcherDirectionFromShortcut(event: ShortcutLikeEvent, short
 }
 
 export function switchToTabIndexFromShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): number | null {
-  const normalized = normalizeShortcutSettings(shortcuts);
+  const normalized = readNormalizedShortcutSettings(shortcuts);
   const index = SWITCH_TO_TAB_ACTIONS.findIndex((actionId) => matchesShortcut(event, normalized[actionId]));
   return index >= 0 ? index : null;
+}
+
+const COPY_RESULT_COLUMN_ACTIONS: ShortcutActionId[] = ["copyResultColumn1", "copyResultColumn2", "copyResultColumn3", "copyResultColumn4", "copyResultColumn5"];
+
+/** The 1-based result column the event's copy-result-column shortcut targets, or null. */
+export function copyResultColumnIndexFromShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): number | null {
+  const normalized = readNormalizedShortcutSettings(shortcuts);
+  const index = COPY_RESULT_COLUMN_ACTIONS.findIndex((actionId) => matchesShortcut(event, normalized[actionId]));
+  return index >= 0 ? index + 1 : null;
 }
 
 export function isBrowserReloadShortcut(event: ShortcutLikeEvent): boolean {
@@ -568,7 +618,7 @@ export function isCaretBrowsingShortcut(event: ShortcutLikeEvent): boolean {
 
 export function isConfiguredShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): boolean {
   if (!shortcuts) return false;
-  const normalized = normalizeShortcutSettings(shortcuts, platform);
+  const normalized = readNormalizedShortcutSettings(shortcuts, platform);
   return Object.values(normalized).some((shortcut) => matchesShortcut(event, shortcut, platform));
 }
 

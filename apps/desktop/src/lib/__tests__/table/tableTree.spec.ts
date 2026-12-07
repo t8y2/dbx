@@ -7,6 +7,7 @@ import {
   buildTableTreeNodes,
   mergeTableInfosIntoObjects,
   mergeTableTreePageChildren,
+  partitionPageTables,
   tablePageRowAnchorKey,
   tablePartitionGroups,
   syncTablePartitionGroups,
@@ -31,6 +32,79 @@ describe("case-sensitive database objects", () => {
       expect(nodes).toHaveLength(1);
       expect(nodes?.[0]).toMatchObject({ type: "index", objectScope: "schema", objectName: " Ix (a) ", schema: " Index Owner ", parentSchema: "Table Owner", parentName: " T(a) " });
     }
+  });
+
+  it("keeps space-padded table identifiers as separate tree nodes", () => {
+    const nodes = buildTableTreeNodes({
+      ...context,
+      tables: [
+        { name: " orders", table_type: "BASE TABLE" },
+        { name: "orders", table_type: "BASE TABLE" },
+      ],
+    });
+
+    expect(nodes.map((node) => node.tableName)).toEqual(expect.arrayContaining([" orders", "orders"]));
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(2);
+  });
+
+  it("keeps space-padded table identifiers as separate nodes in non-MySQL dialects too", () => {
+    const nodes = buildTableTreeNodes({
+      ...context,
+      schema: " public ",
+      tables: [
+        { name: " orders ", table_type: "BASE TABLE" },
+        { name: "orders", table_type: "BASE TABLE" },
+      ],
+    });
+
+    expect(nodes.map((node) => node.label)).toEqual([" orders ", "orders"]);
+    expect(nodes.map((node) => node.tableName)).toEqual([" orders ", "orders"]);
+    expect(nodes.map((node) => node.schema)).toEqual([" public ", " public "]);
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(2);
+  });
+
+  it.each(["mysql", "doris", "starrocks", "goldendb"] as const)("keeps space-padded table identifiers through the %s grouped object tree", (databaseType) => {
+    const objects: ObjectInfo[] = [
+      { name: " orders ", object_type: "TABLE", schema: " app " },
+      { name: "orders", object_type: "TABLE", schema: " app " },
+    ];
+
+    const grouped = buildGroupedObjectTreeNodes({ ...context, schema: "app", objects, databaseType });
+    const tableGroup = grouped.find((node) => node.type === "group-tables");
+
+    expect(tableGroup?.children?.map((node) => [node.tableName, node.schema, node.label])).toEqual([
+      [" orders ", " app ", " orders "],
+      ["orders", " app ", "orders"],
+    ]);
+    expect(new Set(tableGroup?.children?.map((node) => node.id) ?? []).size).toBe(2);
+  });
+
+  it("keeps space-padded table identifiers through a non-MySQL grouped object tree", () => {
+    const objects: ObjectInfo[] = [
+      { name: " orders ", object_type: "TABLE", schema: " Mixed " },
+      { name: "orders", object_type: "TABLE", schema: " Mixed " },
+    ];
+
+    const grouped = buildGroupedObjectTreeNodes({ ...context, schema: "Mixed", objects, databaseType: "oceanbase-oracle" });
+    const tableGroup = grouped.find((node) => node.type === "group-tables");
+
+    expect(tableGroup?.objectCount).toBe(2);
+    expect(tableGroup?.children?.map((node) => [node.tableName, node.schema])).toEqual([
+      [" orders ", " Mixed "],
+      ["orders", " Mixed "],
+    ]);
+  });
+
+  it("merges table metadata without folding a space-padded identifier", () => {
+    const tables: TableInfo[] = [
+      { name: " orders ", table_type: "TABLE" },
+      { name: "orders", table_type: "TABLE" },
+    ];
+
+    const merged = mergeTableInfosIntoObjects([], tables, "app");
+
+    expect(merged.map((object) => object.name)).toEqual([" orders ", "orders"]);
+    expect(merged.map((object) => object.schema)).toEqual(["app", "app"]);
   });
 
   it("publishes each changed partition group once per page while retaining exact identities", () => {
@@ -557,6 +631,39 @@ describe("PostgreSQL table hierarchy", () => {
   });
 });
 
+describe("PostgreSQL root-paged table windows", () => {
+  const table = (name: string, parentName?: string): TableInfo => ({
+    name,
+    table_type: "BASE TABLE",
+    comment: null,
+    ...(parentName ? { parent_schema: "public", parent_name: parentName } : {}),
+  });
+
+  it("keeps every partition below the roots that fit the page", () => {
+    const tables = [table("orders"), table("orders_2025", "orders"), table("orders_2026", "orders"), table("orders_2026_01", "orders_2026"), table("users"), table("users_2026", "users")];
+
+    expect(partitionPageTables(tables, 2)).toEqual(tables);
+  });
+
+  it("drops the probe root with its complete multi-level subtree", () => {
+    const tables = [table("orders"), table("orders_2026", "orders"), table("orders_2026_01", "orders_2026"), table("users"), table("users_2026", "users"), table("z_probe"), table("z_probe_2026", "z_probe"), table("z_probe_2026_01", "z_probe_2026")];
+
+    expect(partitionPageTables(tables, 2).map((row) => row.name)).toEqual(["orders", "orders_2026", "orders_2026_01", "users", "users_2026"]);
+  });
+
+  it("matches roots by name when the backend resolves a blank schema", () => {
+    const tables = [table("orders"), table("orders_2026", "orders"), table("z_probe"), table("z_probe_2026", "z_probe")];
+
+    expect(partitionPageTables(tables, 1)).toEqual([tables[0], tables[1]]);
+  });
+
+  it("keeps roots whose names differ only by case distinct", () => {
+    const tables = [table("Orders"), table("orders"), table("z_probe")];
+
+    expect(partitionPageTables(tables, 2)).toEqual([tables[0], tables[1]]);
+  });
+});
+
 describe("TDengine table hierarchy", () => {
   it("synchronizes only partition groups and keeps hidden-only loaded children usable", () => {
     const nodes = decorateDatabaseSavedSqlTreeNodes(
@@ -800,5 +907,25 @@ describe("package and package body groups (#13239)", () => {
     // Empty groups may be omitted entirely rather than rendered with zero children.
     const packagesGroup = nodes.find((node) => node.type === "group-packages");
     expect(!packagesGroup || (packagesGroup.children ?? []).length === 0).toBe(true);
+  });
+});
+
+describe("withoutTableTreeLoadMoreNodes", () => {
+  const loadMore = (id: string, objectType?: "INDEX"): TreeNode => ({ id, label: "More", type: "load-more", loadMore: { parentId: "p", offset: 1, pageSize: 1, ...(objectType ? { objectType } : {}) } });
+
+  it("drops nested table load-more cursors, keeps index cursors and always returns a fresh list", () => {
+    const untouchedChildren: TreeNode[] = [{ id: "c", label: "c", type: "column" }];
+    const untouched: TreeNode = { id: "t0", label: "t0", type: "table", children: untouchedChildren };
+    const partitions: TreeNode = { id: "g", label: "g", type: "group-partitions", children: [{ id: "t1", label: "t1", type: "table" }, loadMore("nested")] };
+    const indexCursor = loadMore("idx", "INDEX");
+    const input = [untouched, partitions, loadMore("top"), indexCursor];
+
+    const result = withoutTableTreeLoadMoreNodes(input);
+
+    expect(result.map((node) => node.id)).toEqual(["t0", "g", "idx"]);
+    expect(partitions.children!.map((node) => node.id)).toEqual(["t1"]);
+    expect(untouched.children).toBe(untouchedChildren);
+    expect(withoutTableTreeLoadMoreNodes(result)).not.toBe(result);
+    expect(withoutTableTreeLoadMoreNodes(undefined)).toEqual([]);
   });
 });

@@ -260,6 +260,7 @@ pub async fn list_tables(
     catalog: Option<String>,
     table_name_filter: Option<dbx_core::schema::TableNameFilter>,
     exact_identity: Option<bool>,
+    page_table_roots: Option<bool>,
 ) -> Result<Vec<db::TableInfo>, String> {
     if exact_identity.unwrap_or(false) {
         return dbx_core::schema::exact_metadata::tables(
@@ -289,6 +290,20 @@ pub async fn list_tables(
         )
         .await;
     }
+    if page_table_roots.unwrap_or(false) {
+        return dbx_core::schema::list_table_roots_page_core(
+            &state,
+            &connection_id,
+            &database,
+            &schema,
+            filter.as_deref(),
+            limit,
+            offset,
+            object_types.as_deref(),
+            table_name_filter.as_ref(),
+        )
+        .await;
+    }
     dbx_core::schema::list_tables_core(
         &state,
         &connection_id,
@@ -301,6 +316,21 @@ pub async fn list_tables(
         table_name_filter.as_ref(),
     )
     .await
+}
+
+/// Child tables of one parent table (TDengine super table), paged on demand.
+#[tauri::command]
+pub async fn list_table_children(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    schema: String,
+    parent_name: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<db::TableInfo>, String> {
+    dbx_core::schema::list_table_children_core(&state, &connection_id, &database, &schema, &parent_name, limit, offset)
+        .await
 }
 
 #[tauri::command]
@@ -355,6 +385,7 @@ pub async fn list_objects(
     execution_id: Option<String>,
     identity_mode: Option<dbx_core::schema::MetadataIdentityMode>,
     exact_identity: Option<bool>,
+    lightweight: Option<bool>,
 ) -> Result<Vec<db::ObjectInfo>, String> {
     let app = Arc::clone(state.inner());
     let operation_app = Arc::clone(&app);
@@ -406,7 +437,7 @@ pub async fn list_objects(
                 })
                 .collect());
         }
-        dbx_core::schema::list_objects_core_with_options(
+        dbx_core::schema::list_objects_core_with_loading_options(
             &operation_app,
             &connection_id,
             &database,
@@ -417,6 +448,7 @@ pub async fn list_objects(
             object_types.as_deref(),
             table_name_filter.as_ref(),
             &dbx_core::schema::MetadataReadOptions { identity_mode, catalog },
+            lightweight,
         )
         .await
     })

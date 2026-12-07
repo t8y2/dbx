@@ -75,11 +75,26 @@ fn cancelled_table_counts(
     // Cancellation does not roll back batches already committed to Xugu. Keep
     // the current table's acknowledged writes, never a previous table's count.
     // Preserve the existing terminal-event contract for every other DB pair.
-    if super::transfer::mysql_xugu::is_pair(source, target) {
+    if super::transfer::mysql_xugu::is_pair(source, target) || super::transfer::oracle_xugu::is_pair(source, target) {
         (moved_rows.unwrap_or(0), source_rows)
     } else {
         (0, None)
     }
+}
+
+fn preflight_terminal_progress(
+    source: &DatabaseType,
+    target: &DatabaseType,
+    mut progress: TransferProgress,
+) -> TransferProgress {
+    // Oracle's pair-local source scan can be cancelled before any table work.
+    // Do not turn that cancellation into a schema-object failure, or change
+    // existing preflight error handling for other transfer pairs.
+    if super::transfer::oracle_xugu::is_pair(source, target) && progress.error.as_deref() == Some("Cancelled") {
+        progress.status = TransferStatus::Cancelled;
+        progress.error = None;
+    }
+    progress
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,6 +123,9 @@ where
         super::transfer::validate_transfer_database_pair(&request, &source_db_type, &target_db_type)?;
         if super::transfer::mysql_xugu::is_pair(&source_db_type, &target_db_type) {
             super::transfer::mysql_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
+        }
+        if super::transfer::oracle_xugu::is_pair(&source_db_type, &target_db_type) {
+            super::transfer::oracle_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
         }
         let routine = crate::schema::oracle_routines::capture_routine_transfer_context(
             &state,
@@ -139,11 +157,14 @@ where
     {
         Ok(context) => context,
         Err(error) => {
-            if let Some(journal) = history.as_ref() {
-                journal.record_schema_objects_error(false).await;
+            let progress = preflight_terminal_progress(&source_db_type, &target_db_type, error.into_progress(&request));
+            if !matches!(progress.status, TransferStatus::Cancelled) {
+                if let Some(journal) = history.as_ref() {
+                    journal.record_schema_objects_error(false).await;
+                }
             }
             super::transfer::clear_cancelled(&transfer_id).await;
-            return error.into_progress(&request);
+            return progress;
         }
     };
 
@@ -191,19 +212,46 @@ where
             if skip_fk_sort {
                 (request.tables.clone(), std::collections::HashMap::new())
             } else {
-                super::transfer::sort_tables_by_fk_dependency_with_foreign_keys(
+                match super::transfer::sort_tables_by_fk_dependency_cancellable(
                     &state,
                     &request.source_connection_id,
                     &request.source_database,
                     &request.source_schema,
                     &request.tables,
                     true,
+                    Some(&transfer_id),
                 )
                 .await
-                .unwrap_or_else(|e| {
-                    log::warn!("[transfer] failed to sort tables by FK dependency, using original order: {e}");
-                    (request.tables.clone(), std::collections::HashMap::new())
-                })
+                {
+                    Ok(sorted) => sorted,
+                    Err(e) if e == "Cancelled" => {
+                        emit_terminal_progress(
+                            &app,
+                            history.as_ref(),
+                            TransferProgress {
+                                oracle_package_approval: None,
+                                oracle_package_preflight: None,
+                                oracle_routine_operation: None,
+                                transfer_id: transfer_id.clone(),
+                                table: String::new(),
+                                table_index: 0,
+                                total_tables,
+                                rows_transferred: 0,
+                                total_rows: None,
+                                status: TransferStatus::Cancelled,
+                                error: None,
+                                terminal: true,
+                            },
+                        )
+                        .await;
+                        super::transfer::clear_cancelled(&transfer_id).await;
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("[transfer] failed to sort tables by FK dependency, using original order: {e}");
+                        (request.tables.clone(), std::collections::HashMap::new())
+                    }
+                }
             }
         };
 
@@ -272,19 +320,46 @@ where
         let mut backup_drop_order: Vec<String> = Vec::new();
         let backup_names = if request.drop_target_before_create {
             // Re-sort tables in children-first order for the rename pre-pass
-            let (tables_for_rename, _) = super::transfer::sort_tables_by_fk_dependency_with_foreign_keys(
+            let tables_for_rename = match super::transfer::sort_tables_by_fk_dependency_cancellable(
                 &state,
                 &request.target_connection_id,
                 &request.target_database,
                 &request.target_schema,
                 &sorted_tables,
                 false, // parents_first=false: children first
+                Some(&transfer_id),
             )
             .await
-            .unwrap_or_else(|e| {
-                log::warn!("[transfer] failed to sort tables for rename pre-pass, using original order: {e}");
-                (sorted_tables.clone(), std::collections::HashMap::new())
-            });
+            {
+                Ok((sorted, _)) => sorted,
+                Err(e) if e == "Cancelled" => {
+                    emit_terminal_progress(
+                        &app,
+                        history.as_ref(),
+                        TransferProgress {
+                            oracle_package_approval: None,
+                            oracle_package_preflight: None,
+                            oracle_routine_operation: None,
+                            transfer_id: transfer_id.clone(),
+                            table: "rename pre-pass".to_string(),
+                            table_index: 0,
+                            total_tables,
+                            rows_transferred: 0,
+                            total_rows: None,
+                            status: TransferStatus::Cancelled,
+                            error: None,
+                            terminal: true,
+                        },
+                    )
+                    .await;
+                    super::transfer::clear_cancelled(&transfer_id).await;
+                    return;
+                }
+                Err(e) => {
+                    log::warn!("[transfer] failed to sort tables for rename pre-pass, using original order: {e}");
+                    sorted_tables.clone()
+                }
+            };
             backup_drop_order = tables_for_rename.clone();
 
             match super::transfer::rename_tables_to_backup(
@@ -429,6 +504,7 @@ where
         {
             Ok(cleared) => cleared,
             Err(e) => {
+                let cancelled = e == "Cancelled";
                 emit_terminal_progress(
                     &app,
                     history.as_ref(),
@@ -442,8 +518,8 @@ where
                         total_tables,
                         rows_transferred: last_rows_transferred,
                         total_rows: last_total_rows,
-                        status: TransferStatus::Error,
-                        error: Some(e),
+                        status: if cancelled { TransferStatus::Cancelled } else { TransferStatus::Error },
+                        error: if cancelled { None } else { Some(e) },
                         terminal: true,
                     },
                 )
@@ -846,7 +922,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn oracle_xugu_preflight_cancellation_is_not_a_schema_error() {
+        let progress = |message: &str| TransferProgress {
+            oracle_package_approval: None,
+            oracle_package_preflight: None,
+            oracle_routine_operation: None,
+            transfer_id: "cancel-preflight".into(),
+            table: "schema objects".into(),
+            table_index: 0,
+            total_tables: 1,
+            rows_transferred: 0,
+            total_rows: None,
+            status: TransferStatus::Error,
+            error: Some(message.into()),
+            terminal: true,
+        };
+        let cancelled = preflight_terminal_progress(&DatabaseType::Oracle, &DatabaseType::Xugu, progress("Cancelled"));
+        assert!(matches!(cancelled.status, TransferStatus::Cancelled));
+        assert!(cancelled.error.is_none());
+        assert_eq!(cancelled.rows_transferred, 0);
+        assert!(cancelled.terminal);
+        let failed =
+            preflight_terminal_progress(&DatabaseType::Oracle, &DatabaseType::Xugu, progress("permission denied"));
+        assert!(matches!(failed.status, TransferStatus::Error));
+        assert_eq!(failed.error.as_deref(), Some("permission denied"));
+        for (source, target) in [
+            (DatabaseType::Mysql, DatabaseType::Xugu),
+            (DatabaseType::Xugu, DatabaseType::Xugu),
+            (DatabaseType::Oracle, DatabaseType::Postgres),
+        ] {
+            let unchanged = preflight_terminal_progress(&source, &target, progress("Cancelled"));
+            assert!(matches!(unchanged.status, TransferStatus::Error));
+            assert_eq!(unchanged.error.as_deref(), Some("Cancelled"));
+        }
+    }
+
+    #[test]
     fn mysql_xugu_cancellation_preserves_only_current_table_acknowledged_rows() {
+        assert_eq!(
+            cancelled_table_counts(&DatabaseType::Oracle, &DatabaseType::Xugu, Some(413), Some(10_000)),
+            (413, Some(10_000))
+        );
         assert_eq!(
             cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Xugu, Some(413), Some(10_000)),
             (413, Some(10_000))
@@ -1018,5 +1134,83 @@ mod tests {
             "data-only no-op must not emit schema-object progress"
         );
         assert!(!super::super::transfer::is_cancelled(&transfer_id).await);
+    }
+
+    #[tokio::test]
+    async fn cancel_during_foreign_key_sort_stops_before_any_table_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, directory.path().join("plugins")));
+
+        for id in ["source", "target"] {
+            let path = directory.path().join(format!("{id}.db"));
+            crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+            let config: ConnectionConfig = serde_json::from_value(json!({
+                "id": id,
+                "name": id,
+                "db_type": "sqlite",
+                "host": path.to_str().unwrap(),
+                "port": 0,
+                "username": "",
+                "password": "",
+                "database": null,
+                "one_time": false,
+                "save_password": false,
+                "read_only": false
+            }))
+            .unwrap();
+            state.configs.write().await.insert(id.to_string(), config);
+        }
+        let source_pool = super::super::transfer::ensure_transfer_pool(&state, "source", "main", None).await.unwrap();
+        let target_pool = super::super::transfer::ensure_transfer_pool(&state, "target", "main", None).await.unwrap();
+        let request: TransferRequest = serde_json::from_value(json!({
+            "transferId": uuid::Uuid::new_v4().to_string(),
+            "sourceConnectionId": "source",
+            "sourceDatabase": "main",
+            "sourceSchema": "main",
+            "targetConnectionId": "target",
+            "targetDatabase": "main",
+            "targetSchema": "main",
+            "tables": ["a", "b"],
+            "createTable": false,
+            "dropTargetBeforeCreate": false,
+            "dropTargetConfirmed": false,
+            "content": "dataOnly",
+            "objects": [],
+            "mode": "append",
+            "batchSize": 1000
+        }))
+        .unwrap();
+        let transfer_id = request.transfer_id.clone();
+
+        super::super::transfer::set_cancelled(&transfer_id).await;
+        let sorted = super::super::transfer::sort_tables_by_fk_dependency_cancellable(
+            &state,
+            "source",
+            "main",
+            "main",
+            &request.tables,
+            true,
+            Some(&transfer_id),
+        )
+        .await;
+        assert_eq!(sorted.unwrap_err(), "Cancelled");
+
+        let terminal = run_transfer(
+            state,
+            request,
+            DatabaseType::Sqlite,
+            DatabaseType::Sqlite,
+            source_pool,
+            target_pool,
+            None,
+            None,
+            |_| {},
+        )
+        .await;
+        assert!(terminal.terminal);
+        assert!(matches!(terminal.status, TransferStatus::Cancelled));
+        assert!(terminal.table.is_empty(), "cancel must be honoured before the per-table loop starts");
+        assert!(!super::super::transfer::is_cancelled(&transfer_id).await, "cancel flag must be cleared");
     }
 }

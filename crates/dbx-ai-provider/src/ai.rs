@@ -723,6 +723,25 @@ pub struct AiConversation {
     /// [`AiConversation::assistant_mode`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_action: Option<String>,
+    /// Plugin connections the user attached to this conversation's AI runs.
+    ///
+    /// Plugin tools are scoped to these connections (plus the target when it is
+    /// itself a plugin connection); a running connection that is not listed
+    /// contributes nothing. Absent/empty for legacy records means "nothing
+    /// attached", which is the safe default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_connection_ids: Vec<String>,
+    /// Whether the user pinned this conversation to the top of the history list
+    /// (#14226).
+    ///
+    /// `pinned_at` is deliberately separate from `updated_at`: pinning must not
+    /// change which conversation counts as "most recently used" (the
+    /// `restoreLastConversation` target), and it leaves room for a future
+    /// pin-order sort. Both fields default, so legacy rows load as unpinned.
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1027,6 +1046,10 @@ pub fn resolve_endpoint(config: &AiConfig) -> String {
 pub fn uses_anthropic_messages_api(config: &AiConfig) -> bool {
     matches!(config.provider, AiProvider::Claude | AiProvider::AnthropicCompatible)
         || matches!(config.provider, AiProvider::Custom) && config.api_style == AiApiStyle::AnthropicMessages
+}
+
+pub(crate) fn supports_openai_compatible_effort_levels(config: &AiConfig) -> bool {
+    matches!(config.provider, AiProvider::Custom | AiProvider::OpenaiCompatible) && !uses_anthropic_messages_api(config)
 }
 
 /// Whether the request route is derived from `api_style` (`/chat/completions`
@@ -1498,6 +1521,62 @@ fn decorate_chat_completion_body(body: &mut serde_json::Value, config: &AiConfig
     crate::ai_effort::apply_runtime_effort(body, config);
 }
 
+/// Only lower an output budget when the provider explicitly reports its bound.
+/// Do not infer model capabilities from model names or unrelated context errors.
+fn reduce_chat_output_limit(body: &mut serde_json::Value, error: &str) -> bool {
+    for field in ["max_completion_tokens", "max_tokens"] {
+        let Some(requested) = body[field].as_u64() else { continue };
+        let Some((_, detail)) = error.split_once(field) else { continue };
+        let detail: String = detail.chars().take(200).collect();
+        let range = detail.split_once('[').and_then(|(_, range)| range.split_once(']')).and_then(|(range, _)| {
+            let (min, max) = range.split_once(',')?;
+            let min = min.trim().parse::<u32>().ok()?;
+            let max = max.trim().parse::<u32>().ok()?;
+            (min > 0 && min <= max).then_some(max)
+        });
+        let maximum = range.or_else(|| {
+            let (_, tail) = detail.split_once("at most ")?;
+            tail.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|max| *max > 0)
+        });
+        if let Some(max) = maximum.filter(|max| u64::from(*max) < requested) {
+            body[field] = json!(max);
+            return true;
+        }
+    }
+    false
+}
+
+/// A 400 rejection has produced no output, so one retry with the reported
+/// output limit is safe for both normal completions and streaming/tool calls.
+/// Other errors keep their normal classification, redaction and retry policy.
+async fn send_chat_completion(
+    client: &reqwest::Client,
+    endpoint: &str,
+    headers: &reqwest::header::HeaderMap,
+    mut body: serde_json::Value,
+    secrets: &[String],
+) -> Result<reqwest::Response, String> {
+    for attempt in 0..2 {
+        let response = client
+            .post(endpoint)
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format_request_error("AI", e))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let error = stream_error(response, "API error", secrets).await;
+        if attempt == 0 && status == reqwest::StatusCode::BAD_REQUEST && reduce_chat_output_limit(&mut body, &error) {
+            continue;
+        }
+        return Err(error);
+    }
+    unreachable!()
+}
+
 /// Kimi K2.5+ models (including K2.7-Code) handle thinking flags differently
 /// and reject the OpenAI-compatible `extra_body.chat_template_kwargs` toggle.
 ///
@@ -1824,16 +1903,6 @@ fn normalized_api_key(config: &AiConfig) -> &str {
     config.api_key.trim()
 }
 
-fn is_jalapeno_config(config: &AiConfig) -> bool {
-    if !matches!(config.provider, AiProvider::OpenaiCompatible) {
-        return false;
-    }
-    reqwest::Url::parse(config.endpoint.trim())
-        .ok()
-        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("api.jalapeno-cloud.ai")))
-        .unwrap_or(false)
-}
-
 fn validate_config(config: &AiConfig) -> Result<(), String> {
     crate::ai_effort::validate_runtime_effort(config)?;
     if is_cli_provider(&config.provider) {
@@ -1868,9 +1937,6 @@ fn validate_model_list_config(config: &AiConfig) -> Result<(), String> {
 pub fn maybe_bearer_headers(config: &AiConfig) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if is_jalapeno_config(config) {
-        headers.insert("HTTP-Referer", HeaderValue::from_static("https://dbxio.com"));
-    }
     let api_key = normalized_api_key(config);
     if !api_key.is_empty() {
         headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| e.to_string())?);
@@ -2033,7 +2099,7 @@ fn parse_dynamic_effort_capability(
             return Some(capability);
         }
     }
-    let levels = effort
+    let declared_effort = effort
         .and_then(|value| {
             value
                 .get("supported_effort_levels")
@@ -2042,9 +2108,28 @@ fn parse_dynamic_effort_capability(
                 .or_else(|| value.get("levels"))
         })
         .or_else(|| model.get("supported_effort_levels"))
-        .or_else(|| model.get("supportedEffortLevels"))
-        .and_then(serde_json::Value::as_array)?;
-    crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source)
+        .or_else(|| model.get("supportedEffortLevels"));
+    if let Some(capability) = declared_effort.and_then(serde_json::Value::as_array).and_then(|levels| {
+        crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source.clone())
+    }) {
+        return Some(capability);
+    }
+
+    let reasoning_fields =
+        ["supported_reasoning_levels", "supportedReasoningLevels", "reasoning_levels", "reasoningLevels"];
+    let declared_reasoning = [effort, Some(model)]
+        .into_iter()
+        .flatten()
+        .flat_map(|metadata| reasoning_fields.iter().filter_map(|field| metadata.get(field)));
+    declared_reasoning.filter_map(serde_json::Value::as_array).find_map(|levels| {
+        let values = levels
+            .iter()
+            .filter_map(|level| level.as_str().or_else(|| level.get("effort").and_then(serde_json::Value::as_str)));
+        crate::ai_effort::dynamic_enum_capability(
+            values.filter(|value| crate::ai_effort::valid_custom_effort(value)),
+            source.clone(),
+        )
+    })
 }
 
 fn decorate_model_capabilities(config: &AiConfig, models: &mut [AiModelInfo]) {
@@ -2373,6 +2458,17 @@ pub async fn resolve_model_effort_core(config: &AiConfig, model_id: &str) -> Res
             .unwrap_or(AiEffortCapability::Unsupported));
     }
 
+    if supports_openai_compatible_effort_levels(config) {
+        let capability = list_models_core(config)
+            .await
+            .ok()
+            .and_then(|models| models.into_iter().find(|model| model.id == model_id))
+            .and_then(|model| model.effort_capability);
+        if let Some(capability) = capability {
+            return Ok(capability);
+        }
+    }
+
     if matches!(config.provider, AiProvider::Claude) {
         let client = build_ai_http_client(config, 30)?;
         let mut url = reqwest::Url::parse(&resolve_model_list_endpoint(config)?)
@@ -2503,19 +2599,15 @@ pub async fn call_openai_compatible(client: &reqwest::Client, request: AiComplet
     });
     decorate_chat_completion_body(&mut body_obj, &request.config, request.max_tokens);
 
-    let res = client
-        .post(resolve_endpoint(&request.config))
-        .headers(headers)
-        .json(&body_obj)
-        .send()
-        .await
-        .map_err(|e| format_request_error("AI", e))?;
-
-    let status = res.status();
+    let res = send_chat_completion(
+        client,
+        &resolve_endpoint(&request.config),
+        &headers,
+        body_obj,
+        &sensitive_values(&request.config),
+    )
+    .await?;
     let data: serde_json::Value = res.json().await.map_err(|e| format_response_body_error("AI", e))?;
-    if !status.is_success() {
-        return Err(redacted_http_detail(&data, format!("API error: {status}"), &sensitive_values(&request.config)));
-    }
 
     Ok(openai_response_text(&data))
 }
@@ -3399,6 +3491,24 @@ fn log_test_connection_result(config: &AiConfig, result: &Result<AiTestConnectio
     }
 }
 
+/// Whether the message mentions an HTTP 5xx status ("HTTP 500", "status 503",
+/// "http 502 bad gateway"). Plain string scanning keeps this crate free of a
+/// regex dependency.
+fn mentions_server_error_status(lower: &str) -> bool {
+    for marker in ["http ", "status ", "code "] {
+        let mut rest = lower;
+        while let Some(position) = rest.find(marker) {
+            let tail = &rest[position + marker.len()..];
+            let bytes = tail.as_bytes();
+            if bytes.len() >= 3 && bytes[0] == b'5' && bytes[1].is_ascii_digit() && bytes[2].is_ascii_digit() {
+                return true;
+            }
+            rest = &rest[position + marker.len()..];
+        }
+    }
+    false
+}
+
 fn classify_error(msg: &str) -> &'static str {
     // An explicit `[category]` tag wins over keyword matching: its producer
     // inspected the underlying error (e.g. `reqwest::Error::is_dns`) instead of
@@ -3446,8 +3556,18 @@ fn classify_error(msg: &str) -> &'static str {
         "tokenLimit"
     } else if lower.contains("safety filter") || lower.contains("prompt was blocked") {
         "safety"
+    } else if mentions_server_error_status(&lower) && !lower.contains("502") && !lower.contains("503") {
+        // A 5xx the network branch does not already claim (502/503 are transport
+        // shapes and stay retryable `network`) says nothing about the key or the
+        // model, so it gets its own category instead of falling through to
+        // `unknown` — #15393: "API error (HTTP 500: empty response body)" told
+        // the user nothing about where the failure came from.
+        "serverError"
     } else if lower.contains("no text")
         || lower.contains("response body was empty")
+        // The provider-side wording is "empty response body" — a different word
+        // order than the stream-side "response body was empty" (#15393).
+        || lower.contains("empty response body")
         || lower.contains("no sse data events")
         || lower.contains("without text")
     {
@@ -3970,16 +4090,7 @@ async fn stream_openai(
         let emitted = emitted.clone();
         async move {
             let mut minimax_state = MiniMaxStreamState::new(minimax_semantics);
-            let res = client
-                .post(&endpoint)
-                .headers(headers)
-                .json(&body_obj)
-                .send()
-                .await
-                .map_err(|e| format_request_error("AI", e))?;
-            if !res.status().is_success() {
-                return Err(stream_error(res, "API error", &secrets).await);
-            }
+            let res = send_chat_completion(client, &endpoint, &headers, body_obj, &secrets).await?;
 
             let mut byte_stream = res.bytes_stream();
             let mut buf = Vec::new();
@@ -4677,16 +4788,7 @@ async fn stream_openai_with_tools(
         async move {
             let mut minimax_state = MiniMaxStreamState::new(minimax_semantics);
             let mut first_tool_index = None;
-            let res = client
-                .post(&endpoint)
-                .headers(headers)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format_request_error("AI", e))?;
-            if !res.status().is_success() {
-                return Err(stream_error(res, "API error", &secrets).await);
-            }
+            let res = send_chat_completion(client, &endpoint, &headers, body, &secrets).await?;
 
             let mut byte_stream = res.bytes_stream();
             let mut buf = Vec::new();
@@ -5342,6 +5444,156 @@ mod tests {
         assert_eq!(output_limit_finish_reason("max_output_tokens"), Some("max_tokens"));
         assert_eq!(output_limit_finish_reason("stop"), None);
         assert_eq!(output_limit_finish_reason("tool_calls"), None);
+    }
+
+    #[test]
+    fn chat_output_limit_only_uses_explicit_smaller_provider_bounds() {
+        for (field, message) in [
+            ("max_tokens", "max_tokens参数非法：限制数值范围[1,131072]"),
+            ("max_completion_tokens", "max_completion_tokens must be in [1, 8192]"),
+            ("max_tokens", "max_tokens is too large. This model supports at most 4096 completion tokens."),
+        ] {
+            let mut body = serde_json::json!({field: 1_000_000, "model": "custom-model"});
+            assert!(super::reduce_chat_output_limit(&mut body, message), "{message}");
+            assert!(body[field].as_u64().unwrap() < 1_000_000);
+            assert_eq!(body["model"], "custom-model");
+            assert!(!super::reduce_chat_output_limit(&mut body, message), "must never retry an equal limit");
+        }
+        for message in [
+            "invalid max_tokens",
+            "context_length must be in [1,131072]",
+            "max_tokens must be in [131072,1]",
+            "max_tokens must be in [0,0]",
+            "max_tokens must be in [1,2000000]",
+            "max_tokens must be in [1,99999999999999999999]",
+            "max_tokens must be at least 4096",
+        ] {
+            let mut body = serde_json::json!({"max_tokens": 1_000_000});
+            assert!(!super::reduce_chat_output_limit(&mut body, message), "{message}");
+            assert_eq!(body["max_tokens"], 1_000_000);
+        }
+    }
+
+    async fn spawn_output_limit_server(
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for (status, content_type, response_body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let header_end = loop {
+                    if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break index + 4;
+                    }
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                while request.len() < header_end + length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                bodies.push(serde_json::from_slice(&request[header_end..header_end + length]).unwrap());
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        (format!("http://{address}/v1"), server)
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_recovers_completion_stream_and_agent_requests() {
+        const ERROR: &str = r#"{"error":{"message":"max_tokens参数非法：限制数值范围[1,131072]"}}"#;
+        const STREAM: &str =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        for kind in ["complete", "stream", "agent"] {
+            let success = if kind == "complete" {
+                ("200 OK", "application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+            } else {
+                ("200 OK", "text/event-stream", STREAM)
+            };
+            let (endpoint, server) =
+                spawn_output_limit_server(vec![("400 Bad Request", "application/json", ERROR), success]).await;
+            let mut config = test_config(AiProvider::Zhipu);
+            config.endpoint = endpoint;
+            config.api_key = "test-key".to_string();
+            config.max_retries = Some(0);
+            config.max_output_tokens = Some(1_000_000);
+            let mut request = prompt_cache_test_request(config, None);
+            request.max_tokens = Some(1_000_000);
+            let cancelled = Notify::new();
+            let output = std::sync::Mutex::new(String::new());
+            let run = async {
+                match kind {
+                    "complete" => assert_eq!(complete(&request).await.unwrap(), "ok"),
+                    "stream" => {
+                        stream("output-limit", &request, &cancelled, |chunk| {
+                            output.lock().unwrap().push_str(&chunk.delta)
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(*output.lock().unwrap(), "ok");
+                    }
+                    _ => {
+                        stream_with_tools(&request.config, &request, "output-limit", &[], &cancelled, |chunk| {
+                            output.lock().unwrap().push_str(&chunk.delta);
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(*output.lock().unwrap(), "ok");
+                    }
+                }
+                let bodies = server.await.unwrap();
+                assert_eq!(bodies.len(), 2);
+                assert_eq!(bodies[0]["max_tokens"], 1_000_000);
+                assert_eq!(bodies[1]["max_tokens"], 131_072);
+                let mut expected = bodies[0].clone();
+                expected["max_tokens"] = serde_json::json!(131_072);
+                assert_eq!(bodies[1], expected, "only the output budget may change");
+                assert_eq!(request.config.max_output_tokens, Some(1_000_000));
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect(kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_does_not_loop_or_retry_authentication_failures() {
+        const ERROR: &str = r#"{"error":{"message":"max_tokens参数非法：限制数值范围[1,131072] test-secret"}}"#;
+        for (status, attempts) in [("400 Bad Request", 2), ("401 Unauthorized", 1)] {
+            let (endpoint, server) =
+                spawn_output_limit_server(vec![(status, "application/json", ERROR); attempts]).await;
+            let mut config = test_config(AiProvider::OpenaiCompatible);
+            config.endpoint = endpoint;
+            config.api_key = "test-secret".to_string();
+            config.max_retries = Some(0);
+            let mut request = prompt_cache_test_request(config, None);
+            request.max_tokens = Some(1_000_000);
+            let run = async {
+                let error = complete(&request).await.unwrap_err();
+                assert!(!error.contains("test-secret"));
+                assert!(error.contains("max_tokens"));
+                assert_eq!(server.await.unwrap().len(), attempts);
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), run).await.unwrap();
+        }
     }
 
     #[test]
@@ -6269,6 +6521,21 @@ mod tests {
     }
 
     #[test]
+    fn classifies_server_errors_and_empty_bodies_for_gateway_failures() {
+        // 自建网关/代理返回 5xx 且 body 为空：应指向服务端，而不是笼统的 unknown
+        assert_eq!(classify_error("API error (HTTP 500: empty response body)"), "serverError");
+        // 502/503 是传输层形态，保持既有 network 分类（可重试），不被 serverError 抢走
+        assert_eq!(classify_error("HTTP 502 Bad Gateway"), "network");
+        assert_eq!(classify_error("status 503 service unavailable"), "network");
+        // 5xx 之前的既有分类优先（429 仍是限流、504 仍是超时）
+        assert_eq!(classify_error("HTTP 429: empty response body"), "rateLimit");
+        assert_eq!(classify_error("HTTP 504: gateway timeout"), "timeout");
+        // HTTP 成功但 body 为空：emptyResponse（两种语序都要命中）
+        assert_eq!(classify_error("AI stream response body was empty after HTTP success"), "emptyResponse");
+        assert_eq!(classify_error("empty response body"), "emptyResponse");
+    }
+
+    #[test]
     fn classifies_google_api_error_codes() {
         assert_eq!(classify_error("HTTP 403: API_KEY_INVALID"), "auth");
         assert_eq!(classify_error("HTTP 404: model is not supported for generateContent"), "modelNotFound");
@@ -7155,22 +7422,6 @@ mod tests {
 
         config.custom_headers = HashMap::from([("X-Test".to_string(), "bad\r\nvalue".to_string())]);
         assert!(maybe_bearer_headers(&config).unwrap_err().contains("Invalid AI custom header value"));
-    }
-
-    #[test]
-    fn jalapeno_requests_include_dbx_referer() {
-        let mut config = test_config(AiProvider::OpenaiCompatible);
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-
-        let headers = maybe_bearer_headers(&config).unwrap();
-        assert_eq!(headers.get("HTTP-Referer").unwrap(), "https://dbxio.com");
-
-        config.endpoint = "https://api.jalapeno-cloud.ai.example.com/v1".to_string();
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
-
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-        config.provider = AiProvider::Custom;
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
     }
 
     #[test]
@@ -9901,5 +10152,28 @@ mod tests {
         assert!(error.contains("without text"), "unexpected error: {error}");
         assert!(error.contains("[emptyResponse]"), "unexpected category: {error}");
         assert_eq!(requests, 3, "expected 1 attempt + 2 retries, got {requests}");
+    }
+
+    #[test]
+    fn parse_dynamic_effort_capability_reads_reasoning_levels_and_objects() {
+        let model = serde_json::json!({
+            "id": "gateway-model",
+            "supported_reasoning_levels": [
+                { "effort": "low" },
+                "medium",
+                { "effort": "high" },
+                "bad\nvalue",
+                "high"
+            ]
+        });
+        let cap = parse_dynamic_effort_capability(&model, AiCapabilitySource::ProviderApi)
+            .expect("expected reasoning levels capability");
+        match cap {
+            AiEffortCapability::Enum { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["low", "medium", "high"]);
+            }
+            other => panic!("expected Enum capability, got {other:?}"),
+        }
     }
 }

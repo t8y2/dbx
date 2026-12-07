@@ -7,7 +7,7 @@ use crate::models::connection::DatabaseType;
 use crate::sql::{find_statement_at_cursor, find_statement_at_cursor_for_database};
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
-    quote_table_identifier, PaginationContext, TablePaginationStrategy,
+    quote_table_data_identifier, quote_table_identifier, PaginationContext, TablePaginationStrategy,
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
@@ -53,6 +53,15 @@ pub struct QueryPaginationExecutionPlanOptions {
     /// callers without the feature keep the SQL unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_hint: Option<String>,
+    /// Connected server version reported by the driver (e.g.
+    /// `8.0.36-ShardingSphere-Proxy 5.5.3`). Used to avoid derived-table SQL
+    /// rewrites that MySQL sharding proxies cannot merge accurately across shards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    /// Connected server comment (`@@version_comment`), used alongside
+    /// `server_version` to identify MySQL sharding proxies such as MyCat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_comment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +81,9 @@ pub struct QueryPaginationExecutionPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count_sql: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Exact upper bound from a literal LIMIT/TOP, not an exact result count.
+    /// The actual result may contain fewer rows; consumers must observe
+    /// exhaustion, reach this bound, or execute COUNT to know the total.
     pub exact_query_row_bound: Option<usize>,
     pub use_agent_result_session: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +144,12 @@ pub struct SortedQuerySqlOptions {
     pub column_index: usize,
     pub column: String,
     pub direction: QuerySortDirection,
+    /// Quote character reported by the connected server, so sorting on a
+    /// GaussDB/OpenGauss/PostgreSQL connection that quotes identifiers with
+    /// backticks (GaussDB MySQL-compatible mode) does not emit a double-quoted
+    /// identifier that the server would treat as a string literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
     /// Result-column positions appended after the sort column, typically the
     /// primary key. The sort column alone is not unique, and tied rows come
     /// back in a different order for each `LIMIT`/`OFFSET` page than for the
@@ -194,14 +212,17 @@ pub fn build_query_pagination_execution_plan(
         return plan;
     }
     let execution_hint = options.execution_hint.as_deref().filter(|hint| !hint.trim().is_empty());
+    let server_version = options.server_version.as_deref();
+    let server_comment = options.server_comment.as_deref();
 
     let sql_server_cte =
         options.database_type == Some(DatabaseType::SqlServer) && starts_with_cte(&options.query_base_sql);
     if !sql_server_cte {
-        let counted = build_count_query_sql(CountQuerySqlOptions {
-            original_sql: options.query_base_sql.clone(),
-            database_type: options.database_type,
-        });
+        let counted = build_count_query_sql_with_server_info(
+            CountQuerySqlOptions { original_sql: options.query_base_sql.clone(), database_type: options.database_type },
+            server_version,
+            server_comment,
+        );
         if counted.ok {
             plan.count_sql = counted.sql.map(|count_sql| match execution_hint {
                 Some(hint) => inject_execution_hint(&count_sql, hint),
@@ -284,12 +305,16 @@ pub fn build_query_pagination_execution_plan(
         return plan;
     }
 
-    let paginated = build_paginated_query_sql(PaginatedQuerySqlOptions {
-        original_sql: options.sql.clone(),
-        database_type: options.database_type,
-        limit: options.pagination.limit,
-        offset: options.pagination.offset,
-    });
+    let paginated = build_paginated_query_sql_with_server_info(
+        PaginatedQuerySqlOptions {
+            original_sql: options.sql.clone(),
+            database_type: options.database_type,
+            limit: options.pagination.limit,
+            offset: options.pagination.offset,
+        },
+        server_version,
+        server_comment,
+    );
     if paginated.ok {
         // The executed statement and the recorded page SQL are the same string;
         // build it once so the optimizer hint is applied consistently to both.
@@ -358,6 +383,14 @@ pub fn build_query_pagination_execution_plan(
 }
 
 pub fn build_paginated_query_sql(options: PaginatedQuerySqlOptions) -> QuerySqlBuildResult {
+    build_paginated_query_sql_with_server_info(options, None, None)
+}
+
+fn build_paginated_query_sql_with_server_info(
+    options: PaginatedQuerySqlOptions,
+    server_version: Option<&str>,
+    server_comment: Option<&str>,
+) -> QuerySqlBuildResult {
     let Ok(statement) = single_selectable_statement(&options.original_sql, options.database_type) else {
         return err(single_statement_error_reason(&options.original_sql));
     };
@@ -366,6 +399,8 @@ pub fn build_paginated_query_sql(options: PaginatedQuerySqlOptions) -> QuerySqlB
     }
     let safe_limit = options.limit.max(1);
     let safe_offset = options.offset;
+    let sharding_proxy = matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb))
+        && is_mysql_sharding_proxy(server_version, server_comment);
 
     if matches!(options.database_type, Some(DatabaseType::Elasticsearch | DatabaseType::Easysearch)) {
         // If the user wrote their own LIMIT, leave the SQL alone — they
@@ -400,7 +435,14 @@ pub fn build_paginated_query_sql(options: PaginatedQuerySqlOptions) -> QuerySqlB
             }
             ok(add_rownum_limit(&statement, safe_limit, safe_offset))
         }
-        TablePaginationStrategy::AgentMaxRows | TablePaginationStrategy::Unbounded => ok(format!("{statement};")),
+        TablePaginationStrategy::AgentMaxRows
+        | TablePaginationStrategy::TeradataTop
+        | TablePaginationStrategy::Unbounded => {
+            // TeradataTop cannot appear for user queries (`pagination_strategy` routes
+            // Teradata user queries to AgentMaxRows, #14604), so the statement reaches
+            // the server exactly as written here too.
+            ok(format!("{statement};"))
+        }
         TablePaginationStrategy::IrisTop => ok(add_iris_top_limit(&statement, safe_limit)),
         TablePaginationStrategy::LimitOffset => {
             // Kingbase SQL Server compatibility mode and Xugu accept TOP as a real clause.
@@ -413,14 +455,29 @@ pub fn build_paginated_query_sql(options: PaginatedQuerySqlOptions) -> QuerySqlB
                 return err("unsupported");
             }
             let dedup_order_by = dedup_projection_count_without_order_by(&options.original_sql);
-            add_standard_limit(&statement, options.database_type, safe_limit, safe_offset, dedup_order_by)
-                .map(ok)
-                .unwrap_or_else(|| err("unsupported"))
+            add_standard_limit(
+                &statement,
+                options.database_type,
+                safe_limit,
+                safe_offset,
+                dedup_order_by,
+                sharding_proxy,
+            )
+            .map(ok)
+            .unwrap_or_else(|| err("unsupported"))
         }
     }
 }
 
 pub fn build_count_query_sql(options: CountQuerySqlOptions) -> QuerySqlBuildResult {
+    build_count_query_sql_with_server_info(options, None, None)
+}
+
+fn build_count_query_sql_with_server_info(
+    options: CountQuerySqlOptions,
+    server_version: Option<&str>,
+    server_comment: Option<&str>,
+) -> QuerySqlBuildResult {
     let Ok(statement) = single_selectable_statement(&options.original_sql, options.database_type) else {
         return err(single_statement_error_reason(&options.original_sql));
     };
@@ -455,9 +512,38 @@ pub fn build_count_query_sql(options: CountQuerySqlOptions) -> QuerySqlBuildResu
             .unwrap_or_else(|| err("unsupported"));
     }
     if matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb)) {
+        // The count query runs on a separate pooled session, so a statement that
+        // references session variables (`@a`, `@@version`) counts with a variable
+        // state the user never set there — `WHERE x.id = @a` silently counts 0
+        // instead of the rows the user sees (#13998). Decline the count rather
+        // than reporting a wrong total; strings, comments and quoted identifiers
+        // never hold a variable reference and are skipped.
+        if mysql_statement_references_session_variable(&statement) {
+            return err("session-variable");
+        }
+        // MySQL sharding proxies (ShardingSphere-Proxy / MyCat) route derived
+        // tables `SELECT COUNT(*) FROM (SELECT ... GROUP BY ...)` independently
+        // to each shard and sum the local counts instead of merging cross-shard
+        // groups/deduplication (#15723). Count simple flat SELECTs directly and
+        // decline derived-table counts rather than displaying an inflated total.
+        if is_mysql_sharding_proxy(server_version, server_comment) {
+            return mysql_sharding_proxy_count_sql(&statement)
+                .map(|sql| ok(format!("{execution_hint}{sql}")))
+                .unwrap_or_else(|| err("sharding-proxy-derived-count-unsupported"));
+        }
         return mysql_count_sql(&statement)
             .map(|sql| ok(format!("{execution_hint}{sql}")))
             .unwrap_or_else(|| err("unsupported"));
+    }
+    if options.database_type == Some(DatabaseType::Doris) {
+        // Doris rejects an inline view whose columns share a name, so count such
+        // a projection without its columns. The wrapper below still covers the
+        // statements where that could change the number of rows.
+        if mysql_statement_survives_printing(&statement) {
+            if let Some(sql) = mysql_count_sql(&statement) {
+                return ok(format!("{execution_hint}{sql}"));
+            }
+        }
     }
     if options.database_type == Some(DatabaseType::Iotdb) {
         // IoTDB Tree Model does not support derived tables. Count the selected
@@ -508,6 +594,142 @@ pub fn build_count_query_sql(options: CountQuerySqlOptions) -> QuerySqlBuildResu
         "{execution_hint}{}",
         derived_table_sql("SELECT COUNT(*) AS dbx_total_rows FROM", &wrapped_sql, &format!("{alias};"))
     ))
+}
+
+/// Whether a **session-dependent** `@` reference appears in `sql` (#13998):
+///
+/// - a user variable (`@a`) resolves per session, so a COUNT executed on a
+///   different pooled session cannot reproduce the caller's rows;
+/// - a system variable with session scope (`@@session.sql_mode`, or the bare
+///   `@@name` form, which defaults to SESSION) is equally session-dependent
+///   unless the user happened to configure it identically — refuse those too;
+/// - truly global, read-only system variables (`@@global.read_only`,
+///   `@@version`, `@@server_id`, …) are reproducible across sessions and keep
+///   counting, which the existing pagination contracts count over.
+///
+/// Quoted strings, comments and quoted identifiers never
+/// hold a live reference — with two MySQL-specific exceptions handled here:
+/// `/*! ... */` is an **executable** comment whose body the server evaluates,
+/// and `--` only starts a comment when followed by whitespace/control chars
+/// (`--@a` is a double negation, not a comment).
+fn mysql_statement_references_session_variable(sql: &str) -> bool {
+    const GLOBAL_ONLY_SYSTEM_VARIABLES: [&str; 10] = [
+        "version",
+        "version_comment",
+        "server_id",
+        "hostname",
+        "port",
+        "socket",
+        "license",
+        "basedir",
+        "datadir",
+        "lower_case_table_names",
+    ];
+    let mut i = 0usize;
+    while i < sql.len() {
+        let ch = next_char(sql, i);
+        let next = next_char_at(sql, i + ch.len_utf8());
+
+        // `-` starts a MySQL comment only when followed by whitespace or the
+        // end of input; `--@a` is a double negation that still executes @a.
+        if ch == '-' && next == Some('-') {
+            let after = next_char_at(sql, i + 2);
+            if after.is_none_or(|c| c.is_ascii_whitespace()) {
+                i += 2;
+                while i < sql.len() && next_char(sql, i) != '\n' {
+                    i += next_char(sql, i).len_utf8();
+                }
+                continue;
+            }
+        }
+
+        if ch == '#' {
+            i += 1;
+            while i < sql.len() && next_char(sql, i) != '\n' {
+                i += next_char(sql, i).len_utf8();
+            }
+            continue;
+        }
+
+        if ch == '/' && next == Some('*') {
+            // `/*! ... */` (optionally version-gated, e.g. /*!50700) is an
+            // executable comment: its body runs on the server, so scan it.
+            if next_char_at(sql, i + 2) == Some('!') {
+                i += 3;
+                continue;
+            }
+            i += 2;
+            while i < sql.len() {
+                let current = next_char(sql, i);
+                let following = next_char_at(sql, i + current.len_utf8());
+                if current == '*' && following == Some('/') {
+                    i += 2;
+                    break;
+                }
+                i += current.len_utf8();
+            }
+            continue;
+        }
+
+        if matches!(ch, '\'' | '"' | '`') {
+            i = skip_sql_quoted(sql, i, ch);
+            continue;
+        }
+
+        if ch == '[' {
+            i = skip_sql_bracket_identifier(sql, i);
+            continue;
+        }
+
+        if ch == '@' {
+            if next == Some('@') {
+                // System variable: parse `@@[scope.]name`. The scope defaults
+                // to SESSION when omitted, so only an explicit `@@global.`
+                // prefix is reproducible across the count's separate session;
+                // global-only variables in the allow list below are equally
+                // reproducible and keep their existing contracts.
+                i += 2;
+                let name_start = i;
+                while i < sql.len() {
+                    let c = next_char(sql, i);
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+                        i += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let first = sql[name_start..i].to_ascii_lowercase();
+                if next_char(sql, i) == '.' {
+                    // `@@<scope>.<name>`: only @@global.* is reproducible.
+                    i += 1;
+                    while i < sql.len() {
+                        let c = next_char(sql, i);
+                        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+                            i += c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    if first != "global" {
+                        return true;
+                    }
+                    continue;
+                }
+                // Bare `@@name` without scope: reproducible only for the
+                // known global-only variables (existing pagination
+                // contracts count over @@server_id).
+                if !GLOBAL_ONLY_SYSTEM_VARIABLES.contains(&first.as_str()) {
+                    return true;
+                }
+                continue;
+            }
+            // A user variable (`@a`) carries session state.
+            return true;
+        }
+
+        i += ch.len_utf8();
+    }
+    false
 }
 
 pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildResult {
@@ -572,7 +794,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         .collect::<Vec<_>>();
     let derived_table_rejects_duplicate_labels = match options.database_type {
         Some(DatabaseType::Oracle) => has_duplicate_labels(|left, right| left == right),
-        Some(DatabaseType::Mysql | DatabaseType::Goldendb) => has_duplicate_labels(str::eq_ignore_ascii_case),
+        Some(DatabaseType::Mysql | DatabaseType::Goldendb | DatabaseType::Doris) => {
+            has_duplicate_labels(str::eq_ignore_ascii_case)
+        }
         _ => false,
     };
     if is_cte
@@ -697,7 +921,7 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
             // constant. Ordinary names must be sent unquoted.
             quote_iris_identifier(alias, None)
         } else {
-            quote_table_identifier(options.database_type, alias)
+            quote_table_data_identifier(options.database_type, alias, options.identifier_quote.as_deref())
         }
     };
     let sort_reference = column_reference(options.column_index, &sort_alias);
@@ -734,7 +958,7 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
     if use_derived_column_aliases {
         let alias_list = aliases
             .iter()
-            .map(|alias| quote_table_identifier(options.database_type, alias))
+            .map(|alias| quote_table_data_identifier(options.database_type, alias, options.identifier_quote.as_deref()))
             .collect::<Vec<_>>()
             .join(", ");
         ok(format!(
@@ -1563,9 +1787,203 @@ fn mysql_count_sql(statement: &str) -> Option<String> {
     Some(mysql_wrapped_count_sql(&statements.pop()?.to_string()))
 }
 
+/// Whether the parser's own output still means the same statement. It prints
+/// `t PARTITION (p)` as `tPARTITION (p)`, for example.
+fn mysql_statement_survives_printing(statement: &str) -> bool {
+    let dialect = MySqlDialect {};
+    let Ok(parsed) = Parser::parse_sql(&dialect, statement) else {
+        return false;
+    };
+    let [only] = parsed.as_slice() else {
+        return false;
+    };
+    Parser::parse_sql(&dialect, &only.to_string()).is_ok_and(|printed| printed == parsed)
+}
+
 fn mysql_wrapped_count_sql(statement: &str) -> String {
     let alias = quote_table_identifier(Some(DatabaseType::Mysql), "dbx_count");
     derived_table_sql("SELECT COUNT(*) AS dbx_total_rows FROM", statement, &format!("{alias};"))
+}
+
+fn is_mysql_sharding_proxy(server_version: Option<&str>, server_comment: Option<&str>) -> bool {
+    const SHARDINGSPHERE_PROXY: &[u8] = b"shardingsphere-proxy";
+    const MYCAT: &[u8] = b"mycat";
+    let contains_ascii_ci = |haystack: &str, needle: &[u8]| {
+        haystack.as_bytes().windows(needle.len()).any(|window| window.eq_ignore_ascii_case(needle))
+    };
+    server_version
+        .is_some_and(|version| contains_ascii_ci(version, SHARDINGSPHERE_PROXY) || contains_ascii_ci(version, MYCAT))
+        || server_comment.is_some_and(|comment| contains_ascii_ci(comment, MYCAT))
+}
+
+fn table_factor_is_plain_table(factor: &TableFactor) -> bool {
+    match factor {
+        TableFactor::Table { args: None, .. } => true,
+        TableFactor::NestedJoin { table_with_joins, .. } => {
+            table_factor_is_plain_table(&table_with_joins.relation)
+                && table_with_joins.joins.iter().all(|join| table_factor_is_plain_table(&join.relation))
+        }
+        _ => false,
+    }
+}
+
+fn is_mysql_aggregate_function_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "sum"
+            | "count"
+            | "count_big"
+            | "avg"
+            | "min"
+            | "max"
+            | "group_concat"
+            | "bit_and"
+            | "bit_or"
+            | "bit_xor"
+            | "std"
+            | "stddev"
+            | "stddev_pop"
+            | "stddev_samp"
+            | "var_pop"
+            | "var_samp"
+            | "variance"
+            | "json_arrayagg"
+            | "json_objectagg"
+            | "any_value"
+    )
+}
+
+fn mysql_expr_has_outer_aggregate_or_window(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. } => false,
+        Expr::Function(function) => {
+            let is_aggregate = function
+                .name
+                .0
+                .last()
+                .and_then(ObjectNamePart::as_ident)
+                .is_some_and(|ident| is_mysql_aggregate_function_name(&ident.value));
+            if is_aggregate || function.over.is_some() || function.filter.is_some() || !function.within_group.is_empty()
+            {
+                return true;
+            }
+            match &function.args {
+                sqlparser::ast::FunctionArguments::List(arg_list) => arg_list.args.iter().any(|arg| match arg {
+                    sqlparser::ast::FunctionArg::Unnamed(arg_expr)
+                    | sqlparser::ast::FunctionArg::Named { arg: arg_expr, .. }
+                    | sqlparser::ast::FunctionArg::ExprNamed { arg: arg_expr, .. } => match arg_expr {
+                        sqlparser::ast::FunctionArgExpr::Expr(inner) => mysql_expr_has_outer_aggregate_or_window(inner),
+                        _ => false,
+                    },
+                }),
+                sqlparser::ast::FunctionArguments::None | sqlparser::ast::FunctionArguments::Subquery(_) => false,
+            }
+        }
+        Expr::Nested(inner)
+        | Expr::UnaryOp { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::IsTrue(inner)
+        | Expr::IsFalse(inner)
+        | Expr::IsNotTrue(inner)
+        | Expr::IsNotFalse(inner)
+        | Expr::IsUnknown(inner)
+        | Expr::IsNotUnknown(inner)
+        | Expr::Extract { expr: inner, .. }
+        | Expr::Collate { expr: inner, .. } => mysql_expr_has_outer_aggregate_or_window(inner),
+        Expr::BinaryOp { left, right, .. }
+        | Expr::IsDistinctFrom(left, right)
+        | Expr::IsNotDistinctFrom(left, right) => {
+            mysql_expr_has_outer_aggregate_or_window(left) || mysql_expr_has_outer_aggregate_or_window(right)
+        }
+        Expr::Between { expr, low, high, .. } => {
+            mysql_expr_has_outer_aggregate_or_window(expr)
+                || mysql_expr_has_outer_aggregate_or_window(low)
+                || mysql_expr_has_outer_aggregate_or_window(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            mysql_expr_has_outer_aggregate_or_window(expr) || list.iter().any(mysql_expr_has_outer_aggregate_or_window)
+        }
+        Expr::Case { operand, conditions, else_result, .. } => {
+            operand.as_deref().is_some_and(mysql_expr_has_outer_aggregate_or_window)
+                || conditions.iter().any(|cw| {
+                    mysql_expr_has_outer_aggregate_or_window(&cw.condition)
+                        || mysql_expr_has_outer_aggregate_or_window(&cw.result)
+                })
+                || else_result.as_deref().is_some_and(mysql_expr_has_outer_aggregate_or_window)
+        }
+        _ => false,
+    }
+}
+
+fn mysql_select_projection_has_aggregate_or_window(projection: &[SelectItem]) -> bool {
+    projection.iter().any(|item| match item {
+        SelectItem::UnnamedExpr(expr)
+        | SelectItem::ExprWithAlias { expr, .. }
+        | SelectItem::ExprWithAliases { expr, .. } => mysql_expr_has_outer_aggregate_or_window(expr),
+        SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => false,
+    })
+}
+
+fn mysql_sharding_proxy_count_sql(statement: &str) -> Option<String> {
+    let dialect = MySqlDialect {};
+    let mut statements = Parser::parse_sql(&dialect, statement).ok()?;
+    let [Statement::Query(query)] = statements.as_mut_slice() else {
+        return None;
+    };
+    if query.with.is_some()
+        || query.limit_clause.is_some()
+        || query.fetch.is_some()
+        || !query.locks.is_empty()
+        || query.for_clause.is_some()
+    {
+        return None;
+    }
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        return None;
+    };
+    let group_by_is_empty = matches!(
+        &select.group_by,
+        GroupByExpr::Expressions(expressions, modifiers) if expressions.is_empty() && modifiers.is_empty()
+    );
+    if select.from.is_empty()
+        || !select.from.iter().all(|from| {
+            table_factor_is_plain_table(&from.relation)
+                && from.joins.iter().all(|join| table_factor_is_plain_table(&join.relation))
+        })
+        || select.distinct.is_some()
+        || select.top.is_some()
+        || select.exclude.is_some()
+        || select.prewhere.is_some()
+        || select.into.is_some()
+        || !group_by_is_empty
+        || select.having.is_some()
+        || select.qualify.is_some()
+        || !select.lateral_views.is_empty()
+        || !select.optimizer_hints.is_empty()
+        || select.select_modifiers.as_ref().is_some_and(SelectModifiers::is_any_set)
+        || !select.connect_by.is_empty()
+        || !select.cluster_by.is_empty()
+        || !select.distribute_by.is_empty()
+        || !select.sort_by.is_empty()
+        || !select.named_window.is_empty()
+        || select.value_table_mode.is_some()
+        || mysql_select_projection_has_aggregate_or_window(&select.projection)
+    {
+        return None;
+    }
+
+    let count_projection = match Parser::parse_sql(&dialect, "SELECT COUNT(*) AS dbx_total_rows").ok()?.pop()? {
+        Statement::Query(query) => match query.body.as_ref() {
+            SetExpr::Select(select) => select.projection.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    select.projection = count_projection;
+    query.order_by = None;
+    Some(format!("{query};"))
 }
 
 fn iotdb_tree_count_sql(statement: &str) -> Option<String> {
@@ -1788,14 +2206,27 @@ fn sql_server_count_sql(statement: &str) -> Option<String> {
     }
     let dialect = MsSqlDialect {};
     let mut statements = Parser::parse_sql(&dialect, statement).ok()?;
-    let (derived_table_projection_safe, ast_has_order_by) = {
+    let (derived_table_projection_safe, explicit_projection_width, ast_has_order_by, ast_has_offset_or_fetch) = {
         let [Statement::Query(query)] = statements.as_slice() else {
             return None;
         };
         let SetExpr::Select(select) = query.body.as_ref() else {
             return None;
         };
-        (sql_server_derived_table_select_projection_safe(select), query.order_by.is_some())
+        let explicit_projection_width = (select.into.is_none()
+            && query.for_clause.is_none()
+            && select
+                .projection
+                .iter()
+                .all(|item| matches!(item, SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. })))
+        .then_some(select.projection.len());
+        (
+            sql_server_derived_table_select_projection_safe(select),
+            explicit_projection_width,
+            query.order_by.is_some(),
+            matches!(&query.limit_clause, Some(LimitClause::LimitOffset { offset: Some(_), .. }))
+                || query.fetch.is_some(),
+        )
     };
     // 词法扫描在 `#` 临时表、反斜杠字符串后会漏掉结尾 ORDER BY（见
     // sql_server_ast_has_order_by）。定位不到就不能原样塞进派生表：SQL Server
@@ -1806,10 +2237,29 @@ fn sql_server_count_sql(statement: &str) -> Option<String> {
     let hidden_order_by = ast_has_order_by
         && find_top_level_trailing_order_by(statement).is_none()
         && !has_top_level_select_top(statement)
-        && !sql_server_ast_has_offset_or_fetch(statement);
-    if derived_table_projection_safe && !hidden_order_by {
+        && !ast_has_offset_or_fetch;
+    if (derived_table_projection_safe || explicit_projection_width.is_some()) && !hidden_order_by {
         let alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_count");
-        let wrapped_sql = sql_server_statement_for_derived_table(statement);
+        // SQL Server requires every derived-table output to have a unique name.
+        // An explicit column alias list lets COUNT wrap unnamed subqueries or
+        // duplicate labels without changing the projection's row cardinality.
+        // Wildcards have unknown width and retain the guarded rewrite below.
+        let alias = if derived_table_projection_safe {
+            alias
+        } else {
+            let columns = (0..explicit_projection_width?)
+                .map(|index| quote_table_identifier(Some(DatabaseType::SqlServer), &fallback_alias(index)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{alias}({columns})")
+        };
+        let wrapped_sql = if ast_has_offset_or_fetch {
+            // OFFSET/FETCH changes which rows are counted, so its ORDER BY
+            // must stay inside the derived table even without a TOP clause.
+            statement.to_string()
+        } else {
+            sql_server_statement_for_derived_table(statement)
+        };
         return Some(derived_table_sql("SELECT COUNT(*) AS dbx_total_rows FROM", &wrapped_sql, &format!("{alias};")));
     }
 
@@ -2438,25 +2888,41 @@ fn add_standard_limit(
     limit: usize,
     offset: usize,
     dedup_order_by: Option<Vec<usize>>,
+    sharding_proxy: bool,
 ) -> Option<String> {
     let order_sql = dedup_order_by.as_deref().map_or(String::new(), format_positional_order_by);
 
     if has_top_level_limit(statement) {
-        // MySQL rejects a derived table whose columns share a name (error 1060),
-        // which `SELECT t.id, t.*` produces. Page through the user's own LIMIT
+        // MySQL and Doris reject a derived table whose columns share a name,
+        // which `SELECT t.id, t.*` produces. MySQL sharding proxies also route
+        // derived-table pagination wrappers per shard without merging inner
+        // GROUP BY/DISTINCT across shards. Page through the user's own LIMIT
         // instead of wrapping it.
-        let rewrite_limit_in_place = matches!(database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb))
-            && !mysql_projection_has_unique_names(statement);
-        if !order_sql.is_empty() {
-            if rewrite_limit_in_place {
-                return rewrite_mysql_top_level_limit(statement, limit, offset, &order_sql);
+        let rewrite_limit_in_place = match database_type {
+            Some(DatabaseType::Mysql | DatabaseType::Goldendb) => {
+                sharding_proxy || mysql_projection_safety(statement) != MysqlDerivedProjectionSafety::Safe
             }
+            Some(DatabaseType::Doris) => mysql_projection_safety(statement) == MysqlDerivedProjectionSafety::Ambiguous,
+            _ => false,
+        };
+        let page_within_user_limit = || {
+            if rewrite_limit_in_place {
+                let rewritten = rewrite_mysql_top_level_limit(statement, limit, offset, &order_sql);
+                // Doris runs the wrapped query as long as no column name repeats,
+                // which a wildcard does not tell.
+                if rewritten.is_some() || database_type != Some(DatabaseType::Doris) {
+                    return rewritten;
+                }
+            }
+            Some(add_outer_standard_limit(statement, database_type, limit, offset, &order_sql))
+        };
+        if !order_sql.is_empty() {
             // For dedup queries (DISTINCT / GROUP BY) without user ORDER BY,
             // wrap the query to guarantee deterministic LIMIT/OFFSET pagination.
             // The inner query preserves DISTINCT semantics; the outer query
             // adds ORDER BY on positional columns to ensure consistent row
             // ordering across pages in distributed databases like Doris.
-            return Some(add_outer_standard_limit(statement, database_type, limit, offset, &order_sql));
+            return page_within_user_limit();
         }
         // A user/top-level LIMIT can still be wider than the selected grid page size.
         // Wrap it so the first page respects the UI page limit while preserving the user's cap.
@@ -2465,10 +2931,7 @@ fn add_standard_limit(
                 .or_else(|| ast_top_level_limit(statement).flatten())
                 .is_some_and(|row_count| row_count > limit)
         {
-            if rewrite_limit_in_place {
-                return rewrite_mysql_top_level_limit(statement, limit, offset, "");
-            }
-            return Some(add_outer_standard_limit(statement, database_type, limit, offset, ""));
+            return page_within_user_limit();
         }
         return Some(format!("{statement};"));
     }
@@ -2480,14 +2943,14 @@ fn add_standard_limit(
     Some(append_or_insert_before_locking(statement, &limit_sql))
 }
 
-fn mysql_projection_has_unique_names(statement: &str) -> bool {
+fn mysql_projection_safety(statement: &str) -> MysqlDerivedProjectionSafety {
     let Ok(statements) = Parser::parse_sql(&MySqlDialect {}, statement) else {
-        return true;
+        return MysqlDerivedProjectionSafety::Safe;
     };
     let [Statement::Query(query)] = statements.as_slice() else {
-        return true;
+        return MysqlDerivedProjectionSafety::Safe;
     };
-    mysql_derived_table_set_projection_safety(query.body.as_ref()) == MysqlDerivedProjectionSafety::Safe
+    mysql_derived_table_set_projection_safety(query.body.as_ref())
 }
 
 /// Narrows a literal top-level `LIMIT n`, `LIMIT n OFFSET m`, or `LIMIT m, n`
@@ -3102,6 +3565,8 @@ mod tests {
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 });
                 assert!(plan.use_agent_result_session);
                 assert_eq!(plan.sql_to_execute, sql);
@@ -3129,6 +3594,8 @@ mod tests {
                     use_agent_cursor: false,
                     first_page_uses_actual_sql: false,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 });
                 assert_eq!(plan.sql_to_execute, sql);
                 assert!(plan.page_sql.is_none());
@@ -3169,6 +3636,8 @@ mod tests {
             use_agent_cursor: cursor,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         })
     }
 
@@ -3181,6 +3650,8 @@ mod tests {
             use_agent_cursor: cursor,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         })
     }
 
@@ -3251,6 +3722,23 @@ mod tests {
         }
     }
 
+    /// #14604: Teradata has no `LIMIT` clause, so a rewritten page is a syntax
+    /// error ("expected something between ... and the 'LIMIT' keyword"). The
+    /// statement has to reach the server exactly as the user wrote it.
+    #[test]
+    fn teradata_user_queries_reach_the_server_without_a_limit_clause() {
+        let paginated = build_paginated_query_sql(PaginatedQuerySqlOptions {
+            original_sql: "SELECT id, name FROM employee".into(),
+            database_type: Some(DatabaseType::Teradata),
+            limit: 100,
+            offset: 0,
+        });
+        assert!(paginated.ok, "Teradata user queries must not need a rewrite");
+        let sql = paginated.sql.expect("the untouched statement is returned");
+        assert!(!sql.to_uppercase().contains("LIMIT"), "{sql}");
+        assert_eq!(sql.trim_end_matches(';'), "SELECT id, name FROM employee");
+    }
+
     #[test]
     fn oceanbase_columns_named_like_pseudocolumns_keep_bounded_sql() {
         for sql in ["SELECT t.\"nextval\" AS v FROM t", "SELECT nextval AS v FROM t"] {
@@ -3302,6 +3790,8 @@ mod tests {
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 };
                 let plan = build_query_pagination_execution_plan(options.clone());
                 assert_eq!(plan.sql_to_execute, sql);
@@ -3334,6 +3824,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert!(plan.use_agent_result_session);
         assert_eq!(plan.sql_to_execute, sql);
@@ -3357,6 +3849,7 @@ mod tests {
                 column: "NAME".into(),
                 direction: QuerySortDirection::Desc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
             assert!(sorted.ok, "{sql}");
             let sorted = sorted.sql.unwrap();
@@ -3384,6 +3877,7 @@ mod tests {
                 column: "NAME".into(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
             assert!(!sorted.ok);
         }
@@ -3402,6 +3896,7 @@ mod tests {
                 column: "id".into(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert!(!sorted.ok, "must not append a second ORDER BY: {sql}");
@@ -3418,6 +3913,7 @@ mod tests {
             column: "id".into(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
         assert!(sorted.ok);
         assert_eq!(sorted.sql.unwrap(), "SELECT * FROM t ORDER BY 1 ASC;");
@@ -3452,6 +3948,8 @@ mod tests {
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 });
                 assert!(plan.use_agent_result_session, "{sql} offset {offset}");
                 assert_eq!(plan.sql_to_execute, sql);
@@ -3606,6 +4104,8 @@ mod tests {
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 });
                 assert!(plan.use_agent_result_session, "{sql} offset {offset}");
                 assert_eq!(plan.sql_to_execute, sql);
@@ -3647,6 +4147,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         let page_sql = plan.page_sql.expect("pagination plan provides page SQL");
@@ -4157,6 +4659,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(
@@ -4171,15 +4675,15 @@ mod tests {
     #[test]
     fn sqlserver_unsafe_top_projections_use_rowcount_for_later_pages() {
         let queries = [
-            "SELECT TOP 100 AAA, * FROM BBB",
-            "SELECT TOP 100 AAA, bbb AS aaa FROM BBB",
-            "SELECT TOP 100 a.id, b.id FROM AAA a JOIN BBB b ON a.id = b.id",
-            "SELECT TOP 100 a.*, b.* FROM AAA a JOIN BBB b ON a.id = b.id",
-            "SELECT TOP 100 a.*, * FROM AAA a",
-            "SELECT TOP 100 AAA + 1 FROM BBB",
+            ("SELECT TOP 100 AAA, * FROM BBB", false),
+            ("SELECT TOP 100 AAA, bbb AS aaa FROM BBB", true),
+            ("SELECT TOP 100 a.id, b.id FROM AAA a JOIN BBB b ON a.id = b.id", true),
+            ("SELECT TOP 100 a.*, b.* FROM AAA a JOIN BBB b ON a.id = b.id", false),
+            ("SELECT TOP 100 a.*, * FROM AAA a", false),
+            ("SELECT TOP 100 AAA + 1 FROM BBB", true),
         ];
 
-        for sql in queries {
+        for (sql, countable) in queries {
             let first_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
                 sql: sql.to_string(),
                 query_base_sql: sql.to_string(),
@@ -4188,10 +4692,12 @@ mod tests {
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
             assert_eq!(first_page.sql_to_execute, sql);
             assert!(first_page.page_sql.is_none());
-            assert!(first_page.count_sql.is_none());
+            assert_eq!(first_page.count_sql.is_some(), countable);
 
             let later_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
                 sql: sql.to_string(),
@@ -4201,13 +4707,111 @@ mod tests {
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
             assert!(later_page.sql_to_execute.starts_with("EXEC sys.sp_executesql N'SET ROWCOUNT 200; "));
             assert_eq!(sqlserver_result_offset(&later_page.sql_to_execute), 100);
             assert_eq!(later_page.page_sql, Some(later_page.sql_to_execute.clone()));
-            assert!(later_page.count_sql.is_none());
+            assert_eq!(later_page.count_sql.is_some(), countable);
             assert_eq!(later_page.page_limit, Some(100));
             assert_eq!(later_page.page_offset, Some(100));
+        }
+    }
+
+    #[test]
+    fn sqlserver_unnamed_scalar_subquery_keeps_count_and_later_pages() {
+        let sql = "SELECT a.town, a.[postal code], a.province, a.port, \
+            (SELECT TOP 1 b.id FROM regions b WHERE b.port_name = a.port AND b.name_en = a.province) \
+            FROM (SELECT DISTINCT town, [postal code], province, port FROM region_data \
+            WHERE port IN ('BARCELONA', 'VALENCIA')) a WHERE a.port IN ('BARCELONA', 'VALENCIA')";
+
+        for offset in [0, 200, 7000] {
+            let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                pagination: QueryPagination { limit: 200, offset, session_id: None },
+                use_agent_cursor: false,
+                first_page_uses_actual_sql: false,
+                execution_hint: None,
+                server_version: None,
+                server_comment: None,
+            });
+
+            let count = plan.count_sql.expect("an unnamed scalar subquery must remain countable");
+            assert!(count.contains(sql), "the scalar subquery and filters must be preserved: {count}");
+            assert!(count.ends_with("[dbx_count]([column_1], [column_2], [column_3], [column_4], [column_5]);"));
+            assert!(Parser::parse_sql(&MsSqlDialect {}, &count).is_ok());
+            assert_eq!(plan.exact_query_row_bound, None, "the inner TOP 1 must not bound the outer result");
+            assert_eq!(plan.page_limit, Some(200));
+            assert_eq!(plan.page_offset, Some(offset));
+            assert!(!plan.sql_to_execute.contains("[column_"), "internal count aliases must not rename result columns");
+            if offset == 0 {
+                assert!(plan.sql_to_execute.starts_with("SELECT TOP (200) a.town"));
+            } else {
+                assert_eq!(sqlserver_result_offset(&plan.sql_to_execute), offset);
+                assert!(plan
+                    .sql_to_execute
+                    .starts_with(&format!("EXEC sys.sp_executesql N'SET ROWCOUNT {};", offset + 200)));
+            }
+        }
+    }
+
+    #[test]
+    fn sqlserver_count_supplies_names_for_explicit_unnamed_or_duplicate_columns() {
+        for (sql, aliases) in [
+            ("SELECT id + 1 FROM towns", "[column_1]"),
+            ("SELECT (SELECT TOP 1 id FROM regions) FROM towns", "[column_1]"),
+            ("SELECT t.id, t.id FROM towns t", "[column_1], [column_2]"),
+            ("SELECT id AS column_2, id + 1 FROM towns", "[column_1], [column_2]"),
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+            });
+            assert_eq!(
+                result.sql.as_deref(),
+                Some(format!("SELECT COUNT(*) AS dbx_total_rows FROM ({sql}) [dbx_count]({aliases});").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_count_keeps_unnamed_projection_cardinality_modifiers() {
+        for sql in [
+            "SELECT DISTINCT id + 1 FROM towns",
+            "SELECT TOP (7000) id + 1 FROM towns ORDER BY id",
+            "SELECT TOP (10) WITH TIES id + 1 FROM towns ORDER BY id",
+            "SELECT province, COUNT(*) FROM towns GROUP BY province HAVING COUNT(*) > 1",
+            "SELECT MAX(id) FROM towns WHERE 1 = 0",
+            "SELECT id + 1 FROM towns ORDER BY id OFFSET 10 ROWS FETCH NEXT 20 ROWS ONLY",
+            "SELECT 1",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+            });
+            let count = result.sql.expect("explicit unnamed projections must remain countable");
+            assert!(count.contains(sql), "must count the original result, including its row-count modifiers: {count}");
+            assert!(Parser::parse_sql(&MsSqlDialect {}, &count).is_ok(), "invalid SQL Server count: {count}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_unnamed_count_does_not_guess_wildcard_width_or_wrap_output_clauses() {
+        for sql in [
+            "SELECT t.*, (SELECT TOP 1 id FROM regions) FROM towns t",
+            "SELECT id + 1, * FROM towns",
+            "SELECT id + 1 INTO new_towns FROM towns",
+            "SELECT id + 1 FROM #towns FOR JSON PATH",
+            "SELECT id + 1 FROM #towns FOR XML PATH",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+            });
+            assert!(!result.ok, "must not generate an unsafe count for {sql}");
         }
     }
 
@@ -4251,6 +4855,8 @@ mod tests {
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
             assert_eq!(plan.count_sql.as_deref(), Some("SELECT COUNT(*) AS dbx_total_rows FROM s_room sr WHERE sr.RoomInfo LIKE N'%合肥天珺一期%' AND sr.x_JtRoomCode IS NULL;"));
             assert!(plan.sql_to_execute.starts_with("SELECT TOP (1000)"));
@@ -4301,6 +4907,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(
@@ -4424,6 +5032,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert!(plan.sql_to_execute.contains("ROW_NUMBER()"));
@@ -4444,6 +5054,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -4482,6 +5094,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -4520,6 +5134,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert!(plan.page_sql.is_some());
@@ -4656,6 +5272,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -4681,6 +5299,8 @@ mod tests {
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
 
             assert_eq!(plan.sql_to_execute, sql);
@@ -4743,6 +5363,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -4854,6 +5476,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM system.clusters LIMIT 100 SETTINGS max_execution_time = 0;");
@@ -4889,6 +5513,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM `test`\nwhere id=1 LIMIT 100 for update;");
@@ -4913,6 +5539,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(
@@ -5501,6 +6129,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "/*sets:allsets*/select @@server_id LIMIT 100;");
@@ -5530,6 +6160,8 @@ WHERE u.id = picked.id;
                     use_agent_cursor: false,
                     first_page_uses_actual_sql: false,
                     execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
                 });
                 let expected_sql = if offset == 0 {
                     format!("{sql} LIMIT 1000;")
@@ -5561,6 +6193,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(plan.exact_query_row_bound, Some(1000));
 
@@ -5580,6 +6214,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT id FROM people LIMIT 10;");
@@ -5645,6 +6281,7 @@ WHERE u.id = picked.id;
                 column: "id".to_string(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert_eq!(page.sql.unwrap(), "SELECT id FROM users LIMIT 50;");
@@ -5848,6 +6485,54 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn doris_pagination_rewrites_wide_limit_in_place_for_duplicate_projection() {
+        let sql = "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 111;";
+        let page = |offset| {
+            build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                limit: 100,
+                offset,
+            })
+            .sql
+            .unwrap()
+        };
+
+        assert_eq!(page(0), "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 100 OFFSET 0;");
+        assert_eq!(
+            page(100),
+            "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 11 OFFSET 100;"
+        );
+    }
+
+    #[test]
+    fn doris_pagination_still_wraps_other_wide_limits() {
+        for (sql, expected) in [
+            (
+                "SELECT id, name FROM users LIMIT 500",
+                "SELECT * FROM (SELECT id, name FROM users LIMIT 500) `dbx_page` LIMIT 100 OFFSET 0;",
+            ),
+            (
+                "SELECT name, COUNT(*) FROM users GROUP BY name LIMIT 500",
+                "SELECT * FROM (SELECT name, COUNT(*) FROM users GROUP BY name LIMIT 500) `dbx_page` ORDER BY 1 LIMIT 100 OFFSET 0;",
+            ),
+            (
+                "SELECT u.*, o.total FROM users u JOIN orders o ON o.user_id = u.id LIMIT 500 /* all */",
+                "SELECT * FROM (SELECT u.*, o.total FROM users u JOIN orders o ON o.user_id = u.id LIMIT 500 /* all */) `dbx_page` LIMIT 100 OFFSET 0;",
+            ),
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                limit: 100,
+                offset: 0,
+            });
+
+            assert_eq!(result.sql.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn mysql_pagination_declines_non_literal_limit_for_duplicate_projection() {
         let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
             original_sql: "SELECT t.id, t.* FROM t LIMIT ?".to_string(),
@@ -5976,6 +6661,28 @@ WHERE u.id = picked.id;
                 ),
                 "{sql}"
             );
+        }
+    }
+
+    #[test]
+    fn doris_count_rewrites_duplicate_projection() {
+        let count = |sql: &str| {
+            build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+            })
+        };
+
+        assert_eq!(
+            count("SELECT t.id, t.* FROM users t ORDER BY t.id LIMIT 111").sql.unwrap(),
+            "SELECT COUNT(*) AS dbx_total_rows FROM (SELECT 1 AS dbx_count_value FROM users t LIMIT 111) `dbx_count`;"
+        );
+        for sql in [
+            "SELECT id, name FROM users ORDER BY id",
+            "SELECT t.*, ROW_NUMBER() OVER (ORDER BY t.id) AS rn FROM users t",
+            "SELECT * FROM users PARTITION (p1) u JOIN orders o ON o.user_id = u.id",
+        ] {
+            assert_eq!(count(sql).sql.unwrap(), format!("SELECT COUNT(*) AS dbx_total_rows FROM ({sql}) `dbx_count`;"));
         }
     }
 
@@ -6228,6 +6935,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(
@@ -6291,6 +7000,139 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn mysql_count_query_declines_variables_between_mysql_dollar_identifiers() {
+        let sql = "SELECT * FROM (SELECT 1 AS `a$a$`) t WHERE a$a$ + @x + a$a$ = 4";
+        assert!(mysql_statement_references_session_variable(sql));
+        let result = build_count_query_sql(CountQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Mysql),
+        });
+        assert!(!result.ok, "MySQL identifier dollars are not dollar-quoted strings");
+    }
+
+    #[test]
+    fn mysql_count_query_declines_session_variables() {
+        for sql in [
+            "SELECT x.id FROM table_x x WHERE x.id=@a",
+            // A multi-statement script never counted (single-statement guard);
+            // pinned here so the variable guard cannot loosen it either.
+            "SET @a=1; SELECT x.id FROM table_x x WHERE x.id=@a",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(!result.ok, "expected a declined count for {sql}");
+            assert_eq!(result.sql, None, "declined count for {sql} must not carry SQL");
+        }
+    }
+
+    #[test]
+    fn mysql_count_query_allows_system_variables_and_at_signs_outside_variables() {
+        for sql in [
+            // System variables are server-scoped and reproducible on the count
+            // session; counting over them is an existing contract.
+            "SELECT @@version",
+            "SELECT 'a@b.com' AS email FROM table_x",
+            "SELECT `col@name` FROM table_x",
+            "SELECT /* @a */ id FROM table_x WHERE id = 1",
+            "SELECT id FROM table_x WHERE email = 'x@y' AND id = 1",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(result.ok, "an @ outside a user variable must still count: {sql}");
+            assert!(result.sql.unwrap_or_default().contains("COUNT(*)"), "{sql}");
+        }
+    }
+
+    // Review round for #14005: the scanner must speak MySQL's comment dialect —
+    // `/*! ... */` is executable, `--` needs a trailing space, and `@@scope.`
+    // decides reproducibility — verified against a live MySQL 8 server.
+    #[test]
+    fn mysql_count_query_declines_executable_comment_bodies() {
+        for sql in ["SELECT id FROM t WHERE id = /*! @a */", "SELECT id FROM t WHERE id = /*!50700 @a */"] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(!result.ok, "executable comment bodies still execute @a: {sql}");
+            assert_eq!(result.sql, None, "declined count for {sql} must not carry SQL");
+        }
+    }
+
+    #[test]
+    fn mysql_count_query_declines_double_dash_without_trailing_space() {
+        // MySQL: `--@a` without whitespace is a double negation, not a comment,
+        // so @a still participates and the count would be wrong.
+        let result = build_count_query_sql(CountQuerySqlOptions {
+            original_sql: "SELECT id FROM t WHERE id = 1--@a".to_string(),
+            database_type: Some(DatabaseType::Mysql),
+        });
+        assert!(!result.ok);
+        assert_eq!(result.sql, None);
+    }
+
+    #[test]
+    fn mysql_count_query_skips_real_comments_with_trailing_space() {
+        for sql in ["SELECT id FROM t WHERE id = 1 -- @a", "SELECT id FROM t WHERE name = 'x@y' -- note"] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(result.ok, "a real comment must not trip the variable guard: {sql}");
+            assert!(result.sql.unwrap().contains("COUNT(*)"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_count_query_declines_session_scoped_system_variables() {
+        for sql in [
+            "SELECT id FROM t WHERE @@session.sql_mode IS NOT NULL",
+            "SELECT id FROM t WHERE @@session.time_zone = '+08:00'",
+            "SELECT id FROM t WHERE id = @@local.max_allowed_packet",
+            // Bare `@@name` defaults to SESSION scope.
+            "SELECT id FROM t WHERE id = @@some_session_var",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(!result.ok, "session-scoped system variables must decline the count: {sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_count_query_allows_global_scoped_and_known_global_variables() {
+        for sql in [
+            "SELECT id FROM t WHERE @@global.read_only = 0",
+            "SELECT @@server_id",
+            "SELECT @@version",
+            "SELECT @@global.version_comment",
+        ] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+            });
+            assert!(result.ok, "global/known-global variables keep counting: {sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_count_query_still_wraps_plain_selects() {
+        let result = build_count_query_sql(CountQuerySqlOptions {
+            original_sql: "SELECT x.id FROM table_x x WHERE x.id = 1".to_string(),
+            database_type: Some(DatabaseType::Mysql),
+        });
+
+        assert_eq!(
+            result.sql.unwrap(),
+            "SELECT COUNT(*) AS dbx_total_rows FROM (SELECT x.id FROM table_x x WHERE x.id = 1) `dbx_count`;"
+        );
+    }
+
+    #[test]
     fn iris_count_query_injects_count_for_simple_select() {
         let result = build_count_query_sql(CountQuerySqlOptions {
             original_sql: "select * from PA_Adm".to_string(),
@@ -6348,6 +7190,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM events");
@@ -6367,6 +7211,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         // Wildcard projections cannot safely be wrapped in a derived table due to unknown
@@ -6388,6 +7234,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         // Safe projections without wildcard or duplicate output names support ROWNUM pagination (#12789),
@@ -6412,6 +7260,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert!(plan.use_agent_result_session);
@@ -6428,6 +7278,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM events;");
@@ -6448,6 +7300,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert!(plan.sql_to_execute.contains("LIMIT"));
@@ -6464,6 +7318,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(first_page.sql_to_execute, "SELECT * FROM events LIMIT 500;");
@@ -6480,6 +7336,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(second_page.sql_to_execute, "SELECT * FROM events LIMIT 500 OFFSET 500;");
@@ -6499,6 +7357,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(first_page.sql_to_execute, "SELECT * FROM events");
@@ -6515,6 +7375,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(second_page.sql_to_execute, "SELECT * FROM events");
@@ -6532,6 +7394,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(fallback.sql_to_execute, sql);
@@ -6546,6 +7410,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(offset_jump.sql_to_execute, "SELECT * FROM events");
@@ -6565,6 +7431,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(first_page.sql_to_execute, "SELECT * FROM events LIMIT 100;");
@@ -6581,6 +7449,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(second_page.sql_to_execute, "SELECT * FROM events LIMIT 100 OFFSET 100;");
@@ -6601,6 +7471,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -6618,6 +7490,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(first_page.sql_to_execute, "SELECT * FROM events LIMIT 100;");
@@ -6634,6 +7508,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(second_page.sql_to_execute, "SELECT * FROM events LIMIT 100 OFFSET 100;");
@@ -6654,6 +7530,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -6691,6 +7569,8 @@ WHERE u.id = picked.id;
                 use_agent_cursor: true,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
 
             assert_eq!(plan.sql_to_execute, sql);
@@ -6713,6 +7593,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -6750,6 +7632,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(first_page.sql_to_execute, "SELECT * FROM (SELECT id FROM events) WHERE ROWNUM <= 500;");
         assert_eq!(first_page.page_sql.as_deref(), Some(first_page.sql_to_execute.as_str()));
@@ -6767,6 +7651,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert!(next_page.sql_to_execute.contains("ROWNUM <= 1000"));
         assert!(next_page.sql_to_execute.contains("\"__dbx_row_num\" > 500"));
@@ -6783,6 +7669,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(fallback.sql_to_execute, unrewritable);
         assert!(fallback.page_sql.is_none());
@@ -6800,6 +7688,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(plan.pagination_row_number_column.as_deref(), Some("__dbx_row_num_1"));
         assert!(plan.sql_to_execute.contains("ROWNUM AS \"__dbx_row_num_1\""));
@@ -6818,6 +7708,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert!(plan.pagination_row_number_column.is_none());
         assert!(plan.use_agent_result_session);
@@ -6836,6 +7728,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -6855,6 +7749,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM events ORDER BY id LIMIT 500;");
@@ -6874,6 +7770,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM events");
@@ -6894,6 +7792,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, sql);
@@ -6921,6 +7821,8 @@ WHERE u.id = picked.id;
                 use_agent_cursor: true,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
 
             assert_eq!(plan.sql_to_execute, sql, "sql_to_execute should stay untouched for {sql}");
@@ -6941,6 +7843,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM (SELECT TOP 100 * FROM events) t");
@@ -6971,6 +7875,8 @@ WHERE u.id = picked.id;
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: true,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
 
             assert_eq!(plan.sql_to_execute, sql, "sql_to_execute should stay untouched for {sql}");
@@ -6994,6 +7900,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT TOP 100 * FROM events");
@@ -7080,6 +7988,8 @@ WHERE u.id = picked.id;
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
 
             assert_eq!(plan.exact_query_row_bound, expected, "unexpected bound for {database_type:?}: {sql}");
@@ -7104,6 +8014,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT top, name FROM users LIMIT 500;");
@@ -7123,6 +8035,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: true,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
 
         assert_eq!(plan.sql_to_execute, "SELECT * FROM (SELECT * FROM events) t ORDER BY created_at DESC");
@@ -7143,6 +8057,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7161,11 +8076,51 @@ WHERE u.id = picked.id;
             column: "iso3".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
             result.sql.unwrap(),
             "SELECT * FROM (SELECT iso3, year, gdp_pc FROM country_gdp) t(\"iso3\", \"year\", \"gdp_pc\") ORDER BY \"iso3\" ASC;"
+        );
+    }
+
+    #[test]
+    fn gaussdb_mysql_mode_sorted_query_uses_connection_backtick_quotes() {
+        // GaussDB in M/B/MYSQL compatibility mode reports a backtick identifier
+        // quote through the connection; the derived-table column aliases and the
+        // ORDER BY reference must use it instead of double quotes.
+        let result = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: "SELECT c.id, m.id, `order` FROM sales".to_string(),
+            database_type: Some(DatabaseType::Gaussdb),
+            result_columns: vec!["id".to_string(), "id".to_string(), "order".to_string()],
+            column_index: 2,
+            column: "order".to_string(),
+            direction: QuerySortDirection::Asc,
+            tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: Some("`".to_string()),
+        });
+
+        assert_eq!(
+            result.sql.unwrap(),
+            "SELECT * FROM (SELECT c.id, m.id, `order` FROM sales) t(id, id_2, `order`) ORDER BY `order` ASC;"
+        );
+
+        // Without a connection quote GaussDB keeps the double-quoted identifiers.
+        let plain = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: "SELECT c.id, m.id, `order` FROM sales".to_string(),
+            database_type: Some(DatabaseType::Gaussdb),
+            result_columns: vec!["id".to_string(), "id".to_string(), "order".to_string()],
+            column_index: 2,
+            column: "order".to_string(),
+            direction: QuerySortDirection::Asc,
+            tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
+        });
+
+        assert_eq!(
+            plain.sql.unwrap(),
+            "SELECT * FROM (SELECT c.id, m.id, `order` FROM sales) t(\"id\", \"id_2\", \"order\") ORDER BY \"order\" ASC;"
         );
     }
 
@@ -7185,6 +8140,7 @@ WHERE u.id = picked.id;
             column: "login_name".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT * FROM admin LIMIT 100) t ORDER BY `login_name` ASC;");
@@ -7200,6 +8156,7 @@ WHERE u.id = picked.id;
             column: "kdrq".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: vec![0],
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7218,6 +8175,7 @@ WHERE u.id = picked.id;
             column: "kdrq".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: vec![2],
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7236,6 +8194,7 @@ WHERE u.id = picked.id;
             column: "C2".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: vec![1],
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "select c1, t.* from dbx_eval_t t ORDER BY 3 DESC, 2 ASC;");
@@ -7251,6 +8210,7 @@ WHERE u.id = picked.id;
             column: "b".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: vec![5, 1, 0, 0],
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7271,6 +8231,7 @@ WHERE u.id = picked.id;
                     column: "name".to_string(),
                     direction,
                     tie_breaker_column_indexes: Vec::new(),
+                    identifier_quote: None,
                 });
 
                 assert_eq!(
@@ -7293,6 +8254,7 @@ WHERE u.id = picked.id;
                 column: "id".to_string(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert_eq!(
@@ -7324,6 +8286,7 @@ WHERE u.id = picked.id;
                     column: "name".to_string(),
                     direction: QuerySortDirection::Desc,
                     tie_breaker_column_indexes: Vec::new(),
+                    identifier_quote: None,
                 });
 
                 assert_eq!(
@@ -7347,6 +8310,7 @@ WHERE u.id = picked.id;
                     column: "display name".to_string(),
                     direction: QuerySortDirection::Asc,
                     tie_breaker_column_indexes: Vec::new(),
+                    identifier_quote: None,
                 });
 
                 assert_eq!(
@@ -7372,6 +8336,7 @@ WHERE u.id = picked.id;
                         column: "name".to_string(),
                         direction: QuerySortDirection::Desc,
                         tie_breaker_column_indexes: Vec::new(),
+                        identifier_quote: None,
                     });
 
                     assert_eq!(result, err("unsupported"), "{database_type:?} {result_columns:?} {column_index}");
@@ -7400,6 +8365,7 @@ WHERE u.id = picked.id;
                     column: "id".to_string(),
                     direction: QuerySortDirection::Asc,
                     tie_breaker_column_indexes: Vec::new(),
+                    identifier_quote: None,
                 });
 
                 assert_eq!(result, err(reason), "{database_type:?} {original_sql:?}");
@@ -7425,6 +8391,7 @@ WHERE u.id = picked.id;
                 column: "id".to_string(),
                 direction: QuerySortDirection::Desc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert_eq!(
@@ -7445,6 +8412,7 @@ WHERE u.id = picked.id;
             column: "NAME".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7467,6 +8435,7 @@ WHERE u.id = picked.id;
             column: "Name".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
         let sql = result.sql.unwrap();
         assert!(!sql.contains(") t("), "derived column alias list must not be emitted: {sql}");
@@ -7483,6 +8452,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7511,6 +8481,7 @@ WHERE u.id = picked.id;
                 column: "@@server_id".to_string(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert!(result.ok, "{prefix}: {result:?}");
@@ -7531,6 +8502,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7549,6 +8521,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id, name FROM users LIMIT 100) t ORDER BY `id` DESC;");
@@ -7564,6 +8537,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7582,6 +8556,7 @@ WHERE u.id = picked.id;
             column: "name".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7602,6 +8577,7 @@ WHERE u.id = picked.id;
                 column: "id".to_string(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert!(!result.ok, "must refuse the unsafe wrap: {original}");
@@ -7625,6 +8601,7 @@ WHERE u.id = picked.id;
                 column: "id".to_string(),
                 direction: QuerySortDirection::Asc,
                 tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
             });
 
             assert!(result.ok, "must keep the wrap legal: {original}");
@@ -7643,6 +8620,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id, name FROM users) t ORDER BY \"id\" ASC;");
@@ -7658,6 +8636,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7676,6 +8655,7 @@ WHERE u.id = picked.id;
             column: "ID".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY 1 ASC;");
@@ -7691,6 +8671,7 @@ WHERE u.id = picked.id;
             column: "C2".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "select c1, t.* from dbx_eval_t t ORDER BY 3 DESC;");
@@ -7706,6 +8687,7 @@ WHERE u.id = picked.id;
             column: "C1".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert!(!result.ok);
@@ -7722,6 +8704,7 @@ WHERE u.id = picked.id;
             column: "X".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7740,6 +8723,7 @@ WHERE u.id = picked.id;
             column: "C2".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT * FROM dbx_eval_t) t ORDER BY \"C2\" ASC;");
@@ -7756,6 +8740,7 @@ WHERE u.id = picked.id;
             column: "name".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7774,6 +8759,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT a.ID, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY 2 ASC;");
@@ -7789,6 +8775,7 @@ WHERE u.id = picked.id;
             column: "name".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert!(!result.ok);
@@ -7806,6 +8793,7 @@ WHERE u.id = picked.id;
             column: "name".to_string(),
             direction: QuerySortDirection::Desc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7824,9 +8812,32 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT a.ID, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY 2 ASC;");
+    }
+
+    #[test]
+    fn doris_sort_with_duplicate_labels_does_not_wrap_the_query() {
+        let sort = |sql: &str| {
+            build_sorted_query_sql(SortedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                result_columns: vec!["id".to_string(), "ID".to_string(), "name".to_string()],
+                column_index: 2,
+                column: "name".to_string(),
+                direction: QuerySortDirection::Desc,
+                tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
+            })
+        };
+
+        assert_eq!(
+            sort("SELECT t.`id`, t.* FROM users t ORDER BY t.id").sql.unwrap(),
+            "SELECT t.`id`, t.* FROM users t ORDER BY 3 DESC;"
+        );
+        assert_eq!(sort("SELECT t.id, t.* FROM users t LIMIT 111").reason.as_deref(), Some("unsupported"));
     }
 
     #[test]
@@ -7839,6 +8850,7 @@ WHERE u.id = picked.id;
             column: "name".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id, name FROM users) t ORDER BY `name` ASC;");
@@ -7854,6 +8866,7 @@ WHERE u.id = picked.id;
             column: "ID".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7872,6 +8885,7 @@ WHERE u.id = picked.id;
             column: "score".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -7898,6 +8912,7 @@ WHERE u.id = picked.id;
             column: "id".to_string(),
             direction: QuerySortDirection::Asc,
             tie_breaker_column_indexes: Vec::new(),
+            identifier_quote: None,
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id, name FROM users) t(id, name) ORDER BY id ASC;");
@@ -7919,6 +8934,7 @@ WHERE u.id = picked.id;
             column: result_columns.get(column_index).map(|column| column.to_string()).unwrap_or_default(),
             direction,
             tie_breaker_column_indexes,
+            identifier_quote: None,
         })
     }
 
@@ -8461,6 +9477,8 @@ WHERE u.id = picked.id;
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: true,
                 execution_hint: Some("/*+ set(query_dop 8) */".to_string()),
+                server_version: None,
+                server_comment: None,
             })
         };
 
@@ -8509,6 +9527,8 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(plan.sql_to_execute, "SELECT id FROM users LIMIT 20;");
         assert!(plan.page_sql.as_deref().is_some_and(|sql| !sql.contains("query_dop")));
@@ -8523,11 +9543,149 @@ WHERE u.id = picked.id;
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(plan.sql_to_execute, "SELECT id FROM users LIMIT 20;");
         assert_eq!(
             plan.count_sql.as_deref(),
             Some("SELECT COUNT(*) AS dbx_total_rows FROM (SELECT id FROM users) `dbx_count`;")
         );
+    }
+
+    #[test]
+    fn shardingsphere_proxy_declines_grouped_derived_count_and_keeps_top_level_pagination() {
+        let sql = "\
+            SELECT SUM(order_fee - paid_fee) AS arrears_fee, plate_number, plate_color \
+            FROM order_info \
+            WHERE order_status = '4' AND out_flag = '1' AND lock_status != '1' AND order_fee > 0 \
+            AND in_time > '2026-06-01' AND in_time < '2026-10-01' \
+            AND park_id IN (1, 2, 3, 4, 5) \
+            GROUP BY plate_number, plate_color";
+
+        for version in ["8.0.36-ShardingSphere-Proxy 5.5.3", "5.7.22-ShardingSphere-Proxy 5.5.0"] {
+            let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+                pagination: QueryPagination { limit: 5000, offset: 0, session_id: None },
+                use_agent_cursor: false,
+                first_page_uses_actual_sql: false,
+                execution_hint: None,
+                server_version: Some(version.to_string()),
+                server_comment: None,
+            });
+            assert_eq!(plan.count_sql, None, "must not wrap GROUP BY count on {version}");
+            assert_eq!(plan.page_limit, Some(5000));
+            assert!(
+                plan.sql_to_execute.ends_with("ORDER BY 2, 3 LIMIT 5000;"),
+                "page SQL should stay top-level for cross-shard GROUP BY merge, got: {}",
+                plan.sql_to_execute
+            );
+            assert!(!plan.sql_to_execute.contains("`dbx_page`"));
+        }
+
+        // Standard MySQL 8 keeps derived-table COUNT(*) unchanged.
+        let standard_mysql = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Mysql),
+            pagination: QueryPagination { limit: 5000, offset: 0, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: Some("8.0.36".to_string()),
+            server_comment: Some("MySQL Community Server - GPL".to_string()),
+        });
+        assert!(
+            standard_mysql.count_sql.as_deref().is_some_and(|c| c
+                .starts_with("SELECT COUNT(*) AS dbx_total_rows FROM (")
+                && c.ends_with(") `dbx_count`;")),
+            "standard MySQL keeps derived-table count: {:?}",
+            standard_mysql.count_sql
+        );
+    }
+
+    #[test]
+    fn mysql_sharding_proxy_flattens_simple_count_and_declines_non_flattenable_queries() {
+        let proxy_plan = |sql: &str, version: Option<&str>, comment: Option<&str>| {
+            build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Mysql),
+                pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+                use_agent_cursor: false,
+                first_page_uses_actual_sql: false,
+                execution_hint: None,
+                server_version: version.map(str::to_string),
+                server_comment: comment.map(str::to_string),
+            })
+        };
+
+        // Simple SELECT flattens to a direct COUNT(*) without a derived table on ShardingSphere & MyCat.
+        let simple = proxy_plan(
+            "SELECT id, plate_number FROM order_info WHERE park_id IN (1, 2, 3) ORDER BY in_time DESC",
+            Some("8.0.36-ShardingSphere-Proxy 5.5.3"),
+            None,
+        );
+        assert_eq!(
+            simple.count_sql.as_deref(),
+            Some("SELECT COUNT(*) AS dbx_total_rows FROM order_info WHERE park_id IN (1, 2, 3);")
+        );
+
+        let mycat_simple =
+            proxy_plan("SELECT * FROM order_info WHERE order_status = '4'", Some("5.6.29"), Some("MyCat Server"));
+        assert_eq!(
+            mycat_simple.count_sql.as_deref(),
+            Some("SELECT COUNT(*) AS dbx_total_rows FROM order_info WHERE order_status = '4';")
+        );
+
+        // Scalar subquery in projection does not change outer cardinality.
+        let scalar_subquery = proxy_plan(
+            "SELECT id, (SELECT MAX(x) FROM other_table) AS max_x FROM order_info WHERE park_id = 1",
+            Some("8.0.36-ShardingSphere-Proxy 5.5.3"),
+            None,
+        );
+        assert_eq!(
+            scalar_subquery.count_sql.as_deref(),
+            Some("SELECT COUNT(*) AS dbx_total_rows FROM order_info WHERE park_id = 1;")
+        );
+
+        // Queries that require derived-table counting or change cardinality decline count_sql.
+        for unsupported in [
+            "SELECT DISTINCT plate_number, plate_color FROM order_info WHERE park_id IN (1, 2)",
+            "SELECT plate_number, SUM(order_fee) FROM order_info GROUP BY plate_number HAVING SUM(order_fee) > 0",
+            "SELECT id FROM order_info WHERE park_id = 1 UNION SELECT id FROM order_info WHERE park_id = 2",
+            "WITH recent AS (SELECT id FROM order_info) SELECT * FROM recent",
+            "SELECT * FROM (SELECT id FROM order_info) sub",
+            "SELECT SUM(order_fee) FROM order_info WHERE park_id IN (1, 2)",
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM order_info",
+            "SELECT id FROM order_info LIMIT 500",
+        ] {
+            let plan = proxy_plan(unsupported, Some("8.0.36-ShardingSphere-Proxy 5.5.3"), None);
+            assert_eq!(plan.count_sql, None, "expected None count_sql for sharding proxy query: {unsupported}");
+        }
+    }
+
+    #[test]
+    fn shardingsphere_proxy_rewrites_wider_user_limit_in_place_without_derived_table() {
+        let sql = "SELECT SUM(order_fee) AS total, plate_number FROM order_info GROUP BY plate_number LIMIT 10000";
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Mysql),
+            pagination: QueryPagination { limit: 5000, offset: 5000, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: Some("8.0.36-ShardingSphere-Proxy 5.5.3".to_string()),
+            server_comment: None,
+        });
+        assert_eq!(plan.count_sql, None);
+        assert_eq!(
+            plan.sql_to_execute,
+            "SELECT SUM(order_fee) AS total, plate_number FROM order_info GROUP BY plate_number ORDER BY 2 LIMIT 5000 OFFSET 5000;"
+        );
+        assert!(!plan.sql_to_execute.contains("`dbx_page`"));
     }
 }

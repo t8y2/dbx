@@ -152,19 +152,24 @@ pub enum ProductionBadgeScope {
     Table,
 }
 
-/// Serialized `ConnectionConfig::auth_method` values for SQL Server.
-pub const SQLSERVER_AUTH_WINDOWS_INTEGRATED: &str = "windows-integrated";
-pub const SQLSERVER_AUTH_WINDOWS: &str = "windows";
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionWatermarkMode {
+    Auto,
+    Custom,
+    Off,
+}
 
-/// Resolved SQL Server login mode; see [`ConnectionConfig::sqlserver_auth_method`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SqlServerAuthMethod {
-    /// SQL Server authentication (default).
-    Sql,
-    /// Windows integrated (SSPI) authentication as the DBX process user.
-    WindowsIntegrated,
-    /// Explicit Windows credentials from username/password.
-    Windows,
+/// Visual settings for the connection's editor and data grids.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConnectionWatermark {
+    pub mode: ConnectionWatermarkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Serialize, PartialEq)]
@@ -187,12 +192,6 @@ pub struct ConnectionConfig {
     pub username: String,
     pub password: String,
     pub database: Option<String>,
-    /// SQL Server login mode: absent/`sql` keeps SQL Server authentication,
-    /// `windows-integrated` uses the Windows user running DBX (SSPI), and
-    /// `windows` uses the explicit Windows credentials in username/password.
-    /// Ignored for the legacy compatibility driver.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_method: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,7 +215,7 @@ pub struct ConnectionConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     /// SQL statements executed right after the connection is established
-    /// (DuckDB only for now): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
+    /// (DuckDB and SQL Server): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_script: Option<String>,
     #[serde(default)]
@@ -231,6 +230,13 @@ pub struct ConnectionConfig {
     pub connect_timeout_secs: u64,
     #[serde(default = "default_query_timeout_secs")]
     pub query_timeout_secs: u64,
+    /// Timeout for data-writing statements (INSERT/UPDATE/DELETE/MERGE/COPY).
+    /// `0` (the default) means no limit. When set, the client stops waiting after
+    /// this long but never cancels the server statement: a write that is cut off
+    /// leaves the caller unable to tell whether the rows landed.
+    /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
+    #[serde(default = "default_write_timeout_secs")]
+    pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -349,6 +355,8 @@ pub struct ConnectionConfig {
     pub production_databases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_badge_scope: Option<ProductionBadgeScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<ConnectionWatermark>,
     /// Metadata captured from the latest successful connection test for this saved config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_info: Option<DatabaseConnectionInfo>,
@@ -622,6 +630,8 @@ pub enum HttpTunnelProtocol {
     #[default]
     DbxTcp,
     NavicatMysql,
+    /// SQLyog `SQLyogTunnel.php` (XML over HTTP, one MySQL connection per request).
+    SqlyogMysql,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -661,6 +671,12 @@ pub const SPANNER_MIN_QUERY_TIMEOUT_SECS: u64 = 120;
 
 pub fn default_query_timeout_secs() -> u64 {
     60
+}
+
+/// Writes are unlimited by default: aborting a write transaction is not a
+/// recovery action, it is an extra failure mode (see `query::StatementTimeout`).
+pub fn default_write_timeout_secs() -> u64 {
+    0
 }
 
 pub fn default_idle_timeout_secs() -> u64 {
@@ -719,6 +735,7 @@ include!(concat!(env!("OUT_DIR"), "/database_type.rs"));
 #[serde(rename_all = "kebab-case")]
 pub enum JdbcDialectHint {
     OceanbaseOracle,
+    Oracle,
 }
 
 /// Connection data returned to a client, with response-only metadata flattened into the JSON.
@@ -748,9 +765,16 @@ pub fn jdbc_dialect_hint(config: &ConnectionConfig) -> Option<JdbcDialectHint> {
         return None;
     }
     let url = config.connection_string.as_deref()?.trim();
-    url.get(.."jdbc:oceanbase:oracle://".len())
-        .filter(|prefix| prefix.eq_ignore_ascii_case("jdbc:oceanbase:oracle://"))
-        .map(|_| JdbcDialectHint::OceanbaseOracle)
+    if url
+        .get(.."jdbc:oceanbase:oracle://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oceanbase:oracle://"))
+    {
+        return Some(JdbcDialectHint::OceanbaseOracle);
+    }
+    if url.get(.."jdbc:oracle:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oracle:")) {
+        return Some(JdbcDialectHint::Oracle);
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -773,8 +797,6 @@ struct ConnectionConfigData {
     pub username: String,
     pub password: String,
     pub database: Option<String>,
-    #[serde(default)]
-    pub auth_method: Option<String>,
     #[serde(default)]
     pub default_schema: Option<String>,
     #[serde(default)]
@@ -807,6 +829,8 @@ struct ConnectionConfigData {
     pub connect_timeout_secs: u64,
     #[serde(default = "default_query_timeout_secs")]
     pub query_timeout_secs: u64,
+    #[serde(default = "default_write_timeout_secs")]
+    pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -891,6 +915,8 @@ struct ConnectionConfigData {
     pub production_databases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_badge_scope: Option<ProductionBadgeScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<ConnectionWatermark>,
     #[serde(default)]
     pub database_info: Option<DatabaseConnectionInfo>,
 }
@@ -911,7 +937,6 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             username: data.username,
             password: data.password,
             database: data.database,
-            auth_method: data.auth_method,
             default_schema: data.default_schema,
             visible_databases: data.visible_databases,
             visible_database_patterns: data.visible_database_patterns,
@@ -928,6 +953,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             transport_layers: data.transport_layers,
             connect_timeout_secs: data.connect_timeout_secs,
             query_timeout_secs: data.query_timeout_secs,
+            write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
             idle_disconnect_secs: data.idle_disconnect_secs,
@@ -970,6 +996,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             is_production: data.is_production,
             production_databases: data.production_databases,
             production_badge_scope: data.production_badge_scope,
+            watermark: data.watermark,
             database_info: data.database_info,
         }
     }
@@ -1166,6 +1193,12 @@ impl ConnectionConfig {
         }
     }
 
+    /// `None` means "no write deadline" (the default). A configured value never
+    /// collapses to zero, so "on" and "off" stay distinguishable.
+    pub fn effective_write_timeout_secs(&self) -> Option<u64> {
+        (self.write_timeout_secs > 0).then(|| self.write_timeout_secs.max(1))
+    }
+
     pub fn effective_query_timeout_secs(&self) -> u64 {
         if self.query_timeout_secs == 0 {
             // An explicit 0 is the UI's "no limit"; a floor must not impose one.
@@ -1277,29 +1310,6 @@ impl ConnectionConfig {
                 config.driver_label = Some("SQL Server legacy compatibility component".to_string());
                 config.url_params = without_sqlserver_legacy_compatibility_param(config.url_params.as_deref());
             }
-            // The legacy compatibility agent keeps its own jTDS login handling,
-            // so a Windows auth choice does not apply to it. Drop the field for
-            // that profile and normalize the native driver's saved value.
-            if config.driver_profile.as_deref().is_some_and(|profile| profile.eq_ignore_ascii_case("sqlserver-legacy"))
-            {
-                config.auth_method = None;
-            } else {
-                config.auth_method = match config.auth_method.as_deref().map(str::trim) {
-                    Some(value) if value.eq_ignore_ascii_case(SQLSERVER_AUTH_WINDOWS_INTEGRATED) => {
-                        Some(SQLSERVER_AUTH_WINDOWS_INTEGRATED.to_string())
-                    }
-                    Some(value) if value.eq_ignore_ascii_case(SQLSERVER_AUTH_WINDOWS) => {
-                        Some(SQLSERVER_AUTH_WINDOWS.to_string())
-                    }
-                    _ => None,
-                };
-            }
-            // Windows integrated auth stores no password. Do this after the
-            // legacy-profile drop above so a legacy connection never loses a
-            // password it still needs for its jTDS login.
-            if config.uses_sqlserver_windows_integrated_auth() {
-                config.password.clear();
-            }
         }
         if config.db_type == DatabaseType::Mysql
             && config.driver_profile.as_deref().is_some_and(|profile| profile.eq_ignore_ascii_case("tdengine"))
@@ -1324,32 +1334,6 @@ impl ConnectionConfig {
             return mongo_connection_string_uses_oidc(connection_string);
         }
         self.url_params.as_deref().is_some_and(mongo_url_params_use_oidc)
-    }
-
-    /// Normalized SQL Server authentication mode. Only the native driver honours
-    /// this; the legacy compatibility agent keeps its own jTDS login handling.
-    pub fn sqlserver_auth_method(&self) -> SqlServerAuthMethod {
-        if self.db_type != DatabaseType::SqlServer {
-            return SqlServerAuthMethod::Sql;
-        }
-        match self.auth_method.as_deref().map(str::trim) {
-            Some(value) if value.eq_ignore_ascii_case(SQLSERVER_AUTH_WINDOWS_INTEGRATED) => {
-                SqlServerAuthMethod::WindowsIntegrated
-            }
-            Some(value) if value.eq_ignore_ascii_case(SQLSERVER_AUTH_WINDOWS) => SqlServerAuthMethod::Windows,
-            _ => SqlServerAuthMethod::Sql,
-        }
-    }
-
-    /// True when the connection authenticates without storing a password.
-    pub fn uses_sqlserver_windows_integrated_auth(&self) -> bool {
-        self.sqlserver_auth_method() == SqlServerAuthMethod::WindowsIntegrated
-    }
-
-    /// True for any SQL Server Windows authentication mode (integrated or
-    /// explicit credentials).
-    pub fn uses_sqlserver_windows_auth(&self) -> bool {
-        !matches!(self.sqlserver_auth_method(), SqlServerAuthMethod::Sql)
     }
 
     pub fn uses_redis_sentinel(&self) -> bool {
@@ -1411,13 +1395,7 @@ impl ConnectionConfig {
             DatabaseType::Turso => turso_http_url(self, raw_host, port),
             DatabaseType::CloudflareD1 => cloudflare_d1_api_url(self),
             DatabaseType::SqlServer => {
-                let database = self.database.as_deref().unwrap_or("master");
-                match self.sqlserver_auth_method() {
-                    SqlServerAuthMethod::WindowsIntegrated => {
-                        format!("server=tcp:{host},{port};database={database};integratedSecurity=true")
-                    }
-                    _ => format!("server=tcp:{host},{port};database={database}"),
-                }
+                format!("server=tcp:{host},{port};database={}", self.database.as_deref().unwrap_or("master"))
             }
             DatabaseType::MongoDb => {
                 let is_tunneled = host != self.host.as_str() || port != self.port;
@@ -1518,6 +1496,7 @@ impl ConnectionConfig {
             DatabaseType::Sundb => format!("sundb://{host}:{port}{db_part}"),
             DatabaseType::Oscar => format!("oscar://{host}:{port}{db_part}"),
             DatabaseType::Tdengine => format!("tdengine://{host}:{port}{db_part}"),
+            DatabaseType::Cnosdb => format!("cnosdb://{host}:{port}{db_part}"),
             DatabaseType::Xugu => format!("xugu://{host}:{port}{db_part}"),
             DatabaseType::Iotdb => {
                 let base = format!("iotdb://{host}:{port}{db_part}");
@@ -1596,18 +1575,12 @@ impl ConnectionConfig {
             DatabaseType::Rqlite => rqlite_http_url(self, raw_host, port),
             DatabaseType::Turso => turso_http_url(self, raw_host, port),
             DatabaseType::CloudflareD1 => cloudflare_d1_api_url(self),
-            DatabaseType::SqlServer => {
-                let database = self.database.as_deref().unwrap_or("master");
-                match self.sqlserver_auth_method() {
-                    SqlServerAuthMethod::WindowsIntegrated => {
-                        format!("server=tcp:{host},{port};database={database};integratedSecurity=true")
-                    }
-                    _ => format!(
-                        "server=tcp:{host},{port};user={};password={};database={database}",
-                        self.username, self.password
-                    ),
-                }
-            }
+            DatabaseType::SqlServer => format!(
+                "server=tcp:{host},{port};user={};password={};database={}",
+                self.username,
+                self.password,
+                self.database.as_deref().unwrap_or("master")
+            ),
             DatabaseType::MongoDb => {
                 let is_tunneled = host != self.host.as_str() || port != self.port;
                 if let Some(cs) = self.connection_string.as_deref().filter(|s| !s.is_empty()) {
@@ -1804,6 +1777,9 @@ impl ConnectionConfig {
             }
             DatabaseType::Tdengine => {
                 format!("tdengine://{}:{}@{host}:{port}{db_part}", username, password)
+            }
+            DatabaseType::Cnosdb => {
+                format!("cnosdb://{}:{}@{host}:{port}{db_part}", username, password)
             }
             DatabaseType::Xugu => {
                 format!("xugu://{}:{}@{host}:{port}{db_part}", username, password)
@@ -2045,6 +2021,38 @@ fn sqlserver_url_param_parts(params: Option<&str>) -> Vec<(Option<char>, &str)> 
 
     parts.push((separator, &source[start..]));
     parts
+}
+
+/// Returns the value of a SQL Server URL parameter. Keys match case-insensitively and the last
+/// occurrence wins. Brace-quoted values are returned as written; other values are percent-decoded.
+pub fn sqlserver_url_param(params: Option<&str>, key: &str) -> Result<Option<String>, String> {
+    let property = sqlserver_url_param_parts(params)
+        .into_iter()
+        .rev()
+        .filter_map(|(_, part)| part.split_once('='))
+        .find(|(part_key, _)| percent_decode_str(part_key.trim()).decode_utf8_lossy().eq_ignore_ascii_case(key));
+    let Some((_, value)) = property else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if let Some(quoted) = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')) {
+        return Ok(Some(quoted.to_owned()));
+    }
+    percent_decode_str(value)
+        .decode_utf8()
+        .map(|value| Some(value.into_owned()))
+        .map_err(|_| format!("Invalid SQL Server {key} URL parameter"))
+}
+
+pub fn sqlserver_url_instance_name(params: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = sqlserver_url_param(params, "instanceName")? else {
+        return Ok(None);
+    };
+    // A name must not be interpreted as part of the host or port.
+    if name.contains(['\\', ',', ':', '{', '}']) || name.chars().any(char::is_control) {
+        return Err("Invalid SQL Server instanceName URL parameter".to_owned());
+    }
+    Ok((!name.is_empty()).then_some(name))
 }
 
 fn sqlserver_legacy_compatibility_part(part: &str) -> bool {
@@ -2554,13 +2562,39 @@ fn normalize_postgres_url_params(value: &str, force_tls: bool) -> String {
             || key.eq_ignore_ascii_case("port")
             || key.eq_ignore_ascii_case("stringtype")
         {
-        } else if key.eq_ignore_ascii_case("charset")
-            || key.eq_ignore_ascii_case("require_ssl")
-            || key.eq_ignore_ascii_case("verify_ca")
-            || key.eq_ignore_ascii_case("verify_identity")
+        } else if key.eq_ignore_ascii_case("charset") {
+            // Driver-specific parameter from another engine; tokio-postgres
+            // rejects unknown URL keys, so it is removed.
+        } else if key.eq_ignore_ascii_case("require_ssl")
+            || key.eq_ignore_ascii_case("requireSSL")
+            || key.eq_ignore_ascii_case("useSSL")
         {
-            // Driver-specific parameters may be present in older/imported
-            // saved connections. tokio-postgres rejects unknown URL keys.
+            // JDBC/MySQL "use TLS" flag: keep the intent by asking for TLS
+            // instead of dropping it, otherwise a migrated connection silently
+            // falls back to opportunistic TLS.
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=require".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_ca")
+            || key.eq_ignore_ascii_case("verifyServerCertificate")
+            || key.eq_ignore_ascii_case("verifyServerCert")
+        {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-ca".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_identity") {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-full".to_string());
+            }
         } else {
             parts.push(part.to_string());
         }
@@ -2820,7 +2854,10 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
 
     // jdbc:oracle:thin:@host:port:SID  or  jdbc:oracle:thin:@//host:port/service
     if let Some(after) = rest.strip_prefix("oracle:") {
-        let at_pos = after.find('@').ok_or_else(|| "unsupported URL format".to_string())?;
+        // Credentials may contain `@`, so the host-separating `@` is the last one
+        // before the query string (`jdbc:oracle:thin:user/p@ss@host:1521:ORCL`).
+        let credentials_end = after.find('?').unwrap_or(after.len());
+        let at_pos = after[..credentials_end].rfind('@').ok_or_else(|| "unsupported URL format".to_string())?;
         let after_at = &after[at_pos + 1..];
         if after_at.trim_start().starts_with('(') {
             let host = oracle_descriptor_value(after_at, "HOST").ok_or_else(|| "unsupported URL format".to_string())?;
@@ -2829,16 +2866,15 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
                 .ok_or_else(|| "unsupported URL format".to_string())?;
             return Ok(JdbcTransportEndpoint::Standard { host, port });
         }
-        let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
-        let host_port =
-            after_at.split(&['/', ':', '?'][..]).next().ok_or_else(|| "unsupported URL format".to_string())?;
-        let port_str = after_at
-            .strip_prefix(host_port)
-            .and_then(|value| value.strip_prefix(':'))
-            .and_then(|value| value.split(&[':', '/', ';', '?'][..]).next())
-            .ok_or_else(|| "unsupported URL format".to_string())?;
-        let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
-        return Ok(JdbcTransportEndpoint::Standard { host: host_port.to_string(), port });
+        return parse_jdbc_at_host_port(after_at);
+    }
+
+    // Oracle-style `@host:port` addressing used by other vendors without `://`,
+    // e.g. GaussDB 100 / Zenith: jdbc:zenith:@host:port[/db][?props]
+    if !rest.contains("://") {
+        if let Some(at_pos) = rest.find(":@").filter(|at_pos| is_jdbc_subprotocol_prefix(&rest[..*at_pos])) {
+            return parse_jdbc_at_host_port(&rest[at_pos + 2..]);
+        }
     }
 
     // jdbc:sqlserver://host:port;prop=val  or  jdbc:sqlserver://host\instance:port;...
@@ -2866,6 +2902,40 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
     let (host, port) = host_port.rsplit_once(':').ok_or_else(|| "unsupported URL format".to_string())?;
     let port = port.parse().map_err(|_| "unsupported URL format".to_string())?;
     Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// Parses the `host:port[...]` part that follows `@` in Oracle thin and
+/// Oracle-style (`jdbc:zenith:@host:port`) URLs.
+fn parse_jdbc_at_host_port(after_at: &str) -> Result<JdbcTransportEndpoint, String> {
+    let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
+    let address = after_at.split(&['/', '?', ';'][..]).next().unwrap_or(after_at);
+    if address.contains(',') {
+        return Err("multiple host addresses cannot be routed through one tunnel".to_string());
+    }
+    // `[2001:db8::1]:1521`: the brackets are dropped so the caller sees the bare address.
+    let (host, rest) = if let Some(bracketed) = after_at.strip_prefix('[') {
+        let close = bracketed.find(']').ok_or_else(|| "unsupported URL format".to_string())?;
+        // `close` is relative to `bracketed`, which starts one byte after the `[`;
+        // the port follows the `]:` pair and may still carry a path or query.
+        let rest = after_at.get(close + 2..).ok_or_else(|| "unsupported URL format".to_string())?;
+        (&after_at[1..=close], rest.strip_prefix(':').unwrap_or(rest))
+    } else {
+        after_at.split_once(':').ok_or_else(|| "unsupported URL format".to_string())?
+    };
+    if host.is_empty() || host.contains(&['/', '?', ';', '@'][..]) || host.chars().any(char::is_whitespace) {
+        return Err("unsupported URL format".to_string());
+    }
+    let port_str = rest.split(&[':', '/', ';', '?', ']'][..]).next().unwrap_or(rest);
+    let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
+    Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// `jdbc:` is followed by one or more `:`-separated subprotocol names before
+/// the vendor-specific part. Anything with a path, property or value delimiter
+/// is not a subprotocol, so a later `:@` belongs to a password or path.
+fn is_jdbc_subprotocol_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.split(':').all(|segment| !segment.is_empty() && !segment.contains(&['/', '?', ';', '=', '@'][..]))
 }
 
 fn parse_as400_jdbc_endpoint(url: &str, subname: &str) -> Result<As400JdbcEndpoint, String> {
@@ -3099,7 +3169,13 @@ pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result
         }
     }
 
-    let old_authority = format!("{old_host}:{old_port}");
+    // The URL keeps whatever bracket style it was written with, so an existing
+    // `[2001:db8::1]:1521` is rewritten in place instead of failing to match.
+    let old_authority = if old_host.contains(':') && url.contains(&format!("[{old_host}]:{old_port}")) {
+        format!("[{old_host}]:{old_port}")
+    } else {
+        format!("{old_host}:{old_port}")
+    };
     let new_authority = format!("{}:{new_port}", bracket_ipv6(new_host));
     let rewritten = url.replacen(&old_authority, &new_authority, 1);
     if rewritten == url {
@@ -3322,7 +3398,7 @@ mod tests {
     };
 
     #[test]
-    fn connection_response_derives_only_oceanbase_oracle_from_explicit_jdbc_url() {
+    fn connection_response_derives_approved_hints_from_explicit_jdbc_url() {
         let mut config = mysql_config("root", "", None);
         config.db_type = DatabaseType::Jdbc;
         config.connection_string = Some(" JDBC:OCEANBASE:ORACLE://host/service ".into());
@@ -3333,6 +3409,12 @@ mod tests {
         assert_eq!(response.config, config);
 
         config.connection_string = Some("jdbc:oracle:thin:@host/service".into());
+        let oracle_response = ConnectionResponse::from_config(config.clone());
+        let oracle_value = serde_json::to_value(&oracle_response).unwrap();
+        assert_eq!(oracle_value["jdbc_dialect"], "oracle");
+        assert_eq!(oracle_value["db_type"], "jdbc");
+
+        config.connection_string = Some("jdbc:mysql://host:3306/service".into());
         assert!(serde_json::to_value(ConnectionResponse::from_config(config.clone()))
             .unwrap()
             .get("jdbc_dialect")
@@ -3468,6 +3550,23 @@ mod tests {
     }
 
     #[test]
+    fn connection_watermark_round_trips_as_optional_presentation() {
+        let mut value = serde_json::to_value(mysql_config("root", "", Some("app"))).unwrap();
+        assert!(value.get("watermark").is_none());
+        assert!(serde_json::from_value::<ConnectionConfig>(value.clone()).unwrap().watermark.is_none());
+
+        for watermark in [
+            serde_json::json!({"mode": "auto"}),
+            serde_json::json!({"mode": "custom", "text": "UAT", "font_size": 48, "color": "#4488aa"}),
+            serde_json::json!({"mode": "off"}),
+        ] {
+            value["watermark"] = watermark.clone();
+            let config: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(config).unwrap()["watermark"], watermark);
+        }
+    }
+
+    #[test]
     fn production_badge_scope_legacy_and_all_options_round_trip() {
         let mut value = serde_json::to_value(mysql_config("root", "", Some("app"))).unwrap();
         value["is_production"] = serde_json::json!(true);
@@ -3550,7 +3649,6 @@ mod tests {
             username: username.to_string(),
             password: password.to_string(),
             database: database.map(str::to_string),
-            auth_method: None,
             default_schema: None,
             visible_databases: None,
             visible_database_patterns: None,
@@ -3566,6 +3664,7 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: super::default_connect_timeout_secs(),
             query_timeout_secs: default_query_timeout_secs(),
+            write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
@@ -3606,6 +3705,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -4456,75 +4556,6 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_auth_method_defaults_and_normalizes() {
-        use super::SqlServerAuthMethod;
-
-        let mut config = mysql_config("sa", "secret", Some("master"));
-        config.db_type = DatabaseType::SqlServer;
-        assert_eq!(config.sqlserver_auth_method(), SqlServerAuthMethod::Sql);
-        assert!(!config.uses_sqlserver_windows_auth());
-
-        // Case-insensitive and whitespace-tolerant values normalize to the canonical form.
-        config.auth_method = Some("  WINDOWS-INTEGRATED ".to_string());
-        assert_eq!(config.canonicalized().auth_method.as_deref(), Some("windows-integrated"));
-        assert_eq!(config.sqlserver_auth_method(), SqlServerAuthMethod::WindowsIntegrated);
-        assert!(config.uses_sqlserver_windows_integrated_auth());
-
-        config.auth_method = Some("Windows".to_string());
-        assert_eq!(config.canonicalized().auth_method.as_deref(), Some("windows"));
-        assert_eq!(config.sqlserver_auth_method(), SqlServerAuthMethod::Windows);
-        assert!(config.uses_sqlserver_windows_auth());
-        assert!(!config.uses_sqlserver_windows_integrated_auth());
-
-        // Unknown values fall back to SQL authentication and are dropped on save.
-        config.auth_method = Some("kerberos".to_string());
-        assert_eq!(config.sqlserver_auth_method(), SqlServerAuthMethod::Sql);
-        assert_eq!(config.canonicalized().auth_method, None);
-
-        // The field never applies to other database types.
-        let mut mysql = mysql_config("root", "secret", Some("app"));
-        mysql.auth_method = Some("windows-integrated".to_string());
-        assert_eq!(mysql.sqlserver_auth_method(), SqlServerAuthMethod::Sql);
-    }
-
-    #[test]
-    fn sqlserver_windows_integrated_drops_password_on_canonicalize() {
-        let mut config = mysql_config("", "secret", Some("master"));
-        config.db_type = DatabaseType::SqlServer;
-        config.auth_method = Some("windows-integrated".to_string());
-
-        assert!(config.canonicalized().password.is_empty());
-    }
-
-    #[test]
-    fn sqlserver_legacy_profile_ignores_windows_auth_choice() {
-        let mut config = mysql_config("sa", "secret", Some("master"));
-        config.db_type = DatabaseType::SqlServer;
-        config.driver_profile = Some("sqlserver-legacy".to_string());
-        config.auth_method = Some("windows-integrated".to_string());
-
-        let canonical = config.canonicalized();
-
-        assert_eq!(canonical.auth_method, None);
-        // The password survives because the legacy agent keeps its own login handling.
-        assert_eq!(canonical.password, "secret");
-    }
-
-    #[test]
-    fn sqlserver_redacted_url_reflects_windows_integrated_without_credentials() {
-        let mut config = mysql_config("sa", "secret", Some("appdb"));
-        config.db_type = DatabaseType::SqlServer;
-        config.host = "db.example.com".to_string();
-        config.port = 1433;
-        config.auth_method = Some("windows-integrated".to_string());
-
-        let url = config.redacted_connection_url_with_host("db.example.com", 1433);
-        assert!(url.contains("integratedSecurity=true"), "{url}");
-        assert!(!url.contains("user="), "{url}");
-        assert!(!url.contains("secret"), "{url}");
-    }
-
-    #[test]
     fn normalize_sqlserver_host_port_handles_commas_colons_and_tcp_prefix() {
         assert_eq!(super::normalize_sqlserver_host_port("gg.test.com,9005"), ("gg.test.com".to_string(), Some(9005)));
         assert_eq!(
@@ -5080,6 +5111,16 @@ mod tests {
         config.url_params = Some("authSource=app".to_string());
 
         assert_eq!(config.connection_url(), "mongodb://root:secret@10.1.2.3:17000/app?authSource=app");
+    }
+
+    #[test]
+    fn mongodb_form_url_preserves_lowercase_auth_source() {
+        let mut config = mongodb_config("root", "secret", Some("app"));
+        config.url_params = Some("authsource=app".to_string());
+
+        // Option keys are case-insensitive: the explicit value must win over the
+        // admin default instead of producing a duplicate key the driver rejects.
+        assert_eq!(config.connection_url(), "mongodb://root:secret@10.1.2.3:17000/app?authsource=app");
     }
 
     #[test]
@@ -5727,6 +5768,63 @@ mod tests {
         let url = "jdbc:sqlserver://mshost:1433;databaseName=master";
         let rewritten = super::rewrite_jdbc_url_host(url, "127.0.0.1", 54321).unwrap();
         assert_eq!(rewritten, "jdbc:sqlserver://127.0.0.1:54321;databaseName=master");
+    }
+
+    #[test]
+    fn parse_and_rewrite_zenith_at_host_port() {
+        let url = "jdbc:zenith:@172.22.154.76:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("172.22.154.76".to_string(), 1888)));
+        assert!(super::validate_jdbc_transport_url(url).is_ok());
+        assert_eq!(super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(), "jdbc:zenith:@127.0.0.1:41888");
+
+        let with_db = "jdbc:zenith:@db.example.com:1888/app?useSSL=false";
+        assert_eq!(super::parse_jdbc_host_port(with_db), Some(("db.example.com".to_string(), 1888)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(with_db, "127.0.0.1", 41888).unwrap(),
+            "jdbc:zenith:@127.0.0.1:41888/app?useSSL=false"
+        );
+    }
+
+    #[test]
+    fn zenith_at_host_port_requires_a_subprotocol_prefix() {
+        for url in [
+            "jdbc::@10.0.0.1:1888",
+            "jdbc:sybase:Tds:db:5000;password=a:@evil:1234",
+            "jdbc:h2:file:/dir:@evil:1234/db",
+            "jdbc:zenith:@:1888",
+            "jdbc:zenith:@user@host:1888",
+            "jdbc:zenith:@bad host:1888",
+        ] {
+            assert!(super::parse_jdbc_host_port(url).is_none(), "{url}");
+        }
+        assert_eq!(super::parse_jdbc_host_port("jdbc:zenith:@host:1888"), Some(("host".to_string(), 1888)));
+    }
+
+    #[test]
+    fn oracle_style_at_host_port_accepts_bracketed_ipv6() {
+        let url = "jdbc:zenith:@[2001:db8::1]:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("2001:db8::1".to_string(), 1888)));
+        assert_eq!(super::rewrite_jdbc_url_host(url, "::1", 41888).unwrap(), "jdbc:zenith:@[::1]:41888");
+        assert_eq!(
+            super::parse_jdbc_host_port("jdbc:oracle:thin:@//[2001:db8::1]:1521/ORCL"),
+            Some(("2001:db8::1".to_string(), 1521))
+        );
+    }
+
+    #[test]
+    fn oracle_thin_credentials_may_contain_at_signs() {
+        let url = "jdbc:oracle:thin:user/p@ss@orahost:1521:ORCL";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("orahost".to_string(), 1521)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(),
+            "jdbc:oracle:thin:user/p@ss@127.0.0.1:41888:ORCL"
+        );
+    }
+
+    #[test]
+    fn zenith_multi_host_is_rejected_with_reason() {
+        let err = super::validate_jdbc_transport_url("jdbc:zenith:@10.0.0.1:1888,10.0.0.2:1888").unwrap_err();
+        assert!(err.contains("multiple host addresses"), "{err}");
     }
 
     #[test]

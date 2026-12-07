@@ -1,4 +1,4 @@
-import type { DatabaseType } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 
@@ -21,6 +21,7 @@ export interface DataGridColumnInfo {
   column_default?: string | null;
   extra?: string | null;
   comment?: string | null;
+  collation?: string | null;
 }
 
 export interface DataGridSaveStatementOptions {
@@ -63,9 +64,35 @@ export interface DataGridCopyInsertStatementOptions {
   includeComputedColumns?: boolean;
   includeDatabaseName?: boolean;
   insertMode?: DataGridCopyInsertMode;
+  spatialColumns?: QueryResult["spatial_columns"];
+  spatialValues?: QueryResult["spatial_values"];
 }
 
-export type DataGridContextFilterMode = "equals" | "not-equals" | "is-null" | "is-not-null" | "is-blank" | "is-not-blank" | "like" | "not-like" | "begins-with" | "ends-with" | "less-than" | "less-than-or-equal" | "greater-than" | "greater-than-or-equal" | "in" | "not-in" | "between" | "not-between";
+export type DataGridContextFilterMode =
+  | "equals"
+  | "not-equals"
+  | "is-null"
+  | "is-not-null"
+  | "is-blank"
+  | "is-not-blank"
+  | "like"
+  | "not-like"
+  | "like-pattern"
+  | "not-like-pattern"
+  | "ilike"
+  | "not-ilike"
+  | "begins-with"
+  | "ends-with"
+  | "not-begins-with"
+  | "not-ends-with"
+  | "less-than"
+  | "less-than-or-equal"
+  | "greater-than"
+  | "greater-than-or-equal"
+  | "in"
+  | "not-in"
+  | "between"
+  | "not-between";
 
 export interface DataGridContextFilterConditionOptions {
   databaseType?: DatabaseType;

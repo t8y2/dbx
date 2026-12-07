@@ -155,13 +155,14 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -181,7 +182,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -192,18 +194,20 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -222,7 +226,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -231,7 +236,8 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -262,7 +268,7 @@ LEFT JOIN ALL_SOURCE s
   ON s.OWNER = t.OWNER
  AND s.NAME = t.TRIGGER_NAME
  AND s.TYPE = 'TRIGGER'
-WHERE t.OWNER = :1
+WHERE t.TABLE_OWNER = :1
   AND t.TABLE_NAME = :2
   AND t.BASE_OBJECT_TYPE IN ('TABLE', 'VIEW')
 ORDER BY t.TRIGGER_NAME, s.LINE`
@@ -339,6 +345,12 @@ type completionAssistantCandidate struct {
 	Comment      *string `json:"comment"`
 	DataType     *string `json:"data_type"`
 	Signature    *string `json:"signature"`
+	// A synonym candidate names the object the synonym resolves to. The editor
+	// needs the target identity so right-click on the synonym opens the real
+	// view/table instead of treating the synonym itself as a table.
+	TargetSchema *string `json:"target_schema"`
+	TargetName   *string `json:"target_name"`
+	TargetType   *string `json:"target_type"`
 }
 
 type completionAssistantResponse struct {
@@ -355,6 +367,12 @@ type queryOptions struct {
 	FetchSize   int    `json:"fetchSize"`
 	TimeoutSecs int    `json:"timeoutSecs"`
 	DeferLOBs   bool   `json:"deferLobs"`
+	// ReportCompilationErrors is opt-in because SQL file imports and transfers
+	// legitimately create objects that stay INVALID until their dependencies exist.
+	ReportCompilationErrors bool `json:"reportCompilationErrors"`
+	// SkipServerOutput marks one of DBX's own dictionary reads. It runs without
+	// DBMS_OUTPUT capture and may reuse the session's schema (see internal_query.go).
+	SkipServerOutput bool `json:"skipServerOutput"`
 }
 
 const largeValueBytesColumnPrefix = "__DBX_LARGE_VALUE_BYTES_"
@@ -469,6 +487,10 @@ type oracleColumnMeta struct {
 	Name          string
 	DataType      string
 	DataTypeOwner string
+	// GeometryPlaceholder projects a geometry column as a placeholder instead
+	// of converting it, for servers that cannot run the conversion function
+	// (see oracleGeometryFunctionFallbackSQL).
+	GeometryPlaceholder bool
 }
 
 type oracleColumnMetaLoader func(schema, table string) ([]oracleColumnMeta, error)
@@ -646,6 +668,8 @@ type server struct {
 	manualConn             *sql.Conn
 	manualTx               *sql.Tx
 	legacyJob              *legacyJobSession
+	datapumpMu             sync.Mutex
+	datapumps              map[string]*datapumpEntry
 	sessions               map[string]*querySession
 	tableReadSessions      map[string]*querySession
 	nextSessionID          int64
@@ -679,6 +703,10 @@ type server struct {
 	plTxBeginErr           error
 	plTxRollbackDone       chan struct{}
 	plTxRollbackErr        error
+
+	// sessionSchemas lets consecutive internal queries skip an identical
+	// CURRENT_SCHEMA switch; see internal_query.go.
+	sessionSchemas sessionSchemaCache
 }
 
 type agentSession struct {
@@ -832,7 +860,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1079,6 +1107,7 @@ func newServer() *server {
 		sessions:          map[string]*querySession{},
 		tableReadSessions: map[string]*querySession{},
 		activeRows:        map[*sql.Rows]context.CancelFunc{},
+		datapumps:         map[string]*datapumpEntry{},
 	}
 }
 
@@ -1098,6 +1127,9 @@ func (s *server) handleLine(line string) (response, bool) {
 }
 
 func (s *server) dispatch(method string, params map[string]json.RawMessage) (any, bool, error) {
+	if !keepsSessionSchemas(method, params) {
+		s.sessionSchemas.clear()
+	}
 	if oracleMethodMayReadLOB(method) {
 		if err := s.ensureLegacyOracleLOBFetch(); err != nil {
 			return nil, false, err
@@ -1108,7 +1140,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1289,6 +1321,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return s.finishLegacyJob(stringParam(params, "operationId"), stringParam(params, "jobId"), method == "commit_legacy_job"), false, nil
 	case "legacy_job_status":
 		return s.legacyJobStatus(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_start":
+		var request datapumpStartRequest
+		if err := decodeParams(params, &request); err != nil {
+			return nil, false, err
+		}
+		return s.startDatapump(request), false, nil
+	case "oracle_datapump_status":
+		return s.datapumpStatusResultFor(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_stop":
+		return s.stopDatapump(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_close":
+		s.closeDatapump()
+		return map[string]bool{"ok": true}, false, nil
 	case "commit_manual_transaction":
 		return map[string]bool{"ok": true}, false, s.commitManualTransaction()
 	case "rollback_manual_transaction":
@@ -1332,9 +1377,26 @@ func openConfiguredSessionDB(params connectParams, timeout time.Duration) (*sql.
 	if err != nil {
 		return nil, err
 	}
+	if !usesOCIProfile(params) {
+		// oracleNLSConnector initializes every physical thin connection, so
+		// the one that answered the ping already carries the session settings.
+		return db, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, "ALTER SESSION SET NLS_LANGUAGE='AMERICAN'"); err != nil {
+	// OCI connects through godror directly; pin one connection so both ALTERs
+	// land on the same session.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("pin Oracle session for NLS setup: %w", err)
+	}
+	defer conn.Close()
+	dateLanguage, fallbackDateLanguage := sessionNLSDateLanguages()
+	if err := applyOracleSessionNLS(func(query string) error {
+		_, err := conn.ExecContext(ctx, query)
+		return err
+	}, dateLanguage, fallbackDateLanguage); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1504,6 +1566,7 @@ func (s *server) disconnect() error {
 	}
 	s.closeAllQuerySessions()
 	_ = s.rollbackManualTransactionQuiet()
+	s.closeDatapump()
 	jobErr := s.closeLegacyJob()
 	s.dbmsOutput.reset()
 	s.legacyLOBFetchDeferred = false
@@ -2135,6 +2198,9 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func oracleListTablesQuery(schema string, constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery(schema, schema, constraints, false, true); ok {
+		return query
+	}
 	return oracleConstrainedMetadataListQuery(
 		oracleListTablesBaseSQL,
 		"OBJECT_NAME, TABLE_TYPE, COMMENTS",
@@ -2146,6 +2212,9 @@ func oracleListTablesQuery(schema string, constraints metadataListConstraints) o
 }
 
 func oracleListSessionUserTablesQuery(constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery("", "", constraints, true, true); ok {
+		return query
+	}
 	return oracleConstrainedMetadataListQuery(
 		oracleListTablesSessionUserBaseSQL,
 		"OBJECT_NAME, TABLE_TYPE, COMMENTS",
@@ -2161,13 +2230,17 @@ func oracleListObjectsQuery(schema string, constraints metadataListConstraints) 
 }
 
 func oracleListObjectsQueryWithTypeOwner(schema, typeOwner string, constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery(schema, typeOwner, constraints, false, false); ok {
+		return query
+	}
 	baseSQL := oracleListObjectsBaseSQL + `
 UNION ALL
 SELECT o.OBJECT_NAME,
        CASE o.OBJECT_TYPE WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.OBJECT_TYPE END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2175,7 +2248,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2184,13 +2257,16 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 }
 
 func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery("", "", constraints, true, false); ok {
+		return query
+	}
 	baseSQL := oracleListObjectsSessionUserBaseSQL
 	if constraints.Exact {
 		baseSQL = strings.Replace(baseSQL, "'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')", "'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY', 'TRIGGER')", 1)
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2335,9 +2411,11 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName); err != nil {
+		var status sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status); err != nil {
 			return nil, err
 		}
+		item.Valid = oracleObjectValidStatus(status)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -2348,6 +2426,7 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 		return nil, err
 	}
 	s.closeRows(rows)
+	s.enrichObjectComments(result, schema, useSessionUser)
 	if constraints.Exact {
 		s.enrichExactTriggerObjects(result, schema)
 	}
@@ -2458,24 +2537,33 @@ func (s *server) completionAssistantTables(request completionAssistantRequest, p
 	}
 	candidates := make([]completionAssistantCandidate, 0, limit+1)
 	for _, row := range rawRows {
+		var targetSchema, targetName, targetType *string
 		if strings.EqualFold(row.objectType, "SYNONYM") {
 			if !row.targetOwner.Valid || !row.targetName.Valid {
 				continue
 			}
-			if _, ok := validTargets[oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)]; !ok {
+			key := oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)
+			targetObjectType, ok := validTargets[key]
+			if !ok {
 				continue
 			}
+			targetSchema = stringPointer(row.targetOwner.String)
+			targetName = stringPointer(row.targetName.String)
+			targetType = stringPointer(targetObjectType)
 		}
 		kind := "table"
 		if strings.EqualFold(row.objectType, "VIEW") {
 			kind = "view"
 		}
 		candidates = append(candidates, completionAssistantCandidate{
-			Name:     row.name,
-			Kind:     kind,
-			Database: stringPointer(request.Database),
-			Schema:   stringPointer(row.owner),
-			DataType: stringPointer(row.objectType),
+			Name:         row.name,
+			Kind:         kind,
+			Database:     stringPointer(request.Database),
+			Schema:       stringPointer(row.owner),
+			DataType:     stringPointer(row.objectType),
+			TargetSchema: targetSchema,
+			TargetName:   targetName,
+			TargetType:   targetType,
 		})
 	}
 	incomplete := len(candidates) > limit || len(rawRows) > scanLimit
@@ -2496,7 +2584,9 @@ func oracleCompletionSynonymTargetKey(owner, name string) string {
 	return owner + "\x00" + name
 }
 
-func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]struct{}, error) {
+// oracleCompletionValidSynonymTargets returns the resolved object type for each
+// synonym target, so synonyms of views and tables keep their real nature.
+func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]string, error) {
 	unique := make([]oracleCompletionSynonymTarget, 0, len(targets))
 	seen := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
@@ -2508,7 +2598,7 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 		unique = append(unique, target)
 	}
 
-	valid := make(map[string]struct{}, len(unique))
+	valid := make(map[string]string, len(unique))
 	const batchSize = 100
 	for start := 0; start < len(unique); start += batchSize {
 		end := start + batchSize
@@ -2521,12 +2611,12 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 			return nil, err
 		}
 		for rows.Next() {
-			var owner, name string
-			if err := rows.Scan(&owner, &name); err != nil {
+			var owner, name, objectType string
+			if err := rows.Scan(&owner, &name, &objectType); err != nil {
 				s.closeRows(rows)
 				return nil, err
 			}
-			valid[oracleCompletionSynonymTargetKey(owner, name)] = struct{}{}
+			valid[oracleCompletionSynonymTargetKey(owner, name)] = objectType
 		}
 		rowsErr := rows.Err()
 		closeErr := s.closeRows(rows)
@@ -2846,7 +2936,7 @@ func oracleCompletionSynonymTargetsQuery(targets []oracleCompletionSynonymTarget
 		predicates = append(predicates, fmt.Sprintf("(o.OWNER = :%d AND o.OBJECT_NAME = :%d)", len(args)-1, len(args)))
 	}
 	return oracleMetadataListQuery{
-		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
+		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
 		Args: args,
 	}
 }
@@ -3625,6 +3715,24 @@ func oracleTriggerEnabled(status sql.NullString) *bool {
 	case "DISABLED":
 		enabled := false
 		return &enabled
+	}
+	return nil
+}
+
+// oracleObjectValidStatus maps ALL_OBJECTS.STATUS to the tri-state validity the
+// object browser understands. Unknown or absent values stay nil so the UI omits
+// the badge instead of showing a false INVALID mark.
+func oracleObjectValidStatus(status sql.NullString) *bool {
+	if !status.Valid {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(status.String)) {
+	case "VALID":
+		valid := true
+		return &valid
+	case "INVALID":
+		invalid := false
+		return &invalid
 	}
 	return nil
 }
@@ -4705,12 +4813,18 @@ func (s *server) runPagedOracleSelect(sqlText string, opts queryOptions, pageSiz
 	// including panics while reading Columns/ColumnTypes before the first page.
 	var ownedRows *sql.Rows
 	defer func() { s.closeRows(ownedRows) }()
+	originalSQL := sqlText
 	for attempt := 0; ; attempt++ {
 		// Only the first page may be retried: once rows have been returned the
 		// caller owns them and a second execution would duplicate data.
 		retrySQL := func(err error) (string, bool) {
-			if attempt != 0 || s.hasManualTransaction() || oracleSQLLocksRows(sqlText) {
+			if attempt > 1 || s.hasManualTransaction() || oracleSQLLocksRows(originalSQL) {
 				return "", false
+			}
+			if attempt == 1 {
+				// The retry itself failed. When it was a value rewrite the
+				// server cannot run, project geometry as placeholders instead.
+				return oracleGeometryFunctionFallbackSQL(originalSQL, s.loadOracleColumnMeta, err)
 			}
 			return oraclePagedRetrySQL(sqlText, s.loadOracleColumnMeta, err)
 		}
@@ -4960,10 +5074,16 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 }
 
 func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
+	if runsWithoutServerOutput(opts) {
+		return s.executeInternalQuery(opts)
+	}
 	var result queryResult
 	var err error
 	messages := s.withStatementDBMSOutput(opts.SQL, func() error {
 		result, err = s.executeQueryWithoutOutput(opts)
+		if err == nil && opts.ReportCompilationErrors {
+			err = s.compilationErrorForStatement(trimStatementSQL(opts.SQL))
+		}
 		return err
 	})
 	result.Messages = append(result.Messages, messages...)
@@ -4973,7 +5093,7 @@ func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
 func (s *server) executeQueryWithoutOutput(opts queryOptions) (queryResult, error) {
 	start := time.Now()
 	if strings.TrimSpace(opts.Schema) != "" && !s.hasManualTransaction() {
-		if err := s.setSchema(opts.Schema); err != nil {
+		if err := s.applyStatementSchema(opts); err != nil {
 			return queryResult{}, err
 		}
 	}
@@ -5046,13 +5166,22 @@ func (s *server) executeSelect(sqlText string, maxRows int, timeoutSecs int, def
 			return s.executeSelectOnce(query, maxRows, timeoutSecs, deferLOBs)
 		},
 		s.rewriteXMLTypeSelectSQL,
+		func(query string, err error) (string, bool) {
+			return oracleGeometryFunctionFallbackSQL(query, s.loadOracleColumnMeta, err)
+		},
 	)
 }
 
+// executeOracleSelectWithXMLTypeRetry retries a SELECT whose values could not
+// be decoded with the value rewrite. When the rewritten statement fails too,
+// fallback may supply one more statement for the original SQL (geometry
+// placeholders when the server cannot convert geometry); a nil fallback or a
+// failing fallback statement keeps the rewritten statement's error.
 func executeOracleSelectWithXMLTypeRetry(
 	sqlText string,
 	execute func(string) (queryResult, error),
 	rewrite func(string) (string, error),
+	fallback func(string, error) (string, bool),
 ) (queryResult, error) {
 	result, err := execute(sqlText)
 	if err == nil || !shouldRetryOracleXMLTypeRewrite(err) {
@@ -5062,7 +5191,18 @@ func executeOracleSelectWithXMLTypeRetry(
 	if rewriteErr != nil || rewritten == sqlText {
 		return result, err
 	}
-	return execute(rewritten)
+	result, err = execute(rewritten)
+	if err == nil || fallback == nil {
+		return result, err
+	}
+	placeholder, ok := fallback(sqlText, err)
+	if !ok {
+		return result, err
+	}
+	if placeholderResult, placeholderErr := execute(placeholder); placeholderErr == nil {
+		return placeholderResult, nil
+	}
+	return result, err
 }
 
 func shouldRetryOracleXMLTypeRewrite(err error) bool {
@@ -5158,7 +5298,7 @@ func (s *server) queryRowsWithOracleValueRewriteIfNeeded(sqlText string, timeout
 	if oracleSQLLocksRows(sqlText) || s.hasManualTransaction() {
 		rewritten, err := rewriteOracleSelectSQL(sqlText, s.loadOracleColumnMeta, deferLOBs)
 		if err == nil && rewritten != sqlText {
-			return s.queryRowsWithTimeout(rewritten, nil, timeoutSecs)
+			return s.queryOracleValueRewrite(sqlText, rewritten, timeoutSecs)
 		}
 		return s.queryRowsWithTimeout(sqlText, nil, timeoutSecs)
 	}
@@ -5185,20 +5325,7 @@ func (s *server) queryRowsWithOracleValueRewriteIfNeeded(sqlText string, timeout
 		if !s.hasManualTransaction() && errors.As(err, &panicErr) {
 			rewritten, rewriteErr := rewriteOracleSelectSQL(sqlText, s.loadOracleColumnMeta, false)
 			if rewriteErr == nil && rewritten != sqlText {
-				rewrittenRows, rewrittenErr := s.queryRowsWithTimeout(rewritten, nil, timeoutSecs)
-				if rewrittenErr == nil {
-					return rewrittenRows, nil
-				}
-				// When the server's ArcSDE extproc agent is broken, the
-				// SDE.ST_AsText rewrite itself fails with ORA-28595 and would
-				// hide the remaining columns; retry once with the placeholder
-				// projection so the query stays readable.
-				if placeholder, ok := oracleExtprocFallbackSQL(sqlText, s.loadOracleColumnMeta, rewrittenErr); ok {
-					if placeholderRows, placeholderErr := s.queryRowsWithTimeout(placeholder, nil, timeoutSecs); placeholderErr == nil {
-						return placeholderRows, nil
-					}
-				}
-				return nil, rewrittenErr
+				return s.queryOracleValueRewrite(sqlText, rewritten, timeoutSecs)
 			}
 		}
 		return nil, err
@@ -5225,7 +5352,7 @@ func (s *server) queryRowsWithOracleValueRewriteIfNeeded(sqlText string, timeout
 	// XMLTYPE keeps its metadata-triggered fallback so ordinary non-preview
 	// queries do not run dictionary probes.
 	s.closeRows(rows)
-	return s.queryRowsWithTimeout(rewritten, nil, timeoutSecs)
+	return s.queryOracleValueRewrite(sqlText, rewritten, timeoutSecs)
 }
 
 func oracleColumnTypeNamesContainXMLType(typeNames []string) bool {
@@ -5250,19 +5377,77 @@ func isOracleExtprocAgentFailure(err error) bool {
 	return strings.Contains(strings.ToUpper(err.Error()), "28595")
 }
 
-// oracleExtprocFallbackSQL returns the placeholder projection to retry with
-// when the panic-fallback SDE.ST_AsText rewrite failed because of a broken
-// extproc agent (ORA-28595). It reports false when the error is unrelated or
-// no placeholder rewrite applies.
-func oracleExtprocFallbackSQL(sqlText string, loadColumns oracleColumnMetaLoader, rewriteErr error) (string, bool) {
-	if !isOracleExtprocAgentFailure(rewriteErr) {
+// isOracleSpatialUnavailable reports whether err shows that the server cannot
+// run Oracle Spatial code, so SDO_UTIL.TO_WKTGEOMETRY fails for every value.
+// A missing or invalid MDSYS.SDO_GEOMETRY type body is reported as ORA-04067
+// with ORA-06508 (issue #13827). Matching stays deliberately narrow: one of
+// those ORA codes must appear together with an MDSYS.SDO_ unit name, so an
+// ORA-13xxx error about a single geometry does not match.
+func isOracleSpatialUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToUpper(err.Error())
+	if !strings.Contains(message, "MDSYS.SDO_") {
+		return false
+	}
+	return strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508")
+}
+
+// isOracleGeometryFunctionFailure reports whether a value-rewritten statement
+// failed because the server cannot run the geometry conversion it calls:
+// SDE.ST_AsText behind a broken extproc agent, or SDO_UTIL.TO_WKTGEOMETRY
+// without a usable Oracle Spatial installation.
+func isOracleGeometryFunctionFailure(err error) bool {
+	return isOracleExtprocAgentFailure(err) || isOracleSpatialUnavailable(err)
+}
+
+// oracleGeometryFunctionFallbackSQL returns the statement to retry with when
+// the value rewrite of sqlText failed because the server cannot convert its
+// geometry columns. It keeps the value rewrite for the other columns and
+// projects geometry columns as placeholders, so the rest of the row stays
+// readable. It reports false when the error is unrelated or no rewrite applies.
+func oracleGeometryFunctionFallbackSQL(sqlText string, loadColumns oracleColumnMetaLoader, rewriteErr error) (string, bool) {
+	if !isOracleGeometryFunctionFailure(rewriteErr) {
 		return "", false
 	}
-	placeholder, err := rewriteOracleSelectSQL(sqlText, loadColumns, true)
+	placeholder, err := rewriteOracleSelectSQL(sqlText, oracleGeometryPlaceholderLoader(loadColumns), false)
 	if err != nil || placeholder == sqlText {
 		return "", false
 	}
 	return placeholder, true
+}
+
+func oracleGeometryPlaceholderLoader(loadColumns oracleColumnMetaLoader) oracleColumnMetaLoader {
+	return func(schema, table string) ([]oracleColumnMeta, error) {
+		columns, err := loadColumns(schema, table)
+		if err != nil {
+			return nil, err
+		}
+		marked := make([]oracleColumnMeta, len(columns))
+		for i, column := range columns {
+			column.GeometryPlaceholder = isOracleGeometryType(column)
+			marked[i] = column
+		}
+		return marked, nil
+	}
+}
+
+// queryOracleValueRewrite runs rewrittenSQL, the value rewrite of originalSQL.
+// When the server cannot run the rewrite's geometry conversion, it retries
+// once with geometry placeholders; otherwise it returns the rewritten
+// statement's error.
+func (s *server) queryOracleValueRewrite(originalSQL, rewrittenSQL string, timeoutSecs int) (*sql.Rows, error) {
+	rows, err := s.queryRowsWithTimeout(rewrittenSQL, nil, timeoutSecs)
+	if err == nil {
+		return rows, nil
+	}
+	if placeholder, ok := oracleGeometryFunctionFallbackSQL(originalSQL, s.loadOracleColumnMeta, err); ok {
+		if placeholderRows, placeholderErr := s.queryRowsWithTimeout(placeholder, nil, timeoutSecs); placeholderErr == nil {
+			return placeholderRows, nil
+		}
+	}
+	return nil, err
 }
 
 func (s *server) rewriteXMLTypeSelectSQL(sqlText string) (string, error) {
@@ -5666,6 +5851,9 @@ func oracleSDOGeometryExpression(columnRef, alias string) string {
 }
 
 func oracleGeometryExpression(column oracleColumnMeta, columnRef, alias string) string {
+	if column.GeometryPlaceholder {
+		return fmt.Sprintf("CASE WHEN %s IS NULL THEN NULL ELSE '%s' END AS %s", columnRef, oracleGeometryPlaceholder(column), alias)
+	}
 	if isOracleSDOGeometry(column) {
 		return oracleSDOGeometryExpression(columnRef, alias)
 	}
@@ -6390,6 +6578,9 @@ func trimStatementSQL(sqlText string) string {
 	if isOraclePlSQLBlock(trimmed) {
 		return trimmed
 	}
+	if block, ok := rewriteSQLPlusExecute(trimmed); ok {
+		return block
+	}
 	return strings.TrimRight(trimmed, "; \t\r\n")
 }
 
@@ -6436,6 +6627,11 @@ func isOraclePlSQLBlock(sqlText string) bool {
 
 func isQuerySQL(sqlText string) bool {
 	executable := trimLeadingSQLComments(sqlText)
+	// Only unwrap the prefix for classification so the driver's SQL keeps
+	// its grouping and comments, including inside nested parentheses.
+	for strings.HasPrefix(executable, "(") {
+		executable = trimLeadingSQLComments(executable[1:])
+	}
 	return startsWithSQLKeyword(executable, "select") || startsWithSQLKeyword(executable, "with")
 }
 

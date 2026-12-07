@@ -1,3 +1,4 @@
+import type { ToolbarItemKey } from "@/lib/settings/toolbarCustomization";
 import { getPlatform } from "@/lib/backend/platform";
 import { SQL_VARIABLE_SYNTAX_KEYS, SQL_VARIABLE_SYNTAX_TOKENS } from "@/lib/sql/sqlVariableSyntax";
 import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
@@ -56,7 +57,7 @@ export interface SettingsSearchEntry {
 }
 
 export interface SettingsSearchRoute {
-  syncMethodTab?: "webdav" | "snippet" | "local";
+  syncMethodTab?: "webdav" | "s3" | "snippet" | "local";
   mcpManagementTab?: "access" | "permissions" | "capabilities";
   mcpTransportTab?: "stdio" | "http";
   mcpCapabilityTarget?: McpCapabilityNavigationTarget;
@@ -65,11 +66,12 @@ export interface SettingsSearchRoute {
 
 export type Translate = (key: string) => string;
 
-type ToolbarVisibilityItemKey = "immediateSync" | "dataTransfer" | "driverManager" | "pluginCenter" | "sqlFile" | "schemaDiff" | "dataCompare" | "checkUpdates" | "sqlLibrary" | "sqlFileTree" | "history" | "ai" | "theme" | "github" | "alwaysOnTop";
+type ToolbarVisibilityItemKey = ToolbarItemKey;
 
 export type ToolbarVisibilityItem = ({ key: ToolbarVisibilityItemKey; titleKey: string; title?: never } | { key: ToolbarVisibilityItemKey; title: string; titleKey?: never }) & {
   /** The matching toolbar button can only exist in the desktop app, so the Web build hides the switch. */
   desktopOnly?: true;
+  webOnly?: true;
 };
 
 /**
@@ -78,6 +80,16 @@ export type ToolbarVisibilityItem = ({ key: ToolbarVisibilityItemKey; titleKey: 
  * settings search.
  */
 export const TOOLBAR_VISIBILITY_ITEMS: readonly ToolbarVisibilityItem[] = [
+  { key: "newConnection", titleKey: "toolbar.newConnection" },
+  { key: "newQuery", titleKey: "toolbar.newQuery" },
+  { key: "openSql", titleKey: "toolbar.openSql" },
+  { key: "recentClosedTabs", titleKey: "tabs.recentClosedTitle" },
+  { key: "databaseBackups", titleKey: "databaseBackup.title" },
+  { key: "mcpSettings", titleKey: "settings.openMcpSettings" },
+  { key: "exportProgress", titleKey: "settings.toolbarExportProgress" },
+  { key: "settings", titleKey: "settings.title" },
+  { key: "logout", titleKey: "auth.logout", webOnly: true },
+
   { key: "dataTransfer", titleKey: "transfer.dataTransfer" },
   { key: "driverManager", titleKey: "toolbar.driverManager" },
   { key: "pluginCenter", titleKey: "toolbar.pluginCenter" },
@@ -101,7 +113,7 @@ export function toolbarVisibilityItemLabel(item: ToolbarVisibilityItem, translat
 
 /** Desktop-only toolbar switches are hidden in the Web build, where the matching button can never render. */
 export function visibleToolbarVisibilityItems(items: readonly ToolbarVisibilityItem[], isWeb: boolean): ToolbarVisibilityItem[] {
-  return items.filter((item) => !item.desktopOnly || !isWeb);
+  return items.filter((item) => (!item.desktopOnly || !isWeb) && (!item.webOnly || isWeb));
 }
 
 export function createToolbarVisibilitySettingsSearchDefinitions(items: readonly ToolbarVisibilityItem[] = TOOLBAR_VISIBILITY_ITEMS): SettingsSearchDefinition[] {
@@ -110,7 +122,7 @@ export function createToolbarVisibilitySettingsSearchDefinitions(items: readonly
     category: "appearance",
     ...(item.titleKey ? { titleKey: item.titleKey } : { title: item.title }),
     targetId: "appearance",
-    ...(item.desktopOnly ? { visible: desktopOnly } : {}),
+    ...(item.desktopOnly ? { visible: desktopOnly } : item.webOnly ? { visible: webOnly } : {}),
   }));
 }
 
@@ -152,6 +164,9 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   // 全局超时入口（#13233）：标题/描述复用连接对话框已有的 connection.* 文案，避免 14 个 locale 各补一份同义 key。
   { id: "editor-global-connect-timeout", category: "editor", titleKey: "connection.connectTimeout", descriptionKey: "connection.globalConnectTimeoutHint", targetId: "editor" },
   { id: "editor-global-query-timeout", category: "editor", titleKey: "connection.queryTimeout", descriptionKey: "connection.globalQueryTimeoutHint", targetId: "editor" },
+  { id: "editor-global-write-timeout", category: "editor", titleKey: "connection.writeTimeout", descriptionKey: "connection.globalWriteTimeoutHint", targetId: "editor" },
+  { id: "editor-global-idle-disconnect", category: "editor", titleKey: "connection.idleDisconnect", descriptionKey: "connection.globalIdleDisconnectHint", targetId: "editor" },
+  { id: "editor-global-keepalive-interval", category: "editor", titleKey: "connection.keepaliveInterval", descriptionKey: "connection.globalKeepaliveIntervalHint", targetId: "editor" },
   { id: "editor-execution-target", category: "editor", titleKey: "settings.showExecutionTargetPicker", descriptionKey: "settings.showExecutionTargetPickerDescription", targetId: "editor" },
   { id: "editor-run-buttons", category: "editor", titleKey: "settings.showStatementRunButtons", descriptionKey: "settings.showStatementRunButtonsDescription", targetId: "editor" },
   { id: "editor-locate-cursor-on-gutter-execute", category: "editor", titleKey: "settings.locateCursorOnGutterExecute", descriptionKey: "settings.locateCursorOnGutterExecuteDescription", targetId: "editor" },
@@ -186,6 +201,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.completionTriggerModeManual", "settings.completionTriggerModeRequirePrefix", "settings.completionTriggerModePositional"],
   },
   {
+    id: "editor-completion-match-mode",
+    category: "editor",
+    titleKey: "settings.completionMatchMode",
+    descriptionKey: "settings.completionMatchModeDescription",
+    targetId: "editor",
+    keywordKeys: ["settings.completionMatchModeContains", "settings.completionMatchModeFuzzy"],
+  },
+  {
     id: "editor-table-completion-schema-qualification",
     category: "editor",
     titleKey: "settings.tableCompletionSchemaQualification",
@@ -194,6 +217,10 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.tableCompletionSchemaQualificationNever", "settings.tableCompletionSchemaQualificationCollision", "settings.tableCompletionSchemaQualificationAlways"],
   },
   { id: "editor-auto-alias", category: "editor", titleKey: "settings.autoAliasTables", descriptionKey: "settings.autoAliasTablesDescription", targetId: "editor" },
+  { id: "editor-preferred-table-alias", category: "editor", titleKey: "settings.preferredTableAlias", descriptionKey: "settings.preferredTableAliasDescription", targetId: "editor" },
+  { id: "editor-qualify-columns", category: "editor", titleKey: "settings.qualifyColumnCompletions", descriptionKey: "settings.qualifyColumnCompletionsDescription", targetId: "editor" },
+  { id: "editor-batch-column-comments", category: "editor", titleKey: "settings.batchColumnSelectionIncludeComments", descriptionKey: "settings.batchColumnSelectionIncludeCommentsDescription", targetId: "editor" },
+  { id: "editor-batch-column-selection", category: "editor", titleKey: "settings.batchColumnSelectionEnabled", descriptionKey: "settings.batchColumnSelectionEnabledDescription", targetId: "editor-batch-column-selection" },
   { id: "editor-unsaved-close", category: "editor", titleKey: "settings.confirmUnsavedSqlClose", descriptionKey: "settings.confirmUnsavedSqlCloseDescription", targetId: "editor" },
   {
     id: "editor-app-close-unsaved-tabs",
@@ -321,7 +348,16 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.welcomePageIntro", "settings.welcomePageIntroDescription", "settings.welcomePageWorkspace", "settings.welcomePageWorkspaceDescription"],
   },
   { id: "appearance-layout", category: "appearance", titleKey: "settings.appLayout", targetId: "appearance", keywordKeys: ["settings.appLayoutSeparated", "settings.appLayoutClassic", "settings.appLayoutSeparatedDescription", "settings.appLayoutClassicDescription"] },
-  { id: "appearance-tab-layout", category: "appearance", titleKey: "settings.tabLayout", targetId: "appearance", keywordKeys: ["settings.tabLayoutScroll", "settings.tabLayoutWrap", "settings.tabLayoutScrollDescription", "settings.tabLayoutWrapDescription"] },
+  { id: "appearance-tab-layout", category: "appearance", titleKey: "settings.tabLayout", targetId: "appearance", keywordKeys: ["settings.tabLayoutScroll", "settings.tabLayoutWrap", "settings.tabLayoutScrollDescription", "settings.tabLayoutWrapDescription", "settings.tabWrapMaxRows"] },
+  { id: "appearance-cross-window-tabs", category: "appearance", titleKey: "settings.crossWindowTabDragPreview", descriptionKey: "settings.crossWindowTabDragPreviewDescription", targetId: "appearance" },
+  {
+    id: "appearance-tab-double-click-action",
+    category: "appearance",
+    titleKey: "settings.tabDoubleClickAction",
+    descriptionKey: "settings.tabDoubleClickActionDescription",
+    targetId: "appearance",
+    keywordKeys: ["settings.tabDoubleClickActionDefault", "settings.tabDoubleClickActionClose", "settings.tabDoubleClickActionNone", "contextMenu.renameTab"],
+  },
   {
     id: "appearance-tab-max-width",
     category: "appearance",
@@ -339,6 +375,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.colorizeConnectionTabsScope", "settings.colorizeConnectionTabsScopeAll", "settings.colorizeConnectionTabsScopeActive"],
   },
   { id: "appearance-icons", category: "appearance", titleKey: "settings.iconTheme", targetId: "appearance", visible: desktopOnly },
+  { id: "appearance-connection-icon-style", category: "appearance", titleKey: "settings.sidebarConnectionIconStyle", descriptionKey: "settings.sidebarConnectionIconStyleDescription", targetId: "appearance" },
   {
     id: "appearance-web-logo-position",
     category: "appearance",
@@ -353,6 +390,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "appearance-quit", category: "appearance", titleKey: "settings.quitOnClose", descriptionKey: "settings.quitOnCloseDescription", targetId: "appearance", visible: desktopOnly },
   { id: "about-debug-logs", category: "about", titleKey: "settings.debugLoggingEnabled", descriptionKey: "settings.debugLoggingEnabledDescription", targetId: "about", visible: desktopOnly },
   { id: "navigation", category: "navigation", titleKey: "settings.navigationTab", targetId: "navigation" },
+  { id: "navigation-column-double-click", category: "navigation", titleKey: "settings.sidebarColumnDoubleClickAction", descriptionKey: "settings.sidebarColumnDoubleClickDescription", targetId: "navigation" },
   { id: "navigation-sidebar", category: "navigation", titleKey: "settings.sidebarActivation", targetId: "navigation" },
   {
     id: "navigation-routine-source",
@@ -365,7 +403,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-reuse-data-tab", category: "navigation", titleKey: "settings.reuseDataTab", descriptionKey: "settings.reuseDataTabDescription", targetId: "navigation" },
   { id: "navigation-open-data-tabs-next-to-active", category: "navigation", titleKey: "settings.openDataTabsNextToActive", descriptionKey: "settings.openDataTabsNextToActiveDescription", targetId: "navigation" },
   { id: "navigation-open-tables-in-detached-window", category: "navigation", titleKey: "settings.openTablesInDetachedWindow", descriptionKey: "settings.openTablesInDetachedWindowDescription", targetId: "navigation" },
-  { id: "navigation-object-display", category: "navigation", titleKey: "settings.sidebarObjectDisplay", targetId: "navigation" },
+  { id: "navigation-object-display", category: "navigation", titleKey: "settings.sidebarObjectDisplay", targetId: "navigation", keywordKeys: ["settings.sidebarSimpleHideIndexes"] },
   {
     id: "navigation-object-info",
     category: "navigation",
@@ -379,6 +417,8 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-active-node", category: "navigation", titleKey: "settings.autoSelectActiveSidebarNode", descriptionKey: "settings.autoSelectActiveSidebarNodeDescription", targetId: "navigation" },
   { id: "navigation-sidebar-pin-default-database", category: "navigation", titleKey: "settings.sidebarPinDefaultDatabase", descriptionKey: "settings.sidebarPinDefaultDatabaseDescription", targetId: "navigation" },
   { id: "navigation-browse-objects-on-database-activation", category: "navigation", titleKey: "settings.sidebarBrowseObjectsOnDatabaseActivation", descriptionKey: "settings.sidebarBrowseObjectsOnDatabaseActivationDescription", targetId: "navigation" },
+  { id: "navigation-auto-expand-on-database-activation", category: "navigation", titleKey: "settings.sidebarAutoExpandOnDatabaseActivation", descriptionKey: "settings.sidebarAutoExpandOnDatabaseActivationDescription", targetId: "navigation" },
+  { id: "navigation-table-double-click-action", category: "navigation", titleKey: "settings.sidebarTableDoubleClickAction", descriptionKey: "settings.sidebarTableDoubleClickActionDescription", targetId: "navigation" },
   {
     id: "navigation-tabs-restore",
     category: "navigation",
@@ -388,6 +428,10 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.openTabsRestoreModeAll", "settings.openTabsRestoreModePinned", "settings.openTabsRestoreModeNone", "settings.openTabsRestoreModeHint"],
   },
   { id: "navigation-sidebar-scroll", category: "navigation", titleKey: "settings.sidebarAllowHorizontalScroll", descriptionKey: "settings.sidebarAllowHorizontalScrollDescription", targetId: "navigation" },
+  { id: "navigation-sidebar-connection-endpoints", category: "navigation", titleKey: "settings.sidebarShowConnectionEndpoints", descriptionKey: "settings.sidebarShowConnectionEndpointsDescription", targetId: "navigation" },
+  { id: "navigation-sidebar-group-connection-counts", category: "navigation", titleKey: "settings.sidebarShowGroupConnectionCounts", descriptionKey: "settings.sidebarShowGroupConnectionCountsDescription", targetId: "sidebar-show-group-connection-counts" },
+  { id: "navigation-sidebar-hover", category: "navigation", titleKey: "settings.sidebarHoverEnabled", descriptionKey: "settings.sidebarHoverEnabledDescription", targetId: "navigation" },
+  { id: "navigation-sidebar-hover-delay", category: "navigation", titleKey: "settings.sidebarHoverDelay", descriptionKey: "settings.sidebarHoverDelayDescription", targetId: "navigation" },
   { id: "navigation-sidebar-tooltips", category: "navigation", titleKey: "settings.sidebarShowTooltips", descriptionKey: "settings.sidebarShowTooltipsDescription", targetId: "navigation" },
   { id: "navigation-sidebar-indent", category: "navigation", titleKey: "settings.sidebarIndent", descriptionKey: "settings.sidebarIndentDescription", targetId: "navigation" },
   { id: "navigation-sidebar-font-size", category: "navigation", titleKey: "settings.sidebarFontSize", descriptionKey: "settings.sidebarFontSizeDescription", targetId: "navigation" },
@@ -420,6 +464,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     descriptionKey: "settings.deepLinkConnectionConfirmModeDescription",
     targetId: "navigation",
     keywordKeys: ["settings.deepLinkConnectionConfirmModeAlways", "settings.deepLinkConnectionConfirmModeCreate", "settings.deepLinkConnectionConfirmModeUpdate", "settings.deepLinkConnectionConfirmModeAll"],
+  },
+  {
+    id: "navigation-duplicate-tab-title-mode",
+    category: "navigation",
+    titleKey: "settings.duplicateTabTitleMode",
+    descriptionKey: "settings.duplicateTabTitleModeDescription",
+    targetId: "navigation",
+    keywordKeys: ["settings.duplicateTabTitleModeOrdinal", "settings.duplicateTabTitleModeConnection"],
   },
   { id: "query-page-size", category: "data", titleKey: "settings.queryPageSize", descriptionKey: "settings.queryPageSizeDescription", targetId: "data" },
   { id: "data-page-size", category: "data", titleKey: "settings.tableOpenPageSize", descriptionKey: "settings.tableOpenPageSizeDescription", targetId: "data" },
@@ -489,7 +541,9 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "appearance-toolbar", category: "appearance", titleKey: "settings.toolbarTitle", descriptionKey: "settings.toolbarHiddenHint", targetId: "appearance" },
   { id: "appearance-exclusive-sidebar-panels", category: "appearance", titleKey: "settings.exclusiveRightSidebarPanels", descriptionKey: "settings.exclusiveRightSidebarPanelsDescription", targetId: "appearance" },
   ...createToolbarVisibilitySettingsSearchDefinitions(),
+  { id: "appearance-toolbar-order", category: "appearance", titleKey: "settings.toolbarTitle", descriptionKey: "settings.toolbarOrderHint", targetId: "appearance" },
   { id: "data-datetime", category: "data", titleKey: "settings.dateTimeSection", targetId: "data" },
+  { id: "data-number-grouping", category: "data", titleKey: "settings.globalNumberGrouping", descriptionKey: "settings.globalNumberGroupingDescription", targetId: "global-number-grouping" },
   { id: "data-datetime-display-format", category: "data", titleKey: "settings.globalDateTimeDisplayFormat", descriptionKey: "settings.globalDateTimeDisplayFormatDescription", targetId: "data" },
   { id: "data-datetime-export-format", category: "data", titleKey: "settings.globalDateTimeExportFormat", descriptionKey: "settings.globalDateTimeExportFormatDescription", targetId: "data" },
   { id: "data-datetime-import-format", category: "data", titleKey: "settings.globalDateTimeImportFormat", descriptionKey: "settings.globalDateTimeImportFormatDescription", targetId: "data" },
@@ -512,6 +566,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "data-export-keyset", category: "data", titleKey: "settings.queryExportKeysetOptimizationEnabled", descriptionKey: "settings.queryExportKeysetOptimizationEnabledDescription", targetId: "data" },
   { id: "data-performance", category: "data", titleKey: "settings.performanceSection", targetId: "data-performance" },
   { id: "data-metadata-cache", category: "data", titleKey: "settings.metadataCacheMemoryLimit", descriptionKey: "settings.metadataCacheMemoryLimitDescription", targetId: "data-performance" },
+  {
+    id: "hide-common-columns",
+    category: "data",
+    titleKey: "structureEditor.hideCommonColumns",
+    descriptionKey: "structureEditor.hideCommonColumnsDescription",
+    targetId: "hide-common-columns",
+    keywordKeys: ["structureEditor.commonColumnFilterList", "structureEditor.resetCommonColumnFilter"],
+  },
   {
     id: "data-table-template",
     category: "data",
@@ -590,6 +652,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
       "connection.httpTunnelProtocol",
       "connection.httpTunnelProtocolDbx",
       "connection.httpTunnelProtocolNavicat",
+      "connection.httpTunnelProtocolSqlyog",
       "connection.httpTunnelUrl",
       "connection.httpTunnelToken",
       "connection.httpTunnelConnectTimeout",
@@ -622,7 +685,20 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.snippetsTab",
     descriptionKey: "settings.snippetsDescription",
     targetId: "snippets",
-    keywordKeys: ["settings.snippetsLabel", "settings.snippetsPrefix", "settings.snippetsBody", "settings.snippetsToggle", "settings.snippetsEnabled", "settings.snippetsDisabled", "settings.snippetsPlaceholderHint"],
+    keywordKeys: [
+      "settings.snippetsLabel",
+      "settings.snippetsPrefix",
+      "settings.snippetsBody",
+      "settings.snippetsToggle",
+      "settings.snippetsEnabled",
+      "settings.snippetsDisabled",
+      "settings.snippetsPlaceholderHint",
+      "settings.snippetsSelectAll",
+      "settings.snippetsSelectSnippet",
+      "settings.snippetsDeleteSelected",
+      "settings.snippetsFilterPlaceholder",
+      "settings.snippetsFilterClear",
+    ],
   },
   {
     id: "snippet-trigger-key",
@@ -639,6 +715,16 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "sync-webdav-remote-path", category: "sync", titleKey: "settings.syncRemotePath", targetId: "sync-webdav", route: { syncMethodTab: "webdav" }, keywordKeys: ["settings.syncRemotePathDescription"] },
   { id: "sync-webdav-user-agent", category: "sync", titleKey: "settings.syncUserAgent", targetId: "sync-webdav", route: { syncMethodTab: "webdav" }, keywordKeys: ["settings.syncUserAgentDescription"] },
   { id: "sync-webdav-auto-upload", category: "sync", titleKey: "settings.syncAutoUploadInterval", targetId: "sync-webdav", route: { syncMethodTab: "webdav" }, keywordKeys: ["settings.syncAutoUploadMinutes"] },
+  { id: "sync-s3", category: "sync", titleKey: "settings.syncS3Title", descriptionKey: "settings.syncS3Description", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncS3WebDescription"] },
+  { id: "sync-s3-endpoint", category: "sync", titleKey: "settings.syncS3Endpoint", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncS3EndpointDescription"] },
+  { id: "sync-s3-region", category: "sync", titleKey: "settings.syncS3Region", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncS3RegionDescription"] },
+  { id: "sync-s3-bucket", category: "sync", titleKey: "settings.syncS3Bucket", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
+  { id: "sync-s3-access-key-id", category: "sync", titleKey: "settings.syncS3AccessKeyId", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
+  { id: "sync-s3-secret-access-key", category: "sync", titleKey: "settings.syncS3SecretAccessKey", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
+  { id: "sync-s3-remember-secret", category: "sync", titleKey: "settings.syncS3RememberSecret", descriptionKey: "settings.syncS3RememberSecretDescription", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
+  { id: "sync-s3-object-key", category: "sync", titleKey: "settings.syncS3ObjectKey", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncS3ObjectKeyDescription"] },
+  { id: "sync-s3-force-path-style", category: "sync", titleKey: "settings.syncS3ForcePathStyle", descriptionKey: "settings.syncS3ForcePathStyleDescription", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
+  { id: "sync-s3-auto-upload", category: "sync", titleKey: "settings.syncAutoUpload", descriptionKey: "settings.syncAutoUploadDescription", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncAutoUploadInterval", "settings.syncAutoUploadMinutes"] },
   { id: "sync-snippet", category: "sync", titleKey: "settings.syncSnippetTitle", descriptionKey: "settings.syncSnippetDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
   { id: "sync-snippet-provider", category: "sync", titleKey: "settings.syncSnippetProvider", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncSnippetProviderGitee"] },
   { id: "sync-snippet-id", category: "sync", titleKey: "settings.syncSnippetId", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
@@ -721,6 +807,15 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "mcp-config", category: "mcp", titleKey: "settings.mcpConfig", targetId: "mcp-client-config", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" } },
   { id: "security", category: "security", titleKey: "settings.securityTab", targetId: "security", visible: webOnly },
   { id: "security-password", category: "security", titleKey: "auth.changePassword", targetId: "security", visible: webOnly, keywordKeys: ["auth.changePasswordDescription", "auth.oldPassword", "auth.newPassword", "auth.confirmPassword"] },
+  {
+    id: "security-web-captcha",
+    category: "security",
+    titleKey: "settings.webCaptchaTitle",
+    descriptionKey: "settings.webCaptchaDescription",
+    targetId: "web-login-captcha",
+    visible: webOnly,
+    keywordKeys: ["settings.webCaptchaAlways", "settings.webCaptchaAuto", "settings.webCaptchaOff"],
+  },
   { id: "about-support", category: "about", titleKey: "settings.supportInfoTitle", descriptionKey: "settings.supportInfoDescription", targetId: "about" },
   { id: "about-transfer", category: "about", titleKey: "settings.settingsTransferTitle", descriptionKey: "settings.settingsTransferDescription", targetId: "about" },
   { id: "updates-app", category: "updates", titleKey: "settings.autoUpdateApp", descriptionKey: "settings.autoUpdateAppDescription", targetId: "updates", keywordKeys: ["settings.autoUpdate"] },
@@ -728,11 +823,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "updates-jdbc", category: "updates", titleKey: "settings.autoUpdateJdbc", descriptionKey: "settings.autoUpdateJdbcDescription", targetId: "updates" },
   { id: "updates-mcp", category: "updates", titleKey: "settings.autoUpdateMcp", descriptionKey: "settings.autoUpdateMcpDescription", targetId: "updates" },
   { id: "updates-plugins", category: "updates", titleKey: "settings.autoUpdatePlugins", descriptionKey: "settings.autoUpdatePluginsDescription", targetId: "updates" },
+  { id: "updates-channel", category: "updates", titleKey: "settings.updateChannel", descriptionKey: "settings.updateChannelDescription", targetId: "updates", keywordKeys: ["settings.updateChannelStable", "settings.updateChannelBeta"] },
   { id: "updates-source", category: "updates", titleKey: "settings.updateDownloadSource", descriptionKey: "settings.updateDownloadSourceDescription", targetId: "updates", keywordKeys: ["settings.updateDownloadSourceOfficial", "settings.updateDownloadSourceCnb"] },
   // Fixed controls added alongside the full template coverage audit.
   { id: "editor-keep-explicit-transaction-in-auto-commit", category: "editor", titleKey: "settings.keepExplicitTransactionInAutoCommit", descriptionKey: "settings.keepExplicitTransactionInAutoCommitDescription", targetId: "editor" },
   { id: "editor-excluded-completion-items", category: "editor", titleKey: "settings.excludedCompletionItems", descriptionKey: "settings.excludedCompletionItemsDescription", targetId: "editor" },
   { id: "editor-select-first-completion-on-open", category: "editor", titleKey: "settings.selectFirstCompletionOnOpen", descriptionKey: "settings.selectFirstCompletionOnOpenDescription", targetId: "editor" },
+  { id: "editor-completion-auto-activation-delay", category: "editor", titleKey: "settings.completionAutoActivationDelay", descriptionKey: "settings.completionAutoActivationDelayDescription", targetId: "editor" },
   { id: "editor-sort-completion-columns-alphabetically", category: "editor", titleKey: "settings.sortCompletionColumnsAlphabetically", descriptionKey: "settings.sortCompletionColumnsAlphabeticallyDescription", targetId: "editor" },
   { id: "editor-ddl-open-mode", category: "editor", titleKey: "settings.ddlOpenMode", descriptionKey: "settings.ddlOpenModeDescription", targetId: "editor", keywordKeys: ["settings.ddlOpenModeDialog", "settings.ddlOpenModeTab"] },
   { id: "editor-regex-max-match-count", category: "editor", titleKey: "settings.regexMaxMatchCount", descriptionKey: "settings.regexMaxMatchCountDescription", targetId: "editor" },
@@ -793,6 +890,8 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-sidebar-copy-table-name-separator", category: "navigation", titleKey: "settings.sidebarCopyTableNameSeparator", descriptionKey: "settings.sidebarCopyTableNameSeparatorDescription", targetId: "navigation" },
   { id: "navigation-sidebar-copy-table-name-include-schema", category: "navigation", titleKey: "settings.sidebarCopyTableNameIncludeSchema", descriptionKey: "settings.sidebarCopyTableNameIncludeSchemaDescription", targetId: "navigation" },
   { id: "data-data-grid-keep-filter-editor-expanded", category: "data", titleKey: "settings.dataGridKeepFilterEditorExpanded", descriptionKey: "settings.dataGridKeepFilterEditorExpandedDescription", targetId: "data-grid-filter-view" },
+  { id: "data-data-grid-order-by-visible", category: "data", titleKey: "settings.dataGridOrderByVisible", descriptionKey: "settings.dataGridOrderByVisibleDescription", targetId: "data-grid-filter-view" },
+  { id: "data-data-grid-where-ratio", category: "data", titleKey: "settings.dataGridWhereRatio", descriptionKey: "settings.dataGridWhereRatioDescription", targetId: "data-grid-filter-view" },
   { id: "data-pin-result-tab-on-click", category: "data", titleKey: "settings.pinResultTabOnClick", descriptionKey: "settings.pinResultTabOnClickDescription", targetId: "pin-result-tab-on-click" },
   { id: "data-query-result-max-rows-enabled", category: "data", titleKey: "settings.queryResultMaxRowsEnabled", targetId: "query-result-max-rows" },
   { id: "data-data-grid-cell-detail-button-visible", category: "data", titleKey: "settings.dataGridCellDetailButtonVisible", descriptionKey: "settings.dataGridCellDetailButtonVisibleDescription", targetId: "data" },
@@ -804,6 +903,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "data-redis-database-display-limit", category: "data", titleKey: "settings.redisDatabaseDisplayLimit", descriptionKey: "settings.redisDatabaseDisplayLimitDescription", targetId: "data" },
   { id: "data-csv-quote-mode", category: "data", titleKey: "settings.csvQuoteMode", descriptionKey: "settings.csvQuoteModeDescription", targetId: "data", keywordKeys: ["settings.csvQuoteModeAll", "settings.csvQuoteModeNecessary"] },
   { id: "data-csv-null-mode", category: "data", titleKey: "settings.csvNullMode", descriptionKey: "settings.csvNullModeDescription", targetId: "data", keywordKeys: ["settings.csvNullModeMarker", "settings.csvNullModeEmpty"] },
+  { id: "data-csv-without-bom", category: "data", titleKey: "settings.csvWithoutBom", targetId: "data" },
   { id: "formatter-sql-formatter-json-mode", category: "formatter", titleKey: "settings.sqlFormatterJsonMode", targetId: "formatter-json", route: { formatterMode: "json" } },
   { id: "formatter-sql-formatter-advanced-options", category: "formatter", titleKey: "settings.sqlFormatterAdvancedOptions", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "ai-restore-last-conversation", category: "ai", titleKey: "ai.restoreLastConversation", descriptionKey: "ai.restoreLastConversationDescription", targetId: "ai" },
@@ -861,7 +961,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.mcpHttpWebOriginsHint", "settings.mcpHttpOriginsHintPrefix", "settings.mcpHttpOriginsHintSuffix"],
   },
   { id: "mcp-http-endpoint-label", category: "mcp", titleKey: "settings.mcpHttpEndpointLabel", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: desktopOnly },
-  { id: "mcp-http-client-config-title", category: "mcp", titleKey: "settings.mcpHttpClientConfigTitle", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: desktopOnly },
+  { id: "mcp-http-client-config-title", category: "mcp", titleKey: "settings.mcpHttpClientConfigTitle", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" } },
   { id: "mcp-query-timeout", category: "mcp", titleKey: "settings.mcpQueryTimeout", descriptionKey: "settings.mcpQueryTimeoutDescription", targetId: "mcp-query-timeout", route: { mcpManagementTab: "access" } },
   {
     id: "mcp-prompt-high-risk-sql",

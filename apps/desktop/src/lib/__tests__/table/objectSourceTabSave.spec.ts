@@ -148,11 +148,75 @@ describe("App object source tab Save handler", () => {
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
   });
 
+  it("does not attach compiler locations to source edited after the save started", async () => {
+    const draft = openDraft("EditedBeforeInvalidReadback");
+    const newer = draft.sql.replace("RETURN 2", "RETURN 3");
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      draft.queryStore.updateSql(draft.tab.id, newer);
+      const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      result.readback!.state = "invalid";
+      result.readback!.compilerMessages = [{ attribute: "ERROR", line: 3, position: 12, text: "missing identifier" }];
+      return result;
+    });
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    expect(draft.tab.sql).toBe(newer);
+    expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
+  });
+
   it("preserves backend object-message errors", async () => {
     const draft = openDraft("BackendMessage");
     vi.mocked(api.buildExecutableObjectSourceStatements).mockRejectedValueOnce({ message: "Source validation failed" });
     await expect(draft.save()).resolves.toBe(false);
     expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaveFailed:Source validation failed", 5000);
     expect(api.executeOracleRoutineOperation).not.toHaveBeenCalled();
+  });
+});
+
+describe("trigger source tab Save handler", () => {
+  function openTriggerDraft(dbType: "mysql" | "oracle") {
+    const connection = { id: `trigger-tab-${dbType}`, name: "Trigger target", db_type: dbType, is_production: false } as ConnectionConfig;
+    useConnectionStore().connections.push(connection);
+    const queryStore = useQueryStore();
+    const original = "CREATE TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()";
+    const sql = original.replace("NOW()", "CURRENT_TIMESTAMP");
+    const id = queryStore.openObjectSourceTab({ connectionId: connection.id, database: "shop", schema: "shop", title: "trg_orders", sql: original, objectSource: { name: "trg_orders", schema: "shop", objectType: "TRIGGER" } });
+    queryStore.updateSql(id, sql);
+    const tab = queryStore.tabs.find((tab) => tab.id === id)!;
+    const toast = vi.fn();
+    const t = (key: string, values?: Record<string, unknown>) => `${key}${values ? `:${values.message}` : ""}`;
+    return { connection, queryStore, tab, sql, original, toast, t, save: () => saveObjectSourceTab(tab, { connection, queryStore, t, toast }) };
+  }
+
+  it("saves a MySQL trigger through the executable DROP+CREATE statements", async () => {
+    const draft = openTriggerDraft("mysql");
+    // Statement generation lives in dbx-sql-core (see its trigger tests); here the
+    // mocked builder stands in for the Rust DROP+CREATE output.
+    vi.mocked(api.buildExecutableObjectSourceStatements).mockResolvedValueOnce(["DROP TRIGGER IF EXISTS `shop`.`trg_orders`;", `${draft.sql};`]);
+    await expect(draft.save()).resolves.toBe(true);
+
+    expect(api.buildExecutableObjectSourceStatements).toHaveBeenCalledExactlyOnceWith({
+      databaseType: "mysql",
+      objectType: "TRIGGER",
+      schema: "shop",
+      name: "trg_orders",
+      source: draft.sql,
+    });
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual(["DROP TRIGGER IF EXISTS `shop`.`trg_orders`;", `${draft.sql};`]);
+    expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaved", 2000);
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(false);
+  });
+
+  it("routes an Oracle trigger save to the trigger source action instead of generic statements", async () => {
+    const draft = openTriggerDraft("oracle");
+    const runAction = vi.spyOn(draft.queryStore, "runOracleTriggerSourceAction").mockResolvedValue(true);
+    await expect(draft.save()).resolves.toBe(true);
+
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(draft.tab.id);
+    expect(api.buildExecutableObjectSourceStatements).not.toHaveBeenCalled();
   });
 });

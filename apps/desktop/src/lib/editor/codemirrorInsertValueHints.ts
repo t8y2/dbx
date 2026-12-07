@@ -1,7 +1,7 @@
 import { StateEffect, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { matchDollarQuoteTag } from "@/lib/sql/semantic/tokens";
-import { buildInsertValueHints, expandToSqlStatementWindow, findEnclosingDollarQuoteStartInText, insertValueHintsNeedTableColumns, parseInsertValuesClauses, type InsertValueHint, type InsertValuesClause, type TextRange } from "@/lib/sql/insertValueHints";
+import { supportsInsertValueHints, buildInsertValueHints, expandToSqlStatementWindow, findEnclosingDollarQuoteStartInText, insertValueHintsNeedTableColumns, parseInsertValuesClauses, type InsertValueHint, type InsertValuesClause, type TextRange } from "@/lib/sql/insertValueHints";
 
 export const refreshInsertValueHintsEffect = StateEffect.define<null>();
 
@@ -12,6 +12,10 @@ export const insertValueHintsRefreshDispatchSpec = {
 
 /** Debounce hint reparse while the user is typing / holding a key. */
 const INSERT_HINT_REPARSE_DELAY_MS = 80;
+/** Cap per-range span so a single multi-MB line (e.g. mysqldump INSERT) never tokenizes the whole line. */
+export const MAX_INSERT_HINT_RANGE_LENGTH = 64 * 1024;
+/** Cap inlay widget count so a huge multi-row INSERT never floods WebKit with tens of thousands of inline-block DOM nodes. */
+export const MAX_INSERT_VALUE_HINTS = 1_000;
 
 export interface InsertValueHintsExtensionOptions {
   isEnabled?: () => boolean;
@@ -64,15 +68,6 @@ function decorationsForHints(hints: readonly InsertValueHint[]): DecorationSet {
 }
 
 /** @internal Exported for unit tests. */
-/**
- * Whether a database type runs SQL-family statements, where INSERT column
- * hints (and their SELECT extension) apply. NoSQL/document stores are excluded;
- * keep this list in sync instead of re-inlining it at call sites.
- */
-export function supportsInsertValueHints(databaseType: string | undefined | null): boolean {
-  return databaseType !== "redis" && databaseType !== "mongodb" && databaseType !== "elasticsearch" && databaseType !== "easysearch" && databaseType !== "meilisearch" && databaseType !== "solr" && databaseType !== "couchdb" && databaseType !== "victoriametrics" && databaseType !== "salesforce";
-}
-
 export function buildInsertValueHintDecorations(hints: readonly InsertValueHint[]): DecorationSet {
   return decorationsForHints(hints);
 }
@@ -110,16 +105,18 @@ function parseClausesNearView(view: EditorView, dialectId: string): InsertValues
   const seenStmtStarts = new Set<number>();
 
   for (const range of interestRanges(view)) {
-    // Pull a bounded neighborhood from the doc instead of materializing the whole script.
+    // Pull a bounded neighborhood from the doc instead of materializing the whole script
+    // or an entire multi-megabyte single line.
     const pad = 32 * 1024;
+    const boundedTo = Math.min(range.to, range.from + MAX_INSERT_HINT_RANGE_LENGTH);
     let sliceFrom = Math.max(0, range.from - pad);
     // When the cursor sits inside a PostgreSQL dollar-quoted routine body, a slice that still
     // includes the opening $tag$ makes expandToSqlStatementWindow treat the whole body as one
     // opaque literal. Advance sliceFrom past the opening delimiter instead.
-    const sliceTo = Math.min(doc.length, range.to + pad);
+    const sliceTo = Math.min(doc.length, boundedTo + pad);
     let dollarQuoteStart: number | null = null;
     if (sliceTo > sliceFrom && doc.sliceString(sliceFrom, sliceTo).includes("$")) {
-      const probePos = Math.min(doc.length, Math.max(range.from, range.to));
+      const probePos = Math.min(doc.length, Math.max(range.from, boundedTo));
       dollarQuoteStart = findEnclosingDollarQuoteStartInText(doc, probePos) ?? findEnclosingDollarQuoteStartInText(doc, range.from);
     }
     if (dollarQuoteStart !== null) {
@@ -128,7 +125,10 @@ function parseClausesNearView(view: EditorView, dialectId: string): InsertValues
     }
     if (sliceTo <= sliceFrom) continue;
     const slice = doc.sliceString(sliceFrom, sliceTo);
-    const window = expandToSqlStatementWindow(slice, range.from - sliceFrom, range.to - sliceFrom, dialectId);
+    // Cheap reject before lexing: a statement window is a substring of the slice, so no INSERT in
+    // the slice means none in the window.
+    if (!/insert/i.test(slice)) continue;
+    const window = expandToSqlStatementWindow(slice, range.from - sliceFrom, boundedTo - sliceFrom, dialectId);
     if (window.to <= window.from) continue;
     const absStart = sliceFrom + window.from;
     if (seenStmtStarts.has(absStart)) continue;
@@ -150,9 +150,12 @@ function buildHints(view: EditorView, options: InsertValueHintsExtensionOptions)
     const cached = options.getTableColumns?.(clause.table, clause.schema, clause.database);
     if (!cached) options.requestTableColumns?.(clause.table, clause.schema, clause.database);
   }
-  return buildInsertValueHints(clauses, {
+  const hints = buildInsertValueHints(clauses, {
     resolveTableColumns: (table, schema, database) => options.getTableColumns?.(table, schema, database),
   });
+  const visibleRanges = view.visibleRanges;
+  const scoped = visibleRanges.length > 0 ? hints.filter((hint) => visibleRanges.some((range) => hint.from >= range.from && hint.from <= range.to)) : hints;
+  return scoped.length > MAX_INSERT_VALUE_HINTS ? scoped.slice(0, MAX_INSERT_VALUE_HINTS) : scoped;
 }
 
 const insertValueHintsTheme = EditorView.baseTheme({
@@ -261,4 +264,4 @@ export function requestInsertValueHintsRefresh(view: EditorView) {
   });
 }
 
-export { insertValueHintsNeedTableColumns };
+export { insertValueHintsNeedTableColumns, supportsInsertValueHints };

@@ -14,8 +14,6 @@ mq-admin = ["dep:rumqttc", "dbx-types/mq-admin", "dbx-drivers/mq-admin"]
 # Requires the vendored tiberius patched in by the root workspace; standalone
 # agent driver workspaces build dbx-core without it. Desktop enables this.
 sqlserver-native-attention = ["dbx-drivers/sqlserver-native-attention"]
-# SQL Server Windows authentication (SSPI). Inert on non-Windows targets.
-sqlserver-windows-auth = ["dbx-drivers/sqlserver-windows-auth"]
 sqlite-sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl", "dbx-drivers/sqlite-sqlcipher"]
 sqlite-multiple-ciphers = ["dbx-drivers/sqlite-multiple-ciphers"]
 # Keeps bundled SQLite for consumers that enable no other sqlite source
@@ -81,6 +79,7 @@ argon2 = "0.5"
 # with the same on-disk attribute layout instead.
 keyring = { version = "3.6.3", default-features = false, optional = true, features = ["apple-native", "windows-native", "crypto-rust"] }
 sha2 = "0.10"
+hmac = "0.12"
 async-trait = "0.1"
 bytes = "1"
 font-kit = { version = "0.14.3", optional = true }
@@ -96,7 +95,9 @@ arc-swap = "1"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security"] }
+# Win32_Security_Cryptography: CryptProtectData/CryptUnprotectData (DPAPI) for
+# the Windows credential-store key recovery mirror (see secret_codec.rs).
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 dbx-core = { path = ".", default-features = false, features = ["test-support"] }

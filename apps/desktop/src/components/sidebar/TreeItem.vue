@@ -12,6 +12,7 @@ import {
   FolderOpen,
   FolderClosed,
   TableProperties,
+  Hash,
   Key,
   Link,
   Link2,
@@ -40,15 +41,14 @@ import {
   Ban,
   RefreshCw,
 } from "@lucide/vue";
-import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
-const showDatabaseLinks = ref(false);
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
-import PluginIcon from "@/components/plugins/PluginIcon.vue";
+import ConnectionBadgeIcon from "@/components/icons/ConnectionBadgeIcon.vue";
+import ConnectionIcon from "@/components/icons/ConnectionIcon.vue";
+import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import ConnectionErrorIndicator from "@/components/connection/ConnectionErrorIndicator.vue";
 import ConnectionDetailContent from "@/components/connection/ConnectionDetailContent.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
@@ -87,10 +87,11 @@ import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableRefer
 import { formatSidebarObjectStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { dataTabOpenModeFromTreeClick } from "@/lib/sidebar/dataTabOpenPolicy";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { isTableVGroupGroupableRowType, selectedTableVGroupMoveTargets, tableVGroupIdFromNodeId } from "@/lib/table/tableVGroup";
+import { isDatabaseVGroupMember, isTableVGroupGroupableRowType, selectedTableVGroupMoveTargets, tableVGroupIdFromNodeId } from "@/lib/table/tableVGroup";
 import { findTreeNodeById } from "@/lib/sql/newQueryContext";
-import { resolveTableVGroupDropTarget, setTableVGroupDropTargetNodeId, tableVGroupDropTargetNodeId } from "@/lib/sidebar/sidebarTableVGroupDrag";
-import { isExecuteSqlShortcut, isFocusSearchShortcut } from "@/lib/editor/keyboardShortcuts";
+import { resolveDatabaseVGroupDropTarget, resolveTableVGroupDropTarget, setTableVGroupDropTargetNodeId, tableVGroupDropTargetNodeId, tableVGroupDropTargetPosition } from "@/lib/sidebar/sidebarTableVGroupDrag";
+import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
+import { isCancelSearchShortcut, isExecuteSqlShortcut, isFocusSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { connectionDetailRows, type ConnectionDetailRow } from "@/lib/connection/connectionDetailRows";
 import { hexToRgba } from "@/lib/common/color";
 import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
@@ -102,6 +103,7 @@ import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/s
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
+import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -265,6 +267,15 @@ function currentDriverProfile(): string | undefined {
   return activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId)?.driver_profile : undefined;
 }
 
+function externalTableKind(node: TreeNode): string | undefined {
+  if (node.type !== "table") return;
+  const kind = node.tableType
+    ?.trim()
+    .toUpperCase()
+    .replace(/[\s_]+/g, " ");
+  return kind === "FOREIGN TABLE" || kind === "EXTERNAL TABLE" ? kind : undefined;
+}
+
 function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
   switch (node.type) {
     case "connection":
@@ -294,17 +305,17 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return { icon: FolderOpen, colorClass: "text-amber-500" };
     }
     case "table":
+      if (externalTableKind(node)) return { icon: Link2, colorClass: "text-cyan-500" };
       return { icon: Table, colorClass: "text-green-500" };
     case "view":
       return { icon: Eye, colorClass: "text-purple-500" };
     case "materialized_view":
       return { icon: Eye, colorClass: "text-indigo-500" };
-    case "column":
-      if ((node.meta as ColumnInfo).is_primary_key) {
-        return { icon: Columns3, colorClass: "text-orange-400" };
-      } else {
-        return { icon: Columns3, colorClass: "text-muted-foreground" };
-      }
+    case "column": {
+      const kind = sidebarColumnIndexKind(node);
+      if (kind) return { icon: kind === "primary" ? Key : Hash, colorClass: columnIndexColorClass(kind) };
+      return { icon: Columns3, colorClass: "text-muted-foreground" };
+    }
     case "type-attribute":
       return { icon: Columns3, colorClass: "text-muted-foreground" };
     case "type-method":
@@ -394,6 +405,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "procedure":
       return { icon: ScrollText, colorClass: "text-blue-500" };
     case "function":
+    case "postgres-aggregate-functions":
       return { icon: Braces, colorClass: "text-amber-500" };
     case "sequence":
       return { icon: ListTree, colorClass: "text-emerald-500" };
@@ -512,6 +524,11 @@ function formatXuguStorageDetailValue(key: string, value: string): string {
   return value;
 }
 
+function sidebarColumnIndexKind(node: TreeNode): TreeNode["columnIndexKind"] {
+  if (node.type !== "column") return;
+  return node.columnIndexKind ?? ((node.meta as ColumnInfo | undefined)?.is_primary_key ? "primary" : undefined);
+}
+
 const detailTooltip = computed(() => {
   const node = activeNode.value;
   if (node.type === "connection" && node.connectionId) {
@@ -575,11 +592,15 @@ const detailTooltip = computed(() => {
     };
   }
   const column = node.type === "column" ? (node.meta as ColumnInfo | undefined) : undefined;
+  const indexKind = sidebarColumnIndexKind(node);
   const comment = column && "comment" in column ? column.comment : node.comment;
-  if ((!comment && !column) || !isSidebarCommentSupportedType(node.type)) return null;
+  const tableKind = externalTableKind(node);
+  if ((!comment && !column && !tableKind) || !isSidebarCommentSupportedType(node.type)) return null;
   const rows: ConnectionDetailRow[] = [
     { label: t("connection.name"), value: visibleLabel(node) },
+    ...(tableKind ? [{ label: t("postgresForeignTable.tableKind"), value: tableKind }] : []),
     ...(column ? [{ label: t("structureEditor.nullable"), value: t(column.is_nullable ? "structureEditor.nullable" : "structureEditor.notNull") }] : []),
+    ...(indexKind ? [{ label: t("tree.indexes"), value: t(indexKind === "primary" ? "grid.columnPrimaryIndex" : indexKind === "unique" ? "grid.columnUniqueIndex" : "grid.columnRegularIndex") }] : []),
     { label: t("structureEditor.comment"), value: cleanTooltipValue(comment), multiline: true },
   ].filter((row) => row.value);
   return { rows };
@@ -711,20 +732,20 @@ function toggleConnectionMultiSelection(event: MouseEvent) {
   rowRef.value?.focus({ preventScroll: true });
 }
 
-function connectionIdsForActiveGroupSelection(): string[] {
+const groupConnectionIds = computed(() => {
   if (activeNode.value.type !== "connection-group") return [];
-  const groupConnectionIds = connectionIdsUnderGroup(connectionStore.sidebarLayout, activeNode.value.id);
+  const ids = connectionIdsUnderGroup(connectionStore.sidebarLayout, activeNode.value.id);
   const projectedConnectionIds = sidebarTreeContext?.getProjectedConnectionIds?.();
-  return projectedConnectionIds ? groupConnectionIds.filter((id) => projectedConnectionIds.has(id)) : groupConnectionIds;
-}
+  return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
+});
 
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
-  const groupConnectionIds = connectionIdsForActiveGroupSelection();
-  if (groupConnectionIds.length === 0) return "none";
+  const ids = groupConnectionIds.value;
+  if (ids.length === 0) return "none";
   const selectedIds = connectionStore.selectedTreeNodeIdsSet;
-  const selectedCount = groupConnectionIds.filter((id) => selectedIds.has(id)).length;
+  const selectedCount = ids.filter((id) => selectedIds.has(id)).length;
   if (selectedCount === 0) return "none";
-  if (selectedCount === groupConnectionIds.length) return "all";
+  if (selectedCount === ids.length) return "all";
   return "partial";
 });
 
@@ -733,19 +754,19 @@ function toggleConnectionGroupMultiSelection(event: MouseEvent) {
   event.stopPropagation();
   if (activeNode.value.type !== "connection-group") return;
 
-  const groupConnectionIds = connectionIdsForActiveGroupSelection();
-  if (groupConnectionIds.length === 0) return;
+  const ids = groupConnectionIds.value;
+  if (ids.length === 0) return;
 
   // 当前是分组多选（Ctrl/Shift 框选分组行）时，改为级联选中连接并重新开始
   const baseConnectionIds = isConnectionMultiSelectActive() ? selectedConnectionIdsForAction() : [];
   const next = new Set(baseConnectionIds);
-  const allSelected = groupConnectionIds.every((id) => next.has(id));
+  const allSelected = ids.every((id) => next.has(id));
   if (allSelected) {
     // 分组下连接已全部勾选：取消勾选这些连接，保留其他已勾选的连接
-    for (const id of groupConnectionIds) next.delete(id);
+    for (const id of ids) next.delete(id);
   } else {
     // 分组下连接未全部勾选：级联勾选全部连接，并保留其他已勾选的连接
-    for (const id of groupConnectionIds) next.add(id);
+    for (const id of ids) next.add(id);
     // 自动展开该分组及含连接的子分组：折叠状态下选中的连接不可见，
     // 会被树的选择修剪逻辑清空，展开后选择才能保留并可被右键操作
     connectionStore.expandConnectionGroups(connectionBearingGroupIdsUnder(connectionStore.sidebarLayout, activeNode.value.id));
@@ -809,6 +830,11 @@ function isLoginUserNode(): boolean {
 const trailingComment = computed(() => {
   if (!settingsStore.editorSettings.sidebarObjectInfoMode.startsWith("comment-")) return null;
   return sidebarTreeNodeComment(activeNode.value, settingsStore.editorSettings.sidebarShowConnectionNotes);
+});
+
+const connectionEndpointText = computed(() => {
+  if (activeNode.value.type !== "connection" || !settingsStore.editorSettings.sidebarShowConnectionEndpoints) return null;
+  return connectionEndpointUserLabel(activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined) || null;
 });
 
 function isRightAlignedComment(): boolean {
@@ -890,6 +916,7 @@ const usesFullWidthLabel = computed(() => usesFullWidthTreeLabel(activeNode.valu
 const isCompactSidebar = computed(() => settingsStore.editorSettings.sidebarDensity === "compact");
 
 const isConnectionRow = computed(() => activeNode.value.type === "connection" || activeNode.value.type === "connection-group");
+const showGroupConnectionCount = computed(() => activeNode.value.type === "connection-group" && settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const rowWidthClass = computed(() => (usesFullWidthLabel.value ? "w-max min-w-full" : "w-full min-w-0 tree-row-viewport"));
 
 const labelWidthClass = computed(() => {
@@ -908,14 +935,16 @@ const tableSearchParentId = computed(() => activeNode.value.tableSearchParentId 
 
 const tableSearchValue = computed(() => {
   const parentId = tableSearchParentId.value;
+  if (activeNode.value.indexSearchOnly) return sidebarTreeContext?.getIndexSearchQuery?.(parentId) ?? "";
   return parentId ? connectionStore.sidebarTableSearchQueries[parentId] || "" : "";
 });
 
 const isConnecting = computed(() => activeNode.value.type === "connection" && !!activeNode.value.connectionId && connectionStore.connectingIds.has(activeNode.value.connectionId));
 
-// Keep disconnected connections visually subdued without stripping their
-// database colors entirely; the trailing green dot still marks active ones.
-const connectionIconInactiveClass = computed(() => (activeNode.value.type === "connection" && activeNode.value.connectionId && !connectionStore.connectedIds.has(activeNode.value.connectionId) ? "saturate-50 opacity-70" : ""));
+const iconConnection = computed(() => (activeNode.value.type === "connection" && activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined));
+const isConnectionConnected = computed(() => !!activeNode.value.connectionId && connectionStore.connectedIds.has(activeNode.value.connectionId));
+const connectionIconStyle = computed(() => settingsStore.editorSettings.sidebarConnectionIconStyle);
+const treeIconSize = computed(() => sidebarTreeIconSize(activeNode.value.type, iconConnection.value, connectionIconStyle.value));
 
 const isConnectionReadonly = computed(() => activeNode.value.type === "connection" && !!activeNode.value.connectionId && (mysqlDataCharsetEnabled(connectionStore.getConfig(activeNode.value.connectionId)) || (connectionStore.getConfig(activeNode.value.connectionId)?.read_only ?? false)));
 
@@ -928,21 +957,10 @@ const databaseOpenVisual = computed(() => {
   };
 });
 
-function connectionIconType(connectionId?: string) {
-  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
-  return config?.driver_profile || config?.db_type || "postgres";
-}
-
-const pluginConnectionIcon = computed(() => {
-  if (activeNode.value.type !== "connection" || !activeNode.value.connectionId) return undefined;
-  const config = connectionStore.getConfig(activeNode.value.connectionId);
-  if (config?.db_type !== "plugin" || !config.plugin_id) return undefined;
-  return { pluginId: config.plugin_id, contributionId: config.plugin_connection_provider };
-});
-
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  return connectionId ? connectionStore.getConfig(connectionId)?.color || "" : "";
+  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  return explicitColor || activeNode.value.sidebarColor || "";
 });
 
 const isActiveConnectionScope = computed(() => !!activeNode.value.connectionId && connectionStore.activeConnectionId === activeNode.value.connectionId);
@@ -965,7 +983,7 @@ const rowStyle = computed(() => {
   const backgroundColor = hexToRgba(color, isActiveConnectionScope.value ? 0.14 : 0.08);
   return {
     paddingLeft: paddingLeft.value,
-    paddingRight: props.isStickyContext && !showProductionBadge.value ? "72px" : showProductionRowMarker.value ? "8px" : trailingComment.value ? "12px" : undefined,
+    paddingRight: props.isStickyContext && !showProductionBadge.value ? "72px" : showProductionRowMarker.value || (activeNode.value.type === "connection" && showProductionBadge.value) ? "8px" : trailingComment.value ? "12px" : undefined,
     "--tree-connection-row-bg": backgroundColor,
     "--tree-connection-row-hover-bg": hexToRgba(color, isActiveConnectionScope.value ? 0.2 : 0.16),
     "--tree-connection-active-bg": hexToRgba(color, 0.18),
@@ -987,6 +1005,10 @@ function updateTableSearchQuery(value: string | number) {
   const parentId = tableSearchParentId.value;
   if (!parentId) return;
   const query = String(value);
+  if (activeNode.value.indexSearchOnly) {
+    sidebarTreeContext?.setIndexSearchQuery?.(parentId, query);
+    return;
+  }
   if (sidebarTreeContext?.setTableSearchQuery) {
     sidebarTreeContext.setTableSearchQuery(parentId, query, settingsStore.editorSettings.sidebarTableSearchLocal);
     return;
@@ -1016,6 +1038,16 @@ function onTableSearchControlKeydown(event: KeyboardEvent) {
     const input = control?.querySelector<HTMLInputElement>("[data-sidebar-table-search-parent-id]");
     input?.focus();
     input?.select();
+    event.stopPropagation();
+    return;
+  }
+  if (isCancelSearchShortcut(event)) {
+    if (tableSearchValue.value) {
+      event.preventDefault();
+      clearTableSearchQuery();
+    }
+    event.stopPropagation();
+    return;
   }
   // Let the app-level shortcut handler open the database default query while
   // the table-search input remains focused. Other tree-local key handling
@@ -1174,7 +1206,7 @@ function pinnedSortKey(): string {
 }
 
 function canDragPinnedOrder(): boolean {
-  return isPinned.value && !(isNodeDefaultDatabase.value && settingsStore.editorSettings.sidebarPinDefaultDatabase) && !props.reorderDisabled;
+  return isPinned.value && activeNode.value.type !== "oracle-db-links" && !(isNodeDefaultDatabase.value && settingsStore.editorSettings.sidebarPinDefaultDatabase) && !props.reorderDisabled;
 }
 
 const {
@@ -1193,6 +1225,9 @@ const {
     const targetGroupId = tableVGroupIdFromNodeId(targetId);
     // 落点回调是模块级单例，activeNode 未必是同容器的落点行，须用 targetId 现查。
     const targetNode = findTreeNodeById(connectionStore.treeNodes, targetId);
+    const sourceNode = findTreeNodeById(connectionStore.treeNodes, draggedId);
+    // Database folders are menu-managed for now; never let table-folder drag alter them.
+    if (sourceNode?.vgroupKind === "databases" || targetNode?.vgroupKind === "databases") return;
     if (draggedGroupId && targetGroupId && targetNode) connectionStore.reorderTableVGroupEntry(targetNode, draggedGroupId, targetGroupId, position);
     return;
   }
@@ -1247,6 +1282,7 @@ function updateTreeDragTarget(event: MouseEvent) {
     updateTarget(event, pinnedSortKey(), PINNED_TREE_NODE_DRAG_TYPE);
     return;
   }
+  if (activeNode.value.vgroupKind === "databases") return;
   updateTarget(event, activeNode.value.id, activeNode.value.type);
   // While the list is display-sorted, the underlying manual order used for
   // before/after positioning is invisible, so only moving into a different
@@ -1264,7 +1300,7 @@ const TABLE_REFERENCE_DRAG_THRESHOLD = 5;
 
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
-  if (activeNode.value.type === "database") return typeof activeNode.value.database === "string" && activeNode.value.database.trim().length > 0;
+  if (isDatabaseVGroupMember(activeNode.value)) return true;
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1277,6 +1313,7 @@ let pendingTableReferenceDrag: {
 } | null = null;
 
 let draggingTableReferencePayload: QueryEditorTableReferencePayload | null = null;
+let databaseDragSource: TreeNode | null = null;
 
 let referenceDragFeedback: TableReferenceDragFeedback | null = null;
 
@@ -1287,6 +1324,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 }
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
+  if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1307,7 +1345,7 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
     databaseType: currentDatabaseType(),
     driverProfile: currentDriverProfile(),
   };
-  if (activeNode.value.type === "database") {
+  if (isDatabaseVGroupMember(activeNode.value)) {
     return createTableReferencePayload({
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
@@ -1354,6 +1392,7 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
 
 function startTableReferenceDrag(payload: QueryEditorTableReferencePayload) {
   draggingTableReferencePayload = payload;
+  databaseDragSource = isDatabaseVGroupMember(activeNode.value) ? { ...activeNode.value } : null;
   // 分组成员名单按可分组行类型收集（表/视图/物化视图/过程/函数/触发器/序列等）；
   // 无匹配容器的行由 scope 解析兜底拒绝，不会产生隐形脏数据。
   vgroupDragTableNames = selectedTableVGroupMoveTargets(activeNode.value, selectedTreeNodesInVisibleOrder())
@@ -1368,6 +1407,7 @@ function finishTableReferenceDrag() {
   clearActiveTableReferencePayload(draggingTableReferencePayload);
   pendingTableReferenceDrag = null;
   draggingTableReferencePayload = null;
+  databaseDragSource = null;
   vgroupDragTableNames = [];
   setTableVGroupDropTargetNodeId(null);
   referenceDragFeedback?.end();
@@ -1375,6 +1415,15 @@ function finishTableReferenceDrag() {
   window.dispatchEvent(createTableReferenceDragEndEvent());
   document.removeEventListener("mousemove", onTableReferenceMouseMove, true);
   document.removeEventListener("mouseup", onTableReferenceMouseUp, true);
+  document.removeEventListener("keydown", onTableReferenceDragKeydown, true);
+}
+
+function onTableReferenceDragKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  suppressNextTableReferenceClick = !!draggingTableReferencePayload;
+  finishTableReferenceDrag();
 }
 
 /** 本次拖拽要移动进分组的表名（拖拽开始时按选中区解析，见 startTableReferenceDrag）。 */
@@ -1398,7 +1447,9 @@ function onTableReferenceMouseMove(event: MouseEvent) {
     event.preventDefault();
     document.getSelection()?.removeAllRanges();
     referenceDragFeedback?.update(event.clientX, event.clientY);
-    setTableVGroupDropTargetNodeId(tableVGroupDropTargetFor(draggingTableReferencePayload, event)?.node.id ?? null);
+    const databaseTarget = databaseDragSource ? resolveDatabaseVGroupDropTarget(event.clientX, event.clientY, connectionStore.treeNodes, databaseDragSource, connectionStore.tableVGroupLayouts) : null;
+    const dropTarget = databaseDragSource ? databaseTarget : tableVGroupDropTargetFor(draggingTableReferencePayload, event);
+    setTableVGroupDropTargetNodeId(dropTarget?.node.id ?? null, databaseTarget?.position ?? "inside");
     // 仅查询编辑器消费 hover 光标线事件；AI 面板不监听。命中判定含覆盖层拦截时的几何回退。
     if (isOverSqlEditorTarget(event.clientX, event.clientY)) {
       window.dispatchEvent(createTableReferenceHoverEvent({ clientX: event.clientX, clientY: event.clientY }));
@@ -1410,12 +1461,15 @@ function onTableReferenceMouseUp(event: MouseEvent) {
   const payload = draggingTableReferencePayload;
   if (payload) {
     suppressNextTableReferenceClick = true;
-    const dropTarget = tableVGroupDropTargetFor(payload, event);
-    if (dropTarget) {
+    const databaseTarget = databaseDragSource ? resolveDatabaseVGroupDropTarget(event.clientX, event.clientY, connectionStore.treeNodes, databaseDragSource, connectionStore.tableVGroupLayouts) : null;
+    const dropTarget = databaseDragSource ? null : tableVGroupDropTargetFor(payload, event);
+    if (databaseTarget && databaseDragSource) {
+      connectionStore.moveTableToVGroup(databaseTarget.scope, databaseDragSource.database!, databaseTarget.groupId, databaseDragSource.type, { target: databaseTarget.node, position: databaseTarget.position });
+    } else if (dropTarget) {
       for (const tableName of vgroupDragTableNames) connectionStore.moveTableToVGroup(dropTarget.node, tableName, dropTarget.groupId, activeNode.value.type);
     } else {
       const target = document.elementFromPoint(event.clientX, event.clientY);
-      if (target instanceof Element && target.closest(`[data-query-editor-root], ${AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR}`)) {
+      if ((!databaseDragSource || databaseDragSource.type === "database") && target instanceof Element && target.closest(`[data-query-editor-root], ${AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR}`)) {
         window.dispatchEvent(
           createTableReferenceDropEvent({
             payload,
@@ -1438,10 +1492,12 @@ function startTableReferenceMouseDrag(event: MouseEvent) {
   pendingTableReferenceDrag = { payload, startX: event.clientX, startY: event.clientY };
   document.addEventListener("mousemove", onTableReferenceMouseMove, true);
   document.addEventListener("mouseup", onTableReferenceMouseUp, true);
+  document.addEventListener("keydown", onTableReferenceDragKeydown, true);
 }
 
 function onRowMouseDown(event: MouseEvent) {
   if (canReorderTreeNode.value) {
+    if (activeNode.value.vgroupKind === "databases") return;
     startDrag(event, activeNode.value.id, activeNode.value.type);
   } else if (canDragTableReference.value) {
     startTableReferenceMouseDrag(event);
@@ -1518,26 +1574,34 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
-  if (!shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
+  if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
+    return;
+  }
+  if (tableClickNavigation) {
+    treeRuntime.handleRowClick(props.node, event.detail, true);
     return;
   }
   treeRuntime.handleRowClick(props.node, event.detail);
 }
 
 function onDoubleClick(event: MouseEvent) {
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   treeRuntime.handleRowDoubleClick(props.node, event);
 }
 
 function onTreeItemContextMenu(event: MouseEvent) {
-  if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
+  if (props.node.type === "oracle-db-link") {
     event.preventDefault();
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   if (!connectionStore.selectedTreeNodeIds.includes(props.node.id)) selectSingleTreeNode(props.node);
@@ -1549,7 +1613,7 @@ function onTreeItemContextMenu(event: MouseEvent) {
 function onKeydown(event: KeyboardEvent) {
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   treeRuntime.handleRowKeydown(props.node, event);
@@ -1575,14 +1639,20 @@ function onKeydown(event: KeyboardEvent) {
           :data-sidebar-table-search-parent-id="tableSearchParentId"
           @update:model-value="updateTableSearchQuery"
         />
-        <button v-if="tableSearchValue" type="button" class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('sidebar.clearTableSearch')" @click.stop="clearTableSearchQuery">
+        <button
+          v-if="tableSearchValue"
+          type="button"
+          class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          :aria-label="t(node.indexSearchOnly ? 'sidebar.clearIndexSearch' : 'sidebar.clearTableSearch')"
+          @click.stop="clearTableSearchQuery"
+        >
           <X class="h-3 w-3" />
         </button>
       </div>
-      <LightTooltip :text="t('sidebar.localTableSearchTooltip')" side="top" :delay="300">
+      <LightTooltip v-if="!node.indexSearchOnly" :text="t('sidebar.localTableSearchTooltip')" side="top" :delay="300">
         <Switch size="sm" :model-value="settingsStore.editorSettings.sidebarTableSearchLocal" :aria-label="t('sidebar.localTableSearch')" @update:model-value="updateTableSearchLocal(Boolean($event))" />
       </LightTooltip>
-      <LightTooltip v-if="settingsStore.editorSettings.sidebarTableSearchLocal" :text="t('sidebar.refreshLocalTableSearchIndex')" side="top" :delay="300">
+      <LightTooltip v-if="!node.indexSearchOnly && settingsStore.editorSettings.sidebarTableSearchLocal" :text="t('sidebar.refreshLocalTableSearchIndex')" side="top" :delay="300">
         <button type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('sidebar.refreshLocalTableSearchIndex')" @click.stop="refreshTableSearchIndex">
           <RefreshCw class="h-3 w-3" />
         </button>
@@ -1608,7 +1678,7 @@ function onKeydown(event: KeyboardEvent) {
             'tree-item-active': selectionVisual.rowSelected,
             'tree-item-active--selection-set': selectionVisual.usesSelectionSetHighlight && selectionVisual.rowSelected,
             'tree-item-highlight': highlighted,
-            'ring-1 ring-primary/50 bg-primary/5': dragVisual.showInside || tableVGroupDropTargetNodeId === node.id,
+            'ring-1 ring-primary/50 bg-primary/5': dragVisual.showInside || (tableVGroupDropTargetNodeId === node.id && tableVGroupDropTargetPosition === 'inside'),
           },
         ]"
         :tabindex="selectionVisual.selected || selectionVisual.multiSelected ? 0 : -1"
@@ -1625,8 +1695,8 @@ function onKeydown(event: KeyboardEvent) {
           handleMouseLeave();
         "
       >
-        <div v-if="dragVisual.showBefore" class="absolute right-2 top-0 h-0.5 bg-primary rounded-full pointer-events-none" :style="{ left: paddingLeft }" />
-        <div v-if="dragVisual.showAfter" class="absolute right-2 bottom-0 h-0.5 bg-primary rounded-full pointer-events-none" :style="{ left: paddingLeft }" />
+        <div v-if="dragVisual.showBefore || (tableVGroupDropTargetNodeId === node.id && tableVGroupDropTargetPosition === 'before')" class="tree-item-drop-indicator absolute right-2 top-0 h-0.5 bg-primary rounded-full pointer-events-none" :style="{ left: paddingLeft }" />
+        <div v-if="dragVisual.showAfter || (tableVGroupDropTargetNodeId === node.id && tableVGroupDropTargetPosition === 'after')" class="tree-item-drop-indicator absolute right-2 bottom-0 h-0.5 bg-primary rounded-full pointer-events-none" :style="{ left: paddingLeft }" />
         <template v-if="canExpand">
           <button type="button" class="-m-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground" @mousedown.stop="onToggleMouseDown" @click.stop="onToggleClick">
             <Loader2 v-if="node.isLoading" class="w-3.5 h-3.5 animate-spin" />
@@ -1635,11 +1705,11 @@ function onKeydown(event: KeyboardEvent) {
           </button>
         </template>
         <span v-else class="w-3.5 h-3.5 shrink-0" />
-        <span class="relative flex h-3.5 w-3.5 shrink-0" :class="{ 'overflow-visible': node.valid === false || isDisabledTrigger }">
-          <PluginIcon v-if="node.type === 'connection' && pluginConnectionIcon" :plugin-id="pluginConnectionIcon.pluginId" :contribution-id="pluginConnectionIcon.contributionId" class="h-3.5 w-3.5 shrink-0" :class="connectionIconInactiveClass" />
-          <DatabaseIcon v-else-if="node.type === 'connection'" :db-type="connectionIconType(node.connectionId)" class="h-3.5 w-3.5 shrink-0" :class="connectionIconInactiveClass" />
+        <span class="relative flex shrink-0" :style="{ width: `${treeIconSize}px`, height: `${treeIconSize}px` }" :class="{ 'overflow-visible': node.valid === false || isDisabledTrigger }">
+          <ConnectionBadgeIcon v-if="node.type === 'connection' && connectionIconStyle === 'badge'" :connection="iconConnection" :connected="isConnectionConnected" />
+          <ConnectionIcon v-else-if="node.type === 'connection'" :connection="iconConnection" class="h-3.5 w-3.5 shrink-0" :class="node.connectionId && !isConnectionConnected ? 'saturate-50 opacity-70' : ''" />
           <Loader2 v-else-if="node.type === 'load-more' && node.isLoading" class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-          <component v-else :is="getIconInfo(node)?.icon || Database" class="h-3.5 w-3.5 shrink-0" :class="databaseOpenVisual.iconClass" />
+          <component v-else :is="getIconInfo(node)?.icon || Database" class="size-full shrink-0" :class="databaseOpenVisual.iconClass" />
           <CircleX v-if="node.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
           <span
             v-if="isDisabledTrigger"
@@ -1688,7 +1758,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': isConnectionRow && !trailingComment,
+                  'flex-1': isConnectionRow && !showGroupConnectionCount && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1696,6 +1766,10 @@ function onKeydown(event: KeyboardEvent) {
               ]"
               >{{ visibleLabel(node) }}</span
             >
+            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
+              {{ groupConnectionIds.length }}
+            </span>
+            <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span
               v-if="node.type === 'column' && node.meta"
               class="shrink-0 rounded px-1 text-[10px] leading-4"
@@ -1704,7 +1778,7 @@ function onKeydown(event: KeyboardEvent) {
             >
               {{ t((node.meta as ColumnInfo).is_nullable ? "structureEditor.nullable" : "structureEditor.notNull") }}
             </span>
-            <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="showDatabaseLinks = true" @dblclick.stop>
+            <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="sidebarTreeContext?.openOracleDatabaseLinks?.(node)" @dblclick.stop>
               <TableProperties class="h-3.5 w-3.5" />
             </button>
             <span v-if="treeNodeSecondaryValue(node)" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :class="usesFullWidthLabel ? 'shrink-0' : 'max-w-[55%] shrink'" :title="node.type === 'elasticsearch-index' ? undefined : treeNodeSecondaryValue(node)">
@@ -1724,7 +1798,7 @@ function onKeydown(event: KeyboardEvent) {
               <Pin class="h-3 w-3 fill-current" aria-hidden="true" />
             </button>
             <Pin v-else-if="isPinned" class="h-3 w-3 shrink-0 fill-current text-primary" aria-hidden="true" />
-            <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker" compact />
+            <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type !== 'connection'" compact />
             <span
               v-if="
                 (node.type === 'group-tables' ||
@@ -1777,6 +1851,7 @@ function onKeydown(event: KeyboardEvent) {
         </div>
         <span v-if="node.type === 'connection' && node.connectionId && connectionStore.connectedIds.has(node.connectionId)" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
         <span v-if="databaseOpenVisual.showsIndicator" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
+        <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type === 'connection'" class="ml-auto shrink-0" compact />
         <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" show-label />
         <ConnectionErrorIndicator v-if="node.type === 'connection'" :connection-id="node.connectionId" trigger-class="h-4 w-4" />
         <span v-if="formattedObjectStorage()" class="ml-auto shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ formattedObjectStorage() }}</span>
@@ -1828,15 +1903,6 @@ function onKeydown(event: KeyboardEvent) {
       </template>
     </LightTooltip>
   </div>
-  <OracleDatabaseLinksDialog
-    v-if="showDatabaseLinks && node.connectionId"
-    v-model:open="showDatabaseLinks"
-    :connection-id="node.connectionId"
-    :database="node.database || ''"
-    :name="node.type === 'oracle-db-link' ? node.label : undefined"
-    :owner="node.schema"
-    @changed="connectionStore.refreshOracleDatabaseLinks(node.connectionId)"
-  />
 </template>
 
 <style>
@@ -1865,10 +1931,20 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .sidebar-object-comment--windows {
-  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  /* Inherit the interface font; only adjust readability on Windows. */
   font-size: 1em;
   font-weight: 500;
   opacity: 1;
+}
+
+.sidebar-connection-endpoint {
+  color: var(--muted-foreground);
+  /* Matches the connection detail tooltip (text-xs ≈ 12px at the default sidebar font size) and scales with the sidebar font size setting. */
+  font-size: 0.85em;
+  line-height: 1.25;
+  opacity: 0.7;
+  /* Two name-sized characters of gap; this element's own font is 0.85em, so scale the 2em back to the row font. */
+  margin-left: calc(2em / 0.85);
 }
 
 .tree-connection-label {
@@ -1911,9 +1987,16 @@ function onKeydown(event: KeyboardEvent) {
   pointer-events: none;
 }
 
-.tree-item-connection-tint > * {
+/* Insertion lines are overlays, not flex content. Keep the tint's content
+   positioning off them so their left/right offsets span the row. */
+.tree-item-connection-tint > :not(.tree-item-drop-indicator) {
   position: relative;
   z-index: 1;
+}
+
+.tree-item-drop-indicator {
+  position: absolute;
+  z-index: 2;
 }
 
 .tree-item-connection-tint:hover,

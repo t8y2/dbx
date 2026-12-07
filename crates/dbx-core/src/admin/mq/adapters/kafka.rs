@@ -75,10 +75,18 @@ impl KafkaAdmin {
 
     async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
-        let _: serde_json::Value =
+        let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
+        if use_bootstrap_for_brokers(cfg)
+            && !handshake.get("capabilities").and_then(serde_json::Value::as_array).is_some_and(|capabilities| {
+                capabilities.iter().any(|capability| capability.as_str() == Some("kafka_bootstrap_broker_routing"))
+            })
+        {
+            return Err("Update the Apache Kafka driver to use the bootstrap address for broker connections".into());
+        }
         let connect_params = serde_json::json!({ "connection": build_connection_params(cfg) });
-        let _: serde_json::Value = client.call_with_timeout("connect", connect_params, cfg.rpc_timeout()).await?;
+        let _: serde_json::Value =
+            client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
         Ok(client)
     }
 
@@ -440,16 +448,30 @@ impl MessageQueueAdmin for KafkaAdmin {
             PolicyScope::Namespace { .. } => return Err("Kafka retention can only be set on topics".to_string()),
         };
 
-        let retention_ms = if retention.retention_time_in_minutes < 0 {
-            "-1".to_string()
-        } else {
-            (retention.retention_time_in_minutes as i64 * 60 * 1000).to_string()
-        };
-
-        let mut configs = vec![serde_json::json!({ "key": "retention.ms", "value": retention_ms })];
-        if retention.retention_size_in_mb >= 0 {
-            let retention_bytes = (retention.retention_size_in_mb as i64 * 1024 * 1024).to_string();
+        let mut configs = Vec::new();
+        // 只下发用户实际改过的字段；未修改字段保持 broker 原值，避免未回显时被 -1 覆盖。
+        if retention.write_retention_time {
+            let retention_ms = if retention.retention_time_in_minutes < 0 {
+                "-1".to_string()
+            } else {
+                (retention.retention_time_in_minutes as i64 * 60 * 1000).to_string()
+            };
+            configs.push(serde_json::json!({ "key": "retention.ms", "value": retention_ms }));
+        }
+        if retention.write_retention_size {
+            if retention.retention_size_in_mb < -1 {
+                return Err("retention size must be >= -1 MB".to_string());
+            }
+            // 表单 MB 按二进制口径换算；-1 表示不限，需显式下发以覆盖 topic 原有配置。
+            let retention_bytes = if retention.retention_size_in_mb < 0 {
+                "-1".to_string()
+            } else {
+                (retention.retention_size_in_mb as i64 * 1024 * 1024).to_string()
+            };
             configs.push(serde_json::json!({ "key": "retention.bytes", "value": retention_bytes }));
+        }
+        if configs.is_empty() {
+            return Ok(());
         }
 
         self.call_ok(
@@ -570,6 +592,10 @@ impl MessageQueueAdmin for KafkaAdmin {
         Ok(backlog_stats_from_consumer_lag(&result))
     }
 
+    async fn get_broker_config(&self, broker_id: i32) -> Result<serde_json::Value, String> {
+        self.call("mq_get_broker_config", serde_json::json!({ "brokerId": broker_id })).await
+    }
+
     async fn get_cluster_info(&self) -> Result<ClusterInfo, String> {
         let result: serde_json::Value = self.call("mq_describe_cluster", serde_json::json!({})).await?;
 
@@ -635,6 +661,21 @@ impl MessageQueueAdmin for KafkaAdmin {
 // Helpers
 // ---------------------------------------------------------------------------
 
+pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
+    if let Some(addresses) = extra_str(&cfg.extra, "bootstrapServers") {
+        return format!("Kafka bootstrap servers: {addresses}");
+    }
+    if let Some(addresses) = extra_str(&cfg.extra, "zookeeperServers") {
+        return format!("Kafka ZooKeeper servers: {addresses}");
+    }
+    "Kafka driver startup".into()
+}
+
+fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    !bootstrap_servers(cfg).trim().is_empty()
+        && cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// Extract Kafka bootstrap servers from MqAdminConfig.extra.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
     cfg.extra.get("bootstrapServers").and_then(|v| v.as_str()).unwrap_or("").to_string()
@@ -670,6 +711,20 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
     let zookeeper_connect_string = extra_str(extra, "zookeeperServers").unwrap_or("");
     let properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
+    // 仅透传非空路径，空字段保持缺省，避免旧 agent（无 PEM 能力）收到无意义键。
+    let mut tls = serde_json::json!({ "skip_verify": cfg.tls_skip_verify });
+    if let Some(kafka_tls) = &cfg.tls {
+        let paths = [
+            ("ca_cert_path", kafka_tls.ca_cert_path.trim()),
+            ("client_cert_path", kafka_tls.client_cert_path.trim()),
+            ("client_key_path", kafka_tls.client_key_path.trim()),
+        ];
+        for (key, value) in paths {
+            if !value.is_empty() {
+                tls[key] = serde_json::Value::String(value.to_string());
+            }
+        }
+    }
 
     serde_json::json!({
         "bootstrap_servers": bootstrap_servers(cfg),
@@ -679,11 +734,11 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
         "sasl_username": sasl_username,
         "sasl_password": sasl_password,
         "tls_skip_verify": cfg.tls_skip_verify,
-        "tls": {
-            "skip_verify": cfg.tls_skip_verify,
-        },
+        "tls": tls,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
+        "connect_timeout_ms": cfg.connect_timeout_ms(),
+        "use_bootstrap_for_brokers": use_bootstrap_for_brokers(cfg),
     })
 }
 
@@ -718,6 +773,12 @@ fn peek_messages_params(
     if let Some(timestamp) = options.timestamp {
         params["timestamp"] = serde_json::json!(timestamp);
     }
+    if let Some(end_timestamp) = options.end_timestamp {
+        params["endTimestamp"] = serde_json::json!(end_timestamp);
+    }
+    if let Some(sort_order) = options.sort_order.as_deref() {
+        params["sortOrder"] = serde_json::json!(sort_order);
+    }
     params
 }
 
@@ -744,6 +805,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
                 key: m.get("key").and_then(|v| v.as_str()).map(String::from),
                 publish_time: m.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
                 event_time: None,
+                exchange: None,
+                redelivered: None,
                 properties,
                 headers: m
                     .get("headers")
@@ -899,6 +962,7 @@ mod tests {
             admin_url: String::new(),
             auth,
             tls_skip_verify,
+            tls: None,
             pinned_version: None,
             token_signing: None,
             connect_override: None,
@@ -923,6 +987,36 @@ mod tests {
     }
 
     #[test]
+    fn connection_params_propagate_kafka_pem_tls_paths() {
+        let mut cfg = kafka_config(
+            serde_json::json!({ "bootstrapServers": "broker:9092", "securityProtocol": "SASL_SSL" }),
+            MqAuth::None,
+            false,
+        );
+        cfg.tls = Some(crate::mq::config::MqKafkaTlsConfig {
+            ca_cert_path: "/certs/ca-chain.pem".into(),
+            client_cert_path: "/certs/client.crt".into(),
+            client_key_path: "/certs/client.key".into(),
+        });
+        let tls = build_connection_params(&cfg).get("tls").cloned().expect("tls object");
+        assert_eq!(tls["ca_cert_path"], "/certs/ca-chain.pem");
+        assert_eq!(tls["client_cert_path"], "/certs/client.crt");
+        assert_eq!(tls["client_key_path"], "/certs/client.key");
+        assert_eq!(tls["skip_verify"], false);
+    }
+
+    #[test]
+    fn connection_params_keep_tls_paths_absent_when_unset() {
+        let mut cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        cfg.tls = Some(crate::mq::config::MqKafkaTlsConfig::default());
+        let tls = build_connection_params(&cfg).get("tls").cloned().expect("tls object");
+        assert!(tls.get("ca_cert_path").is_none());
+        assert!(tls.get("client_cert_path").is_none());
+        assert!(tls.get("client_key_path").is_none());
+        assert_eq!(tls["skip_verify"], false);
+    }
+
+    #[test]
     fn peek_message_params_forward_explicit_start_position_and_offset_filters() {
         let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         let params = peek_messages_params(
@@ -934,6 +1028,8 @@ mod tests {
                 partition: Some(2),
                 offset: Some(17),
                 timestamp: None,
+                end_timestamp: None,
+                sort_order: None,
             },
         );
 
@@ -942,6 +1038,30 @@ mod tests {
         assert_eq!(params.get("startPosition").and_then(|value| value.as_str()), Some("offset"));
         assert_eq!(params.get("partition").and_then(|value| value.as_i64()), Some(2));
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+        assert!(params.get("sortOrder").is_none());
+    }
+
+    #[test]
+    fn peek_message_params_forward_the_timestamp_window() {
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let params = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Timestamp),
+                partition: None,
+                offset: None,
+                timestamp: Some(1_700_000_000_000),
+                end_timestamp: Some(1_700_000_060_000),
+                sort_order: Some("newest".to_string()),
+            },
+        );
+
+        assert_eq!(params.get("startPosition").and_then(|value| value.as_str()), Some("timestamp"));
+        assert_eq!(params.get("timestamp").and_then(|value| value.as_i64()), Some(1_700_000_000_000));
+        assert_eq!(params.get("endTimestamp").and_then(|value| value.as_i64()), Some(1_700_000_060_000));
+        assert_eq!(params.get("sortOrder").and_then(|value| value.as_str()), Some("newest"));
     }
 
     #[test]
@@ -1015,11 +1135,32 @@ mod tests {
             &cfg,
             &topic_ref(),
             20,
-            PeekMessagesOptions { start_position: None, partition: None, offset: Some(17), timestamp: None },
+            PeekMessagesOptions {
+                start_position: None,
+                partition: None,
+                offset: Some(17),
+                timestamp: None,
+                end_timestamp: None,
+                sort_order: None,
+            },
         );
 
         assert!(params.get("startPosition").is_none());
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+    }
+
+    #[test]
+    fn connection_params_enable_bootstrap_broker_routing_only_for_bootstrap_connections() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "mapped:19092" }), false),
+            (serde_json::json!({ "bootstrapServers": "mapped:19092", "useBootstrapForBrokers": true }), true),
+            (serde_json::json!({ "zookeeperServers": "zk:2181", "useBootstrapForBrokers": true }), false),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(expected));
+            assert_eq!(params["connect_timeout_ms"].as_u64(), Some(cfg.connect_timeout_ms()));
+        }
     }
 
     #[test]

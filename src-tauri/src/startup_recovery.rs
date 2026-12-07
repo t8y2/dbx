@@ -1264,6 +1264,8 @@ const SUPPORT_CODE_MISSING_RUNTIME: &str = "DBX-STARTUP-001";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const SUPPORT_CODE_DAMAGED_RUNTIME: &str = "DBX-STARTUP-002";
 const SUPPORT_CODE_COMPAT_EXHAUSTED: &str = "DBX-STARTUP-003";
+#[cfg(target_os = "windows")]
+const SUPPORT_CODE_OUTDATED_RUNTIME: &str = "DBX-STARTUP-004";
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn startup_log_display_path() -> String {
@@ -1346,12 +1348,12 @@ fn show_webview2_runtime_dialog(damaged: bool) {
 
     let messages = crate::startup_messages::current();
     let log_path = startup_log_display_path();
-    let offline_url = crate::startup_messages::offline_installer_url();
+    let download_url = messages.download_page_url;
     let template = if damaged { messages.damaged_runtime } else { messages.missing_runtime };
-    let body = messages.render(template, &log_path, &offline_url);
+    let body = messages.render(template, &log_path, download_url);
     let open_download = windows_message_box(messages.title, &body, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
     if open_download {
-        open_browser_url(&offline_url);
+        open_browser_url(download_url);
     }
 }
 
@@ -1359,17 +1361,16 @@ fn show_webview2_runtime_dialog(damaged: bool) {
 #[allow(dead_code)]
 fn show_webview2_runtime_dialog(_damaged: bool) {}
 
-/// Failure dialog when every startup-compatibility profile failed (real AV
-/// blocking or another window-creation failure). No product names, no attempt
-/// list (both are in startup.log); one single log file and one action.
+/// Failure dialog when every compatibility profile failed. Suggest the bundled
+/// runtime as an alternative and offer to open the startup log.
 #[cfg(target_os = "windows")]
 fn show_compatibility_failure_message(_attempted_history: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_YESNO};
 
     let messages = crate::startup_messages::current();
     let log_path = startup_log_display_path();
-    let offline_url = crate::startup_messages::offline_installer_url();
-    let body = messages.render(messages.compatibility_failed, &log_path, &offline_url);
+    let download_url = messages.download_page_url;
+    let body = messages.render(messages.compatibility_failed, &log_path, download_url);
     let open_logs = windows_message_box(messages.title, &body, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
     if open_logs {
         open_log_folder();
@@ -1386,8 +1387,8 @@ fn show_recovery_failure_message() {
 
     let messages = crate::startup_messages::current();
     let log_path = startup_log_display_path();
-    let offline_url = crate::startup_messages::offline_installer_url();
-    let body = messages.render(messages.recovery_disabled, &log_path, &offline_url);
+    let download_url = messages.download_page_url;
+    let body = messages.render(messages.recovery_disabled, &log_path, download_url);
     let open_logs = windows_message_box(messages.title, &body, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
     if open_logs {
         open_log_folder();
@@ -1413,6 +1414,23 @@ pub(crate) fn handle_damaged_webview2_runtime(runtime_version: Option<&str>) {
     ));
     persist_buffer();
     show_webview2_runtime_dialog(true);
+}
+
+/// The selected runtime is older than the minimum supported by the DBX UI.
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_outdated_webview2_runtime(version: &str, minimum_major: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_YESNO};
+
+    record(format!(
+        "webview2 runtime is too old (version={version} minimum_major={minimum_major}) support_code={SUPPORT_CODE_OUTDATED_RUNTIME}; skipping startup compatibility profiles"
+    ));
+    persist_buffer();
+
+    let messages = crate::startup_messages::current();
+    let body = messages.render_outdated_runtime(version, minimum_major, &startup_log_display_path());
+    if windows_message_box(messages.title, &body, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES {
+        open_browser_url(messages.download_page_url);
+    }
 }
 
 /// The machine has no usable WebView2 runtime.

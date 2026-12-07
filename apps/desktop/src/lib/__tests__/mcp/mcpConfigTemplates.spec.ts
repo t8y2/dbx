@@ -3,6 +3,14 @@ import {
   buildMcpCherryStudioConfig,
   buildMcpCodexConfig,
   buildMcpDeepSeekHarnessConfig,
+  buildMcpHttpAntigravityConfig,
+  buildMcpHttpClaudeConfig,
+  buildMcpHttpClientConfig,
+  buildMcpHttpCursorConfig,
+  buildMcpHttpGenericConfig,
+  buildMcpHttpOpenCodeConfig,
+  buildMcpHttpVsCodeConfig,
+  buildMcpHttpWindsurfConfig,
   buildMcpJsonConfig,
   buildMcpOpenCodeConfig,
   buildMcpPiConfig,
@@ -10,6 +18,11 @@ import {
   buildMcpTraeConfig,
   buildMcpVsCodeConfig,
   buildMcpWorkBuddyConfig,
+  buildMcpAntigravityConfig,
+  MCP_HTTP_CLIENT_TABS,
+  MCP_HTTP_TOKEN_ENV_VAR,
+  MCP_HTTP_TOKEN_PLACEHOLDER,
+  MCP_HTTP_VSCODE_TOKEN_INPUT_ID,
   mcpWebBackendUrl,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
@@ -19,7 +32,7 @@ describe("MCP config templates", () => {
     const shim = { command: "node", args: ["/old/shim.js"], env: { DBX_DATA_DIR: "/custom/data" } };
     const native = preferMcpNativeLaunch(shim, binary);
     expect(native).toEqual({ command: binary, env: shim.env });
-    for (const builder of [buildMcpJsonConfig, buildMcpTraeConfig, buildMcpQoderConfig, buildMcpVsCodeConfig, buildMcpCherryStudioConfig, buildMcpCodexConfig, buildMcpDeepSeekHarnessConfig, buildMcpOpenCodeConfig, buildMcpPiConfig, buildMcpWorkBuddyConfig]) {
+    for (const builder of [buildMcpJsonConfig, buildMcpTraeConfig, buildMcpQoderConfig, buildMcpVsCodeConfig, buildMcpCherryStudioConfig, buildMcpCodexConfig, buildMcpDeepSeekHarnessConfig, buildMcpOpenCodeConfig, buildMcpPiConfig, buildMcpWorkBuddyConfig, buildMcpAntigravityConfig]) {
       const result = builder(native);
       expect(result).toContain(JSON.stringify(binary));
       expect(result).toContain("DBX_DATA_DIR");
@@ -69,6 +82,16 @@ describe("MCP config templates", () => {
     const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
 
     expect(JSON.parse(buildMcpWorkBuddyConfig(launch))).toEqual({
+      mcpServers: {
+        dbx: launch,
+      },
+    });
+  });
+
+  it("builds the standard mcpServers JSON used by Antigravity", () => {
+    const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
+
+    expect(JSON.parse(buildMcpAntigravityConfig(launch))).toEqual({
       mcpServers: {
         dbx: launch,
       },
@@ -246,5 +269,136 @@ describe("MCP config templates", () => {
         },
       },
     });
+  });
+});
+
+describe("MCP Streamable HTTP config templates", () => {
+  const httpConfig = {
+    endpoint: "http://127.0.0.1:5225/mcp",
+    accessToken: "secret-token-123",
+  };
+
+  it("uses native env-var or secret input references for clients that support them without embedding plaintext tokens", () => {
+    const claude = JSON.parse(buildMcpHttpClaudeConfig(httpConfig));
+    expect(claude).toEqual({
+      mcpServers: {
+        dbx: {
+          type: "http",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer \${${MCP_HTTP_TOKEN_ENV_VAR}}` },
+        },
+      },
+    });
+    expect(JSON.stringify(claude)).not.toContain(httpConfig.accessToken);
+
+    const cursor = JSON.parse(buildMcpHttpCursorConfig(httpConfig));
+    expect(cursor).toEqual({
+      mcpServers: {
+        dbx: {
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer \${env:${MCP_HTTP_TOKEN_ENV_VAR}}` },
+        },
+      },
+    });
+    expect(JSON.stringify(cursor)).not.toContain(httpConfig.accessToken);
+
+    const vscode = JSON.parse(buildMcpHttpVsCodeConfig(httpConfig));
+    expect(vscode).toEqual({
+      inputs: [
+        {
+          type: "promptString",
+          id: MCP_HTTP_VSCODE_TOKEN_INPUT_ID,
+          description: "DBX MCP Bearer Token",
+          password: true,
+        },
+      ],
+      servers: {
+        dbx: {
+          type: "http",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer \${input:${MCP_HTTP_VSCODE_TOKEN_INPUT_ID}}` },
+        },
+      },
+    });
+    expect(JSON.stringify(vscode)).not.toContain(httpConfig.accessToken);
+
+    const windsurf = JSON.parse(buildMcpHttpWindsurfConfig(httpConfig));
+    expect(windsurf).toEqual({
+      mcpServers: {
+        dbx: {
+          serverUrl: httpConfig.endpoint,
+          headers: { Authorization: `Bearer \${env:${MCP_HTTP_TOKEN_ENV_VAR}}` },
+        },
+      },
+    });
+    expect(JSON.stringify(windsurf)).not.toContain(httpConfig.accessToken);
+
+    const opencode = JSON.parse(buildMcpHttpOpenCodeConfig(httpConfig));
+    expect(opencode).toEqual({
+      mcp: {
+        dbx: {
+          type: "remote",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer {env:${MCP_HTTP_TOKEN_ENV_VAR}}` },
+        },
+      },
+    });
+    expect(JSON.stringify(opencode)).not.toContain(httpConfig.accessToken);
+  });
+
+  it("builds Antigravity and Generic Streamable HTTP configs with the literal token when available", () => {
+    const antigravity = JSON.parse(buildMcpHttpAntigravityConfig(httpConfig));
+    expect(antigravity).toEqual({
+      mcpServers: {
+        dbx: {
+          serverUrl: "http://127.0.0.1:5225/mcp",
+          headers: {
+            Authorization: "Bearer secret-token-123",
+          },
+        },
+      },
+    });
+    expect(antigravity.mcpServers.dbx).not.toHaveProperty("type");
+    expect(buildMcpHttpClientConfig("antigravity", httpConfig)).toBe(buildMcpHttpAntigravityConfig(httpConfig));
+
+    expect(JSON.parse(buildMcpHttpGenericConfig(httpConfig))).toEqual({
+      type: "http",
+      url: httpConfig.endpoint,
+      headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+    });
+  });
+
+  it("falls back to a placeholder token when the deployment does not expose accessToken", () => {
+    for (const token of [undefined, null, "", "   "]) {
+      const config = { endpoint: "https://dbx.example.com/mcp", accessToken: token };
+
+      expect(JSON.parse(buildMcpHttpAntigravityConfig(config))).toEqual({
+        mcpServers: {
+          dbx: {
+            serverUrl: "https://dbx.example.com/mcp",
+            headers: {
+              Authorization: `Bearer ${MCP_HTTP_TOKEN_PLACEHOLDER}`,
+            },
+          },
+        },
+      });
+
+      expect(JSON.parse(buildMcpHttpGenericConfig(config))).toEqual({
+        type: "http",
+        url: "https://dbx.example.com/mcp",
+        headers: {
+          Authorization: `Bearer ${MCP_HTTP_TOKEN_PLACEHOLDER}`,
+        },
+      });
+    }
+  });
+
+  it("dispatches every registered HTTP client tab as valid JSON containing the endpoint and Bearer header", () => {
+    for (const option of MCP_HTTP_CLIENT_TABS) {
+      const rendered = buildMcpHttpClientConfig(option.value, { endpoint: httpConfig.endpoint });
+      expect(rendered).toContain(httpConfig.endpoint);
+      expect(rendered).toContain("Bearer ");
+      expect(() => JSON.parse(rendered)).not.toThrow();
+    }
   });
 });

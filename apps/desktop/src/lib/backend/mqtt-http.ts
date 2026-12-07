@@ -15,7 +15,7 @@ export async function mqttSubscribe(_connectionId: string, _topic: string, _qos?
   mqttWebNotAvailable("mqttSubscribe");
 }
 
-export async function mqttSaveTopicConfig(_connectionId: string, _topic: string, _qos: string, _noLocal: boolean, _enabled = false) {
+export async function mqttSaveTopicConfig(_connectionId: string, _topic: string, _qos: string, _noLocal: boolean, _enabled = false, _alias = "") {
   mqttWebNotAvailable("mqttSaveTopicConfig");
 }
 
@@ -43,7 +43,7 @@ export async function mqttGetTopicTree(_connectionId: string) {
   mqttWebNotAvailable("mqttGetTopicTree");
 }
 
-export async function mqttGetMessages(_connectionId: string, _topicFilter?: string | null, _limit?: number | null) {
+export async function mqttGetMessages(_connectionId: string, _topicFilter?: string | string[] | null, _limit?: number | null) {
   mqttWebNotAvailable("mqttGetMessages");
 }
 

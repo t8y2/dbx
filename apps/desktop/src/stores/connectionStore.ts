@@ -73,6 +73,7 @@ import {
   collapseAllGroups as collapseAllGroupsOp,
   moveConnectionToGroup as moveConnectionToGroupOp,
   mergeSidebarLayout,
+  mergeSidebarLayoutConflict,
   reorderEntry as reorderEntryOp,
   reorderEntries as reorderEntriesOp,
   buildConnectionGroupPathMap,
@@ -11918,7 +11919,10 @@ export const useConnectionStore = defineStore("connection", () => {
         rebuildTreeNodes();
         // Attach a rejection handler immediately: configuration writes below
         // may still be pending when this save exhausts its retries.
-        layoutSaveResult = queueSidebarLayoutSave(targetLayout).promise.then(
+        layoutSaveResult = queueSidebarLayoutSave(
+          targetLayout,
+          nextConnections.map((connection) => connection.id),
+        ).promise.then(
           () => ({}),
           (error: unknown) => ({ error }),
         );
@@ -12062,20 +12066,52 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  /** Write the layout with a compare-and-swap baseline. A conflict means the
+   *  disk changed while this snapshot was waiting in the debounce queue (for
+   *  example the MCP server created a group); re-read the row, merge the local
+   *  changes over it and retry instead of overwriting the other writer. */
+  async function saveSidebarLayoutWithMerge(layout: SidebarLayout, revision: number, explicitConnectionIds?: string[]): Promise<{ persisted: string }> {
+    let candidate = revision === sidebarLayoutRevision ? layout : sidebarLayout.value;
+    let candidateRevision = revision === sidebarLayoutRevision ? revision : sidebarLayoutRevision;
+    let expected = sidebarLayoutPersisted;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const expectedLayout = expected ? (JSON.parse(expected) as SidebarLayout) : null;
+      const saved = await api.saveSidebarLayout(candidate, expectedLayout);
+      if (saved !== false) return { persisted: JSON.stringify(candidate) };
+      const remote = await api.loadSidebarLayout();
+      // A newer local edit may have landed during the conflict round-trip; fold
+      // it into the merge against the freshly loaded remote row right away.
+      if (candidateRevision !== sidebarLayoutRevision) {
+        candidate = sidebarLayout.value;
+        candidateRevision = sidebarLayoutRevision;
+      }
+      const connectionIds = explicitConnectionIds ?? connections.value.map((connection) => connection.id);
+      const merged = mergeSidebarLayoutConflict(expectedLayout, candidate, remote, connectionIds);
+      candidate = merged;
+      expected = remote ? JSON.stringify(remote) : null;
+      if (JSON.stringify(merged) !== JSON.stringify(sidebarLayout.value)) {
+        sidebarLayout.value = merged;
+        sidebarLayoutRevision += 1;
+        candidateRevision = sidebarLayoutRevision;
+        rebuildTreeNodes();
+      }
+    }
+    throw new Error("sidebar layout conflict");
+  }
+
   /** Writes are serialized, because a save that started earlier must land before
    *  the next one: an older snapshot committing after a newer one would leave the
    *  row stale and the poll would then adopt it over the newer local layout. */
-  function queueSidebarLayoutSave(layout: SidebarLayout): { promise: Promise<void>; version: number } {
+  function queueSidebarLayoutSave(layout: SidebarLayout, explicitConnectionIds?: string[]): { promise: Promise<void>; version: number } {
     sidebarLayoutRevision += 1;
     sidebarLayoutSaveVersion += 1;
     const version = sidebarLayoutSaveVersion;
-    const snapshot = JSON.stringify(layout);
     const revision = sidebarLayoutRevision;
-    const run = () => api.saveSidebarLayout(layout);
+    const run = () => saveSidebarLayoutWithMerge(layout, revision, explicitConnectionIds);
     // A write that fails once is retried before the guard opens again: the poll
     // only adopts remote layouts while memory matches the disk, so a save that
     // never retries would freeze external sync until the next local edit.
-    const write = (retriesLeft: number): Promise<void> => {
+    const write = (retriesLeft: number): Promise<{ persisted: string }> => {
       const save = sidebarLayoutSaveChain.then(run, run);
       sidebarLayoutSaveChain = save.then(
         () => undefined,
@@ -12096,11 +12132,11 @@ export const useConnectionStore = defineStore("connection", () => {
         }).then(() => write(retriesLeft - 1));
       });
     };
-    const tracked = write(3).then(() => {
-      // Only a save that still describes the current layout counts as persisted;
-      // if the user edited meanwhile, the guard stays closed until the follow-up
-      // save lands.
-      if (revision === sidebarLayoutRevision) sidebarLayoutPersisted = snapshot;
+    const tracked = write(3).then(({ persisted }) => {
+      // The watermark always describes the row this write settled. If the user
+      // edited meanwhile, memory differs from disk and the next queued save
+      // merges against this watermark before writing.
+      sidebarLayoutPersisted = persisted;
     });
     sidebarLayoutPersistInFlight = tracked;
     // Settling is not an edit: bumping the revision here would invalidate the

@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionConfig } from "@/types/database";
+import type { ConnectionConfig, ConnectionSaveOptions } from "@/types/database";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 
 const api = vi.hoisted(() => ({
@@ -47,6 +47,7 @@ const config: ConnectionConfig = {
   username: "fixture_self",
   password: "fixture-old",
   save_password: true,
+  edit_revision: "original",
 };
 
 function deferred<T>() {
@@ -114,7 +115,11 @@ describe("connectionStore password retirement", () => {
     expect(api.disconnectDb.mock.invocationCallOrder[0]).toBeLessThan(api.forgetSessionCredential.mock.invocationCallOrder[0]);
     expect(store.getConfig(config.id)).toMatchObject({ password: "", save_password: false });
     expect(store.getConfig("other-connection")?.password).toBe("other-secret");
-    expect(api.saveConnections).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: config.id, password: "", save_password: false })]));
+    expect(api.saveConnections).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: config.id, password: "", save_password: false })],
+      [],
+      expect.objectContaining({ conditions: expect.objectContaining({ updates: { [config.id]: "original" } }) }),
+    );
     await expect(store.ensureConnected(config.id, { forceReconnect: true })).rejects.toThrow();
   });
 
@@ -128,6 +133,40 @@ describe("connectionStore password retirement", () => {
     await expect(store.ensureConnected(config.id, { verifyHealth: false })).resolves.toBeUndefined();
   });
 
+  it("retires a remembered password that committed before its acknowledgement reached this window", async () => {
+    const store = await storeWithConnection();
+    const original = { ...config, password: "", save_password: false };
+    store.connections[0] = original;
+    store.connectedIds.delete(config.id);
+    let persisted = original;
+    const committed = deferred<void>();
+    const acknowledge = deferred<void>();
+    api.sessionCredentialStatus.mockResolvedValue(false);
+    requestPassword.mockResolvedValueOnce({ password: config.password, rememberPassword: true });
+    api.saveConnections.mockImplementation(async ([row]: ConnectionConfig[], _: string[], options: ConnectionSaveOptions) => {
+      if (options.conditions?.updates[config.id] !== persisted.edit_revision) throw new Error("CONNECTION_EDIT_CONFLICT");
+      const result = { ...row, edit_revision: row.save_password ? "remembered" : "retired" };
+      persisted = result;
+      if (row.save_password) {
+        committed.resolve();
+        await acknowledge.promise;
+      }
+      return { connections: [result] };
+    });
+    const connecting = store.connect(original).catch((error: unknown) => error);
+    await committed.promise;
+    const retiring = store.retirePasswordAfterChange(config.id);
+    await vi.waitFor(() => expect(api.saveConnections).toHaveBeenCalledTimes(2));
+    expect(api.disconnectDb).not.toHaveBeenCalled();
+    acknowledge.resolve();
+
+    await expect(retiring).resolves.toMatchObject({ status: "retired" });
+    expect(await connecting).toBeInstanceOf(Error);
+    expect(persisted).toMatchObject({ password: "", save_password: false, edit_revision: "retired" });
+    expect(store.getConfig(config.id)).toMatchObject(persisted);
+    expect(api.saveConnections.mock.calls.map(([, , options]) => options.conditions.updates[config.id])).toEqual(["original", "original", "remembered"]);
+  });
+
   describe.each(["connect", "ensureConnected"] as const)("%s credential persistence", (method) => {
     it.each(["none", "transient", "remembered"] as const)("does not restore a retired password after a delayed save with %s fresh reconnect", async (reconnect) => {
       const store = await storeWithConnection();
@@ -139,15 +178,22 @@ describe("connectionStore password retirement", () => {
       const oldSave = deferred<void>();
       const oldSaveEntered = deferred<void>();
       let persisted = store.connections.map((connection) => ({ ...connection }));
-      api.saveConnections.mockImplementation(async (snapshot: ConnectionConfig[]) => {
+      let nextRevision = 0;
+      api.saveConnections.mockImplementation(async (snapshot: ConnectionConfig[], _: string[], options: ConnectionSaveOptions) => {
         const saved = snapshot.map((connection) => ({ ...connection }));
         if (saved.find((connection) => connection.id === config.id)?.password === config.password) {
           oldSaveEntered.resolve();
           await oldSave.promise;
         }
         const byId = new Map(persisted.map((connection) => [connection.id, connection]));
-        for (const connection of saved) byId.set(connection.id, connection);
+        for (const connection of saved) {
+          if (byId.get(connection.id)?.edit_revision !== options.conditions?.updates[connection.id]) {
+            throw new Error("CONNECTION_EDIT_CONFLICT");
+          }
+          byId.set(connection.id, { ...connection, edit_revision: `saved-${++nextRevision}` });
+        }
         persisted = [...byId.values()];
+        return { connections: saved.map((connection) => byId.get(connection.id)) };
       });
       api.sessionCredentialStatus.mockResolvedValue(false);
       requestPassword.mockResolvedValueOnce({ password: config.password, rememberPassword: true });
@@ -174,8 +220,8 @@ describe("connectionStore password retirement", () => {
       const waitingResult = await waiting;
 
       expect.soft(store.connections).toEqual(current);
-      expect.soft(persisted).toEqual(current);
-      expect(api.saveConnections).toHaveBeenCalledTimes(reconnect === "remembered" ? 4 : 3);
+      expect.soft(store.getConfig(config.id)).toMatchObject(persisted.find((connection) => connection.id === config.id)!);
+      expect(api.saveConnections).toHaveBeenCalledTimes(reconnect === "remembered" ? 3 : 2);
       expect(store.connectedIds.has(config.id)).toBe(reconnect !== "none");
       expect(store.activeConnectionId).toBe(active);
       expect(store.connectionErrors[config.id]).toBe(currentError);
@@ -217,7 +263,11 @@ describe("connectionStore password retirement", () => {
 
       expect(store.connections).toEqual(current);
       expect(api.saveConnections).toHaveBeenCalledTimes(1);
-      expect(api.saveConnections).toHaveBeenLastCalledWith(current.filter((connection) => connection.id === config.id));
+      expect(api.saveConnections).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ id: config.id, password: "", save_password: false })],
+        [],
+        expect.objectContaining({ conditions: expect.objectContaining({ updates: { [config.id]: "original" } }) }),
+      );
       expect(store.connectedIds.has(config.id)).toBe(reconnect);
       expect(store.activeConnectionId).toBe(active);
       expect(store.connectionErrors[config.id]).toBe(currentError);

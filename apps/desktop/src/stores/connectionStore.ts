@@ -852,6 +852,12 @@ export const useConnectionStore = defineStore("connection", () => {
   const credentialCloseInFlight = new Map<string, Promise<void>>();
   const disconnectInFlightScoped = new Map<string, boolean>();
   const passwordChangeReconnectRequired = new Map<string, "retiring" | "ready">();
+  type RememberedPasswordWrite = {
+    revision?: string;
+    write: Promise<ConnectionConfig[]>;
+    ownedByRetirement: boolean;
+  };
+  const rememberedPasswordWrites = new Map<string, Set<RememberedPasswordWrite>>();
   const cancelDisconnectInFlight = new Map<string, Promise<void>>();
   const activeLocalConnectionAttempts = new Map<string, number>();
   const webRedisAttemptReceipts = new Map<number, Promise<string | undefined>>();
@@ -6104,29 +6110,45 @@ export const useConnectionStore = defineStore("connection", () => {
             redis_sentinel_password_provided: config.redis_sentinel_password_provided,
           }
         : {};
-    const [saved] = await persistConnections(
-      [{ ...original, ...redisCredentials, password: config.password, save_password: true }],
-      usesExplicitRedisAuthentication(config) ? { redisSessionPasswordIds: [config.id] } : undefined,
-      { publish: false },
-    );
-    const current = getConfig(config.id);
-    if (!saved) return;
-    if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || current.edit_revision !== original.edit_revision || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
-      // Restore only the row our save actually committed. A later edit, a
-      // deletion, or a recreated connection must win over this compensation.
-      if (saved.edit_revision) {
-        try {
-          const [restored] = await persistConnections([{ ...original, edit_revision: saved.edit_revision }], undefined, { publish: false });
-          if (restored) publishSavedConnection(restored, original.edit_revision);
-        } catch (error) {
-          if (!String(error).includes("CONNECTION_EDIT_CONFLICT")) throw error;
+    const writes = rememberedPasswordWrites.get(config.id) ?? new Set<RememberedPasswordWrite>();
+    const pending: RememberedPasswordWrite = {
+      revision: original.edit_revision,
+      write: persistConnections(
+        [{ ...original, ...redisCredentials, password: config.password, save_password: true }],
+        usesExplicitRedisAuthentication(config) ? { redisSessionPasswordIds: [config.id] } : undefined,
+        { publish: false },
+      ),
+      ownedByRetirement: false,
+    };
+    writes.add(pending);
+    rememberedPasswordWrites.set(config.id, writes);
+    try {
+      const [saved] = await pending.write;
+      if (!saved || pending.ownedByRetirement) return;
+      const current = getConfig(config.id);
+      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || current.edit_revision !== original.edit_revision || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
+        // The returned revision owns exactly the write this attempt committed.
+        if (saved.edit_revision) {
+          try {
+            const [restored] = await persistConnections([{ ...original, edit_revision: saved.edit_revision }], undefined, { publish: false });
+            if (restored) publishSavedConnection(restored, original.edit_revision);
+          } catch (error) {
+            if (!isConnectionEditConflict(error)) throw error;
+          }
         }
+        return;
       }
-      return;
+      publishSavedConnection(saved, original.edit_revision);
+      rebuildTreeNodes();
+      return connectionConfigFingerprint(saved);
+    } finally {
+      writes.delete(pending);
+      if (!writes.size) rememberedPasswordWrites.delete(config.id);
     }
-    publishSavedConnection(saved, original.edit_revision);
-    rebuildTreeNodes();
-    return connectionConfigFingerprint(saved);
+  }
+
+  function isConnectionEditConflict(error: unknown): boolean {
+    return String(error).includes("CONNECTION_EDIT_CONFLICT");
   }
 
   function applyRememberedOracleVariant(connection: { id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }, expectedConfigFingerprint: string): string {
@@ -6210,7 +6232,9 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       let rememberPassword = false;
       if (passwordChangeState === "ready") {
-        const prompted = await ensureConnectionPassword({ ...config, password: "", save_password: false }, true);
+        const retired = getConfig(config.id);
+        if (!retired) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
+        const prompted = await ensureConnectionPassword({ ...retired, password: "", save_password: false }, true);
         config = prompted.config;
         rememberPassword = prompted.rememberPassword;
       } else if (connectionNeedsPasswordPrompt(config) && (await pluginConnectionPasswordPromptNeeded(config)) && (isConnectionClosedByUser(config.id) || !(await hasSessionCredential(config.id)))) {
@@ -6626,30 +6650,61 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function retirePasswordAfterChange(connectionId: string, expectedConfigFingerprint?: string): Promise<{ status: "retired"; fingerprint: string } | { status: "skipped" }> {
     const originalConfig = getConfig(connectionId);
-    if (expectedConfigFingerprint && (!originalConfig || connectionConfigFingerprint(originalConfig) !== expectedConfigFingerprint)) return { status: "skipped" };
+    if (!originalConfig || (expectedConfigFingerprint && connectionConfigFingerprint(originalConfig) !== expectedConfigFingerprint)) return { status: "skipped" };
+    const originalFingerprint = connectionConfigFingerprint(originalConfig);
+    const retirement = { ...originalConfig, password: "", save_password: false };
+    const pending = [...(rememberedPasswordWrites.get(connectionId) ?? [])].filter(
+      (write) => write.revision === originalConfig.edit_revision && !write.ownedByRetirement,
+    );
+    for (const write of pending) write.ownedByRetirement = true;
     passwordChangeReconnectRequired.set(connectionId, "retiring");
-    connections.value = connections.value.map((config) => (config.id === connectionId ? { ...config, password: "", save_password: false } : config));
-    const retiredConfigFingerprint = connectionConfigFingerprint(getConfig(connectionId)!);
-    const isRetiredConfigCurrent = () => {
-      const current = getConfig(connectionId);
-      return !expectedConfigFingerprint || (!!current && connectionConfigFingerprint(current) === retiredConfigFingerprint);
-    };
+    cancelLocalConnectionAttempt(connectionId);
     const stopRetirementForChangedConfig = () => {
       if (passwordChangeReconnectRequired.get(connectionId) === "retiring") passwordChangeReconnectRequired.delete(connectionId);
       return { status: "skipped" as const };
     };
-    // 改密码后的退役是系统侧断开：用户随后会显式重连，写"用户已关闭"标记只会让
-    // 页签界面在重连期间多停一档空态。
-    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections([getConfig(connectionId)!])]);
-    if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
+    const matchesCurrent = (revision: string | undefined, fingerprint: string) => {
+      const current = getConfig(connectionId);
+      return !!current && current.edit_revision === revision && connectionConfigFingerprint(current) === fingerprint;
+    };
+    let saved: ConnectionConfig;
     try {
+      try {
+        [saved] = await persistConnections([retirement], undefined, { publish: false });
+      } catch (error) {
+        if (!isConnectionEditConflict(error) || !pending.length) throw error;
+        // The old remember request may already have committed before its
+        // acknowledgement arrived. Retry only against our own write's revision.
+        const revision = await Promise.any(pending.map(async ({ write }) => {
+          const [remembered] = await write;
+          if (!remembered?.edit_revision) throw error;
+          return remembered.edit_revision;
+        })).catch(() => undefined);
+        if (!revision || !matchesCurrent(originalConfig.edit_revision, originalFingerprint)) throw error;
+        [saved] = await persistConnections([{ ...retirement, edit_revision: revision }], undefined, { publish: false });
+      }
+    } catch (error) {
+      if (isConnectionEditConflict(error) || !matchesCurrent(originalConfig.edit_revision, originalFingerprint)) return stopRetirementForChangedConfig();
+      // The server has already changed the user's password. Keep the stale
+      // password out of this window while reporting that its save failed.
+      publishSavedConnection(retirement, originalConfig.edit_revision);
+      setConnectionError(connectionId, i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
+      throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
+    }
+    if (!matchesCurrent(originalConfig.edit_revision, originalFingerprint)) return stopRetirementForChangedConfig();
+    publishSavedConnection(saved, originalConfig.edit_revision);
+    const fingerprint = connectionConfigFingerprint(saved);
+    const isRetiredConfigCurrent = () => matchesCurrent(saved.edit_revision, fingerprint);
+    try {
+      const disconnectFailed = await disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: fingerprint }).then(() => false, () => true);
+      if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
       const hasCredential = await api.sessionCredentialStatus(connectionId);
       if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
       if (hasCredential) {
         await api.forgetSessionCredential(connectionId);
         if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
       }
-      if (results.some((result) => result.status === "rejected")) throw new Error();
+      if (disconnectFailed) throw new Error();
       passwordChangeReconnectRequired.set(connectionId, "ready");
       setConnectionError(connectionId, i18n.global.t("userAdmin.passwordChangedReconnect"));
     } catch {
@@ -6657,7 +6712,7 @@ export const useConnectionStore = defineStore("connection", () => {
       setConnectionError(connectionId, i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
       throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
     }
-    return { status: "retired", fingerprint: retiredConfigFingerprint };
+    return { status: "retired", fingerprint };
   }
 
   async function closeDatabaseConnection(connectionId: string, database: string) {

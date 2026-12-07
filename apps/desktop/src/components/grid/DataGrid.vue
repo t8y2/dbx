@@ -16,12 +16,14 @@ import {
   Blocks,
   MoreHorizontal,
   ArrowDown,
+  ArrowRight,
   ArrowUpDown,
   ArrowUpRight,
   ExternalLink,
   Download,
   Upload,
   FileUp,
+  Plus,
   Trash2,
   Check,
   ChevronDown,
@@ -383,6 +385,7 @@ import {
   foreignKeyAssociationsForRef,
   foreignKeyColumnLookupKey,
   foreignKeyNavigationTarget,
+  foreignKeyPairForColumn,
   foreignKeySourceColumnName,
   formatForeignKeyTargetLabel,
   isForeignKeyDatabaseTreeHierarchy,
@@ -392,15 +395,15 @@ import {
 } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import { virtualForeignKeysForConnection, virtualForeignKeysForTable, type PortableVirtualForeignKeyRule, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
 import {
-  collectForeignKeyDisplayValues,
+  collectForeignKeyDisplayTuples,
   createForeignKeyDisplayRequestCoordinator,
   foreignKeyDisplayConfigIsUsable,
   foreignKeyDisplayLookupRequestKey,
   foreignKeyDisplayMapFromResult,
+  foreignKeyDisplayValueKey,
   formatForeignKeyDisplayValue,
   manualReferenceKeyColumnIsUnique,
-  singleColumnForeignKey,
-  splitForeignKeyDisplayValues,
+  splitForeignKeyDisplayBatches,
   type ForeignKeyDisplayConfig,
 } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
 import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
@@ -1751,16 +1754,23 @@ const structuredFilteredColumnNames = computed(() => {
 });
 const hasStructuredFilters = computed(() => !!combineWhereInputs(undefined, appliedStructuredWhereInput.value));
 interface ForeignKeyDisplayLabelState {
-  keyDataType?: string;
+  sourceColumnIndexes: number[];
+  keyDataTypes: Array<string | undefined>;
   labels: Map<string, string>;
 }
 
 const foreignKeyDisplayLabels = shallowRef(new Map<number, ForeignKeyDisplayLabelState>());
 const foreignKeyDisplayRequests = createForeignKeyDisplayRequestCoordinator();
 
-function formatForeignKeyCellDisplay(value: CellValue, columnIndex: number): string {
+function formatForeignKeyCellDisplay(value: CellValue, columnIndex: number, row?: readonly CellValue[]): string {
   const state = foreignKeyDisplayLabels.value.get(columnIndex);
-  return formatForeignKeyDisplayValue(value, state?.labels, state?.keyDataType);
+  if (!state) return displayCellValue(value);
+  if (state.sourceColumnIndexes.length === 1) {
+    return formatForeignKeyDisplayValue(value, [value], state.labels, state.keyDataTypes);
+  }
+  if (!row) return displayCellValue(value);
+  const tupleValues = state.sourceColumnIndexes.map((idx) => (idx === columnIndex ? value : row[idx]));
+  return formatForeignKeyDisplayValue(value, tupleValues, state.labels, state.keyDataTypes);
 }
 
 const localColumnFilterRuntime = useDataGridColumnFilters({
@@ -5717,11 +5727,11 @@ function escapeReadonlyCellTextSelection() {
 async function onDomCellDblClick(item: RowItem, actualColIdx: number, event: MouseEvent) {
   if (booleanCellsUseCheckbox.value && isBooleanGridCell(item, actualColIdx) && canEditCellItem(item, actualColIdx)) return;
   if (!canEditCellItem(item, actualColIdx)) {
-    const displayText = formatCellCached(item.data[actualColIdx], actualColIdx);
+    const displayText = formatCellCached(item.data[actualColIdx], actualColIdx, undefined, item.data);
     await startReadonlyCellTextSelection(item.id, actualColIdx, displayText, cellEditContentNeedsExpandedEditor({ displayText, editText: cellEditorTextForValue(item.data[actualColIdx], actualColIdx), target: event.currentTarget }));
     return;
   }
-  await startDomCellEdit(item.id, actualColIdx, formatCellCached(item.data[actualColIdx], actualColIdx), event);
+  await startDomCellEdit(item.id, actualColIdx, formatCellCached(item.data[actualColIdx], actualColIdx, undefined, item.data), event);
 }
 
 function cellEditContentNeedsExpandedEditor(options: { displayText: string; editText: string; target: EventTarget | null }): boolean {
@@ -6736,6 +6746,13 @@ const {
   formatterForeignKeyRefColumn,
   formatterForeignKeyDisplayColumn,
   formatterForeignKeyManual,
+  formatterForeignKeyAssociationIndex,
+  formatterForeignKeyAssociationOptions,
+  formatterForeignKeyAutoPairs,
+  formatterForeignKeyTargetLabel,
+  formatterForeignKeyExtraPairs,
+  formatterForeignKeyAvailableSourceColumns,
+  formatterForeignKeyManualHasDuplicatePairs,
   formatterForeignKeySchemas,
   formatterForeignKeyTables,
   formatterForeignKeyColumns,
@@ -6768,6 +6785,11 @@ const {
   selectFormatterKind,
   selectFormatterForeignKeySchema,
   selectFormatterForeignKeyTable,
+  selectFormatterForeignKeyAssociation,
+  addFormatterForeignKeyExtraPair,
+  removeFormatterForeignKeyExtraPair,
+  updateFormatterForeignKeyExtraPairSource,
+  updateFormatterForeignKeyExtraPairRef,
   selectFormatterForeignKeyFilterMode,
   selectCustomFormatter,
   requestDeleteCustomFormatter,
@@ -6780,8 +6802,17 @@ const {
   resolvedDatabaseType,
   resolvedConnectionUrlParams: computed(() => resolvedConnectionConfig.value?.url_params),
   tableColumnForGridColumn,
-  foreignKeyForColumn: (columnIndex) => singleColumnForeignKey(cellForeignKeyAssociation(columnIndex)),
-  fetchForeignKeys,
+  foreignKeyAssociationsForColumn: (columnIndex) => cellForeignKeyAssociations(columnIndex),
+  sourceColumnNameForColumn: (columnIndex) => resolvedForeignKeySourceColumnName(columnIndex),
+  sourceColumnsForColumn: (columnIndex) => availableForeignKeySourceColumnsForColumn(columnIndex),
+  databaseTreeHierarchy: computed(() => foreignKeyDatabaseTreeHierarchy.value),
+  identifierOptions: () => foreignKeyIdentifierOptions.value,
+  fetchForeignKeys: async () => {
+    await fetchForeignKeys();
+    if (hasSourceRefs.value && tableMetadataCapabilities.value.foreignKeys) {
+      await ensureSourceForeignKeys();
+    }
+  },
   displayRowRefs,
   displayItemAt,
   shouldIgnoreHeaderPanelClose,
@@ -8314,7 +8345,7 @@ function cellDetailFor(rowIndex: number, columnIndex: number): DataGridCellDetai
     typeByColumn: columnTypeMap.value,
     resultColumnTypes: props.result.column_types,
     commentByColumn: columnCommentMap.value,
-    displayValue: (value, index) => formatCellCached(value, index),
+    displayValue: (value, index, row) => formatCellCached(value, index, undefined, row),
     rawValue: gridDetailRawValue,
     isNullValue: gridDetailIsNullValue,
     isEditable: canEditGridCellDetail({
@@ -8428,7 +8459,7 @@ const rowDetail = computed(() => {
     typeByColumn: columnTypeMap.value,
     resultColumnTypes: props.result.column_types,
     commentByColumn: columnCommentMap.value,
-    displayValue: (value, index) => formatCellCached(value, index),
+    displayValue: (value, index, row) => formatCellCached(value, index, undefined, row),
     rawValue: gridDetailRawValue,
     isNullValue: gridDetailIsNullValue,
     isEditableColumn: (columnIndex) =>
@@ -8464,7 +8495,7 @@ const columnDetail = computed(() => {
     resultColumnTypes: props.result.column_types,
     commentByColumn: columnCommentMap.value,
     comment: resolvedColumnComment(props.result.columns[columnIndex] ?? "", columnIndex),
-    displayValue: (value, index) => formatCellCached(value, index),
+    displayValue: (value, index, row) => formatCellCached(value, index, undefined, row),
     rawValue: gridDetailRawValue,
     isNullValue: gridDetailIsNullValue,
   });
@@ -9187,14 +9218,14 @@ function primitiveCellFormatKey(value: CellValue, columnIndex?: number): string 
   return `${columnIndex ?? -1}\u0000${typeof value}\u0000${String(value)}`;
 }
 
-function formatCell(value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay = true): string {
+function formatCell(value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay = true, row?: readonly CellValue[]): string {
   const formatter = columnIndex === undefined ? undefined : displayColumnFormatters.value[columnIndex];
   if (usesMongoDocumentGridValues.value) {
     const documentGridText = mongoDocumentGridDisplayText(value, formatter ?? mongoDateDisplayFormatter.value);
     if (documentGridText !== undefined) return documentGridText;
   }
   if (formatter?.kind === "foreign-key-display" && columnIndex !== undefined) {
-    const display = formatForeignKeyCellDisplay(value, columnIndex);
+    const display = formatForeignKeyCellDisplay(value, columnIndex, row);
     return limitDisplay && !tableDataFullTextEnabled.value ? limitDataGridCellDisplay(display, resolvedDatabaseType.value === "sqlserver" ? SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH : undefined) : display;
   }
   const columnInfo = columnIndex === undefined ? undefined : tableColumnForGridColumn(columnIndex);
@@ -9215,9 +9246,15 @@ function formatCell(value: CellValue, columnIndex?: number, originalBytes?: numb
   return limitDisplay && !tableDataFullTextEnabled.value ? limitDataGridCellDisplay(s, resolvedDatabaseType.value === "sqlserver" ? SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH : undefined) : s;
 }
 
-function formatCellCached(value: CellValue, columnIndex?: number, originalBytes?: number): string {
+function formatCellCached(value: CellValue, columnIndex?: number, originalBytes?: number, row?: readonly CellValue[]): string {
   // A cache hit still needs to track changes to the column's display formatter.
   void columnFormatterSignatures.value[columnIndex ?? -1];
+  if (columnIndex !== undefined) {
+    const fkState = foreignKeyDisplayLabels.value.get(columnIndex);
+    if (fkState && fkState.sourceColumnIndexes.length > 1) {
+      return formatCell(value, columnIndex, originalBytes, true, row);
+    }
+  }
   if (originalBytes === undefined && value !== null && typeof (value as unknown) === "object") {
     const objectValue = value as unknown as object;
     const cacheColumn = columnIndex ?? -1;
@@ -9225,7 +9262,7 @@ function formatCellCached(value: CellValue, columnIndex?: number, originalBytes?
     const cached = columnCache?.get(cacheColumn);
     if (cached !== undefined) return cached;
 
-    const display = formatCell(value, columnIndex);
+    const display = formatCell(value, columnIndex, undefined, true, row);
     if (columnCache) {
       columnCache.set(cacheColumn, display);
     } else {
@@ -9238,13 +9275,13 @@ function formatCellCached(value: CellValue, columnIndex?: number, originalBytes?
   // values are truncated for display anyway, so formatting them on demand is
   // cheaper than keeping the full source string in the primitive cache.
   if (typeof value === "string" && value.length > CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH) {
-    return formatCell(value, columnIndex, originalBytes);
+    return formatCell(value, columnIndex, originalBytes, true, row);
   }
 
   const key = `${primitiveCellFormatKey(value, columnIndex)}\u0000${originalBytes ?? ""}\u0000${mongoDateDisplaySignature.value}`;
   const cached = primitiveCellFormatCache.get(key);
   if (cached !== undefined) return cached;
-  return rememberPrimitiveCellFormat(key, formatCell(value, columnIndex, originalBytes));
+  return rememberPrimitiveCellFormat(key, formatCell(value, columnIndex, originalBytes, true, row));
 }
 
 function rowNumberPageOffset(): number {
@@ -9884,7 +9921,7 @@ function booleanNullTextHitFromCanvasEvent(item: RowItem, hit: { rowIndex: numbe
   const canvasRect = canvas?.getBoundingClientRect();
   const cellRect = canvasCellViewportRect(hit.rowIndex, hit.visibleColIdx);
   if (!canvasRect || !cellRect) return false;
-  const text = firstLineCellDisplayValue(formatCellCached(item.data[actualColIdx], actualColIdx), flatteningMultiLineEnabled.value);
+  const text = firstLineCellDisplayValue(formatCellCached(item.data[actualColIdx], actualColIdx, undefined, item.data), flatteningMultiLineEnabled.value);
   if (!text) return false;
   const textWidth = measureCellTextWidthCached(text, `italic 400 ${tableFontSize.value}px ${tableFontFamily.value}`);
   if (textWidth <= 0) return false;
@@ -9955,7 +9992,7 @@ async function onCanvasDblClick(event: MouseEvent) {
   const actualColIdx = visibleColumnIndexes.value[hit.visibleColIdx];
   if (!item || actualColIdx === undefined) return;
   if (!canEditCellItem(item, actualColIdx)) {
-    await startReadonlyCellTextSelection(item.id, actualColIdx, formatCellCached(item.data[actualColIdx], actualColIdx), canvasCellContentOverflows(item, actualColIdx, hit.visibleColIdx));
+    await startReadonlyCellTextSelection(item.id, actualColIdx, formatCellCached(item.data[actualColIdx], actualColIdx, undefined, item.data), canvasCellContentOverflows(item, actualColIdx, hit.visibleColIdx));
     return;
   }
   if (booleanCellsUseCheckbox.value && isBooleanGridCell(item, actualColIdx) && canEditCellItem(item, actualColIdx)) return;
@@ -9965,7 +10002,7 @@ async function onCanvasDblClick(event: MouseEvent) {
 function canvasCellContentOverflows(item: RowItem, actualColIdx: number, visibleColIdx: number): boolean {
   const cellWidth = renderedColumnWidths.value[visibleColIdx] ?? 0;
   if (cellWidth <= 0) return false;
-  const formattedText = formatCellCached(item.data[actualColIdx], actualColIdx);
+  const formattedText = formatCellCached(item.data[actualColIdx], actualColIdx, undefined, item.data);
   const editText = cellEditorTextForValue(item.data[actualColIdx], actualColIdx);
   // Detect truncated previews before visual whitespace markers add characters.
   if (editText.includes("\n") || editText.includes("\r") || editText.length > formattedText.length) return true;
@@ -10666,13 +10703,13 @@ const {
   sourceColumns: visibleSourceColumns,
   columnComments: visibleColumnComments,
   allColumnComments,
-  displayValue: (value, index) => formatCell(value, index, undefined, false),
+  displayValue: (value, index, row) => formatCell(value, index, undefined, false, row),
   captureColumnFormatterDisplay: () => {
     const formatters = resolvedColumnFormatters.value.map((formatter) => (formatter ? (JSON.parse(JSON.stringify(formatter)) as ColumnFormatterConfig) : undefined));
     const mongo = usesMongoDocumentGridValues.value;
     const mongoDateFormatter = mongoDateDisplayFormatter.value;
     const foreignKeys = new Map([...foreignKeyDisplayLabels.value].map(([index, state]) => [index, { ...state, labels: new Map(state.labels) }]));
-    return (value, index) => {
+    return (value, index, row) => {
       const formatter = formatters[index];
       if (mongo) {
         const text = mongoDocumentGridDisplayText(value, formatter ?? mongoDateFormatter);
@@ -10680,7 +10717,13 @@ const {
       }
       if (formatter?.kind === "foreign-key-display") {
         const state = foreignKeys.get(index);
-        return formatForeignKeyDisplayValue(value, state?.labels, state?.keyDataType);
+        if (!state) return displayCellValue(value);
+        if (state.sourceColumnIndexes.length === 1) {
+          return formatForeignKeyDisplayValue(value, [value], state.labels, state.keyDataTypes);
+        }
+        if (!row) return displayCellValue(value);
+        const tupleValues = state.sourceColumnIndexes.map((idx) => (idx === index ? value : row[idx]));
+        return formatForeignKeyDisplayValue(value, tupleValues, state.labels, state.keyDataTypes);
       }
       return applyColumnFormatter(value, formatter);
     };
@@ -13441,7 +13484,7 @@ async function resolvedRowDetailForCopy() {
     typeByColumn: columnTypeMap.value,
     resultColumnTypes: props.result.column_types,
     commentByColumn: columnCommentMap.value,
-    displayValue: (value, index) => formatCellCached(value, index),
+    displayValue: (value, index, row) => formatCellCached(value, index, undefined, row),
     isEditableColumn: (columnIndex) => canEditGridCellDetail({ canEditCell: canEditCellItem(item, columnIndex), isDraft: !!item.isDraft }),
   });
 }
@@ -13470,7 +13513,7 @@ async function resolvedColumnDetailForCopy() {
     typeByColumn: columnTypeMap.value,
     resultColumnTypes: props.result.column_types,
     commentByColumn: columnCommentMap.value,
-    displayValue: (value, index) => formatCellCached(value, index),
+    displayValue: (value, index, row) => formatCellCached(value, index, undefined, row),
   });
 }
 
@@ -13680,7 +13723,7 @@ const transposeRows = computed(() => {
     valueIndexes: visibleColumnIndexes.value,
     types: visibleColumnTypes.value.map((type) => (type ? shortTypeName(compactHeaderColumnType(type)) : "")),
     comments: visibleColumnComments.value,
-    displayValue: (value, _column, index) => formatCellCached(value, visibleColumnIndexes.value[index]),
+    displayValue: (value, _column, index, recordIndex) => formatCellCached(value, visibleColumnIndexes.value[index], undefined, displayItemAt(recordIndex)?.data),
   }).map((row, index) => ({ ...row, columnIndex: visibleColumnIndexes.value[index] }));
   if (!transposeColumnSortDirection.value) return rows;
   return [...rows].sort((left, right) => {
@@ -15371,15 +15414,76 @@ function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation 
   return cellForeignKeyAssociations(actualColIdx)[0] ?? null;
 }
 
-function formatterForeignKeyForColumn(columnIndex: number): ForeignKeyInfo | undefined {
-  return singleColumnForeignKey(singleTableForeignKeyAssociations(columnIndex)[0] ?? null);
+function resolvedForeignKeySourceColumnName(actualColIdx: number): string | undefined {
+  const displaySource = displaySourceForColumn(actualColIdx);
+  if (hasSourceRefs.value) {
+    return displaySource?.sourceColumn || undefined;
+  }
+  return foreignKeySourceColumnName({
+    context: props.context,
+    resultColumns: props.result.columns,
+    sourceColumns: props.sourceColumns,
+    displaySourceColumns: props.queryDisplaySourceColumns,
+    expectedSourceKey: displaySource?.sourceKey,
+    expectedTableName: props.tableMeta?.tableName,
+    identifierOptions: foreignKeyIdentifierOptions.value,
+    columnIndex: actualColIdx,
+  });
+}
+
+function availableForeignKeySourceColumnsForColumn(actualColIdx: number): string[] {
+  const displaySource = displaySourceForColumn(actualColIdx);
+  if (hasSourceRefs.value && displaySource?.sourceKey) {
+    const idOpts = foreignKeyIdentifierOptions.value;
+    const sameSource = (props.queryDisplaySourceColumns ?? []).filter((ref): ref is QueryResultSourceColumnRef => !!ref?.sourceColumn && ref.sourceKey === displaySource.sourceKey).map((ref) => ref.sourceColumn);
+    return [...new Set(sameSource)].filter((col) => !!foreignKeyColumnLookupKey(col, idOpts));
+  }
+  return virtualForeignKeySourceColumns.value;
+}
+
+function resolveForeignKeyDisplaySourceColumnIndexes(columnIndex: number, keyPairs: readonly { sourceColumn: string; refColumn: string }[]): number[] | undefined {
+  if (keyPairs.length === 1) return [columnIndex];
+  const idOpts = foreignKeyIdentifierOptions.value;
+  const sourceColumnIndexes = new Map<string, number>();
+  if (hasSourceRefs.value) {
+    const refs = props.queryDisplaySourceColumns ?? [];
+    const sourceKey = refs[columnIndex]?.sourceKey;
+    if (!sourceKey) return undefined;
+    for (let idx = 0; idx < refs.length; idx += 1) {
+      const ref = refs[idx];
+      if (!ref?.sourceColumn || ref.sourceKey !== sourceKey) continue;
+      const key = foreignKeyColumnLookupKey(ref.sourceColumn, idOpts);
+      if (key && !sourceColumnIndexes.has(key)) sourceColumnIndexes.set(key, idx);
+    }
+  } else {
+    for (let idx = 0; idx < props.result.columns.length; idx += 1) {
+      const sourceCol = foreignKeySourceColumnName({
+        context: props.context,
+        resultColumns: props.result.columns,
+        sourceColumns: props.sourceColumns,
+        identifierOptions: idOpts,
+        columnIndex: idx,
+      });
+      const key = foreignKeyColumnLookupKey(sourceCol, idOpts);
+      if (key && !sourceColumnIndexes.has(key)) sourceColumnIndexes.set(key, idx);
+    }
+  }
+  const indexes: number[] = [];
+  for (const pair of keyPairs) {
+    const idx = sourceColumnIndexes.get(foreignKeyColumnLookupKey(pair.sourceColumn, idOpts));
+    if (idx === undefined) return undefined;
+    indexes.push(idx);
+  }
+  return indexes;
 }
 
 function savedForeignKeyDisplayConfig(columnIndex: number): ForeignKeyDisplayConfig | undefined {
   const formatter = savedColumnFormatter(columnIndex);
   if (formatter?.kind !== "foreign-key-display") return undefined;
-  const foreignKey = formatterForeignKeyForColumn(columnIndex);
-  return foreignKeyDisplayConfigIsUsable(formatter, foreignKey, props.tableMeta?.schema || props.schema) ? formatter : undefined;
+  const associations = cellForeignKeyAssociations(columnIndex);
+  const displaySource = displaySourceForColumn(columnIndex);
+  const currentSchema = displaySource?.schema || props.tableMeta?.schema || props.schema;
+  return foreignKeyDisplayConfigIsUsable(formatter, associations, currentSchema, foreignKeyIdentifierOptions.value) ? formatter : undefined;
 }
 
 async function loadForeignKeyDisplayLabels() {
@@ -15387,104 +15491,154 @@ async function loadForeignKeyDisplayLabels() {
   foreignKeyDisplayLabels.value = new Map();
   clearCellFormatCache();
   scheduleCanvasDraw();
-  if (!props.connectionId || !props.tableMeta) return;
+  if (!props.connectionId || (!props.tableMeta && !hasSourceRefs.value)) return;
 
   const configuredColumns = props.result.columns.flatMap((_, columnIndex) => (savedForeignKeyDisplayConfig(columnIndex) ? [columnIndex] : []));
   await Promise.all(
     configuredColumns.map(async (columnIndex) => {
       const config = savedForeignKeyDisplayConfig(columnIndex);
       if (!config) return;
-      const schema = config.refSchema || props.tableMeta?.schema || props.schema || (isSchemaAware(resolvedDatabaseType.value) ? "" : props.database) || "";
+      const displaySource = displaySourceForColumn(columnIndex);
+      const isDbTree = foreignKeyDatabaseTreeHierarchy.value;
+      const baseDatabase = displaySource?.database || props.database || props.tableMeta?.database || "";
+      const targetDatabase = isDbTree && config.refSchema ? config.refSchema : baseDatabase;
+      const schema = config.refSchema || displaySource?.schema || props.tableMeta?.schema || props.schema || (isSchemaAware(resolvedDatabaseType.value) ? "" : targetDatabase) || "";
+      const selectSchema = isDbTree && config.refSchema ? "" : schema;
+      const executionDatabase = isDbTree && config.refSchema ? config.refSchema : (props.executionDatabase ?? targetDatabase);
       try {
-        const columns = await foreignKeyDisplayRequests.request(requestGeneration, JSON.stringify(["columns", props.connectionId, props.database || "", props.tableMeta?.catalog || "", schema, config.refTable]), () =>
-          api.getColumns(props.connectionId!, props.database || "", schema, config.refTable, props.tableMeta?.catalog),
+        const columns = await foreignKeyDisplayRequests.request(requestGeneration, JSON.stringify(["columns", props.connectionId, targetDatabase, props.tableMeta?.catalog || "", schema, config.refTable]), () =>
+          api.getColumns(props.connectionId!, targetDatabase, schema, config.refTable, props.tableMeta?.catalog),
         );
         if (!columns || !foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
-        const refColumnInfo = columns.find((column) => column.name === config.refColumn);
-        if (!refColumnInfo) return;
+        const keyPairs = config.keyPairs;
+        const refColumnInfos = keyPairs.map((pair) => columns.find((column) => column.name === pair.refColumn));
+        if (refColumnInfos.some((info) => !info)) return;
+        const resolvedRefColumnInfos = refColumnInfos as ColumnInfo[];
         if (config.referenceMode === "manual") {
-          const referenceKeys = await foreignKeyDisplayRequests.request(requestGeneration, JSON.stringify(["reference-keys", props.connectionId, props.database || "", props.tableMeta?.catalog || "", schema, config.refTable]), () =>
-            api.listReferenceKeys(props.connectionId!, props.database || "", schema, config.refTable, props.tableMeta?.catalog),
+          const referenceKeys = await foreignKeyDisplayRequests.request(requestGeneration, JSON.stringify(["reference-keys", props.connectionId, targetDatabase, props.tableMeta?.catalog || "", schema, config.refTable]), () =>
+            api.listReferenceKeys(props.connectionId!, targetDatabase, schema, config.refTable, props.tableMeta?.catalog),
           );
           if (!referenceKeys || !foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
-          if (!manualReferenceKeyColumnIsUnique(columns, referenceKeys, config.refColumn, config.filter)) {
+          const primaryRefColumn = keyPairs[0]!.refColumn;
+          const extraRefColumns = keyPairs.slice(1).map((pair) => pair.refColumn);
+          if (!manualReferenceKeyColumnIsUnique(columns, referenceKeys, primaryRefColumn, config.filter, extraRefColumns)) {
             appendDebugLog("warn", "[DBX][DataGrid:foreign-key-display:unsafe-manual-reference]", {
               column: props.result.columns[columnIndex],
-              reference: `${schema}.${config.refTable}.${config.refColumn}`,
+              reference: `${schema}.${config.refTable}.${keyPairs.map((pair) => pair.refColumn).join(",")}`,
             });
             return;
           }
         }
-        const keyDataType = refColumnInfo.data_type;
-        const values = collectForeignKeyDisplayValues(props.result.rows, columnIndex, keyDataType);
-        if (!values.length) return;
-        const labels = new Map<string, string>();
-        for (const batch of splitForeignKeyDisplayValues(values)) {
-          if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
-          const whereInput = await buildColumnValuesFilterCondition({
+
+        const sourceColumnIndexes = resolveForeignKeyDisplaySourceColumnIndexes(columnIndex, keyPairs);
+        if (!sourceColumnIndexes) return;
+        const refColumns = keyPairs.map((pair) => pair.refColumn);
+        const keyDataTypes = resolvedRefColumnInfos.map((info) => info.data_type);
+        const tuples = collectForeignKeyDisplayTuples(props.result.rows, sourceColumnIndexes, keyDataTypes);
+        if (!tuples.length) return;
+
+        let filterCondition: string | undefined;
+        if (config.filter) {
+          const filter = config.filter;
+          const filterColumnInfo = columns.find((column) => column.name === filter.column);
+          filterCondition = await buildDataGridContextFilterCondition({
             databaseType: resolvedDatabaseType.value,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
-            columnName: config.refColumn,
-            columnInfo: refColumnInfo,
-            values: batch,
+            columnName: filter.column,
+            mode: filter.mode,
+            value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
+            values: filterModeUsesList(filter.mode) ? parseFilterValues(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value) : undefined,
+            endValue: filterModeUsesRange(filter.mode) ? parseFilterValue(filter.endValue ?? "", filterColumnInfo, resolvedDatabaseType.value) : undefined,
+            columnInfo: filterColumnInfo,
           });
-          if (!whereInput) continue;
-          let lookupWhereInput = whereInput;
-          if (config.filter) {
-            const filter = config.filter;
-            const filterColumnInfo = columns.find((column) => column.name === filter.column);
-            const filterCondition = await buildDataGridContextFilterCondition({
+        }
+
+        const identifierQuote = connectionStore.connectionIdentifierQuote?.(props.connectionId);
+        const prefixConditionCache = new Map<string, string | undefined>();
+        const labels = new Map<string, string>();
+        for (const batch of splitForeignKeyDisplayBatches(tuples, keyDataTypes)) {
+          if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
+          const groupConditions: string[] = [];
+          const batchTuples: CellValue[][] = [];
+          for (const group of batch) {
+            const pairConditions: Array<string | undefined> = [];
+            for (let prefixIndex = 0; prefixIndex < group.prefixValues.length; prefixIndex += 1) {
+              const prefixValue = group.prefixValues[prefixIndex]!;
+              const cacheKey = `${prefixIndex}\u0000${foreignKeyDisplayValueKey(prefixValue, keyDataTypes[prefixIndex]) ?? ""}`;
+              let condition: string | undefined;
+              if (prefixConditionCache.has(cacheKey)) {
+                condition = prefixConditionCache.get(cacheKey);
+              } else {
+                condition = await buildColumnValuesFilterCondition({
+                  databaseType: resolvedDatabaseType.value,
+                  identifierQuote,
+                  columnName: refColumns[prefixIndex]!,
+                  columnInfo: resolvedRefColumnInfos[prefixIndex],
+                  values: [prefixValue],
+                });
+                prefixConditionCache.set(cacheKey, condition);
+              }
+              pairConditions.push(condition);
+            }
+            const lastIndex = refColumns.length - 1;
+            const lastCondition = await buildColumnValuesFilterCondition({
               databaseType: resolvedDatabaseType.value,
-              identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
-              columnName: filter.column,
-              mode: filter.mode,
-              value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
-              values: filterModeUsesList(filter.mode) ? parseFilterValues(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value) : undefined,
-              endValue: filterModeUsesRange(filter.mode) ? parseFilterValue(filter.endValue ?? "", filterColumnInfo, resolvedDatabaseType.value) : undefined,
-              columnInfo: filterColumnInfo,
+              identifierQuote,
+              columnName: refColumns[lastIndex]!,
+              columnInfo: resolvedRefColumnInfos[lastIndex],
+              values: group.lastValues,
             });
-            lookupWhereInput = combineWhereInputs(whereInput, filterCondition) ?? whereInput;
+            pairConditions.push(lastCondition);
+            const combinedGroup = combineForeignKeyConditions(pairConditions);
+            if (!combinedGroup) continue;
+            groupConditions.push(combinedGroup);
+            for (const lastValue of group.lastValues) {
+              batchTuples.push([...group.prefixValues, lastValue]);
+            }
           }
+          if (!groupConditions.length || !batchTuples.length) continue;
+          const whereInput = groupConditions.length === 1 ? groupConditions[0]! : groupConditions.map((condition) => `(${condition})`).join(" OR ");
+          const lookupWhereInput = filterCondition ? (combineWhereInputs(whereInput, filterCondition) ?? whereInput) : whereInput;
           const sql = await buildTableSelectSql({
             databaseType: resolvedDatabaseType.value,
             driverProfile: connectionStore.getConfig(props.connectionId!)?.driver_profile,
             serverVersion: connectionStore.getConfig(props.connectionId!)?.database_info?.productVersion,
-            identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+            identifierQuote,
             catalog: props.tableMeta?.catalog,
-            database: props.database,
-            schema,
+            database: targetDatabase,
+            schema: selectSchema,
             tableName: config.refTable,
-            columns: [config.refColumn, config.displayColumn],
+            columns: [...new Set([...refColumns, config.displayColumn])],
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             whereInput: lookupWhereInput,
-            limit: batch.length,
+            limit: batchTuples.length,
           });
           if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
           const requestKey = foreignKeyDisplayLookupRequestKey({
             connectionId: props.connectionId!,
-            database: props.executionDatabase ?? props.database ?? "",
+            database: executionDatabase,
             catalog: props.tableMeta?.catalog,
-            schema,
+            schema: selectSchema,
             table: config.refTable,
-            refColumn: config.refColumn,
+            refColumns,
             displayColumn: config.displayColumn,
-            keyDataType,
+            keyDataTypes,
             filter: config.filter,
-            values: batch,
+            tuples: batchTuples,
           });
           const result = await foreignKeyDisplayRequests.request(requestGeneration, requestKey, () =>
-            api.executeQuery(props.connectionId!, props.executionDatabase ?? props.database ?? "", sql, schema, undefined, {
-              maxRows: batch.length,
-              fetchSize: batch.length,
-              pageSize: batch.length,
+            api.executeQuery(props.connectionId!, executionDatabase, sql, selectSchema, undefined, {
+              maxRows: batchTuples.length,
+              fetchSize: batchTuples.length,
+              pageSize: batchTuples.length,
             }),
           );
           if (!result || !foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
-          for (const [key, label] of foreignKeyDisplayMapFromResult(result, config.refColumn, config.displayColumn, keyDataType)) if (!labels.has(key)) labels.set(key, label);
+          for (const [key, label] of foreignKeyDisplayMapFromResult(result, refColumns, config.displayColumn, keyDataTypes)) if (!labels.has(key)) labels.set(key, label);
         }
         if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
         const next = new Map(foreignKeyDisplayLabels.value);
-        next.set(columnIndex, { keyDataType, labels });
+        next.set(columnIndex, { sourceColumnIndexes, keyDataTypes, labels });
         foreignKeyDisplayLabels.value = next;
       } catch (error: any) {
         if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
@@ -15501,7 +15655,7 @@ async function loadForeignKeyDisplayLabels() {
 }
 
 watch(
-  () => [props.result, currentForeignKeyTableIdentity.value, foreignKeysLoaded.value, JSON.stringify(settingsStore.editorSettings.columnFormatters)] as const,
+  () => [props.result, currentForeignKeyTableIdentity.value, foreignKeysLoaded.value, tableVirtualForeignKeys.value, sourceForeignKeyAssociationsMaps.value, JSON.stringify(settingsStore.editorSettings.columnFormatters)] as const,
   () => {
     void loadForeignKeyDisplayLabels();
   },
@@ -15542,7 +15696,7 @@ function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKe
 
 function foreignKeyTargetMenuLabel(association: ForeignKeyAssociation, actualColIdx?: number): string {
   const displaySource = actualColIdx !== undefined ? displaySourceForColumn(actualColIdx) : undefined;
-  const target = formatForeignKeyTargetLabel(association.foreignKey, displaySource?.schema || props.tableMeta?.schema || props.schema, foreignKeyIdentifierOptions.value);
+  const target = formatForeignKeyTargetLabel(association, displaySource?.schema || props.tableMeta?.schema || props.schema, foreignKeyIdentifierOptions.value);
   return association.virtual ? `${target} (${t("grid.virtualForeignKeyBadge")})` : target;
 }
 
@@ -15629,11 +15783,12 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number,
   );
   const condition = combineForeignKeyConditions(conditions);
   if (!condition) return null;
+  const focusFk = foreignKeyPairForColumn(association, resolvedForeignKeySourceColumnName(actualColIdx), foreignKeyIdentifierOptions.value);
   return foreignKeyNavigationTarget({
     connectionId: props.connectionId,
     database: displaySource?.database || props.database || props.tableMeta?.database || "",
     currentSchema: displaySource?.schema || props.tableMeta?.schema || props.schema,
-    fk: association.foreignKey,
+    fk: focusFk,
     whereInput: condition,
     connection: connectionStore.getConfig(props.connectionId),
     databaseType: resolvedDatabaseType.value,
@@ -17022,7 +17177,7 @@ function openGridSnapshot() {
         if (val === null || val === undefined) return null;
         const visibleColIdx = columnIndexes[cellIdx];
         const actualColIdx = visibleColIdx !== undefined ? visibleColumnIndexes.value[visibleColIdx] : undefined;
-        return formatCellCached(val, actualColIdx);
+        return formatCellCached(val, actualColIdx, undefined, rowSelection ? row : undefined);
       }),
     ),
     title: props.exportFileBaseName || props.result.sourceLabel || undefined,
@@ -18093,11 +18248,27 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
                               <div v-else-if="formatterKind === 'foreign-key-display'" class="space-y-3">
                                 <template v-if="!formatterForeignKeyManual">
-                                  <div class="rounded border bg-muted/30 px-2.5 py-2 text-xs">
+                                  <div v-if="formatterForeignKeyAssociationOptions.length > 1" class="space-y-1.5">
+                                    <div class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterForeignKeyTarget") }}</div>
+                                    <Select :model-value="String(formatterForeignKeyAssociationIndex)" @update:model-value="(value: any) => selectFormatterForeignKeyAssociation(String(value), col.actualColIdx)">
+                                      <SelectTrigger class="h-8 font-mono text-xs">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem v-for="option in formatterForeignKeyAssociationOptions" :key="option.value" :value="option.value" class="font-mono text-xs">
+                                          {{ option.label }}
+                                        </SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div v-else class="rounded border bg-muted/30 px-2.5 py-2 text-xs">
                                     <div class="text-[11px] text-muted-foreground">{{ t("grid.formatterForeignKeyTarget") }}</div>
-                                    <div class="mt-0.5 truncate font-mono" :title="`${formatterForeignKeyRefSchema ? `${formatterForeignKeyRefSchema}.` : ''}${formatterForeignKeyRefTable}.${formatterForeignKeyRefColumn}`">
-                                      {{ formatterForeignKeyRefSchema ? `${formatterForeignKeyRefSchema}.` : "" }}{{ formatterForeignKeyRefTable }}.{{ formatterForeignKeyRefColumn }}
+                                    <div class="mt-0.5 truncate font-mono" :title="formatterForeignKeyTargetLabel">
+                                      {{ formatterForeignKeyTargetLabel }}
                                     </div>
+                                  </div>
+                                  <div v-if="formatterForeignKeyAutoPairs.length > 1" class="rounded border bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                                    {{ formatterForeignKeyAutoPairs.map((pair) => `${pair.sourceColumn} → ${pair.refColumn}`).join(", ") }}
                                   </div>
                                   <div class="space-y-1.5">
                                     <div class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterForeignKeyDisplayColumn") }}</div>
@@ -18190,6 +18361,52 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                         item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
                                         @update:model-value="(value: any) => (formatterForeignKeyDisplayColumn = String(value))"
                                       />
+                                    </div>
+                                  </div>
+                                  <div v-if="formatterForeignKeyRefTable && formatterForeignKeyAvailableSourceColumns.length > 0" class="space-y-2 border-t pt-2.5">
+                                    <div class="flex items-center justify-between gap-2">
+                                      <span class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterForeignKeyExtraColumns") }}</span>
+                                      <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-[11px]" :disabled="formatterForeignKeyExtraPairs.length >= formatterForeignKeyAvailableSourceColumns.length" @click="addFormatterForeignKeyExtraPair">
+                                        <Plus class="h-3 w-3" />
+                                        {{ t("grid.formatterForeignKeyAddColumnPair") }}
+                                      </Button>
+                                    </div>
+                                    <div v-if="formatterForeignKeyExtraPairs.length > 0" class="space-y-1.5">
+                                      <div v-for="(pair, pairIndex) in formatterForeignKeyExtraPairs" :key="pairIndex" class="flex items-center gap-1.5">
+                                        <div class="min-w-0 flex-1">
+                                          <SearchableSelect
+                                            :model-value="pair.sourceColumn"
+                                            :options="formatterForeignKeyAvailableSourceColumns"
+                                            :placeholder="t('grid.virtualForeignKeySourceColumn')"
+                                            :search-placeholder="t('grid.searchColumn')"
+                                            :empty-text="t('grid.noColumnsFound')"
+                                            :trigger-class="['border border-input h-8 pl-2 text-xs']"
+                                            item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
+                                            @update:model-value="(value: any) => updateFormatterForeignKeyExtraPairSource(pairIndex, String(value ?? ''))"
+                                          />
+                                        </div>
+                                        <ArrowRight class="h-3 w-3 shrink-0 text-muted-foreground" />
+                                        <div class="min-w-0 flex-1">
+                                          <SearchableSelect
+                                            :model-value="pair.refColumn"
+                                            :options="formatterForeignKeyColumns.map((column) => column.name)"
+                                            :placeholder="t('grid.formatterForeignKeyReferenceColumn')"
+                                            :search-placeholder="t('grid.searchColumn')"
+                                            :empty-text="formatterForeignKeyColumnsError || t('grid.noColumnsFound')"
+                                            :loading-text="t('common.loading')"
+                                            :loading="formatterForeignKeyColumnsLoading"
+                                            :trigger-class="['border border-input h-8 pl-2 text-xs']"
+                                            item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
+                                            @update:model-value="(value: any) => updateFormatterForeignKeyExtraPairRef(pairIndex, String(value ?? ''))"
+                                          />
+                                        </div>
+                                        <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" :title="t('grid.virtualForeignKeyRemoveColumnPair')" @click="removeFormatterForeignKeyExtraPair(pairIndex)">
+                                          <Trash2 class="h-3.5 w-3.5" />
+                                        </Button>
+                                      </div>
+                                    </div>
+                                    <div v-if="formatterForeignKeyManualHasDuplicatePairs" class="text-[11px] leading-4 text-destructive">
+                                      {{ t("grid.virtualForeignKeyDuplicateColumnError") }}
                                     </div>
                                   </div>
                                   <div class="space-y-2 border-t pt-2.5">
@@ -18744,7 +18961,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           </template>
                           <template v-else-if="booleanCellsUseCheckbox && isBooleanGridCell(item, col.actualColIdx) && item.data[col.actualColIdx] === null && canEditCellItem(item, col.actualColIdx)">
                             <span class="italic text-muted-foreground cursor-pointer select-none" @click.stop="cycleBooleanGridCell(item, col.actualColIdx, $event)">{{
-                              firstLineCellDisplayValue(newRowCellPlaceholder(item, col.actualColIdx) ?? formatCellCached(item.data[col.actualColIdx], col.actualColIdx), flatteningMultiLineEnabled)
+                              firstLineCellDisplayValue(newRowCellPlaceholder(item, col.actualColIdx) ?? formatCellCached(item.data[col.actualColIdx], col.actualColIdx, undefined, item.data), flatteningMultiLineEnabled)
                             }}</span>
                           </template>
                           <template v-else>

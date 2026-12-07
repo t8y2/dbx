@@ -28,8 +28,8 @@ describe("settingsStore virtual foreign keys", () => {
 
     store.upsertVirtualForeignKey({
       connectionId: "conn-1",
-      source: { database: "shop", schema: "public", table: "orders", column: "customer_id" },
-      target: { database: "shop", schema: "public", table: "customers", column: "id" },
+      source: { database: "shop", schema: "public", table: "orders", columns: ["customer_id"] },
+      target: { database: "shop", schema: "public", table: "customers", columns: ["id"] },
       bidirectional: false,
     });
 
@@ -38,13 +38,13 @@ describe("settingsStore virtual foreign keys", () => {
 
     const imported = store.importVirtualForeignKeys("conn-1", [
       {
-        source: { database: "shop", schema: "public", table: "customers", column: "id" },
-        target: { database: "shop", schema: "public", table: "orders", column: "customer_id" },
+        source: { database: "shop", schema: "public", table: "customers", columns: ["id"] },
+        target: { database: "shop", schema: "public", table: "orders", columns: ["customer_id"] },
         bidirectional: false,
       },
       {
-        source: { database: "shop", schema: "public", table: "invoices", column: "customer_id" },
-        target: { database: "shop", schema: "public", table: "customers", column: "id" },
+        source: { database: "shop", schema: "public", table: "invoices", columns: ["customer_id"] },
+        target: { database: "shop", schema: "public", table: "customers", columns: ["id"] },
         bidirectional: true,
       },
     ]);
@@ -56,8 +56,8 @@ describe("settingsStore virtual foreign keys", () => {
 
     store.upsertVirtualForeignKey({
       connectionId: "conn-2",
-      source: { database: "crm", table: "tickets", column: "owner_id" },
-      target: { database: "crm", table: "agents", column: "id" },
+      source: { database: "crm", table: "tickets", columns: ["owner_id"] },
+      target: { database: "crm", table: "agents", columns: ["id"] },
       bidirectional: true,
     });
     expect(store.editorSettings.virtualForeignKeys).toHaveLength(3);
@@ -68,5 +68,39 @@ describe("settingsStore virtual foreign keys", () => {
     store.clearVirtualForeignKeysForConnection("conn-1");
     expect(store.editorSettings.virtualForeignKeys).toHaveLength(1);
     expect(store.editorSettings.virtualForeignKeys[0]?.connectionId).toBe("conn-2");
+  });
+
+  it("upserts and imports composite multi-column virtual foreign keys and upgrades reversed pair order", async () => {
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    store.upsertVirtualForeignKey(
+      {
+        connectionId: "conn-comp",
+        source: { database: "shop", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+        target: { database: "shop", schema: "public", table: "customers", columns: ["tenant_id", "id"] },
+        bidirectional: false,
+      },
+      { databaseType: "postgres" },
+    );
+
+    expect(store.editorSettings.virtualForeignKeys).toHaveLength(1);
+    expect(store.editorSettings.virtualForeignKeys[0]?.source.columns).toEqual(["tenant_id", "customer_id"]);
+
+    const imported = store.importVirtualForeignKeys(
+      "conn-comp",
+      [
+        {
+          source: { database: "shop", schema: "public", table: "customers", columns: ["id", "tenant_id"] },
+          target: { database: "shop", schema: "public", table: "orders", columns: ["customer_id", "tenant_id"] },
+          bidirectional: false,
+        },
+      ],
+      { databaseType: "postgres" },
+    );
+    expect(imported.added).toBe(0);
+    expect(imported.upgraded).toBe(1);
+    expect(store.editorSettings.virtualForeignKeys).toHaveLength(1);
+    expect(store.editorSettings.virtualForeignKeys[0]?.bidirectional).toBe(true);
   });
 });

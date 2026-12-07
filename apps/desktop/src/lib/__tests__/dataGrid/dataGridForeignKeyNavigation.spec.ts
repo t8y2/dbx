@@ -10,6 +10,7 @@ import {
   foreignKeyCellNavigable,
   foreignKeyMetadataRequestCurrent,
   foreignKeyNavigationTarget,
+  foreignKeyPairForColumn,
   foreignKeySourceColumnName,
   foreignKeySourceIdentities,
   foreignKeyTableIdentity,
@@ -363,8 +364,10 @@ describe("buildColumnForeignKeyAssociationsMap with virtual foreign keys", () =>
   });
 
   it("formats target labels omitting the current schema when unchanged", () => {
-    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "public", ref_table: "customers", ref_column: "id" }), "public")).toBe("customers.id");
-    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "crm", ref_table: "customers", ref_column: "id" }), "public")).toBe("crm.customers.id");
+    const sameSchema = buildColumnForeignKeyMap([fk({ ref_schema: "public", ref_table: "customers", ref_column: "id" })]).get("customer_id")!;
+    const crossSchema = buildColumnForeignKeyMap([fk({ ref_schema: "crm", ref_table: "customers", ref_column: "id" })]).get("customer_id")!;
+    expect(formatForeignKeyTargetLabel(sameSchema, "public")).toBe("customers.id");
+    expect(formatForeignKeyTargetLabel(crossSchema, "public")).toBe("crm.customers.id");
   });
 
   it("preserves PostgreSQL quoted mixed-case column and schema names without merging distinct columns", () => {
@@ -383,8 +386,34 @@ describe("buildColumnForeignKeyAssociationsMap with virtual foreign keys", () =>
     expect(map.get("customerid")?.map((a) => `${a.foreignKey.ref_schema}.${a.foreignKey.ref_table}.${a.foreignKey.ref_column}:${a.virtual ? "v" : "p"}`)).toEqual(["public.customers.id:v"]);
 
     // Schema label omits only exact-matching schema on PostgreSQL
-    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "Public", ref_table: "Customers", ref_column: "ID" }), "public", pgOpts)).toBe("Public.Customers.ID");
-    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "Public", ref_table: "Customers", ref_column: "ID" }), "Public", pgOpts)).toBe("Customers.ID");
+    expect(formatForeignKeyTargetLabel(map.get("CustomerID")![0]!, "public", pgOpts)).toBe("Public.Customers.ID");
+    expect(formatForeignKeyTargetLabel(map.get("CustomerID")![0]!, "Public", pgOpts)).toBe("Customers.ID");
+  });
+
+  it("groups composite virtual FKs, deduplicates identical physical composite targets, and formats composite target labels", () => {
+    const physical = [fk({ name: "fk_phys_comp", column: "tenant_id", ref_schema: "public", ref_table: "customers", ref_column: "tenant_id" }), fk({ name: "fk_phys_comp", column: "customer_id", ref_schema: "public", ref_table: "customers", ref_column: "id" })];
+    const virtual = [
+      // Identical composite virtual FK (reordered) must be deduplicated in favor of physical
+      fk({ name: "dbx_vfk:dup:fwd", column: "customer_id", ref_schema: "public", ref_table: "customers", ref_column: "id" }),
+      fk({ name: "dbx_vfk:dup:fwd", column: "tenant_id", ref_schema: "public", ref_table: "customers", ref_column: "tenant_id" }),
+      // Distinct composite virtual FK sharing tenant_id must be kept
+      fk({ name: "dbx_vfk:extra:fwd", column: "tenant_id", ref_schema: "crm", ref_table: "accounts", ref_column: "tenant_id" }),
+      fk({ name: "dbx_vfk:extra:fwd", column: "customer_id", ref_schema: "crm", ref_table: "accounts", ref_column: "account_id" }),
+    ];
+
+    const map = buildColumnForeignKeyAssociationsMap(physical, virtual, { databaseType: "postgres" });
+    const customerTargets = map.get("customer_id") ?? [];
+    expect(customerTargets).toHaveLength(2);
+    expect(customerTargets[0]?.virtual).toBeUndefined();
+    expect(customerTargets[0]?.columnPairs).toHaveLength(2);
+    expect(customerTargets[1]?.virtual).toBe(true);
+    expect(customerTargets[1]?.columnPairs).toHaveLength(2);
+    expect(map.get("tenant_id")).toEqual(customerTargets);
+
+    expect(formatForeignKeyTargetLabel(customerTargets[0]!, "public", { databaseType: "postgres" })).toBe("customers.(tenant_id, id)");
+    expect(formatForeignKeyTargetLabel(customerTargets[1]!, "public", { databaseType: "postgres" })).toBe("crm.accounts.(tenant_id, account_id)");
+    expect(foreignKeyPairForColumn(customerTargets[0]!, "customer_id", { databaseType: "postgres" }).ref_column).toBe("id");
+    expect(foreignKeyPairForColumn(customerTargets[0]!, "tenant_id", { databaseType: "postgres" }).ref_column).toBe("tenant_id");
   });
 });
 

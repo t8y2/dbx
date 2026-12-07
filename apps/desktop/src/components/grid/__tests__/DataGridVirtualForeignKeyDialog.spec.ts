@@ -150,7 +150,7 @@ describe("DataGridVirtualForeignKeyDialog", () => {
 
     const selects = host.querySelectorAll("select");
     expect(selects).toHaveLength(4);
-    const targetTableSelect = selects[2]!;
+    const targetTableSelect = host.querySelector("[data-virtual-fk-target-table]") as HTMLSelectElement;
     targetTableSelect.value = "DS_CUSTOMER";
     targetTableSelect.dispatchEvent(new Event("change"));
     await flushPromises();
@@ -165,8 +165,8 @@ describe("DataGridVirtualForeignKeyDialog", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith({
       connectionId: "conn-h2",
-      source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", column: "CUSTOMER_ID" },
-      target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", column: "ID" },
+      source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", columns: ["CUSTOMER_ID"] },
+      target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["ID"] },
       bidirectional: true,
     });
   });
@@ -194,8 +194,8 @@ describe("DataGridVirtualForeignKeyDialog", () => {
       version: 1,
       rules: [
         {
-          source: { schema: "PUBLIC", table: "DS_ORDER", column: "CUSTOMER_ID" },
-          target: { schema: "PUBLIC", table: "DS_CUSTOMER", column: "ID" },
+          source: { schema: "PUBLIC", table: "DS_ORDER", columns: ["CUSTOMER_ID"] },
+          target: { schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["ID"] },
           bidirectional: true,
         },
       ],
@@ -214,8 +214,8 @@ describe("DataGridVirtualForeignKeyDialog", () => {
       {
         id: "vfk_demo",
         connectionId: "conn-h2",
-        source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", column: "CUSTOMER_ID" },
-        target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", column: "ID" },
+        source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", columns: ["CUSTOMER_ID"] },
+        target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["ID"] },
         bidirectional: true,
         note: "Order customer",
       },
@@ -254,13 +254,12 @@ describe("DataGridVirtualForeignKeyDialog", () => {
     });
     await flushPromises();
 
-    const selects = host.querySelectorAll("select");
-    const targetTableSelect = selects[2]!;
+    const targetTableSelect = host.querySelector("[data-virtual-fk-target-table]") as HTMLSelectElement;
     targetTableSelect.value = "orders";
     targetTableSelect.dispatchEvent(new Event("change"));
     await flushPromises();
 
-    const targetColSelect = selects[3]!;
+    const targetColSelect = host.querySelector("[data-virtual-fk-target-column]") as HTMLSelectElement;
     targetColSelect.value = "customerid";
     targetColSelect.dispatchEvent(new Event("change"));
     await nextTick();
@@ -272,9 +271,85 @@ describe("DataGridVirtualForeignKeyDialog", () => {
 
     expect(onSave).toHaveBeenCalledWith({
       connectionId: "conn-h2",
-      source: { database: "app_db", schema: "public", table: "orders", column: "CustomerID" },
-      target: { database: "app_db", schema: "public", table: "orders", column: "customerid" },
+      source: { database: "app_db", schema: "public", table: "orders", columns: ["CustomerID"] },
+      target: { database: "app_db", schema: "public", table: "orders", columns: ["customerid"] },
       bidirectional: true,
     });
+  });
+
+  it("supports creating multi-column composite virtual foreign keys and blocks duplicate columns", async () => {
+    apiMocks.listSchemas.mockResolvedValueOnce(["PUBLIC"]);
+    apiMocks.listTables.mockResolvedValueOnce([{ name: "DS_CUSTOMER", table_type: "TABLE" }]);
+    apiMocks.getColumns.mockResolvedValueOnce([
+      { name: "TENANT_ID", data_type: "VARCHAR", nullable: false, is_primary_key: true },
+      { name: "ID", data_type: "INTEGER", nullable: false, is_primary_key: true },
+      { name: "DISPLAY_NAME", data_type: "VARCHAR", nullable: false, is_primary_key: false },
+    ]);
+
+    const { host, onSave } = mountDialog({
+      columns: ["TENANT_ID", "CUSTOMER_ID", "AMOUNT"],
+      initialColumn: "TENANT_ID",
+    });
+    await flushPromises();
+
+    const targetTableSelect = host.querySelector("[data-virtual-fk-target-table]") as HTMLSelectElement;
+    targetTableSelect.value = "DS_CUSTOMER";
+    targetTableSelect.dispatchEvent(new Event("change"));
+    await flushPromises();
+
+    // Add a second column pair
+    const addPairBtn = host.querySelector("[data-virtual-fk-add-pair]") as HTMLButtonElement;
+    addPairBtn.click();
+    await nextTick();
+
+    const pairRows = host.querySelectorAll("[data-virtual-fk-pair-row]");
+    expect(pairRows).toHaveLength(2);
+
+    const sourceSelects = host.querySelectorAll<HTMLSelectElement>("[data-virtual-fk-source-column]");
+    const targetSelects = host.querySelectorAll<HTMLSelectElement>("[data-virtual-fk-target-column]");
+    expect(sourceSelects[0]?.value).toBe("TENANT_ID");
+    expect(sourceSelects[1]?.value).toBe("CUSTOMER_ID");
+
+    // Picking a duplicate target column disables save and shows error
+    targetSelects[1]!.value = "TENANT_ID";
+    targetSelects[1]!.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    const addButton = host.querySelector("[data-virtual-fk-add]") as HTMLButtonElement;
+    expect(addButton.disabled).toBe(true);
+    expect(host.textContent).toContain("grid.virtualForeignKeyDuplicateColumnError");
+
+    // Selecting distinct target column enables save and emits composite columns
+    targetSelects[1]!.value = "ID";
+    targetSelects[1]!.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    expect(addButton.disabled).toBe(false);
+    addButton.click();
+    await nextTick();
+
+    expect(onSave).toHaveBeenCalledWith({
+      connectionId: "conn-h2",
+      source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", columns: ["TENANT_ID", "CUSTOMER_ID"] },
+      target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["TENANT_ID", "ID"] },
+      bidirectional: true,
+    });
+  });
+
+  it("renders composite saved rules with grouped column formatting", async () => {
+    const existing: VirtualForeignKeyRule[] = [
+      {
+        id: "vfk_comp_demo",
+        connectionId: "conn-h2",
+        source: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_ORDER", columns: ["TENANT_ID", "CUSTOMER_ID"] },
+        target: { database: "DATASKIP_DEMO", schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["TENANT_ID", "ID"] },
+        bidirectional: true,
+      },
+    ];
+    const { host } = mountDialog({ rules: existing });
+    await flushPromises();
+
+    expect(host.textContent).toContain("DATASKIP_DEMO.PUBLIC.DS_ORDER.(TENANT_ID, CUSTOMER_ID)");
+    expect(host.textContent).toContain("DATASKIP_DEMO.PUBLIC.DS_CUSTOMER.(TENANT_ID, ID)");
   });
 });

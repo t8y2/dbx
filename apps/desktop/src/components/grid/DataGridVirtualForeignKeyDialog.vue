@@ -13,7 +13,8 @@ import {
   exportPortableVirtualForeignKeyBundle,
   formatVirtualForeignKeyEndpoint,
   parsePortableVirtualForeignKeyBundle,
-  virtualForeignKeyEndpointsEqual,
+  virtualForeignKeyIdentifierKey,
+  virtualForeignKeyRuleIsSelfReference,
   virtualForeignKeysTouchingTable,
   type PortableVirtualForeignKeyRule,
   type VirtualForeignKeyEndpoint,
@@ -48,10 +49,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const sourceColumn = ref("");
+interface ColumnMappingRow {
+  sourceColumn: string;
+  targetColumn: string;
+}
+
+const columnPairs = ref<ColumnMappingRow[]>([{ sourceColumn: "", targetColumn: "" }]);
 const targetScope = ref("");
 const targetTable = ref("");
-const targetColumn = ref("");
 const bidirectional = ref(true);
 const note = ref("");
 
@@ -77,45 +82,74 @@ const defaultScope = computed(() => {
   return props.schema || props.database || "";
 });
 
+const identifierMatchOptions = computed<VirtualForeignKeyIdentifierMatchOptions>(() => ({
+  databaseType: props.databaseType,
+  databaseInfo: props.databaseInfo,
+}));
+
+const normalizedColumnPairs = computed(() =>
+  columnPairs.value.map((pair) => ({
+    sourceColumn: pair.sourceColumn.trim(),
+    targetColumn: pair.targetColumn.trim(),
+  })),
+);
+
+const allPairsComplete = computed(() => normalizedColumnPairs.value.length > 0 && normalizedColumnPairs.value.every((pair) => !!pair.sourceColumn && !!pair.targetColumn));
+
+const hasDuplicateColumns = computed(() => {
+  const seenSource = new Set<string>();
+  const seenTarget = new Set<string>();
+  for (const pair of normalizedColumnPairs.value) {
+    if (pair.sourceColumn) {
+      const key = virtualForeignKeyIdentifierKey(pair.sourceColumn, identifierMatchOptions.value);
+      if (seenSource.has(key)) return true;
+      seenSource.add(key);
+    }
+    if (pair.targetColumn) {
+      const key = virtualForeignKeyIdentifierKey(pair.targetColumn, identifierMatchOptions.value);
+      if (seenTarget.has(key)) return true;
+      seenTarget.add(key);
+    }
+  }
+  return false;
+});
+
 const sourceEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
-  const col = sourceColumn.value.trim();
-  if (!props.tableName || !col) return null;
+  if (!props.tableName || !allPairsComplete.value) return null;
+  const cols = normalizedColumnPairs.value.map((pair) => pair.sourceColumn);
   return {
     ...(props.database ? { database: props.database } : {}),
     ...(!props.databaseTreeHierarchy && props.schema ? { schema: props.schema } : {}),
     table: props.tableName,
-    column: col,
+    columns: cols,
   };
 });
 
 const targetEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
   const table = targetTable.value.trim();
-  const column = targetColumn.value.trim();
-  if (!table || !column) return null;
+  if (!table || !allPairsComplete.value) return null;
+  const cols = normalizedColumnPairs.value.map((pair) => pair.targetColumn);
   const scope = targetScope.value.trim();
   if (props.databaseTreeHierarchy) {
     return {
       ...(scope ? { database: scope } : props.database ? { database: props.database } : {}),
       table,
-      column,
+      columns: cols,
     };
   }
   return {
     ...(props.database ? { database: props.database } : {}),
     ...(scope ? { schema: scope } : {}),
     table,
-    column,
+    columns: cols,
   };
 });
 
-const identifierMatchOptions = computed<VirtualForeignKeyIdentifierMatchOptions>(() => ({
-  databaseType: props.databaseType,
-  databaseInfo: props.databaseInfo,
-}));
+const isSelfReference = computed(() => !!sourceEndpoint.value && !!targetEndpoint.value && virtualForeignKeyRuleIsSelfReference(sourceEndpoint.value, targetEndpoint.value, identifierMatchOptions.value));
 
-const isSelfReference = computed(() => !!sourceEndpoint.value && !!targetEndpoint.value && virtualForeignKeyEndpointsEqual(sourceEndpoint.value, targetEndpoint.value, identifierMatchOptions.value));
+const canSave = computed(() => !!props.connectionId && !!sourceEndpoint.value && !!targetEndpoint.value && !hasDuplicateColumns.value && !isSelfReference.value);
 
-const canSave = computed(() => !!props.connectionId && !!sourceEndpoint.value && !!targetEndpoint.value && !isSelfReference.value);
+const canAddColumnPair = computed(() => props.columns.length === 0 || columnPairs.value.length < props.columns.length);
 
 const tableScopedRules = computed(() =>
   virtualForeignKeysTouchingTable(props.rules, {
@@ -197,11 +231,13 @@ async function loadTargetColumns() {
     const columns = await api.getColumns(props.connectionId, targetDb, targetSch, targetTable.value, props.catalog);
     if (reqId !== columnRequestId || !props.open) return;
     const names = columns.map((col) => col.name);
-    if (targetColumn.value && !names.includes(targetColumn.value)) names.unshift(targetColumn.value);
+    for (const pair of columnPairs.value) {
+      if (pair.targetColumn && !names.includes(pair.targetColumn)) names.unshift(pair.targetColumn);
+    }
     columnOptions.value = names;
-    if (!targetColumn.value) {
+    if (columnPairs.value.length === 1 && !columnPairs.value[0]!.targetColumn) {
       const pk = columns.find((col) => col.is_primary_key)?.name;
-      targetColumn.value = pk ?? names[0] ?? "";
+      columnPairs.value[0]!.targetColumn = pk ?? names[0] ?? "";
     }
   } catch (error: any) {
     if (reqId !== columnRequestId) return;
@@ -214,15 +250,42 @@ async function loadTargetColumns() {
 function onSelectScope(value: unknown) {
   targetScope.value = String(value ?? "");
   targetTable.value = "";
-  targetColumn.value = "";
+  columnPairs.value = columnPairs.value.map((pair) => ({ ...pair, targetColumn: "" }));
   columnOptions.value = [];
   void loadTables();
 }
 
 function onSelectTargetTable(value: unknown) {
   targetTable.value = String(value ?? "");
-  targetColumn.value = "";
+  columnPairs.value = columnPairs.value.map((pair) => ({ ...pair, targetColumn: "" }));
   void loadTargetColumns();
+}
+
+function updatePairSourceColumn(index: number, value: unknown) {
+  const pair = columnPairs.value[index];
+  if (pair) pair.sourceColumn = String(value ?? "");
+}
+
+function updatePairTargetColumn(index: number, value: unknown) {
+  const pair = columnPairs.value[index];
+  if (pair) pair.targetColumn = String(value ?? "");
+}
+
+function addColumnPair() {
+  const usedSource = new Set(columnPairs.value.map((pair) => virtualForeignKeyIdentifierKey(pair.sourceColumn, identifierMatchOptions.value)).filter(Boolean));
+  const usedTarget = new Set(columnPairs.value.map((pair) => virtualForeignKeyIdentifierKey(pair.targetColumn, identifierMatchOptions.value)).filter(Boolean));
+  const nextSource = props.columns.find((col) => !usedSource.has(virtualForeignKeyIdentifierKey(col, identifierMatchOptions.value))) ?? "";
+  const nextSourceKey = virtualForeignKeyIdentifierKey(nextSource, identifierMatchOptions.value);
+  const matchingTarget = nextSourceKey ? columnOptions.value.find((col) => virtualForeignKeyIdentifierKey(col, identifierMatchOptions.value) === nextSourceKey && !usedTarget.has(nextSourceKey)) : undefined;
+  columnPairs.value.push({
+    sourceColumn: nextSource,
+    targetColumn: matchingTarget ?? "",
+  });
+}
+
+function removeColumnPair(index: number) {
+  if (columnPairs.value.length <= 1) return;
+  columnPairs.value.splice(index, 1);
 }
 
 function submitRule() {
@@ -234,8 +297,9 @@ function submitRule() {
     bidirectional: bidirectional.value,
     ...(note.value.trim() ? { note: note.value.trim() } : {}),
   });
+  const keepSource = columnPairs.value[0]?.sourceColumn || props.initialColumn || props.columns[0] || "";
   targetTable.value = "";
-  targetColumn.value = "";
+  columnPairs.value = [{ sourceColumn: keepSource, targetColumn: "" }];
   columnOptions.value = [];
   note.value = "";
 }
@@ -269,10 +333,9 @@ watch(
       columnRequestId += 1;
       return;
     }
-    sourceColumn.value = props.initialColumn || props.columns[0] || "";
+    columnPairs.value = [{ sourceColumn: props.initialColumn || props.columns[0] || "", targetColumn: "" }];
     targetScope.value = defaultScope.value;
     targetTable.value = "";
-    targetColumn.value = "";
     bidirectional.value = true;
     note.value = "";
     importPanelOpen.value = false;
@@ -302,7 +365,7 @@ watch(
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto py-1 pr-0.5">
         <!-- Create relation section -->
         <div class="space-y-3 rounded-md border bg-muted/20 p-3">
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-3 gap-2">
             <div class="min-w-0 space-y-1.5">
               <Label class="text-xs text-muted-foreground">{{ t("grid.virtualForeignKeySourceTable") }}</Label>
               <div class="flex h-8 items-center truncate rounded border bg-muted/40 px-2.5 font-mono text-xs" :title="tableName">
@@ -310,26 +373,11 @@ watch(
               </div>
             </div>
             <div class="min-w-0 space-y-1.5">
-              <Label class="text-xs text-muted-foreground">{{ t("grid.virtualForeignKeySourceColumn") }}</Label>
-              <SearchableSelect
-                :model-value="sourceColumn"
-                :options="columns"
-                :placeholder="t('grid.virtualForeignKeySelectColumn')"
-                :search-placeholder="t('grid.searchColumn')"
-                :empty-text="t('grid.noColumnsFound')"
-                :trigger-class="['border border-input h-8 pl-2.5 text-xs']"
-                item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
-                @update:model-value="(value: unknown) => (sourceColumn = String(value ?? ''))"
-              />
-            </div>
-          </div>
-
-          <div class="grid grid-cols-3 gap-2">
-            <div class="min-w-0 space-y-1.5">
               <Label class="text-xs text-muted-foreground">
                 {{ databaseTreeHierarchy ? t("grid.virtualForeignKeyTargetDatabase") : t("grid.formatterForeignKeySchema") }}
               </Label>
               <SearchableSelect
+                data-virtual-fk-target-scope
                 :model-value="targetScope"
                 :options="scopeOptions"
                 :placeholder="scopesLoading ? t('common.loading') : t('grid.formatterForeignKeySchemaPlaceholder')"
@@ -345,6 +393,7 @@ watch(
             <div class="min-w-0 space-y-1.5">
               <Label class="text-xs text-muted-foreground">{{ t("grid.formatterForeignKeyTable") }}</Label>
               <SearchableSelect
+                data-virtual-fk-target-table
                 :model-value="targetTable"
                 :options="tableOptions"
                 :placeholder="tablesLoading ? t('common.loading') : t('grid.formatterForeignKeyTablePlaceholder')"
@@ -357,20 +406,51 @@ watch(
                 @update:model-value="onSelectTargetTable"
               />
             </div>
-            <div class="min-w-0 space-y-1.5">
-              <Label class="text-xs text-muted-foreground">{{ t("grid.formatterForeignKeyReferenceColumn") }}</Label>
-              <SearchableSelect
-                :model-value="targetColumn"
-                :options="columnOptions"
-                :placeholder="columnsLoading ? t('common.loading') : t('grid.virtualForeignKeySelectColumn')"
-                :search-placeholder="t('grid.searchColumn')"
-                :empty-text="t('grid.noColumnsFound')"
-                :loading-text="t('common.loading')"
-                :loading="columnsLoading"
-                :trigger-class="['border border-input h-8 pl-2.5 text-xs']"
-                item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
-                @update:model-value="(value: unknown) => (targetColumn = String(value ?? ''))"
-              />
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <Label class="text-xs text-muted-foreground">{{ t("grid.virtualForeignKeyColumnMappings") }}</Label>
+              <Button data-virtual-fk-add-pair variant="ghost" size="sm" class="h-6 gap-1 px-2 text-[11px]" :disabled="!canAddColumnPair" @click="addColumnPair">
+                <Plus class="h-3 w-3" />
+                {{ t("grid.virtualForeignKeyAddColumnPair") }}
+              </Button>
+            </div>
+            <div class="space-y-1.5">
+              <div v-for="(pair, index) in columnPairs" :key="index" data-virtual-fk-pair-row class="flex items-center gap-2">
+                <div class="min-w-0 flex-1">
+                  <SearchableSelect
+                    data-virtual-fk-source-column
+                    :model-value="pair.sourceColumn"
+                    :options="columns"
+                    :placeholder="t('grid.virtualForeignKeySourceColumn')"
+                    :search-placeholder="t('grid.searchColumn')"
+                    :empty-text="t('grid.noColumnsFound')"
+                    :trigger-class="['border border-input h-8 pl-2.5 text-xs']"
+                    item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
+                    @update:model-value="(value: unknown) => updatePairSourceColumn(index, value)"
+                  />
+                </div>
+                <ArrowRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <div class="min-w-0 flex-1">
+                  <SearchableSelect
+                    data-virtual-fk-target-column
+                    :model-value="pair.targetColumn"
+                    :options="columnOptions"
+                    :placeholder="columnsLoading ? t('common.loading') : t('grid.formatterForeignKeyReferenceColumn')"
+                    :search-placeholder="t('grid.searchColumn')"
+                    :empty-text="t('grid.noColumnsFound')"
+                    :loading-text="t('common.loading')"
+                    :loading="columnsLoading"
+                    :trigger-class="['border border-input h-8 pl-2.5 text-xs']"
+                    item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
+                    @update:model-value="(value: unknown) => updatePairTargetColumn(index, value)"
+                  />
+                </div>
+                <Button v-if="columnPairs.length > 1" data-virtual-fk-remove-pair variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" :title="t('grid.virtualForeignKeyRemoveColumnPair')" @click="removeColumnPair(index)">
+                  <Trash2 class="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -388,6 +468,9 @@ watch(
             </div>
           </div>
 
+          <div v-if="hasDuplicateColumns" class="text-[11px] text-destructive">
+            {{ t("grid.virtualForeignKeyDuplicateColumnError") }}
+          </div>
           <div v-if="isSelfReference" class="text-[11px] text-destructive">
             {{ t("grid.virtualForeignKeySelfReferenceError") }}
           </div>

@@ -112,6 +112,7 @@ test("data reload executes before slow metadata refresh completes", async () => 
     assert.equal(executeBody.clientSessionId, tabId);
     assert.equal(executeBody.sql, "SELECT * FROM `users` LIMIT 51;");
     assert.equal(executeBody.maxRows, 51);
+    await waitFor(() => !!tab.result, 5_000);
     assert.deepEqual(tab.result?.rows, [[1]]);
 
     await waitFor(() => typeof resolveColumns === "function");

@@ -132,6 +132,7 @@ export default withEnglishFallback({
       noAutoStart: "Confira os parâmetros atualizados e inicie a depuração separadamente.",
       readbackIncomplete: "O resultado do DDL foi mantido, mas a leitura de retorno está incompleta. Não compile novamente para recuperar este resultado.",
       readOriginal: "Ler resultado original",
+      onStart: "Iniciar a depuração pode compilar rotinas primeiro. A compilação pode fazer commit implícito e afetar outros chamadores.",
     },
     results: {
       open: "Ver resultado",

@@ -80,6 +80,7 @@ export default withEnglishFallback({
       object: "Obiekt",
       remove: "Usuń punkt przerwania",
       sourceChanged: "Kod źródłowy uległ zmianie",
+      confirmOriginalLine: "Kod źródłowy uległ zmianie. Czy ustawić ten punkt przerwania ponownie w pierwotnym wierszu {line}?",
     },
     compile: {
       currentObservation: "Bieżący odczyt słownika danych",
@@ -89,6 +90,7 @@ export default withEnglishFallback({
       releasePending: "Uwolnienie zasobów nie zostało jeszcze potwierdzone.",
       sourceUnavailable: "Pełny kod źródłowy lub dokładna tożsamość obiektu są niedostępne. Po poprawieniu uprawnień lub kodu odśwież podgląd.",
       unknown: "Niepotwierdzone",
+      onStart: "Rozpoczęcie debugowania może najpierw skompilować procedurę. Kompilacja może spowodować niejawne zatwierdzenie i wpłynąć na innych wywołujących.",
     },
     frameSource: {
       back: "Wróć do obiektu docelowego",
@@ -104,6 +106,8 @@ export default withEnglishFallback({
       invalidObject: "Obiekt jest nieprawidłowy. Sprawdź błędy kompilacji lub skompiluj obiekt ręcznie.",
       loading: "Wczytywanie parametrów procedury lub funkcji…",
       unsupported: "Ten serwer nie obsługuje debugowania PL/SQL.",
+      editorDeclaration: "Wybierz nazwę deklaracji procedury lub funkcji; w przypadku elementów pakietu należy wybrać deklarację na poziomie pakietu.",
+      finishCurrent: "Najpierw zakończ lub wznów bieżącą sesję debugowania.",
     },
     log: {
       empty: "Nie ma jeszcze aktywności debugowania",

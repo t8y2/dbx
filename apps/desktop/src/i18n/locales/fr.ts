@@ -14811,6 +14811,8 @@ export default withEnglishFallback({
       sourceUnavailable: "La source complète ou l'identité exacte de l'objet est indisponible. Relisez l'aperçu après avoir corrigé les permissions ou la source.",
       title: "Informations de débogage",
       unknown: "Non confirmé",
+      onStart: "Le démarrage du débogage peut d'abord compiler la routine. La compilation peut effectuer un commit implicite et affecter d'autres appelants.",
+      preparationUnavailable: "Impossible de confirmer les informations de débogage. Veuillez vérifier les droits de lecture de l'objet et des métadonnées de débogage.",
     },
     frameSource: {
       back: "Retour à la cible",
@@ -14825,6 +14827,9 @@ export default withEnglishFallback({
       invalidObject: "L'objet est invalide. Examinez ses erreurs de compilation ou compilez-le explicitement.",
       loading: "Chargement des paramètres de la routine…",
       unsupported: "Ce serveur ne prend pas en charge le débogage PL/SQL.",
+      editorDeclaration: "Veuillez sélectionner le nom de la déclaration de la procédure ou de la fonction ; les membres d'un package doivent sélectionner la déclaration au niveau du package.",
+      editorContextChanged: "Le contenu de l'éditeur ne correspond pas à l'objet d'origine. Veuillez rouvrir le code source de l'objet.",
+      finishCurrent: "Veuillez d'abord terminer ou reprendre la session de débogage actuelle.",
     },
     log: {
       empty: "Aucune activité de débogage pour l'instant",
@@ -14936,6 +14941,7 @@ export default withEnglishFallback({
       textValue: "Valeur",
       title: "Déboguer en PL/SQL",
       utcOffset: "Décalage UTC",
+      executionHelp: "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
     },
     state: {
       finished: "terminé",

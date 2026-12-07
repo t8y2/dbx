@@ -135,6 +135,7 @@ export default withEnglishFallback({
       noAutoStart: "請檢查更新後的參數，再另外啟動偵錯。",
       readbackIncomplete: "DDL 結果已保留，但讀回不完整。請勿重新編譯以還原此結果。",
       readOriginal: "讀取原始結果",
+      onStart: "開始偵錯時可能會先編譯常式。編譯可能會隱含提交，並影響其他呼叫者。",
     },
     results: {
       open: "檢視結果",

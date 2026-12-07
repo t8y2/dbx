@@ -79,6 +79,7 @@ export default withEnglishFallback({
       object: "Obyekt",
       remove: "Dayanma nöqtəsini sil",
       sourceChanged: "Mənbə kodu dəyişib",
+      confirmOriginalLine: "Mənbə kodu dəyişdi. Bu breakpoint-i əvvəlki {line} sətrində yenidən təyin etmək istəyirsinizmi?",
     },
     compile: {
       currentObservation: "Məlumat lüğətindən son oxunuş",
@@ -88,6 +89,7 @@ export default withEnglishFallback({
       releasePending: "Resursların azad edildiyi hələ təsdiqlənməyib.",
       sourceUnavailable: "Tam mənbə kodu və ya obyektin dəqiq kimliyi əlçatan deyil. İcazələri və ya mənbə kodunu düzəltdikdən sonra önizləməni yeniləyin.",
       unknown: "Təsdiqlənməyib",
+      onStart: "Debaq başlatmaq rutinləri əvvəlcə kompilyasiya edə bilər. Kompilyasiya gizli şəkildə commit edə və digər çağıranlara təsir edə bilər.",
     },
     frameSource: {
       back: "Hədəfə qayıt",
@@ -103,6 +105,8 @@ export default withEnglishFallback({
       invalidObject: "Obyekt etibarsızdır. Kompilyasiya xətalarına baxın və ya obyekti əl ilə kompilyasiya edin.",
       loading: "Prosedur və ya funksiyanın parametrləri yüklənir…",
       unsupported: "Bu server PL/SQL sazlamasını dəstəkləmir.",
+      editorDeclaration: "Prosedurun və ya funksiyanın elan adını seçin; paket üzvləri üçün paket səviyyəli elan seçilməlidir.",
+      finishCurrent: "Zəhmət olmasa, əvvəlcə cari sazlama sessiyasını bitirin və ya bərpa edin.",
     },
     log: {
       empty: "Hələ sazlama fəaliyyəti yoxdur",

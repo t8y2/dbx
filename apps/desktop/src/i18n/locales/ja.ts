@@ -306,6 +306,7 @@ export default withEnglishFallback({
       noAutoStart: "更新されたパラメーターを確認してから、別途デバッグを開始してください。",
       readbackIncomplete: "DDL の結果は保持されていますが、読み戻しは不完全です。この結果を復旧するために再コンパイルしないでください。",
       readOriginal: "元の結果を読み込む",
+      onStart: "デバッグを開始すると、先にルーチンがコンパイルされる場合があります。コンパイルは暗黙的にコミットされ、他の呼び出し元に影響する可能性があります。",
     },
     results: {
       open: "結果を表示",

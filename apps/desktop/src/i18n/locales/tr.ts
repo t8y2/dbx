@@ -79,6 +79,7 @@ export default withEnglishFallback({
       object: "Nesne",
       remove: "Kesme noktasını kaldır",
       sourceChanged: "Kaynak kod değişti",
+      confirmOriginalLine: "Kaynak kodu değişti. Bu kesme noktasını özgün {line}. satıra yeniden ayarlamak ister misiniz?",
     },
     compile: {
       currentObservation: "Veri sözlüğünden son okuma",
@@ -88,6 +89,7 @@ export default withEnglishFallback({
       releasePending: "Kaynakların serbest bırakıldığı henüz doğrulanmadı.",
       sourceUnavailable: "Kaynak kodun tamamı veya nesnenin kesin kimliği alınamadı. İzinleri veya kaynak kodu düzelttikten sonra önizlemeyi yenileyin.",
       unknown: "Doğrulanmadı",
+      onStart: "Hata ayıklamayı başlatmak rutinleri önce derleyebilir. Derleme örtük commit yapabilir ve diğer çağıranları etkileyebilir.",
     },
     frameSource: {
       back: "Hedefe dön",
@@ -103,6 +105,8 @@ export default withEnglishFallback({
       invalidObject: "Nesne geçersiz. Derleme hatalarını inceleyin veya nesneyi elle derleyin.",
       loading: "Yordam parametreleri yükleniyor…",
       unsupported: "Bu sunucu PL/SQL hata ayıklamayı desteklemiyor.",
+      editorDeclaration: "Lütfen yordam veya işlevin bildirim adını seçin; paket üyeleri için paket düzeyinde bildirim seçilmelidir.",
+      finishCurrent: "Lütfen önce mevcut hata ayıklama oturumunu sonlandırın veya sürdürün.",
     },
     log: {
       empty: "Henüz hata ayıklama etkinliği yok",

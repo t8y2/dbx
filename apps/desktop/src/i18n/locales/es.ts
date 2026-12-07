@@ -131,6 +131,7 @@ export default withEnglishFallback({
       noAutoStart: "Revise los parámetros actualizados e inicie la depuración por separado.",
       readbackIncomplete: "Se conserva el resultado del DDL, pero su lectura posterior está incompleta. No vuelva a compilar para recuperar este resultado.",
       readOriginal: "Leer resultado original",
+      onStart: "Iniciar la depuración puede compilar las rutinas antes. La compilación puede confirmar de forma implícita y afectar a otros llamadores.",
     },
     results: {
       open: "Ver resultado",

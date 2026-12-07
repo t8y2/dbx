@@ -130,6 +130,7 @@ export default withEnglishFallback({
       noAutoStart: "새로 고친 매개변수를 확인한 다음 디버깅을 별도로 시작하세요.",
       readbackIncomplete: "DDL 결과는 보존되었지만 읽어오기가 불완전합니다. 이 결과를 복구하려고 다시 컴파일하지 마세요.",
       readOriginal: "원래 결과 읽기",
+      onStart: "디버깅을 시작하면 루틴이 먼저 컴파일될 수 있습니다. 컴파일은 암시적으로 커밋되어 다른 호출자에게 영향을 미칠 수 있습니다.",
     },
     results: {
       open: "결과 보기",

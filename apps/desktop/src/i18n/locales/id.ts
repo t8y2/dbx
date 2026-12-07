@@ -24,6 +24,7 @@ export default withEnglishFallback({
       object: "Objek",
       remove: "Hapus titik henti",
       sourceChanged: "Kode sumber berubah",
+      confirmOriginalLine: "Kode sumber telah berubah. Apakah Anda ingin menetapkan ulang breakpoint ini ke baris {line} semula?",
     },
     compile: {
       currentObservation: "Hasil pembacaan kamus data saat ini",
@@ -33,6 +34,7 @@ export default withEnglishFallback({
       releasePending: "Pelepasan sumber daya belum dikonfirmasi.",
       sourceUnavailable: "Sumber lengkap atau identitas objek yang tepat tidak tersedia. Baca pratinjau lagi setelah memperbaiki izin atau sumber.",
       unknown: "Belum dikonfirmasi",
+      onStart: "Memulai debug mungkin akan mengompilasi rutin terlebih dahulu. Kompilasi dapat melakukan commit secara implisit dan memengaruhi pemanggil lain.",
     },
     frameSource: {
       back: "Kembali ke target",
@@ -48,6 +50,8 @@ export default withEnglishFallback({
       invalidObject: "Objek tidak valid. Periksa galat kompilasinya atau kompilasi objek secara langsung.",
       loading: "Memuat parameter rutin…",
       unsupported: "Server ini tidak mendukung debugging PL/SQL.",
+      editorDeclaration: "Pilih nama deklarasi prosedur atau fungsi; anggota package harus memilih deklarasi tingkat package.",
+      finishCurrent: "Akhiri atau lanjutkan sesi debug saat ini terlebih dahulu.",
     },
     log: {
       empty: "Belum ada aktivitas debugging",

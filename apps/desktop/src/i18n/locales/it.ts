@@ -130,6 +130,7 @@ export default withEnglishFallback({
       noAutoStart: "Verificare i parametri aggiornati e avviare il debug separatamente.",
       readbackIncomplete: "Il risultato del DDL è conservato, ma la rilettura è incompleta. Non ricompilare per recuperare questo risultato.",
       readOriginal: "Leggi risultato originale",
+      onStart: "Avviare il debug potrebbe prima compilare le routine. La compilazione potrebbe eseguire un commit implicito e influire su altri chiamanti.",
     },
     results: {
       open: "Visualizza risultato",

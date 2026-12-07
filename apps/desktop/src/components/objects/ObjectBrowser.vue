@@ -95,6 +95,8 @@ import { launchPlDebug } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
 import CustomTypeInfoPanel from "@/components/objects/CustomTypeInfoPanel.vue";
 import TablePartitionsPanel from "@/components/structure/TablePartitionsPanel.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import * as api from "@/lib/backend/api";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
@@ -106,6 +108,7 @@ import type {
   ColumnInfo,
   ConnectionConfig,
   ConstraintInfo,
+  DorisTableLayout,
   ForeignKeyInfo,
   IndexInfo,
   ObjectBrowserViewMode,
@@ -228,6 +231,7 @@ import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
+import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -503,6 +507,10 @@ const tableConstraintsError = ref("");
 const tablePartitions = ref<PgTablePartitioning | null>(null);
 const tablePartitionsLoading = ref(false);
 const tablePartitionsLoaded = ref(false);
+const tableLayout = ref<DorisTableLayout | null>(null);
+const tableLayoutLoading = ref(false);
+const tableLayoutLoaded = ref(false);
+const tableLayoutError = ref("");
 // Only tables that actually are partitioned get the Partitions tab; the cheap
 // partition-status probe decides before the full tree is fetched.
 const tableIsPartitioned = ref(false);
@@ -541,6 +549,7 @@ const activeTableInfoLoading = computed(() => {
   if (tableInfoTab.value === "indexes") return tableIndexesLoading.value;
   if (tableInfoTab.value === "foreignKeys") return tableForeignKeysLoading.value;
   if (tableInfoTab.value === "partitions") return tablePartitionsLoading.value;
+  if (tableInfoTab.value === "layout") return tableLayoutLoading.value;
   if (tableInfoTab.value === "constraints") return tableConstraintsLoading.value;
   return tableInfoTab.value === "triggers" && tableTriggersLoading.value;
 });
@@ -1841,6 +1850,9 @@ const tableInfoTabs = computed<TableInfoTabItem[]>(() => {
   if (tableMetadataCapabilities.value.partitions && tableIsPartitioned.value) {
     tabs.push({ id: "partitions", label: t("structureEditor.partitions"), icon: Network, count: tablePartitions.value?.partitions.length });
   }
+  if (tableMetadataCapabilities.value.layout && sidePanelRow.value?.type === "TABLE") {
+    tabs.push({ id: "layout", label: t("dorisLayout.tab"), icon: Network, count: tableLayout.value?.partitions.length });
+  }
   if (dependencyTarget.value) tabs.push({ id: "relations", label: t("objectRelations.title"), icon: Network });
   return sidePanelRow.value?.type === "INDEX" ? tabs.filter((tab) => ["info", "ddl", "columns", "indexes", "relations"].includes(tab.id)) : tabs;
 });
@@ -2082,6 +2094,10 @@ async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, f
   tablePartitions.value = null;
   tablePartitionsLoaded.value = false;
   tablePartitionsLoading.value = false;
+  tableLayout.value = null;
+  tableLayoutLoaded.value = false;
+  tableLayoutLoading.value = false;
+  tableLayoutError.value = "";
   tableIsPartitioned.value = false;
   tablePartitionStatusResolved.value = false;
   tableColumnsLoaded.value = false;
@@ -2120,6 +2136,7 @@ async function selectTableInfoTab(tab: TableInfoTab) {
   else if (nextTab === "constraints") await fetchTableConstraints();
   else if (nextTab === "triggers") await fetchTableTriggers();
   else if (nextTab === "partitions") await fetchTablePartitions();
+  else if (nextTab === "layout") await fetchTableLayout();
 }
 
 async function fetchTableOverview(force = false) {
@@ -2380,6 +2397,44 @@ async function fetchTablePartitions(force = false) {
   }
 }
 
+async function fetchTableLayout(force = false) {
+  const row = sidePanelRow.value;
+  if (!row || row.type !== "TABLE" || (tableLayoutLoaded.value && !force)) return;
+  const epoch = sidePanelGuard.capture();
+  tableLayoutLoading.value = true;
+  tableLayoutError.value = "";
+  let loadedSuccessfully = false;
+  try {
+    const request = tableMetadataRequest(row);
+    const value = await sidePanelGuard.wait(
+      epoch,
+      loadDorisTableLayout({
+        connectionId: request.connectionId,
+        database: request.database,
+        schema: request.schema || request.database,
+        tableName: request.tableName,
+        catalog: request.catalog,
+        queryTimeoutSecs: props.connection.query_timeout_secs,
+        forceDdl: force,
+      }),
+      metadataLoadBudgetMs(props.connection.query_timeout_secs),
+    );
+    if (sidePanelGuard.isStale(epoch)) return;
+    tableLayout.value = value;
+    loadedSuccessfully = true;
+  } catch (error) {
+    if (sidePanelGuard.isStale(epoch)) return;
+    tableLayout.value = null;
+    tableLayoutError.value = String((error as Error)?.message ?? error);
+    toast(translateBackendError(t, error), 5000);
+  } finally {
+    if (sidePanelGuard.isFresh(epoch)) {
+      tableLayoutLoaded.value = loadedSuccessfully;
+      tableLayoutLoading.value = false;
+    }
+  }
+}
+
 async function fetchTableConstraints(force = false) {
   const row = sidePanelRow.value;
   if (!row || (tableConstraintsLoaded.value && !force)) return;
@@ -2454,6 +2509,11 @@ async function refreshActiveTableInfo() {
     tablePartitions.value = null;
     tablePartitionsLoaded.value = false;
     await fetchTablePartitions(true);
+  } else if (tableInfoTab.value === "layout") {
+    tableLayout.value = null;
+    tableLayoutLoaded.value = false;
+    tableLayoutError.value = "";
+    await fetchTableLayout(true);
   }
 }
 
@@ -2879,31 +2939,8 @@ async function openNewQuery(row: ObjectBrowserRow, forceNew = false) {
   );
 }
 
-let routineOpen: object | undefined;
-async function openProcedureExecution(row: ObjectBrowserRow) {
-  const opening = {};
-  routineOpen = opening;
-  const connectionId = props.connection.id;
-  const database = props.database;
-  const schema = row.schema || selectedSchema.value;
-  const current = () => routineOpen === opening && props.connection.id === connectionId && props.database === database && (row.schema || selectedSchema.value) === schema;
-  if ((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci" && ["PROCEDURE", "FUNCTION"].includes(row.type)) {
-    try {
-      const supported = await api.plRoutineSupports(connectionId, database);
-      if (!current()) return;
-      if (supported) {
-        queryStore.openRoutineExecution({ connectionId, database, schema, objectType: row.type, objectName: row.name });
-        return;
-      }
-    } catch (error) {
-      if (current()) toast(String(error));
-      return;
-    }
-  }
-  if (row.type !== "PROCEDURE") {
-    toast(t("routineExecution.signatureUnavailable"));
-    return;
-  }
+function openProcedureExecution(row: ObjectBrowserRow) {
+  if (row.type !== "PROCEDURE") return;
   procedureExecutionTarget.value = row;
   showProcedureExecutionConfirm.value = true;
 }
@@ -6827,6 +6864,38 @@ function exportDataSubmenu(item: ObjectBrowserRow): ContextMenuItem {
   };
 }
 
+function structureCopyTargetName(item: ObjectBrowserRow): string {
+  return item.schema ? `${item.schema}.${item.name}` : item.name;
+}
+
+function copyStructureAsSubmenu(item: ObjectBrowserRow): ContextMenuItem {
+  return {
+    sidebarActionId: "contextMenu.copyStructureAs",
+    label: t("contextMenu.copyStructureAs"),
+    icon: Clipboard,
+    children: [
+      { sidebarActionId: "contextMenu.copyStructureAsTsv", label: t("contextMenu.copyStructureAsTsv"), action: () => void copyTableStructureAs(item, "tsv") },
+      { sidebarActionId: "contextMenu.copyStructureAsMarkdown", label: t("contextMenu.copyStructureAsMarkdown"), action: () => void copyTableStructureAs(item, "markdown") },
+    ],
+  };
+}
+
+async function copyTableStructureAs(item: ObjectBrowserRow, format: TableStructureCopyFormat) {
+  try {
+    const request = tableMetadataRequest(item);
+    const databaseType = effectiveDatabaseType.value;
+    const gaussdbM = isGaussdbM.value;
+    await connectionStore.ensureConnected(request.connectionId);
+    const columns = await api.getColumns(request.connectionId, request.database, request.schema || request.database, request.tableName, request.catalog);
+    const columnType = (column: ColumnInfo) => (gaussdbM ? gaussdbMTypeDisplayName(column.data_type) : displayColumnDataType(databaseType, column.data_type));
+    const text = buildTableStructureCopyText(format, [{ name: structureCopyTargetName(item), columns, columnType }], t);
+    await copyToClipboard(text);
+    toast(t("contextMenu.structureDocCopied"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
   return tableClipboardMenuState(
     normalizedObjectBrowserTableClipboardEntries(),
@@ -6944,6 +7013,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     { sidebarActionId: "contextMenu.duplicateStructure", label: t("contextMenu.duplicateStructure"), action: () => requestCopyAsNewTable(item), icon: CopyPlus },
@@ -6985,6 +7055,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     {
@@ -7013,9 +7084,7 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           },
         ]
       : []),
-    ...(item.type === "PROCEDURE" || (["oracle", "oceanbase-oracle"].includes(effectiveDatabaseType.value) && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci")
-      ? [{ label: t(item.type === "FUNCTION" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }]
-      : []),
+    ...(item.type === "PROCEDURE" ? [{ label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
@@ -8267,6 +8336,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </div>
           </div>
           <TablePartitionsPanel v-else-if="tableInfoTab === 'partitions'" :partitioning="tablePartitions" :loading="tablePartitionsLoading" :error="''" :search-query="tableInfoSearchQuery" />
+          <DorisLayoutPanel v-else-if="tableInfoTab === 'layout'" :layout="tableLayout" :loading="tableLayoutLoading" :error="tableLayoutError" :search-query="tableInfoSearchQuery" />
           <pre
             v-else-if="tableInfoTab === 'ddl' && !tableDdlLoading"
             ref="tableInfoDdlPreRef"

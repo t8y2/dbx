@@ -245,7 +245,8 @@ import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTarg
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
-import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { formatSqlSnapshotForSave } from "@/lib/sql/sqlFormatOnSave";
 import { detectAndFormatStructured } from "@/lib/sql/autoFormat";
@@ -753,7 +754,6 @@ const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
 const pendingAppCloseAction = ref<AppCloseAction | null>(null);
-let pendingRoutineClosePlan: ReturnType<typeof queryStore.captureRoutineWorkspaceClose> | undefined;
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -1238,6 +1238,7 @@ async function resolveActiveExecutableSql(snapshot?: SqlExecutionSnapshot, execu
     mode: settingsStore.editorSettings.executeMode,
     cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (selection?.head ?? 0)),
     databaseType: connection?.db_type,
+    syntaxDialect: snapshot?.syntaxDialect ?? (connection?.db_type === "jdbc" ? codeMirrorSqlDialectForConnection(connection) : undefined),
     mongoQueryLanguage: tab.mongoQueryLanguage,
   });
 }
@@ -1457,6 +1458,7 @@ const multiExecuteManualTransaction = ref(false);
 // Launch-time input only. MultiDbExecuteDialog copies this into its immutable
 // batch context before the first target starts; execution never reads this ref.
 const multiExecuteSourceOffset = ref<number>();
+const multiExecuteSyntaxDialect = ref<CodeMirrorSqlDialectName>();
 
 function multiExecuteTargetLabel(target: { connectionId: string; catalog?: string; database: string; schema?: string }): string {
   const connection = connectionStore.getConfig(target.connectionId);
@@ -1478,6 +1480,7 @@ async function executeMultiDbTarget(input: { target: MultiDbExecutionTarget; sou
       target: input.target,
     },
     sourceOffset: input.context.sourceOffset,
+    syntaxDialect: codeMirrorSqlDialectForConnection(connection),
     manualTransaction: input.context.manualTransaction,
     blockDangerousRedisCommands: blockDangerousRedisCommands.value,
     targetLabel: multiExecuteTargetLabel(input.target),
@@ -1512,6 +1515,7 @@ async function requestMultiDbExecute() {
   await prepareMultiExecute(async (sql, sourceOffset) => {
     multiExecuteSql.value = sql;
     multiExecuteSourceOffset.value = sourceOffset;
+    multiExecuteSyntaxDialect.value = codeMirrorSqlDialectForConnection(sourceConnection);
     multiExecuteLaunchId.value += 1;
     multiExecuteSourceTabId.value = sourceTabId;
     multiExecuteManualTransaction.value = tab.autoCommit === false;
@@ -2672,7 +2676,6 @@ function cancelPendingAppClose() {
 
 function resetPendingAppClose() {
   pendingAppCloseAction.value = null;
-  pendingRoutineClosePlan = undefined;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2702,51 +2705,23 @@ async function finishPendingAppClose(action: AppCloseAction) {
     showCloseActionPrompt.value = true;
     return;
   }
-  const settlesRoutines = isDesktop && action !== "hide";
-  const routinePlan = settlesRoutines ? (pendingRoutineClosePlan ??= queryStore.captureRoutineWorkspaceClose()) : undefined;
-  const isCurrentRoutineClose = () => pendingAppCloseAction.value === action && pendingRoutineClosePlan === routinePlan;
-  pendingAppCloseAction.value = settlesRoutines ? action : null;
+  pendingAppCloseAction.value = null;
   pendingSaveShouldCloseTab.value = true;
   if (action === "quit") isQuitPrepared.value = true;
   const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
   if (isDesktop || queryStore.requiresAppCloseDraftPersist) {
     await finishAppCloseWithRequiredPersist({
       persist: () => queryStore.flushPendingPersist(),
-      beforeClose: async () => {
-        if (routinePlan) {
-          if (!(await queryStore.settleRoutineWorkspaceClose(isCurrentRoutineClose, routinePlan))) {
-            if (isCurrentRoutineClose()) cancelPendingAppClose();
-            return false;
-          }
-        }
-        if (settlesRoutines && !isCurrentRoutineClose()) return false;
-        await disposeRuntimeBeforeClose();
-        if (!settlesRoutines) return true;
-        if (!isCurrentRoutineClose()) return false;
-        if (queryStore.hasRoutineWorkspaces()) {
-          cancelPendingAppClose();
-          toast(t("routineExecution.transactionBusy"), 5000);
-          return false;
-        }
-        return true;
-      },
+      beforeClose: disposeRuntimeBeforeClose,
       close: async () => {
-        if (settlesRoutines && !isCurrentRoutineClose()) return;
         try {
           await performCloseAction(action);
         } catch (error) {
           toast(String(error), 8000);
-        } finally {
-          if (settlesRoutines && isCurrentRoutineClose()) {
-            pendingAppCloseAction.value = null;
-            pendingRoutineClosePlan = undefined;
-          }
         }
       },
       onPersistError: (error) => {
-        if (settlesRoutines) {
-          if (isCurrentRoutineClose()) cancelPendingAppClose();
-        } else if (action === "quit") cancelAppQuit();
+        if (action === "quit") cancelAppQuit();
         toast(
           t("settings.appCloseDraftPersistFailed", {
             message: error instanceof Error ? error.message : String(error),
@@ -2809,7 +2784,6 @@ function requestAppClose(action: AppCloseAction, options: AppCloseRequestOptions
     if (action === "quit") cancelAppQuit();
     return;
   }
-  pendingRoutineClosePlan = isDesktop && action !== "hide" ? queryStore.captureRoutineWorkspaceClose() : undefined;
   pendingCloseActionChoice.value = !!options.requireCloseActionChoice;
   if (action !== "hide" && queryStore.hasUnsavedWindowTabs) {
     pendingAppCloseAction.value = action;
@@ -6483,6 +6457,7 @@ onUnmounted(() => {
           :cancel-target="cancelMultiDbTarget"
           :cancel-pending="cancelPendingMultiDbTarget"
           :source-offset="multiExecuteSourceOffset"
+          :syntax-dialect="multiExecuteSyntaxDialect"
         />
         <UpdateDialog
           v-if="showUpdateDialog"

@@ -1,6 +1,6 @@
 interface FinishAppCloseWithRequiredPersistOptions {
   persist: () => Promise<void>;
-  beforeClose?: () => Promise<void | boolean>;
+  beforeClose?: () => Promise<void>;
   close: () => Promise<void>;
   onPersistError: (error: unknown) => void;
 }
@@ -13,7 +13,7 @@ export async function finishAppCloseWithRequiredPersist(options: FinishAppCloseW
     return false;
   }
 
-  if ((await options.beforeClose?.()) === false) return false;
+  await options.beforeClose?.();
   await options.close();
   return true;
 }

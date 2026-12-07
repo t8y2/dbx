@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -66,7 +65,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.fr },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -845,7 +843,6 @@ export default withEnglishFallback({
     hidePreviewSql: "Masquer l'aperçu SQL",
     saveSql: "Enregistrer dans la bibliothèque SQL",
     saveSqlFile: "Enregistrer dans le fichier d'origine",
-    saveRoutineToFile: "Enregistrer dans un fichier",
     openSql: "Ouvrir un fichier SQL",
     exPasteSqlInCondition: "ExPaste : coller comme condition IN",
     theme: "Thème",
@@ -6914,6 +6911,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "Effacer le filtre de type",
     loadingTableStatistics: "Chargement des statistiques de la table…",
     moveIndexSqlToQueryEditor: "Déplacer le SQL vers l’éditeur de requêtes",
+    loadTableStatistics: "Statistiques de la table",
+    refreshTableStatistics: "Actualiser les statistiques de la table",
+    tableStatisticsUnavailable: "Statistiques indisponibles",
     nextColumnMatch: "Aller à la colonne correspondante suivante",
     searchIndexes: "Rechercher un index",
     nextIndexMatch: "Aller à l'index correspondant suivant",
@@ -10960,7 +10960,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Action du double-clic sur une table",
     sidebarTableDoubleClickActionDescription: "Un simple clic localise l’onglet ouvert de la même table. Choisissez ce que fait un double-clic sur une table de la barre latérale. Ne s’applique qu’aux tables de la barre latérale.",
     sidebarTableDoubleClickDefault: "Comportement par défaut (suivre le mode d’ouverture de la barre latérale et la réutilisation de l’onglet de données)",
-    sidebarTableDoubleClickNewTab: "Localiser au clic, ouvrir un nouvel onglet de données au double-clic",
+    sidebarTableDoubleClickNewTab: "Localiser au clic, ouvrir l’onglet de données au double-clic (selon la réutilisation)",
     sidebarTableDoubleClickStructure: "Localiser au clic, modifier la structure de la table au double-clic",
     shortcutToggleAiPanel: "Basculer le panneau IA",
     shortcutSqlIntentionActions: "Actions d’intention SQL (développer * / qualifier l’identifiant)",
@@ -14763,12 +14763,7 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
-    operation: {
-      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
-    },
     breakpoints: {
-      sourceChanged: "Le code source a changé",
-      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",
@@ -15267,5 +15262,44 @@ export default withEnglishFallback({
     unknown: "Résultat d'exécution non confirmé",
     unknownHint: "La requête est peut-être encore en cours ou a peut-être été validée. Vérifiez l'exécution d'origine et les données cibles ; ne répétez pas la copie pour l'instant.",
     visibility: "Les lignes copiées peuvent ne pas être visibles tant que la base de données n'a pas validé. Cette opération ne fournit pas de pourcentage de lignes fiable.",
+  },
+  dorisLayout: {
+    tab: "Partitions/Buckets",
+    modelDuplicate: "Modèle de détail (DUPLICATE)",
+    modelUnique: "Modèle unique (UNIQUE)",
+    modelAggregate: "Modèle d'agrégation (AGGREGATE)",
+    unknown: "Inconnu",
+    keyColumns: "Colonnes KEY",
+    partition: "Partition",
+    partitionRange: "Partition Range",
+    partitionList: "Partition List",
+    partitionAuto: "Partition automatique",
+    notPartitioned: "Non partitionnée",
+    distribution: "Distribution",
+    distributionHash: "Hash",
+    distributionRandom: "Random",
+    buckets: "Buckets",
+    bucketsAuto: "Auto",
+    replication: "Réplicas",
+    dynamicPartition: "Partition dynamique",
+    colocateWith: "Groupe Colocate",
+    properties: "Propriétés",
+    partitionName: "Partition",
+    partitionRangeColumn: "Plage",
+    partitionBuckets: "Buckets",
+    partitionReplicas: "Réplicas",
+    partitionState: "État",
+    partitionSize: "Taille",
+    partitionVersion: "Version",
+    partitionCount: "{count} partition(s)",
+    copy: "Copier la liste",
+    copied: "Copié",
+    empty: "Cette table ne contient aucune partition",
+    noSearchResults: "Aucune partition correspondante",
+    notOlap: "Les informations de partition et de bucket ne sont disponibles que pour les tables OLAP.",
+    externalCatalog: "Les détails de partition ne sont pas encore pris en charge pour les catalogues externes.",
+    permissionDenied: "Vous n'avez pas l'autorisation de consulter les détails de partition (privilège SHOW requis).",
+    unavailable: "Les détails de partition ne sont pas disponibles.",
+    searchPlaceholder: "Rechercher des partitions…",
   },
 });

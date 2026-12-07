@@ -16,7 +16,6 @@ type plDebugRetainedResult struct {
 	manifest map[string]interface{}
 	text     []uint16
 	binary   []byte
-	rows     []json.RawMessage
 }
 
 type plDebugResultCache struct {
@@ -133,63 +132,6 @@ func (cache *plDebugResultCache) retainWithState(data []byte, binary bool, path 
 	return plDebugCopyResultMap(entry.manifest), nil
 }
 
-func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path string, readError error, released bool) (map[string]interface{}, error) {
-	const reserve = 4096
-	available := plDebugTypedResultBytes - cache.used - reserve
-	if available < 0 {
-		return nil, errors.New("debugger result cache budget exhausted")
-	}
-	if cache.generation == "" {
-		var err error
-		cache.generation, err = plDebugResultToken()
-		if err != nil {
-			return nil, err
-		}
-	}
-	id, err := plDebugResultToken()
-	if err != nil {
-		return nil, err
-	}
-	length, bytes := 0, 0
-	for _, row := range captured.rows {
-		if bytes+len(row)+1 > available {
-			break
-		}
-		length++
-		bytes += len(row) + 1
-	}
-	truncated := captured.truncated || length < len(captured.rows)
-	complete := captured.reachedEOF && !captured.hasCellError && !truncated && readError == nil && released
-	state := "available"
-	if !complete {
-		state = "partial"
-	}
-	manifest := map[string]interface{}{
-		"generation": cache.generation, "resultId": id, "kind": "rows", "columns": captured.columns,
-		"length": length, "lengthUnit": "rows", "complete": complete, "truncated": truncated, "state": state, "errorPath": path,
-	}
-	if captured.hasCellError {
-		manifest["error"] = "One or more cursor cells could not be represented accurately"
-	}
-	if readError != nil {
-		manifest["error"] = "Cursor result transfer failed"
-	}
-	if !released {
-		manifest["cursorReleaseState"] = "unknown"
-		manifest["error"] = "Cursor release could not be confirmed"
-	}
-	metadata, err := json.Marshal(manifest)
-	if err != nil {
-		return nil, err
-	}
-	if len(metadata) > reserve || bytes+len(metadata) > plDebugTypedResultBytes-cache.used {
-		return nil, errors.New("debugger cursor result metadata exceeds cache budget")
-	}
-	cache.used += bytes + len(metadata)
-	cache.entries = append(cache.entries, plDebugRetainedResult{manifest: manifest, rows: captured.rows[:length]})
-	return plDebugCopyResultMap(manifest), nil
-}
-
 func (cache *plDebugResultCache) manifests() []map[string]interface{} {
 	result := []map[string]interface{}{}
 	for _, entry := range cache.entries {
@@ -207,22 +149,6 @@ func (cache *plDebugResultCache) page(generation, id string, offset, limit int) 
 			continue
 		}
 		length := entry.manifest["length"].(int)
-		if entry.manifest["kind"] == "rows" {
-			if offset < 0 || offset > length || limit < 1 || limit > plDebugCursorPageRows {
-				return nil, errors.New("invalid debugger cursor page bounds")
-			}
-			end, bytes := offset, 1
-			for end < length && end-offset < limit && bytes+len(entry.rows[end])+1 <= plDebugCursorPageBytes {
-				bytes += len(entry.rows[end]) + 1
-				end++
-			}
-			if end == offset && offset < length {
-				return nil, errors.New("debugger cursor row exceeds its page budget")
-			}
-			result := plDebugCopyResultMap(entry.manifest)
-			result["offset"], result["nextOffset"], result["eof"], result["rows"] = offset, end, end == length, append([]json.RawMessage{}, entry.rows[offset:end]...)
-			return result, nil
-		}
 		if offset < 0 || offset > length || limit < 1 || limit > 64*1024 {
 			return nil, errors.New("invalid debugger result page bounds")
 		}

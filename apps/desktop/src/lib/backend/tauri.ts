@@ -22,32 +22,8 @@ import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWir
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
+import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
-
-import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
-
-export function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
-  return invoke("pl_routine_supports", { connectionId, database });
-}
-
-export function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
-  return invoke("pl_routine_inspect", { request });
-}
-export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
-  return invokeBackend("pl_routine_execute", { request });
-}
-export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
-  return invoke("pl_routine_status", { connectionId, executionId });
-}
-export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
-  return invoke("pl_routine_cancel", { connectionId, executionId, scope });
-}
-export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
-  return invoke("pl_routine_result_page", { connectionId, executionId, generation, resultId, offset, limit });
-}
-export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
-  return invoke("pl_routine_release_results", { connectionId, executionId });
-}
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return invoke("pl_debug_bootstrap");
@@ -91,10 +67,6 @@ export function plDebugOperate(request: PlDebugOperationRequest): Promise<PlDebu
 
 export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string, unknown> | unknown[]> {
   return invoke("pl_debug_read", { request });
-}
-
-export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
-  return invoke("pl_debug_discard_results", { reference, generation });
 }
 
 export function databaseBackupCommand<T = unknown>(command: DatabaseBackupCommand): Promise<T> {
@@ -2581,8 +2553,8 @@ export async function executeInTransaction(connectionId: string, database: strin
   });
 }
 
-export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string, workspaceClientSessionId?: string): Promise<string> {
-  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog, ...(workspaceClientSessionId === undefined ? {} : { workspaceClientSessionId }) });
+export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string): Promise<string> {
+  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog });
 }
 
 export async function executeInManualTransaction(
@@ -2631,8 +2603,8 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return invoke("analyze_sql_references", { sql, dialect });
 }
 
-export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType): Promise<string> {
-  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType });
+export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
+  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType, syntaxDialect });
 }
 
 export async function prepareQueryPaginationExecutionPlan(options: QueryPaginationExecutionPlanOptions): Promise<QueryPaginationExecutionPlan> {
@@ -3133,6 +3105,16 @@ export async function getTablePartitioning(connectionId: string, database: strin
     database,
     schema,
     table,
+  });
+}
+
+export async function listDorisPartitions(connectionId: string, database: string, schema: string, table: string, catalog?: string): Promise<import("@/types/database").DorisPartitionsResult> {
+  return invoke("list_doris_partitions", {
+    connectionId,
+    database,
+    schema,
+    table,
+    catalog,
   });
 }
 

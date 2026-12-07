@@ -730,32 +730,10 @@ pub async fn begin_manual_transaction(
     database: String,
     schema: Option<String>,
     catalog: Option<String>,
-    workspace_client_session_id: Option<String>,
 ) -> Result<String, ManualTransactionCommandError> {
-    match workspace_client_session_id.as_deref() {
-        Some(workspace) => {
-            dbx_core::query::begin_manual_transaction_for_workspace(
-                &state,
-                &connection_id,
-                &database,
-                schema.as_deref(),
-                catalog.as_deref(),
-                workspace,
-            )
-            .await
-        }
-        None => {
-            dbx_core::query::begin_manual_transaction(
-                &state,
-                &connection_id,
-                &database,
-                schema.as_deref(),
-                catalog.as_deref(),
-            )
-            .await
-        }
-    }
-    .map_err(manual_transaction_command_error)
+    dbx_core::query::begin_manual_transaction(&state, &connection_id, &database, schema.as_deref(), catalog.as_deref())
+        .await
+        .map_err(manual_transaction_command_error)
 }
 
 #[tauri::command]
@@ -836,9 +814,17 @@ pub fn find_statement_at_cursor(
     sql: String,
     cursor_pos: usize,
     database_type: Option<DatabaseType>,
+    syntax_dialect: Option<String>,
 ) -> Result<String, String> {
     Ok(database_type
-        .map(|db_type| dbx_core::sql::find_statement_at_cursor_for_database(&sql, cursor_pos, db_type))
+        .map(|db_type| {
+            dbx_core::sql::find_statement_at_cursor_for_database_with_syntax_dialect(
+                &sql,
+                cursor_pos,
+                db_type,
+                syntax_dialect.as_deref(),
+            )
+        })
         .unwrap_or_else(|| dbx_core::sql::find_statement_at_cursor(&sql, cursor_pos)))
 }
 

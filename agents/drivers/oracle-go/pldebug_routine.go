@@ -624,12 +624,13 @@ func (scan plDebugNativeRoutineScan) identify(target plDebugNativeCandidate, lin
 		matches := true
 		for i, param := range params {
 			parsed := node.Parameters[i]
-			if param.Name == nil || *param.Name != parsed.Name || param.Mode != parsed.Mode || !plDebugNativeRoutineTypeMatches(param, parsed.Type) {
+			sameType := param.scalar() && param.Type == parsed.Type || param.cursorOutput() && parsed.Type == "SYS_REFCURSOR"
+			if param.Name == nil || *param.Name != parsed.Name || param.Mode != parsed.Mode || !sameType {
 				matches = false
 			}
 		}
 		returned := target.returns()
-		if node.Kind == "FUNCTION" && (returned == nil || !plDebugNativeRoutineTypeMatches(*returned, node.ReturnType)) {
+		if node.Kind == "FUNCTION" && (returned == nil || !returned.scalar() || returned.Type != node.ReturnType) {
 			matches = false
 		}
 		if !matches {
@@ -667,8 +668,4 @@ func (scan plDebugNativeRoutineScan) identify(target plDebugNativeCandidate, lin
 	id := target.SubprogramID
 	identity.SubprogramID = &id
 	return identity
-}
-
-func plDebugNativeRoutineTypeMatches(argument plDebugNativeArgument, sourceType string) bool {
-	return argument.scalar() && argument.Type == sourceType || argument.cursorOutput() && sourceType == "SYS_REFCURSOR"
 }

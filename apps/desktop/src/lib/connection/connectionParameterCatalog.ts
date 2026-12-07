@@ -111,7 +111,7 @@ export function connectionParameterCatalog(context: ConnectionParameterContext):
             param(
               "authentication",
               "enum",
-              "Sign-in method. ActiveDirectoryInteractive signs in to Microsoft Entra in the browser (the user, if set, pre-fills the account). ActiveDirectoryDefault uses the account signed in to the Azure CLI (az login) or Azure Developer CLI (azd auth login). The password is ignored for both.",
+              "Sign-in method. ActiveDirectoryInteractive signs in to Microsoft Entra in the browser: with a user name you must sign in as that account; without one, the browser asks which account to use on every connection. ActiveDirectoryDefault uses the account currently signed in to the Azure CLI (az login) or Azure Developer CLI (azd auth login). The password is ignored for both.",
               "登录方式。ActiveDirectoryInteractive 在浏览器中登录 Microsoft Entra（填写的用户名会预填为账号）；ActiveDirectoryDefault 使用 Azure CLI（az login）或 Azure Developer CLI（azd auth login）中已登录的账号。两者都会忽略密码。",
               { choices: ["SqlPassword", "ActiveDirectoryInteractive", "ActiveDirectoryDefault"], defaultValue: "SqlPassword" },
             ),

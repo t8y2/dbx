@@ -225,12 +225,19 @@ function lastTokenIsDot(before: string, dialectId: string): boolean {
  *
  * `afterTruncated` marks the lookahead bound: when the clipped text is only
  * trivia (comment/whitespace), a dot may follow it past the bound, so the
- * answer is "qualified" (fail closed) rather than "unqualified". A dot directly
- * followed by a digit is a decimal literal (`select .5`), not a qualifier.
+ * answer is "qualified" (fail closed) rather than "unqualified". The bound can
+ * also split a comment opener itself — `/*` and `--` each need two characters —
+ * which leaves the regexes and {@link hasCommentMarker} seeing a lone `/` or
+ * `-`; if that character leads the text, it may still become a comment hiding a
+ * dot past the bound. A dot directly followed by a digit is a decimal literal
+ * (`select .5`), not a qualifier.
  */
 function afterSideQualified(after: string, afterTruncated: boolean, dialectId: string): boolean {
   if (/^\s*\.(?!\d)/u.test(after)) return true;
-  if (!hasCommentMarker(after, dialectId) && !after.includes("*/")) {
+  // A comment opener cut in half at the bound is invisible to the regexes and to
+  // hasCommentMarker; the token stream below decides whether it leads the text.
+  const splitOpenerPossible = afterTruncated && (after.endsWith("/") || after.endsWith("-"));
+  if (!hasCommentMarker(after, dialectId) && !after.includes("*/") && !splitOpenerPossible) {
     // No comment syntax was examined: the raw check above already saw the first
     // significant character. Only a whitespace-only clipped text is undecided.
     return afterTruncated && !/\S/u.test(after);
@@ -238,7 +245,10 @@ function afterSideQualified(after: string, afterTruncated: boolean, dialectId: s
   const first = significantSqlTokens(after, dialectId)[0];
   // Everything examined is trivia; the dot may be just past the bound.
   if (!first) return afterTruncated;
-  return first.kind === "punctuation" && first.text === "." && !/\d/u.test(after[first.span.end] ?? "");
+  if (first.kind === "punctuation" && first.text === ".") return !/\d/u.test(after[first.span.end] ?? "");
+  // The leading significant character may be the visible half of a comment
+  // opener whose other half sits past the bound.
+  return afterTruncated && first.span.end === after.length && (first.text === "/" || first.text === "-");
 }
 
 /**

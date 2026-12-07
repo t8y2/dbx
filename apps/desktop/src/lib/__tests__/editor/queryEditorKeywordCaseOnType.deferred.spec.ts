@@ -169,6 +169,10 @@ describe("typing-time keyword case while the preload is still pending", () => {
     const huge = "x".repeat(5 * 1024);
     expect(deferredKeywordReplacement(EditorState.create({ doc: `t./*${huge}*/select ` }), pendingFor(`t./*${huge}*/select `))).toBeNull();
     expect(deferredKeywordReplacement(EditorState.create({ doc: `end /*${huge}*/ .col` }), pendingFor("end ", "end"))).toBeNull();
+    // The lookahead bound can also split a comment opener in half (`/` + `*`,
+    // `-` + `-`); the visible half must not dismiss the dot behind the comment.
+    expect(deferredKeywordReplacement(EditorState.create({ doc: `end ${" ".repeat(4094)}/* c */.col` }), pendingFor("end ", "end"))).toBeNull();
+    expect(deferredKeywordReplacement(EditorState.create({ doc: `end ${" ".repeat(4094)}-- c\n.col` }), pendingFor("end ", "end"))).toBeNull();
   });
 
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {

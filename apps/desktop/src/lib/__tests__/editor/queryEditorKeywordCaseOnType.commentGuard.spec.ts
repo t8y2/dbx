@@ -117,6 +117,20 @@ describe("qualifier guard beyond the bounded trivia window", () => {
     expect(typeSpace(doc, 3)).toBe(`end /*${huge}*/`);
   });
 
+  it("fails closed when the lookahead splits a block comment opener", () => {
+    // The 4096th character after the word is the `/` of `/*`; the `*` sits just
+    // past the bound, so no regex or marker scan can see the comment that hides
+    // the `.col`.
+    const doc = `end${" ".repeat(4094)}/* c */.col`;
+    expect(typeSpace(doc, 3)).toBe(`end ${" ".repeat(4094)}/* c */.col`);
+  });
+
+  it("fails closed when the lookahead splits a line comment opener", () => {
+    // Same split for `--`: the bound keeps the first `-` and cuts the second.
+    const doc = `end${" ".repeat(4094)}-- c\n.col`;
+    expect(typeSpace(doc, 3)).toBe(`end ${" ".repeat(4094)}-- c\n.col`);
+  });
+
   it("still converts when an over-bound comment is not attached to the word", () => {
     const doc = `/*${huge}*/ select 1\nfrom`;
     expect(typeSpace(doc)).toBe(`/*${huge}*/ select 1\nFROM `);

@@ -31,7 +31,7 @@ DBX refuses to start if the file cannot be opened, is a symbolic link or is not 
 - Every Web API request that changes state (`POST`, `PUT`, `DELETE`): query execution, connect/disconnect, saving connections, plugin actions, SFTP file operations, imports, backups, settings.
 - Login attempts that reached the password check (success and wrong password), logout, first-time setup and password changes.
 - Downloads: table/database exports, backup files, large values, SQL file failure logs, plus reading `~/.ssh/config` hosts.
-- Calls to the native `/mcp` endpoint with a valid token: JSON-RPC method, tool name and the tool's identifying arguments.
+- Calls to the native `/mcp` endpoint with a valid token: JSON-RPC method, tool name and the tool's identifying arguments. A JSON-RPC batch produces one line per call (`ping` and `notifications/*` are skipped); past 20 calls the rest are counted in one `mcp/batch` line with `omitted_calls`.
 
 Each line looks like this:
 
@@ -49,6 +49,8 @@ Each line looks like this:
 | `peer` | Address of the client that opened the TCP connection (your reverse proxy, when there is one) |
 | `forwarded_for` | `X-Forwarded-For` as received. **Unverified**: trust it only if your proxy overwrites it |
 | `user` | Value of `DBX_WEB_AUDIT_USER_HEADER`, when configured |
+| `batch_index`, `batch_size` | Position of the call in a JSON-RPC batch and the batch length (MCP batches only) |
+| `body_capture` | Why the request body could not be inspected: `body_too_large` (over 2 MiB, whatever its framing, including chunked) or `body_not_json`. The request is still recorded, without `details` |
 | `session` | First 16 hex characters of the SHA-256 of the session cookie (`mcp:` + fingerprint of the bearer token for MCP). Links the actions of one login; the credential itself is never written |
 | `details` | Allowlisted request fields: connection id, `target` (id, name, type, host, port, user of the connection being opened), database, schema, `sql` / `statements` / `command` / `query`, plugin id and method, file `uri` / `source_uri` / `target_uri`, saved or removed connection ids |
 

@@ -31,7 +31,7 @@ docker run -d --name dbx -p 4224:4224 \
 - 所有会改变状态的 Web API 请求（`POST`、`PUT`、`DELETE`）：执行查询、连接/断开、保存连接、插件操作、SFTP 文件操作、导入、备份、设置。
 - 进入密码校验的登录尝试（成功与密码错误）、登出、首次设置和修改密码。
 - 下载：表/库导出、备份文件、大字段值、SQL 文件失败日志，以及读取 `~/.ssh/config` 主机列表。
-- 使用有效令牌调用原生 `/mcp` 端点：JSON-RPC 方法、工具名及工具的标识参数。
+- 使用有效令牌调用原生 `/mcp` 端点：JSON-RPC 方法、工具名及工具的标识参数。JSON-RPC 批量请求中的每个调用各记录一行（跳过 `ping` 和 `notifications/*`）；超过 20 个调用时，其余调用合并为一行 `mcp/batch` 并记录 `omitted_calls`。
 
 每一行形如：
 
@@ -49,6 +49,8 @@ docker run -d --name dbx -p 4224:4224 \
 | `peer` | 建立 TCP 连接的客户端地址（有反向代理时为代理地址） |
 | `forwarded_for` | 原样记录的 `X-Forwarded-For`。**未经验证**：只有代理会覆盖该头时才可信 |
 | `user` | 配置了 `DBX_WEB_AUDIT_USER_HEADER` 时该请求头的值 |
+| `batch_index`、`batch_size` | 调用在 JSON-RPC 批量请求中的位置及批量长度（仅 MCP 批量请求） |
+| `body_capture` | 请求体无法检查的原因：`body_too_large`（超过 2 MiB，无论分帧方式，包括 chunked）或 `body_not_json`。请求仍会被记录，但不含 `details` |
 | `session` | 会话 Cookie 的 SHA-256 前 16 位十六进制（MCP 为 `mcp:` + 令牌指纹），用于关联同一次登录的操作，凭据本身不会写入 |
 | `details` | 白名单字段：连接 id、`target`（被打开连接的 id、名称、类型、主机、端口、用户）、数据库、schema、`sql` / `statements` / `command` / `query`、插件 id 与方法、文件 `uri` / `source_uri` / `target_uri`、保存或删除的连接 id |
 

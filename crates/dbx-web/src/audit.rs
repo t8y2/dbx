@@ -26,12 +26,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::{HeaderName, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -246,7 +247,7 @@ fn writer_loop(file: File, mut receiver: mpsc::Receiver<WriterMessage>, path: &P
     let _ = writer.flush();
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct AuditEntry {
     ts: String,
     channel: &'static str,
@@ -263,6 +264,14 @@ struct AuditEntry {
     user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    /// Position of this call in a JSON-RPC batch, and the batch length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_size: Option<usize>,
+    /// Why the request body could not be inspected, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_capture: Option<&'static str>,
     #[serde(skip_serializing_if = "Map::is_empty")]
     details: Map<String, Value>,
 }
@@ -282,8 +291,15 @@ impl AuditEntry {
             forwarded_for: header_text(headers, &HeaderName::from_static("x-forwarded-for")),
             user: audit.user_header.as_ref().and_then(|name| header_text(headers, name)),
             session: None,
+            batch_index: None,
+            batch_size: None,
+            body_capture: None,
             details: Map::new(),
         }
+    }
+
+    fn note_body_capture(&mut self, reason: &'static str) {
+        self.body_capture = Some(reason);
     }
 
     fn finish(&mut self, status: StatusCode, started: Instant) {
@@ -412,9 +428,20 @@ enum Captured {
     None,
 }
 
-/// Buffers a JSON body of known, bounded size so its allowlisted fields can be
-/// logged, and hands an identical body to the handler. Bodies that are not
-/// JSON, too large or of unknown length pass through untouched.
+/// Captures a JSON body so its allowlisted fields can be logged, whatever its
+/// framing: `Content-Length`, HTTP/1.1 `Transfer-Encoding: chunked`, or HTTP/2
+/// without a length. The body is read incrementally until it ends or exceeds
+/// `MAX_CAPTURED_BODY_BYTES`:
+///
+/// - within the cap it is parsed and handed on as an identical buffered body;
+/// - past the cap the buffered prefix is chained in front of the untouched
+///   rest of the stream, so the handler still receives every byte, and the
+///   entry records `body_capture: "body_too_large"`.
+///
+/// A framing that skips capture would let any authenticated caller run
+/// statements without them reaching the log, so no framing is exempt. Only
+/// non-JSON bodies pass through unread; the audited handlers (axum `Json`,
+/// rmcp) reject those anyway.
 async fn capture_json_body(request: Request<Body>) -> Result<(Request<Body>, Captured), Response> {
     let is_json = request
         .headers()
@@ -424,23 +451,42 @@ async fn capture_json_body(request: Request<Body>) -> Result<(Request<Body>, Cap
     if !is_json {
         return Ok((request, Captured::None));
     }
-    let length = request.headers().get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-    match length {
-        None => return Ok((request, Captured::Skipped("body_length_unknown"))),
-        Some(length) if length > MAX_CAPTURED_BODY_BYTES => return Ok((request, Captured::Skipped("body_too_large"))),
-        Some(_) => {}
+    // A declared length over the cap can never be captured: do not buffer it.
+    let declared = request.headers().get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > MAX_CAPTURED_BODY_BYTES) {
+        return Ok((request, Captured::Skipped("body_too_large")));
     }
+
     let (parts, body) = request.into_parts();
-    // `Content-Length` is enforced by the HTTP layer, so the limit only trips
-    // on a malformed or aborted request, which the handler would reject too.
-    let bytes = axum::body::to_bytes(body, MAX_CAPTURED_BODY_BYTES as usize)
-        .await
-        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
-    let captured = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(value) => Captured::Json(value),
-        Err(_) => Captured::Skipped("body_not_json"),
-    };
-    Ok((Request::from_parts(parts, Body::from(bytes)), captured))
+    let mut stream = body.into_data_stream();
+    let mut prefix: Vec<Bytes> = Vec::new();
+    let mut buffered: u64 = 0;
+    // Stop as soon as one byte past the cap is held: memory stays bounded by
+    // the cap plus one transport chunk.
+    while buffered <= MAX_CAPTURED_BODY_BYTES {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                buffered += chunk.len() as u64;
+                prefix.push(chunk);
+            }
+            // Aborted or malformed transfer: the body is partly consumed and
+            // the handler would have rejected it too.
+            Some(Err(_)) => return Err(StatusCode::BAD_REQUEST.into_response()),
+            None => {
+                let bytes = match prefix.len() {
+                    1 => prefix.pop().unwrap_or_default(),
+                    _ => Bytes::from(prefix.concat()),
+                };
+                let captured = match serde_json::from_slice::<Value>(&bytes) {
+                    Ok(value) => Captured::Json(value),
+                    Err(_) => Captured::Skipped("body_not_json"),
+                };
+                return Ok((Request::from_parts(parts, Body::from(bytes)), captured));
+            }
+        }
+    }
+    let replay = futures::stream::iter(prefix.into_iter().map(Ok::<Bytes, axum::Error>)).chain(stream);
+    Ok((Request::from_parts(parts, Body::from_stream(replay)), Captured::Skipped("body_too_large")))
 }
 
 fn short_text(value: &Value) -> Option<Value> {
@@ -700,9 +746,7 @@ pub async fn api_audit_middleware(State(state): State<Arc<WebState>>, request: R
             Ok((request, captured)) => {
                 match captured {
                     Captured::Json(body) => extract_details(&body, audit.statements, &mut entry.details),
-                    Captured::Skipped(reason) => {
-                        entry.details.insert("details".to_string(), Value::String(reason.to_string()));
-                    }
+                    Captured::Skipped(reason) => entry.note_body_capture(reason),
                     Captured::None => {}
                 }
                 request
@@ -757,45 +801,107 @@ pub async fn mcp_audit_middleware(State(state): State<Arc<WebState>>, request: R
         Ok(pair) => pair,
         Err(response) => return response,
     };
-    let mut calls = Vec::new();
-    match &captured {
-        Captured::Json(Value::Array(batch)) => calls.extend(batch.iter().take(MAX_RPC_BATCH)),
-        Captured::Json(single) => calls.push(single),
+    let plan = match &captured {
+        Captured::Json(message) => plan_rpc_entries(message, audit.statements),
         Captured::Skipped(reason) => {
-            entry.details.insert("details".to_string(), Value::String(reason.to_string()));
+            // Uninspectable body: record the request itself rather than guess.
+            entry.note_body_capture(reason);
+            RpcPlan::single_unknown()
         }
-        Captured::None => {}
-    }
-    let mut rpc_methods = Vec::new();
-    for call in &calls {
-        let Some(method) = call.get("method").and_then(Value::as_str) else {
-            continue;
-        };
-        rpc_methods.push(method.to_string());
-        if method == "tools/call" {
-            let params = call.get("params");
-            if let Some(tool) = params.and_then(|params| params.get("name")).and_then(short_text) {
-                entry.details.insert("tool".to_string(), tool);
-            }
-            if let Some(arguments) = params.and_then(|params| params.get("arguments")) {
-                extract_details(arguments, audit.statements, &mut entry.details);
-            }
-        }
-    }
-    // Keep-alives and client notifications are protocol noise.
-    let only_noise = !rpc_methods.is_empty()
-        && rpc_methods.iter().all(|method| method == "ping" || method.starts_with("notifications/"));
-    if let Some(first) = rpc_methods.first() {
-        entry.action = truncate(&format!("mcp/{first}"), MAX_PATH_CHARS).0;
-    }
+        // DELETE (session end) and other bodiless requests.
+        Captured::None => RpcPlan::single_unknown(),
+    };
 
     let response = next.run(request).await;
-    if only_noise {
-        return response;
-    }
     entry.finish(response.status(), started);
-    audit.record(&entry).await;
+    for call in plan.calls {
+        let mut call_entry = entry.clone();
+        if let Some(method) = call.method {
+            call_entry.action = truncate(&format!("mcp/{method}"), MAX_PATH_CHARS).0;
+        }
+        call_entry.batch_index = call.batch_index;
+        call_entry.batch_size = plan.batch_size;
+        call_entry.details = call.details;
+        audit.record(&call_entry).await;
+    }
+    if plan.omitted_calls > 0 {
+        let mut summary = entry.clone();
+        summary.action = "mcp/batch".to_string();
+        summary.batch_size = plan.batch_size;
+        summary.details.insert("omitted_calls".to_string(), Value::from(plan.omitted_calls));
+        audit.record(&summary).await;
+    }
     response
+}
+
+/// One audit line to write for an MCP request.
+#[derive(Debug, Default)]
+struct RpcCall {
+    /// JSON-RPC method, already length-capped; `None` when unknown.
+    method: Option<String>,
+    batch_index: Option<usize>,
+    details: Map<String, Value>,
+}
+
+#[derive(Debug, Default)]
+struct RpcPlan {
+    calls: Vec<RpcCall>,
+    batch_size: Option<usize>,
+    /// Non-noise calls of the batch beyond `MAX_RPC_BATCH`, counted in one
+    /// summary line so a huge batch cannot multiply the lines it produces.
+    omitted_calls: usize,
+}
+
+impl RpcPlan {
+    fn single_unknown() -> Self {
+        Self { calls: vec![RpcCall::default()], ..Self::default() }
+    }
+}
+
+/// Keep-alives and client notifications are protocol noise.
+fn is_noise_method(method: &str) -> bool {
+    method == "ping" || method.starts_with("notifications/")
+}
+
+/// Turns a JSON-RPC message or batch into one audit line per call. Noise is
+/// classified over the whole batch, never only its first items, so padding a
+/// batch with pings cannot hide a `tools/call` behind it; each call keeps its
+/// own tool name and arguments. Messages without a method (client responses)
+/// are not actions and produce no line.
+fn plan_rpc_entries(message: &Value, mode: StatementMode) -> RpcPlan {
+    let (items, batch_size): (Vec<&Value>, Option<usize>) = match message {
+        Value::Array(batch) => (batch.iter().collect(), Some(batch.len())),
+        single => (vec![single], None),
+    };
+    let mut plan = RpcPlan { batch_size, ..RpcPlan::default() };
+    for (index, item) in items.into_iter().enumerate() {
+        let Some(method) = item.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        if is_noise_method(method) {
+            continue;
+        }
+        if plan.calls.len() == MAX_RPC_BATCH {
+            plan.omitted_calls += 1;
+            continue;
+        }
+        let mut details = Map::new();
+        if method == "tools/call" {
+            let params = item.get("params");
+            if let Some(tool) = params.and_then(|params| params.get("name")).and_then(short_text) {
+                details.insert("tool".to_string(), tool);
+            }
+            if let Some(arguments) = params.and_then(|params| params.get("arguments")) {
+                extract_details(arguments, mode, &mut details);
+            }
+        }
+        plan.calls.push(RpcCall {
+            method: Some(truncate(method, MAX_SHORT_CHARS).0),
+            batch_index: batch_size.map(|_| index),
+            details,
+        });
+    }
+    plan
 }
 
 #[cfg(test)]
@@ -1158,6 +1264,155 @@ mod tests {
         assert_eq!(lines[0]["details"]["sql"], "select 2");
         assert_eq!(lines[0]["session"], format!("mcp:{}", fingerprint("mcp-secret")));
         assert!(!std::fs::read_to_string(&log_path).unwrap().contains("mcp-secret"));
+        server.abort();
+    }
+
+    /// A body sent with HTTP/1.1 `Transfer-Encoding: chunked` (no
+    /// `Content-Length`), split into pieces of `size` bytes.
+    fn chunked(bytes: &[u8], size: usize) -> reqwest::Body {
+        let pieces: Vec<Vec<u8>> = bytes.chunks(size).map(<[u8]>::to_vec).collect();
+        reqwest::Body::wrap_stream(futures::stream::iter(pieces.into_iter().map(Ok::<Vec<u8>, std::io::Error>)))
+    }
+
+    /// Handler reporting how the body was framed and how much of it arrived,
+    /// so tests prove the middleware forwards every byte.
+    async fn framing_echo(headers: HeaderMap, body: Bytes) -> String {
+        let chunked = headers.get("transfer-encoding").is_some_and(|value| *value == "chunked");
+        let has_length = headers.contains_key(CONTENT_LENGTH);
+        format!("chunked={chunked} length={has_length} bytes={}", body.len())
+    }
+
+    fn tool_call(id: usize, name: &str, sql: &str) -> Value {
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": {"connection_id": "pg-1", "sql": sql}}
+        })
+    }
+
+    #[tokio::test]
+    async fn api_middleware_captures_chunked_bodies_and_streams_oversized_ones_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, log_path) = test_state(directory.path(), None).await;
+        state.sessions.write().await.insert("session-token-1".to_string());
+        *state.password_hash.write().await = Some("configured".to_string());
+
+        let router = Router::new()
+            .route("/api/query/execute", post(framing_echo))
+            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), api_audit_middleware))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), crate::auth::auth_middleware));
+        let (address, server) = serve(router).await;
+        let client = reqwest::Client::new();
+        let send = |body: reqwest::Body| {
+            client
+                .post(format!("http://{address}/api/query/execute"))
+                .header("cookie", "dbx_session=session-token-1")
+                .header(CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+        };
+
+        // Small chunked body: captured even without Content-Length.
+        let small = serde_json::to_vec(&serde_json::json!({
+            "connectionId": "pg-1", "database": "sales", "sql": "delete from orders where id = 7"
+        }))
+        .unwrap();
+        let echoed = send(chunked(&small, 7)).await.unwrap().text().await.unwrap();
+        assert_eq!(echoed, format!("chunked=true length=false bytes={}", small.len()));
+
+        // Chunked body past the cap: not captured, but forwarded byte for byte.
+        let filler = "x".repeat(MAX_CAPTURED_BODY_BYTES as usize + 1000);
+        let large = serde_json::to_vec(&serde_json::json!({ "connectionId": "pg-1", "sql": filler })).unwrap();
+        let echoed = send(chunked(&large, 64 * 1024)).await.unwrap().text().await.unwrap();
+        assert_eq!(echoed, format!("chunked=true length=false bytes={}", large.len()));
+
+        state.audit.as_ref().unwrap().flush().await;
+        let lines = read_lines(&log_path);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["details"]["sql"], "delete from orders where id = 7");
+        assert_eq!(lines[0]["details"]["connection_id"], "pg-1");
+        assert!(lines[0].get("body_capture").is_none());
+        assert_eq!(lines[1]["action"], "query/execute");
+        assert_eq!(lines[1]["body_capture"], "body_too_large");
+        assert!(lines[1].get("details").is_none(), "{:?}", lines[1]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_middleware_records_every_call_of_chunked_and_batched_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, log_path) = test_state(directory.path(), None).await;
+        state.web_mcp.auth().reconfigure(Some("mcp-secret".to_string()), Vec::new(), Vec::new()).unwrap();
+
+        let router = Router::new()
+            .route("/mcp", post(framing_echo))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), mcp_audit_middleware));
+        let (address, server) = serve(router).await;
+        let client = reqwest::Client::new();
+        let send = |message: &Value| {
+            let bytes = serde_json::to_vec(message).unwrap();
+            client
+                .post(format!("http://{address}/mcp"))
+                .bearer_auth("mcp-secret")
+                .header(CONTENT_TYPE, "application/json")
+                .body(chunked(&bytes, 16))
+                .send()
+        };
+        let ping = |id: usize| serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+        let notification = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+
+        // 1. A single chunked tool call.
+        let echoed = send(&tool_call(1, "execute_query", "select 1")).await.unwrap().text().await.unwrap();
+        assert!(echoed.starts_with("chunked=true length=false"), "{echoed}");
+        // 2. Two tool calls mixed with noise: one line each, nothing mixed up.
+        let mixed = Value::Array(vec![
+            ping(2),
+            tool_call(3, "execute_query", "update a set x = 1"),
+            notification.clone(),
+            tool_call(4, "drop_table", "drop table b"),
+        ]);
+        send(&mixed).await.unwrap();
+        // 3. More noise than MAX_RPC_BATCH in front of a tool call.
+        let mut padded: Vec<Value> = (0..MAX_RPC_BATCH + 5).map(ping).collect();
+        padded.push(tool_call(99, "execute_query", "delete from c"));
+        send(&Value::Array(padded)).await.unwrap();
+        // 4. More tool calls than MAX_RPC_BATCH: capped, with a summary line.
+        let many: Vec<Value> =
+            (0..MAX_RPC_BATCH + 5).map(|id| tool_call(id, "execute_query", &format!("select {id}"))).collect();
+        send(&Value::Array(many)).await.unwrap();
+        // 5. Noise only: nothing recorded.
+        send(&Value::Array(vec![ping(1), notification])).await.unwrap();
+
+        state.audit.as_ref().unwrap().flush().await;
+        let lines = read_lines(&log_path);
+        assert_eq!(lines.len(), 1 + 2 + 1 + MAX_RPC_BATCH + 1, "{lines:#?}");
+
+        assert_eq!(lines[0]["action"], "mcp/tools/call");
+        assert_eq!(lines[0]["details"]["sql"], "select 1");
+        assert!(lines[0].get("batch_index").is_none() && lines[0].get("batch_size").is_none());
+
+        for (line, index, tool, sql) in
+            [(&lines[1], 1, "execute_query", "update a set x = 1"), (&lines[2], 3, "drop_table", "drop table b")]
+        {
+            assert_eq!(line["action"], "mcp/tools/call");
+            assert_eq!(line["batch_index"], index);
+            assert_eq!(line["batch_size"], 4);
+            assert_eq!(line["details"]["tool"], tool);
+            assert_eq!(line["details"]["sql"], sql);
+        }
+
+        assert_eq!(lines[3]["details"]["sql"], "delete from c");
+        assert_eq!(lines[3]["batch_index"], MAX_RPC_BATCH + 5);
+        assert_eq!(lines[3]["batch_size"], MAX_RPC_BATCH + 6);
+
+        for (offset, line) in lines[4..4 + MAX_RPC_BATCH].iter().enumerate() {
+            assert_eq!(line["details"]["sql"], format!("select {offset}"));
+            assert_eq!(line["batch_index"], offset);
+        }
+        let summary = &lines[4 + MAX_RPC_BATCH];
+        assert_eq!(summary["action"], "mcp/batch");
+        assert_eq!(summary["batch_size"], MAX_RPC_BATCH + 5);
+        assert_eq!(summary["details"]["omitted_calls"], 5);
         server.abort();
     }
 }

@@ -2279,6 +2279,7 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
+        let mut stage = "preflight";
         let result = async {
             let preflight = self.inspect_data_migration().await?;
             if preflight.is_ready() {
@@ -2296,6 +2297,7 @@ impl Storage {
             if !preflight.key_provider_available && !preflight.key_creation_allowed {
                 return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
             }
+            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -2304,15 +2306,22 @@ impl Storage {
                 Some(&migration_counts_json(&preflight)),
             )
             .await?;
+            stage = "backup";
             backup_path = Some(self.create_migration_backup().await.map_err(|_| "BACKUP_FAILED".to_string())?);
             let backup_path = backup_path.as_deref().unwrap();
             self.set_migration_state(MigrationState::Running, Some(backup_path), None, None, None).await?;
             data_started = true;
+            stage = "secret-codec";
             let codec = self.secret_codec(preflight.key_creation_allowed)?;
+            stage = "database-legacy-migrations";
             self.run_database_legacy_migrations(&codec).await?;
+            stage = "legacy-json-import";
             self.migrate_from_json_staged(self.data_dir()).await?;
+            stage = "verify";
             let verified = self.verify_migration().await?;
+            stage = "finalize-legacy-json";
             let renamed = self.finalize_legacy_json_files().await?;
+            stage = "mark-succeeded";
             self.set_migration_state(
                 MigrationState::Succeeded,
                 Some(backup_path),
@@ -2351,6 +2360,9 @@ impl Storage {
             Err(error) => {
                 self.invalidate_secret_codec();
                 let mut code = migration_error_code(&error).to_string();
+                // The status record only keeps a sanitized message, so the raw
+                // failure must reach the log or it cannot be diagnosed later.
+                log::error!("secret-store migration failed at stage '{stage}' (code {code}): {error}");
                 if data_started {
                     if let Some(path) = backup_path.as_deref() {
                         if self.restore_database_backup(path).await.is_err() {

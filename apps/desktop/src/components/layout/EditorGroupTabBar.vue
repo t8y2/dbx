@@ -32,6 +32,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
+import { uiMotionEnabled, uiScrollBehavior } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import {
   ArrowDown,
@@ -405,7 +406,7 @@ function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boo
   }
 }
 
-function revealActiveTabAfterLayout(behavior: ScrollBehavior = tabScrollBehavior.value) {
+function revealActiveTabAfterLayout(behavior: ScrollBehavior = uiScrollBehavior.value) {
   const activeTab = tabsContainerRef.value?.querySelector<HTMLElement>('[data-active-tab="true"]');
   if (!activeTab) return;
   activeTab.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
@@ -1121,7 +1122,7 @@ function revealExpandedTabGroupStartIfHidden(groupId: string) {
   const scrollDelta = scrollRight > 0 ? scrollRight : scrollLeft < 0 ? scrollLeft : 0;
   if (scrollDelta === 0) return;
 
-  scrollContainer.scrollBy({ left: scrollDelta, behavior: tabScrollBehavior.value });
+  scrollContainer.scrollBy({ left: scrollDelta, behavior: uiScrollBehavior.value });
 }
 
 function captureExpandedTabGroupWidths(groupIds: Set<string>) {
@@ -1146,7 +1147,7 @@ function cancelTabGroupCollapse(groupId: string) {
 }
 
 function beginTabGroupCollapse(groupIds: Set<string>) {
-  if (isWrapLayout.value) {
+  if (isWrapLayout.value || !uiMotionEnabled.value) {
     collapsedTabGroups.value = new Set([...collapsedTabGroups.value, ...groupIds]);
     nextTick(refreshHorizontalTabOverflow);
     return;
@@ -1189,6 +1190,23 @@ function handleTabGroupTransitionEnd(event: TransitionEvent) {
   refreshHorizontalTabOverflow();
 }
 
+function finishTabGroupLayout() {
+  if (!uiMotionEnabled.value) {
+    tabsContainerRef.value?.querySelectorAll<HTMLElement>(".tab-group-entry:not(.tab-group-entry--collapsed)").forEach((entry) => {
+      entry.style.removeProperty("--tab-group-entry-expanded-width");
+    });
+    const groupId = pendingExpandedTabGroupReveal.value;
+    if (groupId) revealExpandedTabGroupStartIfHidden(groupId);
+  }
+  refreshHorizontalTabOverflow();
+}
+
+watch(uiMotionEnabled, (active) => {
+  if (active) return;
+  [...tabGroupCollapseTimers.keys()].forEach(cancelTabGroupCollapse);
+  nextTick(finishTabGroupLayout);
+});
+
 function toggleTabGroupById(groupId: string) {
   preserveTabScrollPosition();
   if (collapsingTabGroups.value.has(groupId)) {
@@ -1199,7 +1217,7 @@ function toggleTabGroupById(groupId: string) {
     pendingExpandedTabGroupReveal.value = !isWrapLayout.value && !isVerticalLayout.value ? groupId : null;
     next.delete(groupId);
     collapsedTabGroups.value = next;
-    nextTick(refreshHorizontalTabOverflow);
+    nextTick(finishTabGroupLayout);
     return;
   }
   if (pendingExpandedTabGroupReveal.value === groupId) pendingExpandedTabGroupReveal.value = null;
@@ -1223,7 +1241,7 @@ function expandAllTabGroups() {
   preserveTabScrollPosition();
   [...tabGroupCollapseTimers.keys()].forEach(cancelTabGroupCollapse);
   collapsedTabGroups.value = new Set();
-  nextTick(refreshHorizontalTabOverflow);
+  nextTick(finishTabGroupLayout);
 }
 
 function expandTabGroupForTab(tabId: string | null) {
@@ -1237,6 +1255,7 @@ function expandTabGroupForTab(tabId: string | null) {
   const next = new Set(collapsedTabGroups.value);
   hidden.forEach((groupId) => next.delete(groupId));
   collapsedTabGroups.value = next;
+  if (!uiMotionEnabled.value) nextTick(finishTabGroupLayout);
 }
 
 function defaultTabGroupColor(tab: QueryTab) {
@@ -2632,8 +2651,6 @@ onUnmounted(() => {
   tabGroupCollapseTimers.clear();
 });
 
-const tabScrollBehavior = ref<ScrollBehavior>("smooth");
-
 watch(
   () => props.activeTabId,
   (tabId, previousTabId) => {
@@ -2663,12 +2680,11 @@ watch(
             // the last regular tab pushed those trailing tabs off the right edge
             // (#12010). This also matches revealActiveTabAfterLayout and the
             // special-page watcher below.
-            activeEl.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+            activeEl.scrollIntoView({ behavior: uiScrollBehavior.value, block: "nearest", inline: "nearest" });
           }
         }
       }
       updateScrollButtons();
-      tabScrollBehavior.value = "smooth";
     });
   },
 );
@@ -2679,7 +2695,7 @@ watch(isVerticalLayout, (vertical) => {
 
 watch(twoRowSelectedKey, () => {
   nextTick(() => {
-    twoRowRailRef.value?.querySelector(".tab-group-header--active")?.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+    twoRowRailRef.value?.querySelector(".tab-group-header--active")?.scrollIntoView({ behavior: uiScrollBehavior.value, block: "nearest", inline: "nearest" });
     updateScrollButtons();
   });
 });

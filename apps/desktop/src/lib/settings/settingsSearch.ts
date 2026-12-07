@@ -22,6 +22,22 @@ export interface SettingsSearchContext {
   isWeb: boolean;
   hasSqlServerConnection?: boolean;
   sqlServerSpaceConfirmsCompletionEnabled?: boolean;
+  confirmUnsavedSqlClose?: boolean;
+  dataControls?: {
+    resultSourceNaming: boolean;
+    crosshair: boolean;
+    stripedRows: boolean;
+    fullFilterEditor: boolean;
+    orderByVisible?: boolean;
+    exportRowLimitEnabled?: boolean;
+  };
+  syncControls?: {
+    gitLab: boolean;
+    webDavSecrets: boolean;
+    snippetSecrets: boolean;
+  };
+  formatterCustomRules?: boolean;
+  mcpHttpAllowsRemote?: boolean;
   visibleCategories: ReadonlySet<SettingsCategory>;
 }
 
@@ -51,17 +67,345 @@ export interface SettingsSearchEntry {
   description: string;
   keywords?: string;
   categoryLabel: string;
+  themeLabel?: string;
   targetId: string;
+  rowTarget?: boolean;
   shortcutId?: string;
   route?: SettingsSearchRoute;
 }
 
 export interface SettingsSearchRoute {
+  appearanceTheme?: SettingsAppearanceTheme;
+  editorTheme?: SettingsEditorTheme;
+  navigationTheme?: SettingsNavigationTheme;
+  dataTheme?: SettingsDataTheme;
   syncMethodTab?: "webdav" | "s3" | "snippet" | "local";
   mcpManagementTab?: "access" | "permissions" | "capabilities";
   mcpTransportTab?: "stdio" | "http";
   mcpCapabilityTarget?: McpCapabilityNavigationTarget;
   formatterMode?: "form" | "json";
+  formatterTheme?: SettingsFormatterTheme;
+  aiTheme?: SettingsAiTheme;
+}
+
+export const SETTINGS_APPEARANCE_THEMES = {
+  display: "settings.appearanceThemeDisplay",
+  fonts: "settings.appearanceThemeFonts",
+  layout: "settings.appearanceThemeLayout",
+  tabs: "settings.appearanceThemeTabs",
+  windows: "settings.appearanceThemeWindows",
+  home: "settings.appearanceThemeHome",
+} as const;
+
+export type SettingsAppearanceTheme = keyof typeof SETTINGS_APPEARANCE_THEMES;
+
+export const SETTINGS_EDITOR_THEMES = {
+  display: "settings.editorThemeDisplay",
+  execution: "settings.editorThemeExecution",
+  completion: "settings.editorThemeCompletion",
+  editing: "settings.editorThemeEditing",
+  files: "settings.editorThemeFiles",
+} as const;
+
+export type SettingsEditorTheme = keyof typeof SETTINGS_EDITOR_THEMES;
+
+const EDITOR_SEARCH_ROWS = {
+  display: ["editor-font", "editor-font-size", "editor-theme", "editor-run-buttons", "editor-line-numbers", "editor-statement-frame", "editor-diagnostics", "editor-table-ddl-hover-preview"],
+  execution: [
+    "editor-execute-mode",
+    "editor-table-hover-lookup-mode",
+    "editor-default-transaction-mode",
+    "editor-keep-explicit-transaction-in-auto-commit",
+    "editor-execute-all-on-blank-line",
+    "editor-execution-target",
+    "editor-locate-cursor-on-gutter-execute",
+    "editor-confirm-dangerous-sql",
+    "editor-continue-batch-on-error",
+    "editor-global-connect-timeout",
+    "editor-global-query-timeout",
+    "editor-global-write-timeout",
+    "editor-global-idle-disconnect",
+    "editor-global-keepalive-interval",
+  ],
+  completion: [
+    "editor-completion-trigger-mode",
+    "editor-completion-match-mode",
+    "editor-excluded-completion-items",
+    "editor-select-first-completion-on-open",
+    "editor-completion-auto-activation-delay",
+    "editor-completion-spacing",
+    "editor-sqlserver-space-completion",
+    "editor-function-completion-include-params",
+    "editor-sequence-completion-enabled",
+    "editor-sort-completion-columns-alphabetically",
+    "editor-auto-alias",
+    "editor-preferred-table-alias",
+    "editor-qualify-columns",
+    "editor-batch-column-selection",
+    "editor-batch-column-comments",
+    "editor-table-completion-schema-qualification",
+  ],
+  editing: [
+    "editor-value-hints",
+    "editor-connection-group-path",
+    "editor-show-whitespace",
+    "editor-word-wrap",
+    "editor-ddl-open-mode",
+    "editor-double-click-string",
+    "editor-vim",
+    "editor-caret-browsing",
+    "editor-regex-max-match-count",
+    "editor-brackets",
+    "editor-source-paste-restore",
+    "editor-sql-variables",
+    "editor-sql-variable-substitution-enabled",
+  ],
+  files: ["editor-saved-sql-target", "editor-ai-sql-apply-target", "editor-unsaved-close", "editor-app-close-unsaved-tabs", "editor-generate-sql-include-database", "editor-generate-sql-quote-identifiers", "editor-format-sql-on-sql-file-save", "editor-sql-file"],
+} satisfies Record<SettingsEditorTheme, readonly string[]>;
+
+function themeForSearch<Theme extends string>(rows: Readonly<Record<Theme, readonly string[]>>, target: string): Theme | undefined {
+  return (Object.keys(rows) as Theme[]).find((theme) => rows[theme].includes(target));
+}
+
+export const SETTINGS_NAVIGATION_THEMES = {
+  opening: "settings.navigationThemeOpening",
+  tabs: "settings.navigationThemeTabs",
+  search: "settings.navigationThemeSearch",
+  copy: "settings.navigationThemeCopy",
+  sidebar: "settings.navigationThemeSidebar",
+} as const;
+
+export const SETTINGS_DATA_THEMES = {
+  paging: "settings.dataThemePaging",
+  results: "settings.dataThemeResults",
+  fields: "settings.dataThemeFields",
+  transfer: "settings.dataThemeTransfer",
+  history: "settings.dataThemeHistory",
+  databases: "settings.dataThemeDatabases",
+} as const;
+
+export type SettingsNavigationTheme = keyof typeof SETTINGS_NAVIGATION_THEMES;
+export type SettingsDataTheme = keyof typeof SETTINGS_DATA_THEMES;
+
+export const SETTINGS_FORMATTER_THEMES = {
+  casing: "settings.sqlFormatterThemeCasing",
+  layout: "settings.sqlFormatterThemeLayout",
+  rules: "settings.sqlFormatterThemeRules",
+} as const;
+export type SettingsFormatterTheme = keyof typeof SETTINGS_FORMATTER_THEMES;
+
+export const SETTINGS_AI_THEMES = {
+  models: "settings.aiThemeModels",
+  conversation: "settings.aiThemeConversation",
+  templates: "settings.aiThemeTemplates",
+  network: "settings.aiThemeNetwork",
+} as const;
+export type SettingsAiTheme = keyof typeof SETTINGS_AI_THEMES;
+
+const AI_SEARCH_ROWS = {
+  models: ["ai-config"],
+  conversation: ["ai-conversation-font-family", "ai-conversation-font-size", "ai-default-mode", "ai-default-auto-routing", "ai-include-query-result", "ai-sql-apply-target", "ai-agent-turn-limit", "ai-restore-last-conversation"],
+  templates: ["ai-prompts", "ai-global-instructions", "ai-custom-skill-root", "ai-skill-auto-enabled"],
+  network: ["ai-global-retries"],
+} as const;
+
+const FORMATTER_SEARCH_ROWS = {
+  casing: ["formatter-keyword-case", "formatter-function-case", "formatter-data-type-case", "formatter-identifier-case"],
+  layout: [
+    "formatter-indent",
+    "formatter-tab-width",
+    "formatter-indent-style",
+    "formatter-layout-style",
+    "formatter-logical-operator-newline",
+    "formatter-from-clause-layout",
+    "formatter-comma-position",
+    "formatter-expression-width",
+    "formatter-lines-between-queries",
+    "formatter-preserve-empty-lines",
+    "formatter-dense-operators",
+    "formatter-newline-before-semicolon",
+  ],
+  rules: ["formatter-custom-rules", "formatter-preview", "formatter-param-types", "formatter-sql-formatter-advanced-options"],
+} as const;
+
+const FORMATTER_CUSTOM_SEARCH_ROWS = new Set([
+  "formatter-list-layout",
+  "formatter-select-layout",
+  "formatter-insert-layout",
+  "formatter-update-layout",
+  "formatter-list-alignment",
+  "formatter-empty-line-mode",
+  "formatter-align-select-aliases",
+  "formatter-align-update-assignments",
+  "formatter-select-comma-position",
+  "formatter-insert-comma-position",
+  "formatter-update-comma-position",
+  "formatter-where-logical-newline",
+  "formatter-on-logical-newline",
+  "formatter-expression-logical-newline",
+  "formatter-newline-before-join-on",
+  "formatter-collapse-short-statements",
+]);
+
+const NAVIGATION_SEARCH_ROWS = {
+  opening: [
+    "navigation-sidebar",
+    "navigation-browse-objects-on-database-activation",
+    "navigation-column-double-click",
+    "navigation-auto-expand-on-database-activation",
+    "navigation-table-double-click-action",
+    "navigation-routine-source",
+    "editor-table-click-navigation",
+    "editor-object-browser-auto-open-detail",
+    "editor-prefill-query",
+    "editor-open-query-on-connection",
+    "navigation-active-node",
+    "navigation-sidebar-pin-default-database",
+    "navigation-deeplink-connection-confirm-mode",
+  ],
+  tabs: [
+    "navigation-reuse-data-tab",
+    "navigation-open-data-tabs-next-to-active",
+    "navigation-open-tables-in-detached-window",
+    "navigation-tabs-restore",
+    "navigation-auto-reload-restored-data-tabs-on-open",
+    "navigation-disconnect-tabs",
+    "navigation-delete-connection-tabs",
+    "navigation-remember-connection-database",
+    "navigation-duplicate-tab-title-mode",
+  ],
+  search: ["navigation-table-search", "navigation-search-opened-databases-only", "navigation-hidden-tables"],
+  copy: ["navigation-sidebar-copy-table-name-separator", "navigation-sidebar-copy-table-name-include-schema"],
+  sidebar: [
+    "navigation-object-display",
+    "navigation-object-info",
+    "navigation-sidebar-scroll",
+    "navigation-sidebar-connection-endpoints",
+    "navigation-sidebar-hover",
+    "navigation-sidebar-hover-delay",
+    "navigation-sidebar-tooltips",
+    "navigation-sidebar-indent",
+    "navigation-sidebar-density",
+    "navigation-sidebar-font-size",
+    "navigation-table-page-size",
+  ],
+} as const;
+
+const DATA_SEARCH_ROWS = {
+  paging: ["data-page-size", "query-page-size", "data-table-open-sort-mode", "data-table-database-sort-direction", "data-table-local-sort-direction", "query-result-max-rows", "data-query-result-max-rows-enabled", "data-grid-infinite-scroll", "data-grid-auto-total"],
+  results: [
+    "data-grid-toolbar-layout",
+    "data-grid-filter-view",
+    "data-data-grid-keep-filter-editor-expanded",
+    "data-data-grid-order-by-visible",
+    "data-data-grid-where-ratio",
+    "default-auto-keep-results",
+    "data-pin-result-tab-on-click",
+    "multi-statement-default-view",
+    "default-explain-view",
+    "result-source-database-name",
+    "result-tab-naming-mode",
+    "result-tab-prefer-comments",
+    "data-grid-quick-entry",
+    "data-grid-auto-transpose",
+    "data-data-grid-cell-detail-button-visible",
+    "data-data-grid-cell-detail-dialog-default",
+    "data-data-grid-crosshair-highlight",
+    "data-data-grid-crosshair-row-bg",
+    "data-data-grid-crosshair-col-bg",
+    "data-grid-striped-rows",
+    "data-data-grid-zebra-row-bg",
+    "data-grid-show-whitespace",
+    "data-grid-flattening-multi-line",
+  ],
+  fields: [
+    "data-grid-type-colors",
+    "data-grid-header-comments",
+    "data-grid-comment-info-area",
+    "data-grid-header-types",
+    "data-grid-header-tooltips",
+    "data-grid-transpose-field-metadata",
+    "data-grid-transpose-info-column",
+    "data-grid-cell-type-colors",
+    "data-grid-index-indicators",
+    "data-grid-compact-header-actions",
+    "data-number-grouping",
+    "data-datetime",
+    "data-datetime-display-format",
+    "data-datetime-export-format",
+    "data-datetime-import-format",
+    "data-table-template",
+    "table-column-templates",
+    "hide-common-columns",
+  ],
+  transfer: [
+    "data-export",
+    "data-export-row-limit-enabled",
+    "data-export-row-limit",
+    "data-export-preferred-path",
+    "data-export-file-name-source",
+    "data-export-auto-open-folder",
+    "data-export-apply-column-formatters",
+    "data-export-batch",
+    "data-export-keyset",
+    "data-csv-quote-mode",
+    "data-csv-null-mode",
+    "data-csv-without-bom",
+    "sql-file-web-upload-max-mb",
+  ],
+  history: ["history-retention", "mcp-history-retention"],
+  databases: ["data-duckdb", "data-duckdb-process-limit", "redis-key-templates", "data-redis-database-display-limit", "data-dameng-client-bin-dir", "data-performance", "data-metadata-cache"],
+} as const;
+
+const DATA_SEARCH_ROW_ALIASES: Record<string, string> = {
+  "data-pin-result-tab-on-click": "pin-result-tab-on-click",
+  "data-query-result-max-rows-enabled": "query-result-max-rows",
+  "data-data-grid-crosshair-highlight": "data-grid-crosshair",
+};
+
+const DATA_SEARCH_DEPENDENCIES: Record<string, { condition: keyof NonNullable<SettingsSearchContext["dataControls"]>; target: string; description: string }> = {
+  "data-export-row-limit": { condition: "exportRowLimitEnabled", target: "data-export-row-limit-enabled", description: "settings.exportRowLimitUnlimited" },
+  "data-data-grid-where-ratio": { condition: "orderByVisible", target: "data-data-grid-order-by-visible", description: "settings.dataGridOrderByVisibleDescription" },
+  "result-tab-prefer-comments": { condition: "resultSourceNaming", target: "result-tab-naming-mode", description: "settings.searchDependencyResultNaming" },
+  "result-source-database-name": { condition: "resultSourceNaming", target: "result-tab-naming-mode", description: "settings.searchDependencyResultNaming" },
+  "data-data-grid-crosshair-row-bg": { condition: "crosshair", target: "data-grid-crosshair", description: "settings.searchDependencyCrosshair" },
+  "data-data-grid-crosshair-col-bg": { condition: "crosshair", target: "data-grid-crosshair", description: "settings.searchDependencyCrosshair" },
+  "data-data-grid-zebra-row-bg": { condition: "stripedRows", target: "data-grid-striped-rows", description: "settings.searchDependencyStripedRows" },
+  "data-data-grid-keep-filter-editor-expanded": { condition: "fullFilterEditor", target: "data-grid-filter-view", description: "settings.searchDependencyFilterEditor" },
+};
+
+const SYNC_SEARCH_ROWS = new Set([
+  "sync-s3-endpoint",
+  "sync-s3-region",
+  "sync-s3-bucket",
+  "sync-s3-access-key-id",
+  "sync-s3-secret-access-key",
+  "sync-s3-remember-secret",
+  "sync-s3-object-key",
+  "sync-s3-force-path-style",
+  "sync-s3-auto-upload",
+  "sync-snippet-provider",
+  "sync-sync-git-lab-instance",
+  "sync-sync-snippet-include-secrets",
+  "sync-sync-snippet-restore-secrets",
+  "sync-sync-snippet-secrets-passphrase",
+  "sync-secrets",
+  "sync-secrets-passphrase",
+]);
+const DIRECT_SEARCH_ROWS = new Set(["backups-background-worker", "about-support", "about-transfer", "about-debug-logs", "security-password", "security-logout", "updates-app", "updates-drivers", "updates-jdbc", "updates-mcp", "updates-plugins", "updates-channel", "updates-source"]);
+const SYNC_SEARCH_DEPENDENCIES: Record<string, { condition: keyof NonNullable<SettingsSearchContext["syncControls"]>; target: string; description: string }> = {
+  "sync-sync-git-lab-instance": { condition: "gitLab", target: "sync-snippet-provider", description: "settings.searchDependencyGitLab" },
+  "sync-secrets-passphrase": { condition: "webDavSecrets", target: "sync-secrets", description: "settings.searchDependencyWebDavSecrets" },
+  "sync-sync-snippet-secrets-passphrase": { condition: "snippetSecrets", target: "sync-sync-snippet-include-secrets", description: "settings.searchDependencySnippetSecrets" },
+};
+
+function appearanceThemeForSearch(id: string): SettingsAppearanceTheme {
+  if (id === "appearance-ui-font" || id === "appearance-grid-font") return "fonts";
+  if (id.startsWith("appearance-tab-") || ["appearance-connection-tab-colors", "appearance-cross-window-tabs"].includes(id)) return "tabs";
+  if (id.startsWith("appearance-toolbar") || ["appearance-linux-floating-frame", "appearance-tray", "appearance-quit", "appearance-web-logo-position", "appearance-exclusive-sidebar-panels"].includes(id)) return "windows";
+  if (id.startsWith("appearance-background-image") || id === "appearance-welcome-page") return "home";
+  if (["appearance-theme", "appearance-color-theme", "appearance-corners", "appearance-layout", "appearance-icons", "appearance-connection-icon-style"].includes(id)) return "layout";
+  return "display";
 }
 
 export type Translate = (key: string) => string;
@@ -155,16 +499,14 @@ export function createShortcutSettingsSearchDefinitions(shortcuts: readonly Shor
  * configurations) deliberately resolve to their management entry instead.
  */
 export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = [
-  { id: "editor-font", category: "editor", titleKey: "settings.fontFamily", targetId: "editor" },
   { id: "editor-theme", category: "editor", titleKey: "settings.theme", targetId: "editor" },
-  { id: "editor-font-size", category: "editor", titleKey: "settings.fontSize", targetId: "editor" },
   { id: "editor-line-height", category: "editor", titleKey: "settings.sqlLineHeight", targetId: "editor-line-height", keywordTexts: ["行距", "line spacing"] },
   { id: "editor-execute-mode", category: "editor", titleKey: "settings.executeMode", targetId: "editor", keywordKeys: ["settings.executeModeAll", "settings.executeModeCurrent"] },
   { id: "editor-default-transaction-mode", category: "editor", titleKey: "settings.defaultTransactionMode", descriptionKey: "settings.defaultTransactionModeDescription", targetId: "editor", keywordKeys: ["settings.defaultTransactionModeAuto", "settings.defaultTransactionModeManual"] },
   { id: "editor-execute-all-on-blank-line", category: "editor", titleKey: "settings.executeAllOnBlankLine", descriptionKey: "settings.executeAllOnBlankLineDescription", targetId: "editor" },
   // 全局超时入口（#13233）：标题/描述复用连接对话框已有的 connection.* 文案，避免 14 个 locale 各补一份同义 key。
   { id: "editor-global-connect-timeout", category: "editor", titleKey: "connection.connectTimeout", descriptionKey: "connection.globalConnectTimeoutHint", targetId: "editor" },
-  { id: "editor-global-query-timeout", category: "editor", titleKey: "connection.queryTimeout", descriptionKey: "connection.globalQueryTimeoutHint", targetId: "editor" },
+  { id: "editor-global-query-timeout", category: "editor", titleKey: "settings.globalQueryTimeout", descriptionKey: "connection.globalQueryTimeoutHint", targetId: "editor" },
   { id: "editor-global-write-timeout", category: "editor", titleKey: "connection.writeTimeout", descriptionKey: "connection.globalWriteTimeoutHint", targetId: "editor" },
   { id: "editor-global-idle-disconnect", category: "editor", titleKey: "connection.idleDisconnect", descriptionKey: "connection.globalIdleDisconnectHint", targetId: "editor" },
   { id: "editor-global-keepalive-interval", category: "editor", titleKey: "connection.keepaliveInterval", descriptionKey: "connection.globalKeepaliveIntervalHint", targetId: "editor" },
@@ -336,10 +678,9 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "appearance-language", category: "appearance", titleKey: "settings.languageTitle", targetId: "appearance" },
   { id: "appearance-theme", category: "appearance", titleKey: "settings.theme", targetId: "appearance" },
   { id: "appearance-color-theme", category: "appearance", titleKey: "settings.colorTheme", targetId: "appearance", keywordKeys: APP_CUSTOM_UI_COLOR_DEFS.map((item) => item.labelKey) },
-  { id: "appearance-ui-scale", category: "appearance", titleKey: "settings.uiScale", descriptionKey: "settings.uiScaleDescription", targetId: "appearance" },
+  { id: "appearance-ui-scale", category: "appearance", titleKey: "settings.uiScale", descriptionKey: "settings.uiScaleDescription", targetId: "appearance", visible: desktopOnly },
   { id: "appearance-font-smoothing", category: "appearance", titleKey: "settings.fontSmoothing", descriptionKey: "settings.fontSmoothingDescription", targetId: "appearance" },
-  { id: "appearance-ui-font", category: "appearance", titleKey: "settings.uiFontFamily", descriptionKey: "settings.uiFontFamilyDescription", targetId: "appearance" },
-  { id: "appearance-grid-font", category: "appearance", titleKey: "settings.dataGridFontFamily", descriptionKey: "settings.dataGridFontFamilyDescription", targetId: "appearance" },
+  { id: "appearance-ui-animations", category: "appearance", titleKey: "settings.uiAnimations", descriptionKey: "settings.uiAnimationsDescription", targetId: "appearance-ui-animations", route: { appearanceTheme: "display" } },
   { id: "appearance-corners", category: "appearance", titleKey: "settings.cornerStyle", targetId: "appearance" },
   {
     id: "appearance-welcome-page",
@@ -436,7 +777,6 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-sidebar-hover-delay", category: "navigation", titleKey: "settings.sidebarHoverDelay", descriptionKey: "settings.sidebarHoverDelayDescription", targetId: "navigation" },
   { id: "navigation-sidebar-tooltips", category: "navigation", titleKey: "settings.sidebarShowTooltips", descriptionKey: "settings.sidebarShowTooltipsDescription", targetId: "navigation" },
   { id: "navigation-sidebar-indent", category: "navigation", titleKey: "settings.sidebarIndent", descriptionKey: "settings.sidebarIndentDescription", targetId: "navigation" },
-  { id: "navigation-sidebar-font-size", category: "navigation", titleKey: "settings.sidebarFontSize", descriptionKey: "settings.sidebarFontSizeDescription", targetId: "navigation" },
   { id: "navigation-sidebar-density", category: "navigation", titleKey: "settings.sidebarDensity", descriptionKey: "settings.sidebarDensityDescription", targetId: "navigation" },
   { id: "navigation-hidden-tables", category: "navigation", titleKey: "settings.sidebarHiddenTablePrefixes", descriptionKey: "settings.sidebarHiddenTablePrefixesDescription", targetId: "navigation" },
   { id: "history-retention", category: "data", titleKey: "settings.historyRetentionLimit", descriptionKey: "settings.historyRetentionDescription", targetId: "history-retention", keywordKeys: ["settings.historyRetentionUnlimited"] },
@@ -541,11 +881,12 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "sql-file-editor-max-mb", category: "editor", titleKey: "settings.externalSqlEditorMaxMb", descriptionKey: "settings.externalSqlEditorMaxMbDescription", targetId: "editor-sql-file" },
   { id: "sql-file-web-upload-max-mb", category: "data", titleKey: "settings.webSqlFileUploadMaxMb", descriptionKey: "settings.webSqlFileUploadMaxMbDescription", targetId: "data-sql-file-upload", visible: (context) => context.isWeb },
   { id: "appearance-toolbar", category: "appearance", titleKey: "settings.toolbarTitle", descriptionKey: "settings.toolbarHiddenHint", targetId: "appearance" },
+  { id: "appearance-toolbar-primary-labels", category: "appearance", titleKey: "settings.toolbarShowPrimaryLabels", descriptionKey: "settings.toolbarShowPrimaryLabelsDescription", targetId: "appearance-toolbar-primary-labels" },
   { id: "appearance-exclusive-sidebar-panels", category: "appearance", titleKey: "settings.exclusiveRightSidebarPanels", descriptionKey: "settings.exclusiveRightSidebarPanelsDescription", targetId: "appearance" },
   ...createToolbarVisibilitySettingsSearchDefinitions(),
   { id: "appearance-toolbar-order", category: "appearance", titleKey: "settings.toolbarTitle", descriptionKey: "settings.toolbarOrderHint", targetId: "appearance" },
   { id: "data-datetime", category: "data", titleKey: "settings.dateTimeSection", targetId: "data" },
-  { id: "data-number-grouping", category: "data", titleKey: "settings.globalNumberGrouping", descriptionKey: "settings.globalNumberGroupingDescription", targetId: "global-number-grouping" },
+  { id: "data-number-grouping", category: "data", titleKey: "settings.globalNumberGrouping", descriptionKey: "settings.globalNumberGroupingDescription", targetId: "data" },
   { id: "data-datetime-display-format", category: "data", titleKey: "settings.globalDateTimeDisplayFormat", descriptionKey: "settings.globalDateTimeDisplayFormatDescription", targetId: "data" },
   { id: "data-datetime-export-format", category: "data", titleKey: "settings.globalDateTimeExportFormat", descriptionKey: "settings.globalDateTimeExportFormatDescription", targetId: "data" },
   { id: "data-datetime-import-format", category: "data", titleKey: "settings.globalDateTimeImportFormat", descriptionKey: "settings.globalDateTimeImportFormatDescription", targetId: "data" },
@@ -563,8 +904,6 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "data-export-auto-open-folder", category: "data", titleKey: "settings.autoOpenExportFolder", descriptionKey: "settings.autoOpenExportFolderDescription", targetId: "data-export-auto-open-folder", visible: desktopOnly },
   { id: "data-export-apply-column-formatters", category: "data", titleKey: "settings.applyColumnFormattersOnExport", descriptionKey: "settings.applyColumnFormattersOnExportDescription", targetId: "data-export-apply-column-formatters" },
   { id: "data-export-batch", category: "data", titleKey: "settings.exportBatchSize", descriptionKey: "settings.exportBatchSizeDescription", targetId: "data" },
-  { id: "data-export-row-limit-enabled", category: "data", titleKey: "settings.exportRowLimitEnabled", descriptionKey: "settings.exportRowLimitEnabledDescription", targetId: "data" },
-  { id: "data-export-row-limit", category: "data", titleKey: "settings.exportRowLimit", descriptionKey: "settings.exportRowLimitDescription", targetId: "data", keywordKeys: ["settings.exportRowLimitUnlimited"] },
   { id: "data-export-keyset", category: "data", titleKey: "settings.queryExportKeysetOptimizationEnabled", descriptionKey: "settings.queryExportKeysetOptimizationEnabledDescription", targetId: "data" },
   { id: "data-performance", category: "data", titleKey: "settings.performanceSection", targetId: "data-performance" },
   { id: "data-metadata-cache", category: "data", titleKey: "settings.metadataCacheMemoryLimit", descriptionKey: "settings.metadataCacheMemoryLimitDescription", targetId: "data-performance" },
@@ -698,6 +1037,8 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
       "settings.snippetsSelectAll",
       "settings.snippetsSelectSnippet",
       "settings.snippetsDeleteSelected",
+      "settings.snippetsImport",
+      "settings.snippetsExport",
       "settings.snippetsFilterPlaceholder",
       "settings.snippetsFilterClear",
     ],
@@ -776,8 +1117,6 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     ],
     keywordTexts: ["Authentication", "Endpoint", "API", "Auth Token", "API Key"],
   },
-  { id: "ai-conversation-font-family", category: "ai", titleKey: "ai.conversationFontFamily", descriptionKey: "ai.conversationTypographyDescription", targetId: "ai-typography", keywordKeys: ["ai.conversationFontFollowInterface"] },
-  { id: "ai-conversation-font-size", category: "ai", titleKey: "ai.conversationFontSize", descriptionKey: "ai.conversationTypographyDescription", targetId: "ai-typography", keywordKeys: ["ai.conversationFontSizeRange"] },
   { id: "ai-prompts", category: "ai", titleKey: "ai.promptTemplates", descriptionKey: "ai.promptTemplatesDescription", targetId: "ai", keywordKeys: ["ai.promptTemplateName", "ai.promptTemplateContent", "ai.promptTemplateNameTooLong", "ai.promptTemplateTooLong"] },
   { id: "ai-default-mode", category: "ai", titleKey: "ai.defaultAiMode", descriptionKey: "ai.defaultAiModeDescription", targetId: "ai", keywordKeys: ["ai.modes.ask", "ai.modes.agent"] },
   { id: "ai-default-auto-routing", category: "ai", titleKey: "ai.defaultAutoRouting", descriptionKey: "ai.defaultAutoRoutingDescription", targetId: "ai" },
@@ -809,6 +1148,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "mcp-config", category: "mcp", titleKey: "settings.mcpConfig", targetId: "mcp-client-config", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" } },
   { id: "security", category: "security", titleKey: "settings.securityTab", targetId: "security", visible: webOnly },
   { id: "security-password", category: "security", titleKey: "auth.changePassword", targetId: "security", visible: webOnly, keywordKeys: ["auth.changePasswordDescription", "auth.oldPassword", "auth.newPassword", "auth.confirmPassword"] },
+  { id: "security-logout", category: "security", titleKey: "auth.logout", descriptionKey: "auth.logoutDescription", visible: webOnly },
   {
     id: "security-web-captcha",
     category: "security",
@@ -827,6 +1167,15 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "updates-plugins", category: "updates", titleKey: "settings.autoUpdatePlugins", descriptionKey: "settings.autoUpdatePluginsDescription", targetId: "updates" },
   { id: "updates-channel", category: "updates", titleKey: "settings.updateChannel", descriptionKey: "settings.updateChannelDescription", targetId: "updates", keywordKeys: ["settings.updateChannelStable", "settings.updateChannelBeta"] },
   { id: "updates-source", category: "updates", titleKey: "settings.updateDownloadSource", descriptionKey: "settings.updateDownloadSourceDescription", targetId: "updates", keywordKeys: ["settings.updateDownloadSourceOfficial", "settings.updateDownloadSourceCnb"] },
+  { id: "editor-font", category: "editor", titleKey: "settings.fontFamily", targetId: "editor" },
+  { id: "editor-font-size", category: "editor", titleKey: "settings.fontSize", targetId: "editor" },
+  { id: "appearance-ui-font", category: "appearance", titleKey: "settings.uiFontFamily", descriptionKey: "settings.uiFontFamilyDescription", targetId: "appearance" },
+  { id: "appearance-grid-font", category: "appearance", titleKey: "settings.dataGridFontFamily", targetId: "appearance" },
+  { id: "navigation-sidebar-font-size", category: "navigation", titleKey: "settings.sidebarFontSize", targetId: "navigation" },
+  { id: "data-export-row-limit-enabled", category: "data", titleKey: "settings.exportRowLimitEnabled", targetId: "data" },
+  { id: "data-export-row-limit", category: "data", titleKey: "settings.exportRowLimit", targetId: "data" },
+  { id: "ai-conversation-font-family", category: "ai", titleKey: "ai.conversationFontFamily", targetId: "ai" },
+  { id: "ai-conversation-font-size", category: "ai", titleKey: "ai.conversationFontSize", targetId: "ai" },
   // Fixed controls added alongside the full template coverage audit.
   { id: "editor-keep-explicit-transaction-in-auto-commit", category: "editor", titleKey: "settings.keepExplicitTransactionInAutoCommit", descriptionKey: "settings.keepExplicitTransactionInAutoCommitDescription", targetId: "editor" },
   { id: "editor-excluded-completion-items", category: "editor", titleKey: "settings.excludedCompletionItems", descriptionKey: "settings.excludedCompletionItemsDescription", targetId: "editor" },
@@ -954,12 +1303,11 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordTexts: ["Bearer Token"],
   },
   { id: "mcp-http-web-enable-label", category: "mcp", titleKey: "settings.mcpHttpWebEnableLabel", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: webOnly },
-  { id: "mcp-http-allowed-hosts-label", category: "mcp", titleKey: "settings.mcpHttpAllowedHostsLabel", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, keywordKeys: ["settings.mcpHttpHostsHint"] },
+  { id: "mcp-http-allowed-hosts-label", category: "mcp", titleKey: "settings.mcpHttpAllowedHostsLabel", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, keywordKeys: ["settings.mcpHttpHostsHint"] },
   {
     id: "mcp-http-allowed-origins-label",
     category: "mcp",
     titleKey: "settings.mcpHttpAllowedOriginsLabel",
-    targetId: "mcp-http",
     route: { mcpManagementTab: "access", mcpTransportTab: "http" },
     keywordKeys: ["settings.mcpHttpWebOriginsHint", "settings.mcpHttpOriginsHintPrefix", "settings.mcpHttpOriginsHintSuffix"],
   },
@@ -1056,22 +1404,65 @@ export function resolveSettingsSearchEntries(definitions: readonly SettingsSearc
 
   return definitions
     .filter((definition) => context.visibleCategories.has(definition.category) && (definition.visible?.(context) ?? true))
-    .map((definition) => ({
-      id: definition.id,
-      category: definition.category,
-      title: definition.titleKey ? translate(definition.titleKey) : (definition.title ?? ""),
-      description: definition.descriptionKey ? translate(definition.descriptionKey) : "",
-      keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
-      categoryLabel: categoryLabels[definition.category],
-      targetId: definition.targetId ?? definition.category,
-      shortcutId: definition.shortcutId,
-      route: definition.route,
-    }))
+    .map((definition) => {
+      const target = definition.targetId ?? definition.category;
+      const hiddenAppCloseMode = definition.id === "editor-app-close-unsaved-tabs" && context.confirmUnsavedSqlClose === false;
+      const editorTarget = hiddenAppCloseMode ? "editor-unsaved-close" : definition.category === "editor" && target === "editor" ? definition.id : target;
+      const editorTheme = definition.category === "editor" ? themeForSearch(EDITOR_SEARCH_ROWS, editorTarget) : undefined;
+      const appearanceTheme = definition.category === "appearance" ? appearanceThemeForSearch(definition.id) : undefined;
+      const navigationTheme = definition.category === "navigation" ? themeForSearch(NAVIGATION_SEARCH_ROWS, definition.id) : undefined;
+      const dataTheme = definition.category === "data" ? themeForSearch(DATA_SEARCH_ROWS, definition.id) : undefined;
+      const dataDependency = DATA_SEARCH_DEPENDENCIES[definition.id];
+      const hiddenDataRow = dataDependency && context.dataControls?.[dataDependency.condition] === false ? dataDependency : undefined;
+      const syncDependency = SYNC_SEARCH_DEPENDENCIES[definition.id];
+      const hiddenSyncRow = syncDependency && context.syncControls?.[syncDependency.condition] === false ? syncDependency : undefined;
+      const syncRow = SYNC_SEARCH_ROWS.has(definition.id) ? (hiddenSyncRow?.target ?? definition.id) : undefined;
+      const directRow = DIRECT_SEARCH_ROWS.has(definition.id) ? definition.id : undefined;
+      const mcpAllowList = definition.id === "mcp-http-allowed-hosts-label" || definition.id === "mcp-http-allowed-origins-label";
+      const needsMcpRemote = mcpAllowList && !context.isWeb && context.mcpHttpAllowsRemote === false;
+      const mcpHttpRow = needsMcpRemote ? "mcp-http-remote-title" : mcpAllowList || definition.id === "mcp-http-remote-title" ? definition.id : undefined;
+      const formatterCustomRow = FORMATTER_CUSTOM_SEARCH_ROWS.has(definition.id);
+      const formatterTheme = formatterCustomRow ? "rules" : themeForSearch(FORMATTER_SEARCH_ROWS, definition.id);
+      const hiddenFormatterRow = formatterCustomRow && context.formatterCustomRules === false;
+      const formatterRow = formatterTheme ? (hiddenFormatterRow ? "formatter-custom-rules" : definition.id) : undefined;
+      const aiTheme = definition.category === "ai" ? themeForSearch(AI_SEARCH_ROWS, definition.id) : undefined;
+      const theme = appearanceTheme ? { appearanceTheme } : editorTheme ? { editorTheme } : navigationTheme ? { navigationTheme } : dataTheme ? { dataTheme } : formatterTheme ? { formatterTheme } : aiTheme ? { aiTheme } : undefined;
+      const themeKey = appearanceTheme
+        ? SETTINGS_APPEARANCE_THEMES[appearanceTheme]
+        : editorTheme
+          ? SETTINGS_EDITOR_THEMES[editorTheme]
+          : navigationTheme
+            ? SETTINGS_NAVIGATION_THEMES[navigationTheme]
+            : dataTheme
+              ? SETTINGS_DATA_THEMES[dataTheme]
+              : formatterTheme
+                ? SETTINGS_FORMATTER_THEMES[formatterTheme]
+                : aiTheme
+                  ? SETTINGS_AI_THEMES[aiTheme]
+                  : undefined;
+      const targetId =
+        mcpHttpRow ?? formatterRow ?? directRow ?? syncRow ?? (dataTheme ? (hiddenDataRow?.target ?? DATA_SEARCH_ROW_ALIASES[definition.id] ?? definition.id) : editorTheme ? editorTarget : aiTheme || navigationTheme || (appearanceTheme && target === "appearance") ? definition.id : target);
+      const dependencyDescription = hiddenSyncRow?.description ?? hiddenDataRow?.description ?? (needsMcpRemote ? "settings.mcpHttpRemoteTitle" : hiddenAppCloseMode ? "settings.appCloseUnsavedTabsModeRequiresConfirm" : hiddenFormatterRow ? "settings.sqlFormatterCustomRulesHint" : undefined);
+      const syncTab = definition.route?.syncMethodTab;
+      return {
+        id: definition.id,
+        category: definition.category,
+        title: definition.titleKey ? translate(definition.titleKey) : (definition.title ?? ""),
+        description: dependencyDescription ? translate(dependencyDescription) : definition.descriptionKey ? translate(definition.descriptionKey) : "",
+        keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
+        categoryLabel: categoryLabels[definition.category],
+        targetId,
+        rowTarget: !!(theme || syncRow || directRow || mcpHttpRow),
+        themeLabel: themeKey ? translate(themeKey) : syncTab === "webdav" ? "WebDAV" : syncTab === "s3" ? "S3" : syncTab === "snippet" ? translate("settings.syncSnippetTitle") : syncTab === "local" ? translate("settings.localBackupTitle") : undefined,
+        shortcutId: definition.shortcutId,
+        route: theme ? { ...definition.route, ...theme } : definition.route,
+      };
+    })
     .sort((left, right) => (categoryOrder.get(left.category) ?? Number.MAX_SAFE_INTEGER) - (categoryOrder.get(right.category) ?? Number.MAX_SAFE_INTEGER));
 }
 
 export function searchSettings(entries: readonly SettingsSearchEntry[], query: string, locale: string, limit = 8): SettingsSearchEntry[] {
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);
   if (!normalizedQuery) return [];
-  return entries.filter((entry) => `${entry.title}\n${entry.description}\n${entry.categoryLabel}\n${entry.keywords ?? ""}`.toLocaleLowerCase(locale).includes(normalizedQuery)).slice(0, limit);
+  return entries.filter((entry) => `${entry.title}\n${entry.description}\n${entry.categoryLabel}\n${entry.themeLabel ?? ""}\n${entry.keywords ?? ""}`.toLocaleLowerCase(locale).includes(normalizedQuery)).slice(0, limit);
 }

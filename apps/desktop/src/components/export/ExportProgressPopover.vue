@@ -436,7 +436,7 @@ function retryFailedTransfer(task: ExportTask): void {
                 :style="{ width: `${progressValue(task)}%` }"
               />
               <div v-else class="h-full w-full overflow-hidden rounded-full">
-                <div class="export-progress-indeterminate h-full rounded-full bg-primary" />
+                <div data-indeterminate-progress class="export-progress-indeterminate h-full rounded-full bg-primary" />
               </div>
             </div>
             <div v-else-if="task.status === 'Done'" class="w-full bg-muted rounded-full h-1.5 overflow-hidden">

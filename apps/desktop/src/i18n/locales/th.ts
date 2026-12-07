@@ -1,6 +1,7 @@
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
+import { sqlServerMaintenanceTh as sqlServerMaintenance } from "./sqlServerMaintenance";
 
 const damengDump = {
   menuExport: "ส่งออกเป็นไฟล์ .dmp (dexp แบบ Native)...",
@@ -9302,6 +9303,7 @@ export default withEnglishFallback({
     },
   },
   damengDump,
+  sqlServerMaintenance,
   mongo: {
     documents: "Documents {count} รายการ",
     addField: "เพิ่ม Field",

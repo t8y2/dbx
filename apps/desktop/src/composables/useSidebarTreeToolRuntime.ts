@@ -9,6 +9,8 @@ import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/sch
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
+import type { SqlServerMaintenanceSource } from "@/lib/database/sqlServerMaintenanceSql";
 
 interface SidebarTreeToolRuntimeOptions {
   activeNode: ShallowRef<TreeNode>;
@@ -197,6 +199,23 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     connectionStore.oracleDatapumpSource = { connectionId: node.connectionId, database: schema, mode };
   }
 
+  function canOpenSqlServerMaintenance(node: TreeNode): boolean {
+    if (!node.connectionId || (node.type !== "connection" && (node.type !== "database" || !node.database)) || isSqlServerLinkedNode(node)) return false;
+    const config = connectionStore.getConfig(node.connectionId);
+    return config?.db_type === "sqlserver" && !config.read_only;
+  }
+
+  function openSqlServerMaintenance(mode: SqlServerMaintenanceSource["mode"]) {
+    const node = activeNode.value;
+    if (!node.connectionId || !canOpenSqlServerMaintenance(node)) return;
+    if (mode === "backup") {
+      if (node.type !== "database" || !node.database) return;
+      connectionStore.sqlServerMaintenanceSource = { connectionId: node.connectionId, mode, database: node.database };
+    } else if (node.type === "connection") {
+      connectionStore.sqlServerMaintenanceSource = { connectionId: node.connectionId, mode };
+    }
+  }
+
   function openStructureEditor() {
     const node = activeNode.value;
     if (!node.connectionId || !node.database) return;
@@ -244,6 +263,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
 
   return {
     openAllDatabasesExport,
+    canOpenSqlServerMaintenance,
     openDamengDump,
     openOracleDatapump,
     openDataCompare,
@@ -259,6 +279,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     openSchemaDiff,
     openSchemaDiffForRoutine,
     openSqlFileExecution,
+    openSqlServerMaintenance,
     openStructureEditor,
     openTableImport,
     openTransfer,

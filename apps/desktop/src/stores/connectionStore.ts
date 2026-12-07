@@ -8,6 +8,7 @@ import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepa
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
+import type { SqlServerMaintenanceSource } from "@/lib/database/sqlServerMaintenanceSql";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
@@ -737,6 +738,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const mongoDatabaseDumpSource = ref<{ connectionId: string; database: string; mode: "dump" | "restore" } | null>(null);
   const damengDumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
   const oracleDatapumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
+  const sqlServerMaintenanceSource = ref<SqlServerMaintenanceSource | null>(null);
   const mongoImportSource = ref<{
     connectionId: string;
     database: string;
@@ -13299,6 +13301,7 @@ export const useConnectionStore = defineStore("connection", () => {
     mongoDatabaseDumpSource,
     damengDumpSource,
     oracleDatapumpSource,
+    sqlServerMaintenanceSource,
     mongoImportSource,
     mongoImportCompleted,
     tableDataGenerateSource,

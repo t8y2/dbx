@@ -4,7 +4,7 @@ import type { TreeNode } from "@/types/database";
 
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
 
-function setup(node: Partial<TreeNode>, options: { treeNodes?: TreeNode[]; selectedTreeNodeIds?: string[]; acceptedSelectionIds?: readonly string[] | null } = {}) {
+function setup(node: Partial<TreeNode>, options: { treeNodes?: TreeNode[]; selectedTreeNodeIds?: string[]; acceptedSelectionIds?: readonly string[] | null; config?: { db_type: string; read_only?: boolean } } = {}) {
   const activeNode = shallowRef({ id: "n-1", label: "node", children: [], ...node } as TreeNode);
   const connectionStore = {
     docsSource: null as unknown,
@@ -13,6 +13,8 @@ function setup(node: Partial<TreeNode>, options: { treeNodes?: TreeNode[]; selec
     databaseExportSource: null as unknown,
     mongoImportSource: undefined as unknown,
     mongoDatabaseDumpSource: null as unknown,
+    sqlServerMaintenanceSource: null as unknown,
+    getConfig: () => options.config,
     schemaDiffSource: null as unknown,
     treeNodes: options.treeNodes ?? [],
     selectedTreeNodeIds: options.selectedTreeNodeIds ?? [],
@@ -198,6 +200,39 @@ describe("useSidebarTreeToolRuntime MongoDB dump and restore", () => {
     runtime.openMongoDatabaseDump("restore");
 
     expect(connectionStore.mongoDatabaseDumpSource).toBeNull();
+  });
+});
+
+describe("useSidebarTreeToolRuntime SQL Server maintenance", () => {
+  const config = { db_type: "sqlserver" };
+
+  it("opens backup only from a database and restore/attach only from the connection", () => {
+    const database = setup({ type: "database", connectionId: "conn-1", database: "shop" }, { config });
+    const connection = setup({ type: "connection", connectionId: "conn-1" }, { config });
+    database.runtime.openSqlServerMaintenance("restore");
+    connection.runtime.openSqlServerMaintenance("backup");
+    expect(database.connectionStore.sqlServerMaintenanceSource).toBeNull();
+    expect(connection.connectionStore.sqlServerMaintenanceSource).toBeNull();
+    database.runtime.openSqlServerMaintenance("backup");
+    expect(database.connectionStore.sqlServerMaintenanceSource).toEqual({ connectionId: "conn-1", mode: "backup", database: "shop" });
+    for (const mode of ["restore", "attach"] as const) {
+      connection.runtime.openSqlServerMaintenance(mode);
+      expect(connection.connectionStore.sqlServerMaintenanceSource).toEqual({ connectionId: "conn-1", mode });
+    }
+  });
+
+  it("hides maintenance on read-only or non-SQL Server connections and linked database nodes", () => {
+    const node = { type: "database", connectionId: "conn-1", database: "shop" } as const;
+    for (const [target, options] of [
+      [node, { config: { ...config, read_only: true } }],
+      [node, { config: { db_type: "postgres" } }],
+      [{ ...node, linkedServer: "remote" }, { config }],
+    ] as const) {
+      const { connectionStore, runtime } = setup(target, options);
+      expect(runtime.canOpenSqlServerMaintenance(target as TreeNode)).toBe(false);
+      runtime.openSqlServerMaintenance("backup");
+      expect(connectionStore.sqlServerMaintenanceSource).toBeNull();
+    }
   });
 });
 

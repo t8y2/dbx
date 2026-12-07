@@ -14590,7 +14590,7 @@ LIMIT 100;</pre>
                   </Select>
                 </SettingsRow>
               </div>
-              <ChangelogPanel :show-check-updates="false" />
+              <ChangelogPanel :checking-updates="props.checkingUpdates" @check-updates="emit('check-updates')" />
             </section>
 
             <section v-else-if="activeSettingsTab === 'security' && isWeb" data-settings-search-id="security" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('security')]">

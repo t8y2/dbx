@@ -1327,6 +1327,21 @@ describe("normalizeEditorSettings - continueOnErrorOnBatch", () => {
   });
 });
 
+describe("normalizeEditorSettings - blockDdlExecution", () => {
+  it("defaults blockDdlExecution to false", () => {
+    expect(normalizeEditorSettings({}).blockDdlExecution).toBe(false);
+  });
+
+  it("preserves enabled blockDdlExecution", () => {
+    expect(normalizeEditorSettings({ blockDdlExecution: true }).blockDdlExecution).toBe(true);
+  });
+
+  it("treats non-boolean values as false", () => {
+    expect(normalizeEditorSettings({ blockDdlExecution: "yes" } as any).blockDdlExecution).toBe(false);
+    expect(normalizeEditorSettings({ blockDdlExecution: 1 } as any).blockDdlExecution).toBe(false);
+  });
+});
+
 describe("normalizeEditorSettings - pinResultTabOnClick", () => {
   it("defaults pinResultTabOnClick to true", () => {
     expect(normalizeEditorSettings({}).pinResultTabOnClick).toBe(true);

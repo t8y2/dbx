@@ -29,6 +29,7 @@ import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlPa
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { assessProductionSql } from "@/lib/database/productionSafety";
+import { detectBlockedDdl } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -261,6 +262,14 @@ export function useSqlExecution(deps: {
     if (editorViewportRequestId !== undefined) deps.onExecutionCancelled?.(editorViewportRequestId);
   }
 
+  function blockedDdlErrorMessage(sql: string, connection?: ConnectionConfig): string | undefined {
+    if (!settingsStore.editorSettings.blockDdlExecution) return undefined;
+    const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+    const assessment = detectBlockedDdl(sql, databaseType);
+    if (!assessment.blocked) return undefined;
+    return t("settings.ddlExecutionBlocked", { operation: assessment.operations.join(", ") });
+  }
+
   function resolveExecutionTab(tabId: string | undefined): QueryTab | undefined {
     if (!tabId) {
       return deps.activeTab.value;
@@ -386,6 +395,12 @@ export function useSqlExecution(deps: {
       return notStarted("missing-database", context.tabId);
     }
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(context.connection))) {
+      const blockedDdlMessage = blockedDdlErrorMessage(sql, context.connection);
+      if (blockedDdlMessage) {
+        toast(blockedDdlMessage, 5000);
+        cancelEditorViewportRequest(editorViewportRequestId);
+        return notStarted("blocked", tab.id);
+      }
       const previousResult = queryStore.oracleTriggerSourceState(tab.id)?.result;
       const ok = await queryStore.runOracleTriggerSourceAction(tab.id, "replace", sql);
       cancelEditorViewportRequest(editorViewportRequestId);
@@ -415,6 +430,12 @@ export function useSqlExecution(deps: {
     if (!tab) {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", context.tabId);
+    }
+    const blockedDdlMessage = blockedDdlErrorMessage(sql, context.connection);
+    if (blockedDdlMessage) {
+      toast(blockedDdlMessage, 5000);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", context.tabId);
     }
     if (!(await ensureReadOnlyWriteAccess({ connection: context.connection, sql, source: t("production.sourceSqlEditor") }))) {
       // Compatibility denial is a policy block; ordinary unlock dismissal
@@ -607,6 +628,12 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("missing-database", executionTabId);
     }
+    const blockedDdlMessage = blockedDdlErrorMessage(sql, executionConnection);
+    if (blockedDdlMessage) {
+      toast(blockedDdlMessage, 5000);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", executionTabId);
+    }
     if (options.openInNewResultTab !== true) {
       const gridKey = resultGridInstanceKey(tab);
       const previousResult = tab.result;
@@ -780,6 +807,11 @@ export function useSqlExecution(deps: {
     const tabCancelRequested = (count: number) => (tab.cancelRequestCount ?? 0) !== count;
     if (cancelRequested()) return finish({ status: "cancelled" });
     if (!sql.trim()) return finish({ status: "failed", errorMessage: t("explain.emptySql") });
+    const blockedDdlMessage = blockedDdlErrorMessage(sql, connection);
+    if (blockedDdlMessage) {
+      toast(blockedDdlMessage, 5000);
+      return finish({ status: "skipped", errorMessage: blockedDdlMessage });
+    }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceMultiDbSql") }))) {
       return finish({ status: "skipped", errorMessage: t(mysqlDataCharsetEnabled(connection) ? "connection.mysqlDataCharsetWriteBlocked" : "dangerDialog.cancel") });
     }
@@ -1177,6 +1209,13 @@ export function useSqlExecution(deps: {
       return;
     }
     const connection = connectionStore.getConfig(tab.connectionId);
+    const blockedDdlMessage = blockedDdlErrorMessage(sql, connection);
+    if (blockedDdlMessage) {
+      toast(blockedDdlMessage, 5000);
+      cancelEditorViewportRequest(editorViewportRequestId);
+      reportDeferredExecution(notStarted("blocked", tab.id));
+      return;
+    }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceSqlEditor") }))) {
       cancelEditorViewportRequest(editorViewportRequestId);
       reportDeferredExecution(notStarted(mysqlDataCharsetEnabled(connection) ? "blocked" : "cancelled", tab.id));

@@ -98,6 +98,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { detectBlockedDdl } from "@/lib/sql/ddlExecutionGuard";
 import { useQueryStore } from "@/stores/queryStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
@@ -7944,6 +7945,15 @@ async function applyChanges() {
       store.connectionStateRevision(exactTarget.connectionId) === exactRevision &&
       (store.getConfig(exactTarget.connectionId) ? connectionConfigFingerprint(store.getConfig(exactTarget.connectionId)!) : "") === exactConfig);
   const exactDraftCurrent = () => exactContextCurrent() && (!exactTarget || (sql === previewSqlText.value && exactDraft === JSON.stringify(structureChangeOptions())));
+  if (settingsStore.editorSettings.blockDdlExecution) {
+    const ddlAssessment = detectBlockedDdl(sql, databaseType.value);
+    if (ddlAssessment.blocked) {
+      const message = t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") });
+      errorMessage.value = message;
+      toast(message, 5000);
+      return false;
+    }
+  }
   const productionContext = productionContextForDatabase(connection, props.database);
   if (productionContext.active) {
     const confirmed = await productionSafetyStore.requestConfirmation({

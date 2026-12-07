@@ -11991,8 +11991,10 @@ function revertibleRowIds(rowIds: readonly number[]): number[] {
 function syncCellDetailAfterRevert(revertedCellMatcher: (rowId: number, col: number) => boolean) {
   const detail = activeCellDetail.value;
   if (!detail || !revertedCellMatcher(detail.rowId, detail.colIndex)) return;
-  if (activeCellDetailTab.value === "valueEditor" && isEditingDetail.value) {
-    cancelValueEditorEdit();
+  if (activeCellDetailTab.value === "valueEditor") {
+    if (isEditingDetail.value) cancelValueEditorEdit();
+  } else {
+    cancelDetailEdit();
   }
   if (detailCell.value) detailCell.value = { ...detailCell.value };
 }

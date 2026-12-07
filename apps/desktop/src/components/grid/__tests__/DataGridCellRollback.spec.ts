@@ -338,4 +338,31 @@ describe("DataGrid cell-level rollback", () => {
     expect(cellElement(host, 0, 1).textContent).toContain("Alice");
     expect(cellElement(host, 1, 1).classList.contains("cell-dirty")).toBe(true);
   });
+
+  it("exits detail-tab edit mode and shows the restored value when reverting from the grid context menu", async () => {
+    const { host, settingsStore } = mountGrid();
+    settingsStore.updateEditorSettings({ dataGridCellDetailDialogDefault: false, cellDetailPanelLayout: "right" });
+    await settle();
+
+    await editCell(host, 0, 1, "Alice-Updated");
+
+    await openContextMenuOn(cellElement(host, 0, 1));
+    findContextMenuButton("Open Cell Details")!.click();
+    await settle();
+
+    const editButton = host.querySelector<HTMLButtonElement>('[data-cell-detail-panel] button[title="Edit Value"]');
+    expect(editButton).not.toBeNull();
+    editButton!.click();
+    await settle();
+    expect(host.querySelector("[data-cell-detail-panel] [data-cell-detail-editor-root]")).not.toBeNull();
+
+    await openContextMenuOn(cellElement(host, 0, 1));
+    findContextMenuButton("Revert Cell")!.click();
+    await settle();
+
+    expect(cellElement(host, 0, 1).classList.contains("cell-dirty")).toBe(false);
+    expect(host.querySelector("[data-cell-detail-panel] [data-cell-detail-editor-root]")).toBeNull();
+    expect(host.querySelector("[data-cell-detail-panel] pre")?.textContent).toContain("Alice");
+    expect(host.querySelector("[data-cell-detail-panel] pre")?.textContent).not.toContain("Alice-Updated");
+  });
 });

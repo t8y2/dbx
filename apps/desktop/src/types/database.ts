@@ -304,7 +304,8 @@ export interface ConnectionSaveOptions {
     inheritance: Record<string, ConnectionTimeoutInheritance>;
   };
   refreshTimeoutIds?: string[];
-  refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id">;
+  refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id" | "edit_revision">;
+  browserLegacyTimeoutInheritance?: Record<string, { revision: string; inheritance: ConnectionTimeoutInheritance }>;
 }
 
 export interface ConnectionTimeoutInheritance {
@@ -315,7 +316,7 @@ export interface ConnectionTimeoutInheritance {
   keepalive_interval_inherit: boolean;
 }
 
-export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
+export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "edit_revision" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
 export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
 export type ConnectionSaveResult = SavedOracleModes | { connections: ConnectionConfig[] } | { timeouts: ConnectionTimeoutRefresh[] } | null;
 

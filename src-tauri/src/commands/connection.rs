@@ -1650,6 +1650,9 @@ async fn save_connection_configs_with_options(
     options: ConnectionSaveOptions,
 ) -> Result<ConnectionSaveResult, String> {
     let _durable_io = state.persisted_connection_io.lock().await;
+    if !options.browser_legacy_timeout_inheritance.is_empty() {
+        return Err("Legacy browser inheritance is not available on desktop".to_string());
+    }
     if !options.refresh_timeout_ids.is_empty() {
         if !configs.is_empty()
             || !removed_ids.is_empty()
@@ -1659,7 +1662,7 @@ async fn save_connection_configs_with_options(
             return Err("A timeout refresh cannot save or remove connections".to_string());
         }
         let mut current = state.configs.write().await;
-        let timeouts = state.storage.refresh_connection_timeouts(&options.refresh_timeout_ids, None).await?;
+        let timeouts = state.storage.refresh_connection_timeouts(&options.refresh_timeout_ids, None, None).await?;
         for update in &timeouts {
             if let Some(config) = current.get_mut(&update.id) {
                 update.apply_to(config);

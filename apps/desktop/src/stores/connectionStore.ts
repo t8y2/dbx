@@ -12020,6 +12020,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const current = getConfig(saved.id);
     if (current) {
       if (current.edit_revision !== expectedRevision) return;
+      if (saved.edit_revision !== expectedRevision) browserLegacyTimeoutRevisions.delete(saved.id);
       connections.value = connections.value.map((entry) => (entry.id === saved.id ? saved : entry));
     } else if (creating) {
       connections.value = [...connections.value, saved];
@@ -12048,13 +12049,7 @@ export const useConnectionStore = defineStore("connection", () => {
             updates: action.create ? {} : Object.fromEntries(pending.map((entry) => [entry.id, entry.edit_revision ?? null])),
             creates: action.create ? pending.map((entry) => entry.id) : [],
             deletes: Object.fromEntries(removed.map((entry) => [entry.id, entry.edit_revision ?? null])),
-            inheritance: Object.fromEntries(pending.map((entry) => [entry.id, {
-              connect_timeout_inherit: entry.connect_timeout_inherit === true,
-              query_timeout_inherit: entry.query_timeout_inherit === true,
-              write_timeout_inherit: entry.write_timeout_inherit === true,
-              idle_disconnect_inherit: entry.idle_disconnect_inherit === true,
-              keepalive_interval_inherit: entry.keepalive_interval_inherit === true,
-            }])),
+            inheritance: Object.fromEntries(pending.map((entry) => [entry.id, timeoutInheritanceOf(entry)])),
           },
         },
       );
@@ -12147,7 +12142,17 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  type MaterializedTimeouts = Omit<import("@/types/database").ConnectionTimeoutRefresh, "id">;
+  type MaterializedTimeouts = Omit<import("@/types/database").ConnectionTimeoutRefresh, "id" | "edit_revision">;
+
+  function timeoutInheritanceOf(row: ConnectionConfig): import("@/types/database").ConnectionTimeoutInheritance {
+    return {
+      connect_timeout_inherit: row.connect_timeout_inherit === true,
+      query_timeout_inherit: row.query_timeout_inherit === true,
+      write_timeout_inherit: row.write_timeout_inherit === true,
+      idle_disconnect_inherit: row.idle_disconnect_inherit === true,
+      keepalive_interval_inherit: row.keepalive_interval_inherit === true,
+    };
+  }
 
   function withInheritedTimeouts(connection: ConnectionConfig, values: MaterializedTimeouts): ConnectionConfig {
     return {
@@ -12161,19 +12166,31 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   let timeoutRefreshSequence = 0;
+  const browserLegacyTimeoutRevisions = new Map<string, string>();
   async function refreshSavedConnectionTimeouts(rows: readonly ConnectionConfig[], browserValues?: MaterializedTimeouts) {
     const revisions = new Map(rows.filter((row) => !row.one_time).map((row) => [row.id, row.edit_revision]));
     if (!revisions.size) return;
     const sequence = ++timeoutRefreshSequence;
+    const browserLegacyTimeoutInheritance = browserValues
+      ? Object.fromEntries(rows.flatMap((row) => {
+          const revision = browserLegacyTimeoutRevisions.get(row.id);
+          if (!revision || revisions.get(row.id) !== revision) return [];
+          const inheritance = timeoutInheritanceOf(row);
+          return Object.values(inheritance).some(Boolean) ? [[row.id, { revision, inheritance }] as const] : [];
+        }))
+      : {};
     const result = await api.saveConnections([], [], {
       refreshTimeoutIds: [...revisions.keys()],
       ...(browserValues ? { refreshTimeoutValues: browserValues } : {}),
+      ...(Object.keys(browserLegacyTimeoutInheritance).length ? { browserLegacyTimeoutInheritance } : {}),
     });
     if (sequence !== timeoutRefreshSequence || !result || !("timeouts" in result) || !Array.isArray(result.timeouts)) return;
     const timeouts = new Map(result.timeouts.map((row) => [row.id, row]));
     connections.value = connections.value.map((row) => {
       const values = timeouts.get(row.id);
-      return values && revisions.has(row.id) && revisions.get(row.id) === row.edit_revision ? withInheritedTimeouts(row, values) : row;
+      if (!values || !revisions.has(row.id) || revisions.get(row.id) !== row.edit_revision) return row;
+      if (values.edit_revision) browserLegacyTimeoutRevisions.set(row.id, values.edit_revision);
+      return { ...withInheritedTimeouts(row, values), edit_revision: values.edit_revision ?? row.edit_revision };
     });
   }
 
@@ -13171,12 +13188,20 @@ export const useConnectionStore = defineStore("connection", () => {
           const current = liveConfigs.get(row.id);
           if (!current && startingConfigs.has(row.id)) return [];
           if (current && changedDuringRead(current)) return [current];
+          if (!isDesktop && row.edit_revision && row.connect_timeout_inherit === undefined) {
+            browserLegacyTimeoutRevisions.set(row.id, row.edit_revision);
+          } else {
+            browserLegacyTimeoutRevisions.delete(row.id);
+          }
           return [normalizeConnection(row, row.edit_revision !== undefined)];
         });
         const loadedIds = new Set(loadedConnections.map((connection) => connection.id));
         // Include runtime-only connections and rows changed after the read began.
         const liveChanges = connections.value.filter((connection) => !loadedIds.has(connection.id) && (connection.one_time || changedDuringRead(connection)));
         connections.value = [...loadedConnections, ...liveChanges];
+        for (const id of browserLegacyTimeoutRevisions.keys()) {
+          if (!getConfig(id)) browserLegacyTimeoutRevisions.delete(id);
+        }
         if (isDesktop) {
           const inherited = loadedConnections.filter((row) => row.connect_timeout_inherit || row.query_timeout_inherit || row.write_timeout_inherit || row.idle_disconnect_inherit || row.keepalive_interval_inherit);
           await refreshSavedConnectionTimeouts(inherited);

@@ -8281,18 +8281,24 @@ impl Storage {
         &self,
         ids: &[String],
         browser_values: Option<&dbx_types::models::connection::ConnectionTimeoutValues>,
+        browser_legacy: Option<&HashMap<String, dbx_types::models::connection::BrowserLegacyTimeoutInheritance>>,
     ) -> Result<Vec<dbx_types::models::connection::ConnectionTimeoutRefresh>, String> {
         let ids = ids.to_vec();
         let browser_values = browser_values.cloned();
+        let browser_legacy = browser_legacy.cloned();
         self.with_conn(move |conn| {
             let tx =
                 conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
             let settings = super::connection_edits::read_editor_settings(&tx)?;
             let mut updates = Vec::new();
             for id in ids.iter().collect::<std::collections::BTreeSet<_>>() {
-                if let Some(update) =
-                    super::connection_edits::refresh_inherited_timeouts(&tx, &settings, id, browser_values.as_ref())?
-                {
+                if let Some(update) = super::connection_edits::refresh_inherited_timeouts(
+                    &tx,
+                    &settings,
+                    id,
+                    browser_values.as_ref(),
+                    browser_legacy.as_ref().and_then(|rows| rows.get(id.as_str())),
+                )? {
                     updates.push(update);
                 }
             }

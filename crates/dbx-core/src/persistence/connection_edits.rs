@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use dbx_types::models::connection::{
-    ConnectionConfig, ConnectionSaveConditions, ConnectionTimeoutInheritance, ConnectionTimeoutRefresh,
-    ConnectionTimeoutValues,
+    BrowserLegacyTimeoutInheritance, ConnectionConfig, ConnectionSaveConditions, ConnectionTimeoutInheritance,
+    ConnectionTimeoutRefresh, ConnectionTimeoutValues,
 };
 use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OptionalExtension};
@@ -94,15 +94,18 @@ fn inherits(settings: &Map<String, Value>, id: &str) -> [bool; 5] {
     })
 }
 
-pub(super) fn apply_inheritance(settings: &mut Map<String, Value>, id: &str, flags: ConnectionTimeoutInheritance) {
-    let flags = [
+fn inheritance_flags(flags: ConnectionTimeoutInheritance) -> [bool; 5] {
+    [
         flags.connect_timeout_inherit,
         flags.query_timeout_inherit,
         flags.write_timeout_inherit,
         flags.idle_disconnect_inherit,
         flags.keepalive_interval_inherit,
-    ];
-    for ((ids, _, _), enabled) in TIMEOUTS.into_iter().zip(flags) {
+    ]
+}
+
+pub(super) fn apply_inheritance(settings: &mut Map<String, Value>, id: &str, flags: ConnectionTimeoutInheritance) {
+    for ((ids, _, _), enabled) in TIMEOUTS.into_iter().zip(inheritance_flags(flags)) {
         let mut members = settings.get(ids).and_then(Value::as_array).cloned().unwrap_or_default();
         members.retain(|member| member.as_str() != Some(id));
         if enabled {
@@ -144,14 +147,29 @@ pub(super) fn refresh_inherited_timeouts(
     settings: &Map<String, Value>,
     id: &str,
     browser_values: Option<&ConnectionTimeoutValues>,
+    browser_legacy: Option<&BrowserLegacyTimeoutInheritance>,
 ) -> Result<Option<ConnectionTimeoutRefresh>, String> {
     let Some(raw) = load_row(conn, id)? else { return Ok(None) };
     let mut row: Map<String, Value> = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     let mut changed = false;
     let mut update = Map::new();
     update.insert("id".to_owned(), Value::String(id.to_owned()));
+    let mut effective_flags = inherits(settings, id);
+    let mut accepted_legacy_state = None;
+    if let (Some(_), Some(legacy)) = (browser_values, browser_legacy) {
+        let state = read_edit_storage_state(conn, id)?;
+        if !state.manages_inheritance {
+            if edit_version_from_state(settings, id, &raw, &state)?.revision != legacy.revision {
+                return Ok(None);
+            }
+            // Before guarded saves, only the browser knew which fields it had
+            // marked as inherited. Use that policy for this active change.
+            effective_flags = inheritance_flags(legacy.inheritance);
+            accepted_legacy_state = Some(state);
+        }
+    }
     let browser_values = browser_values.map(serde_json::to_value).transpose().map_err(|error| error.to_string())?;
-    for ((_, global, field), enabled) in TIMEOUTS.into_iter().zip(inherits(settings, id)) {
+    for ((_, global, field), enabled) in TIMEOUTS.into_iter().zip(effective_flags) {
         if enabled {
             let value = match &browser_values {
                 Some(values) => values.get(field),
@@ -167,8 +185,12 @@ pub(super) fn refresh_inherited_timeouts(
     }
     if changed {
         let json = serde_json::to_string(&row).map_err(|error| error.to_string())?;
-        conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", (json, id))
+        conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", (&json, id))
             .map_err(|error| error.to_string())?;
+        if let Some(state) = &accepted_legacy_state {
+            let version = edit_version_from_state(settings, id, &json, state)?;
+            update.insert("edit_revision".to_owned(), Value::String(version.revision));
+        }
     }
     serde_json::from_value(Value::Object(update)).map(Some).map_err(|error| error.to_string())
 }

@@ -671,6 +671,37 @@ describe("connectionStore timeout recovery", () => {
     expect(store.getConfig("shared")).toMatchObject({ host: "latest.example.test", edit_revision: "window-b", query_timeout_secs: 60 });
   });
 
+  it("sends the browser's legacy inheritance only for an explicit global change and renews its revision", async () => {
+    const old = postgresConnection({ id: "legacy", edit_revision: "first", query_timeout_secs: 30 });
+    const saveConnections = vi.fn().mockResolvedValueOnce({
+      timeouts: [{ id: "legacy", query_timeout_secs: 60, edit_revision: "second" }],
+    }).mockResolvedValueOnce({
+      timeouts: [{ id: "legacy", query_timeout_secs: 90, edit_revision: "third" }],
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      loadEditorSettings: vi.fn().mockResolvedValue({ timeoutInheritanceMigrationVersion: 2, queryTimeoutInheritConnectionIds: ["legacy"] }),
+      loadConnections: vi.fn().mockResolvedValue([old]),
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveConnections,
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await store.initFromDisk();
+    expect(saveConnections).not.toHaveBeenCalled();
+    expect(store.getConfig("legacy")).toMatchObject({ query_timeout_secs: 30, query_timeout_inherit: true });
+    await store.applyGlobalTimeouts({ queryTimeoutSecs: 60 });
+    await store.applyGlobalTimeouts({ queryTimeoutSecs: 90 });
+
+    expect(saveConnections.mock.calls.map(([, , options]) => options.browserLegacyTimeoutInheritance.legacy.revision)).toEqual(["first", "second"]);
+    expect(saveConnections.mock.calls[0][2].browserLegacyTimeoutInheritance.legacy.inheritance).toMatchObject({ query_timeout_inherit: true, write_timeout_inherit: false });
+    expect(store.getConfig("legacy")).toMatchObject({ query_timeout_secs: 90, edit_revision: "third" });
+  });
+
   it("keeps a local deletion and addition when a previously read connection list arrives later", async () => {
     const old = postgresConnection({ id: "old", edit_revision: "original", connect_timeout_inherit: false, query_timeout_inherit: false });
     let resolveRead!: (rows: ConnectionConfig[]) => void;

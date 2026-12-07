@@ -1280,14 +1280,24 @@ pub async fn save_connections(
             return Err(AppError::bad_request("A Web timeout refresh requires the browser's current settings"));
         };
         let mut current = state.app.configs.write().await;
-        let timeouts =
-            state.app.storage.refresh_connection_timeouts(&body.options.refresh_timeout_ids, Some(values)).await?;
+        let timeouts = state
+            .app
+            .storage
+            .refresh_connection_timeouts(
+                &body.options.refresh_timeout_ids,
+                Some(values),
+                Some(&body.options.browser_legacy_timeout_inheritance),
+            )
+            .await?;
         for update in &timeouts {
             if let Some(config) = current.get_mut(&update.id) {
                 update.apply_to(config);
             }
         }
         return Ok(Json(ConnectionSaveResult::Refreshed { timeouts }));
+    }
+    if !body.options.browser_legacy_timeout_inheritance.is_empty() {
+        return Err(AppError::bad_request("Legacy browser inheritance requires a timeout refresh"));
     }
     if let Some(conditions) = &body.options.conditions {
         state
@@ -2426,6 +2436,104 @@ for line in sys.stdin:
             state.app.storage.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(),
             Some("sid")
         );
+    }
+
+    #[tokio::test]
+    async fn active_browser_timeout_applies_its_legacy_inheritance_with_the_original_revision() {
+        use dbx_core::models::connection::BrowserLegacyTimeoutInheritance;
+
+        let (state, dir) = test_web_state().await;
+        let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "old-web", "name": "Old Web", "db_type": "postgres", "host": "original.example.test",
+            "port": 5432, "username": "user", "password": "fixture-pass", "save_password": true,
+            "query_timeout_secs": 30, "write_timeout_secs": 15
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&fixture)).await.unwrap();
+        let load = || {
+            load_connections(
+                State(state.clone()),
+                cookie_headers("old-browser"),
+                Query(LoadConnectionsQuery::default()),
+            )
+        };
+        let Json(mut loaded) = load().await.unwrap();
+        let old = loaded.remove(0);
+        assert!(old.timeout_inheritance.is_none());
+        assert_eq!(old.config.query_timeout_secs, 30);
+        assert_eq!(state.app.storage.load_connections().await.unwrap()[0].query_timeout_secs, 30);
+        let refresh = |revision: String, seconds| {
+            save_connections(
+                State(state.clone()),
+                cookie_headers("old-browser"),
+                Json(SaveConnectionsRequest {
+                    configs: vec![],
+                    removed_ids: vec![],
+                    options: ConnectionSaveOptions {
+                        refresh_timeout_ids: vec!["old-web".into()],
+                        refresh_timeout_values: Some(ConnectionTimeoutValues {
+                            query_timeout_secs: Some(seconds),
+                            write_timeout_secs: Some(90),
+                            ..Default::default()
+                        }),
+                        browser_legacy_timeout_inheritance: [(
+                            "old-web".into(),
+                            BrowserLegacyTimeoutInheritance {
+                                revision,
+                                inheritance: ConnectionTimeoutInheritance {
+                                    query_timeout_inherit: true,
+                                    ..Default::default()
+                                },
+                            },
+                        )]
+                        .into(),
+                        ..Default::default()
+                    },
+                }),
+            )
+        };
+        let Json(ConnectionSaveResult::Refreshed { timeouts }) = refresh(old.edit_revision.unwrap(), 60).await.unwrap()
+        else {
+            panic!("expected a timeout receipt for the legacy browser's active change");
+        };
+        assert_eq!(timeouts[0].values.query_timeout_secs, Some(60));
+        assert!(timeouts[0].values.write_timeout_secs.is_none());
+        let latest = timeouts[0].edit_revision.clone().unwrap();
+        let stored = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(stored.query_timeout_secs, 60);
+        assert_eq!(stored.write_timeout_secs, 15);
+        assert_eq!(stored.host, fixture.host);
+        assert_eq!(stored.password, fixture.password);
+
+        let mut explicit = stored;
+        explicit.query_timeout_secs = 21;
+        let Json(ConnectionSaveResult::Guarded { connections }) = save_connections(
+            State(state.clone()),
+            cookie_headers("other-browser"),
+            Json(SaveConnectionsRequest {
+                configs: vec![explicit],
+                removed_ids: vec![],
+                options: ConnectionSaveOptions {
+                    conditions: Some(ConnectionSaveConditions {
+                        updates: [("old-web".into(), Some(latest.clone()))].into(),
+                        inheritance: [("old-web".into(), ConnectionTimeoutInheritance::default())].into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            }),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected new browser's explicit timeout");
+        };
+        assert_eq!(connections[0].config.query_timeout_secs, 21);
+        let Json(ConnectionSaveResult::Refreshed { timeouts }) = refresh(latest, 120).await.unwrap() else {
+            panic!("expected an empty field refresh for the old inheritance");
+        };
+        assert!(timeouts.iter().all(|row| row.values.query_timeout_secs.is_none()));
+        assert_eq!(state.app.storage.load_connections().await.unwrap()[0].query_timeout_secs, 21);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

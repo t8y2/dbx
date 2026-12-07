@@ -178,6 +178,13 @@ pub struct ConnectionSaveOptions {
     pub conditions: Option<ConnectionSaveConditions>,
     pub refresh_timeout_ids: Vec<String>,
     pub refresh_timeout_values: Option<ConnectionTimeoutValues>,
+    pub browser_legacy_timeout_inheritance: HashMap<String, BrowserLegacyTimeoutInheritance>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BrowserLegacyTimeoutInheritance {
+    pub revision: String,
+    pub inheritance: ConnectionTimeoutInheritance,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -209,6 +216,8 @@ pub enum ConnectionSaveResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConnectionTimeoutRefresh {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_revision: Option<String>,
     #[serde(flatten)]
     pub values: ConnectionTimeoutValues,
 }

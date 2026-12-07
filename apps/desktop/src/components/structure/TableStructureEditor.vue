@@ -87,6 +87,8 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import StarRocksAlterStatus from "@/components/structure/StarRocksAlterStatus.vue";
 import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEditor.vue";
 import StarRocksLayoutCopyDialog from "@/components/structure/StarRocksLayoutCopyDialog.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import StarRocksPhysicalOptionsEditor from "@/components/structure/StarRocksPhysicalOptionsEditor.vue";
 import { buildStarRocksDialectOptions, emptyStarRocksPhysicalOptions, hasStarRocksPhysicalOptions, restoreStarRocksPhysicalOptions } from "@/lib/table/starrocksPhysicalOptions";
 import StructureErrorBanner from "./StructureErrorBanner.vue";
@@ -172,7 +174,23 @@ import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, re
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
-import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, ObjectStatistics, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
+import type {
+  CatalogInfo,
+  ColumnInfo,
+  ConnectionConfig,
+  ConstraintInfo,
+  DorisTableLayout,
+  ObjectSourceKind,
+  ObjectStatistics,
+  PgPartitionKind,
+  PgPartitionNode,
+  PgTablePartitioning,
+  TableInfo,
+  TableInfoTab,
+  TableStructureEditorDraft,
+  TableStructureEditorTarget,
+  TableStructureEditorViewport,
+} from "@/types/database";
 import {
   displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
@@ -799,6 +817,14 @@ const constraintsLoaded = ref(false);
 const partitioning = ref<PgTablePartitioning | null>(null);
 const partitionsLoading = ref(false);
 const partitionsError = ref("");
+// Doris partition/bucket layout. Loaded lazily when the tab is opened; a
+// SHOW PARTITIONS failure still leaves the DDL-derived table summary visible.
+const dorisLayout = ref<DorisTableLayout | null>(null);
+const dorisLayoutLoading = ref(false);
+const dorisLayoutError = ref("");
+let dorisLayoutLoaded = false;
+let dorisLayoutGeneration = 0;
+const dorisLayoutSearch = ref("");
 // Pending partition operations (not yet saved). Unlike columns/indexes these
 // are explicit actions on the live catalog, so they are never diffed — they
 // accumulate here until Save, then are cleared and the tree reloaded.
@@ -2518,6 +2544,9 @@ const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
 const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
+// Doris/SelectDB OLAP tables always have a bucket layout, even when they are
+// unpartitioned, so this tab is not gated on a partition probe.
+const showLayoutTab = computed(() => tableMetadataCapabilities.value.layout && !isCreateMode.value);
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.
@@ -4306,12 +4335,18 @@ async function reloadStructureFromDatabase() {
   if (activeTab.value !== "partitions") {
     partitioning.value = null;
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
   // Refreshing from the database discards every other draft; pending partition
   // operations must not survive it and still be applied on save.
   partitionOperations.value = [];
   starrocksAlterContext.value = undefined;
   starrocksSortColumns.value = undefined;
   const refreshDdl = activeTab.value === "ddl";
+  const refreshLayout = activeTab.value === "layout";
   const preserveOracleIndexDraft = oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget());
   const metadataMatch = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName };
   invalidateTableMetadataCache(metadataMatch);
@@ -4323,6 +4358,10 @@ async function reloadStructureFromDatabase() {
   if (refreshDdl) {
     ddlFetched.value = false;
     await Promise.all([fetchDdl(true), loadVisibleTableComment(true), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (refreshLayout) {
+    dorisLayoutLoaded = false;
+    await Promise.all([fetchDorisLayout(true), loadVisibleTableComment(true)]);
     markDraftHydratedAndSync();
   } else {
     await Promise.all([loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: true, forceMetadata: true, preserveDraft: preserveOracleIndexDraft }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
@@ -8064,6 +8103,10 @@ async function applyChanges() {
       skipNextRefreshVersion = true;
       emit("saved", tableComment.value !== originalTableComment.value);
       await refreshStructureAfterSave(refreshScope, characterLengthUnitsAfterSave);
+      if (showLayoutTab.value) {
+        dorisLayoutLoaded = false;
+        void fetchDorisLayout(true);
+      }
     }
     return true;
   } catch (e: any) {
@@ -8304,7 +8347,7 @@ onMounted(() => {
     });
   } else if (isCreateMode.value) {
     markDraftHydratedAndSync();
-  } else if (activeTab.value === "ddl") {
+  } else if (activeTab.value === "ddl" || activeTab.value === "layout") {
     void loadActiveTableStructureMetadataIfNeeded().then(markDraftHydratedAndSync);
   } else {
     void loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true }).then(() => applyInitialStructureTarget());
@@ -8661,6 +8704,15 @@ watch(
   { deep: true, immediate: true },
 );
 
+watch([() => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.tableName, databaseType], () => {
+  dorisLayoutGeneration++;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  dorisLayoutLoading.value = false;
+  dorisLayoutSearch.value = "";
+});
+
 watch(activeTab, () => {
   stopStructureHorizontalScrollbarDrag();
   if (activeTab.value !== "columns") {
@@ -8680,7 +8732,7 @@ watch([activeTab, loading, indexesLoading, visibleColWidths, indexColWidths], ob
 
 // Tab availability, density and translations all change the space the actions
 // need. Re-measure the full layout instead of keeping widths from another view.
-watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, localStructureDensity, structureDensityOptions], () => {
+watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
   structureToolbarRequiredWidths = {};
   structureToolbarCondensedAtWidth = 0;
   structureToolbarTier.value = 0;
@@ -8734,6 +8786,16 @@ watch(refreshVersion, (version, previous) => {
     partitioning.value = null;
     loadedMetadataFacets.delete("partitions");
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
+  if (activeTab.value === "layout") {
+    dorisLayoutLoaded = false;
+    void fetchDorisLayout(true);
+    return;
+  }
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
 });
 
@@ -8766,8 +8828,38 @@ async function refreshIndexesFromQuery() {
 
 watch([pendingIndexRefreshToken, saving, loading, secondaryMetadataLoading, oracleIndexRefreshGuard], () => void refreshIndexesFromQuery());
 
+async function fetchDorisLayout(force = false) {
+  if (!props.connectionId || !props.tableName || (!force && dorisLayoutLoaded)) return;
+  const generation = ++dorisLayoutGeneration;
+  dorisLayoutLoading.value = true;
+  dorisLayoutError.value = "";
+  try {
+    const next = await loadDorisTableLayout({
+      connectionId: props.connectionId,
+      database: props.database,
+      schema: metadataSchema.value,
+      tableName: props.tableName,
+      catalog: props.catalog,
+      queryTimeoutSecs: connection.value?.query_timeout_secs,
+      forceDdl: force,
+    });
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = next;
+    dorisLayoutLoaded = true;
+  } catch (error) {
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = null;
+    dorisLayoutError.value = String((error as Error)?.message ?? error);
+  } finally {
+    if (generation === dorisLayoutGeneration) dorisLayoutLoading.value = false;
+  }
+}
 async function loadActiveTableStructureMetadataIfNeeded() {
   if (!structureEditorReady || isCreateMode.value) return;
+  if (activeTab.value === "layout") {
+    await fetchDorisLayout();
+    return;
+  }
   if (activeTab.value === "ddl") {
     // Explicit navigation refreshes a clean editor; ordinary tab switches keep its baseline.
     const refreshNavigation = pendingDdlNavigation;
@@ -9071,6 +9163,7 @@ watch(
               <TabsTrigger v-if="tableMetadataCapabilities.constraints" value="constraints">{{ t("structureEditor.constraints") }}</TabsTrigger>
               <TabsTrigger v-if="tableMetadataCapabilities.triggers" value="triggers">{{ t("structureEditor.triggers") }}</TabsTrigger>
               <TabsTrigger v-if="showPartitionsTab" value="partitions">{{ t("structureEditor.partitions") }}</TabsTrigger>
+              <TabsTrigger v-if="showLayoutTab" value="layout">{{ t("dorisLayout.tab") }}</TabsTrigger>
             </TabsList>
             <div class="structure-toolbar-actions flex shrink-0 items-center gap-1.5">
               <Button v-if="!isCreateMode" size="sm" variant="outline" :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']" :title="t('contextMenu.viewData')" :aria-label="t('contextMenu.viewData')" data-structure-view-data @click="emit('viewData')">
@@ -10763,6 +10856,13 @@ watch(
                 </div>
               </div>
             </template>
+          </TabsContent>
+
+          <TabsContent v-if="showLayoutTab" value="layout" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('layout', $event)">
+            <div class="mb-2 max-w-sm">
+              <Input v-model="dorisLayoutSearch" :placeholder="t('dorisLayout.searchPlaceholder')" class="h-8" />
+            </div>
+            <DorisLayoutPanel :layout="dorisLayout" :loading="dorisLayoutLoading" :error="dorisLayoutError" :search-query="dorisLayoutSearch" />
           </TabsContent>
 
           <TabsContent

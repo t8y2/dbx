@@ -3,12 +3,12 @@ import type { DocsLang } from "@/lib/i18n";
 
 const i18n = {
   en: {
-    tagline: "25 MB to manage 100+ databases.",
+    tagline: "100+ databases, one tool.",
     privacy: "Privacy",
     copyright: `© ${new Date().getFullYear()} DBX. All rights reserved.`,
   },
   cn: {
-    tagline: "25MB，管理100+种数据库。",
+    tagline: "100+ 种数据库，一个工具搞定。",
     privacy: "隐私政策",
     copyright: `© ${new Date().getFullYear()} DBX.`,
   },

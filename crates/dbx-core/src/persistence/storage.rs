@@ -14556,6 +14556,9 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_schema_rename_preferences_merge_latest_row_and_leave_saved_secrets_untouched() {
+        use super::PostgresSchemaRenamePreferenceUpdate;
+        use std::collections::HashMap;
+
         let path = temp_db_path("postgres-schema-rename-preferences");
         let first = crate::persistence::test_storage::open(&path).await.unwrap();
         let second = crate::persistence::test_storage::open(&path).await.unwrap();

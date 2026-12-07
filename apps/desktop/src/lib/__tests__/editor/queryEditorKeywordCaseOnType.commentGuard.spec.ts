@@ -140,9 +140,9 @@ describe("qualifier guard beyond the bounded trivia window", () => {
 });
 
 describe("qualifier guard and nested block comments", () => {
-  // sql-formatter nests block comments for PostgreSQL and SQL Server while the
-  // guard's tokenizer ends a comment at the first closer; the guard must fail
-  // closed instead of trusting that token stream.
+  // PostgreSQL, SQL Server and DuckDB nest block comments in their own lexers
+  // while the guard's tokenizer ends a comment at the first closer; the guard
+  // must fail closed instead of trusting that token stream.
   const nested = "t./* outer /* inner */ tail */select";
 
   it("refuses the qualified segment for nesting dialects", () => {
@@ -162,21 +162,23 @@ describe("qualifier guard and nested block comments", () => {
     expect(typeSpace(doc, 3, "postgres", "postgres")).toBe(`end ${doc.slice(3)}`);
   });
 
-  it("keeps converting for duckdb, which DBX classifies with the generic grammar", () => {
-    // DuckDB's own sql-formatter grammar nests, but DBX maps duckdb to the
-    // generic `sql` grammar (see formatterLanguage), which does not; the guard
-    // must fail closed only on a real nesting disagreement.
-    expect(typeSpace(nested, nested.length, "duckdb", "duckdb")).toBe("t./* outer /* inner */ tail */SELECT ");
+  it("fails closed for duckdb, whose database lexer nests block comments", () => {
+    // DBX classifies duckdb with the non-nesting generic `sql` grammar, but the
+    // database itself nests: `t./* outer /* inner */ tail */select` is the
+    // qualified segment `t.select` for DuckDB (verified against duckdb 1.3.2),
+    // so the guard must not rewrite it.
+    expect(typeSpace(nested, nested.length, "duckdb", "duckdb")).toBe(`${nested} `);
   });
 
   it("pins the nesting assumption to the installed sql-formatter dialects", async () => {
     const engine = await loadEngine();
     expect(engine).not.toBeNull();
     const nests = (language: string) => engine!.dialects[language]?.tokenizerOptions.nestedBlockComments === true;
-    // NESTED_BLOCK_COMMENT_FORMAT_DIALECTS gates on these two classifier languages:
+    // NESTED_BLOCK_COMMENT_DIALECTS follows the databases' own lexers; these are
+    // the sql-formatter grammars DBX classifies through:
+    // postgres -> postgresql, sqlserver -> transactsql, duckdb -> generic `sql`.
     expect(nests("postgresql")).toBe(true);
     expect(nests("transactsql")).toBe(true);
-    // DuckDB's own grammar nests, but DBX classifies duckdb as the generic `sql`:
     expect(nests("duckdb")).toBe(true);
     expect(nests("sql")).toBe(false);
     for (const language of ["mysql", "sqlite", "plsql", "clickhouse"]) {

@@ -143,32 +143,36 @@ function isKeywordCaseTrigger(text: string): boolean {
  * clipped side that shows only trivia leaves the dot undecided past the bound,
  * so both sides fail closed there instead of claiming "not qualified".
  *
- * Nested block comments are a second source of disagreement: sql-formatter
- * nests them for some dialects (see {@link NESTED_BLOCK_COMMENT_FORMAT_DIALECTS})
- * while the guard's tokenizer ends a comment at the first closer, so its token
- * stream would read the text after the inner closer as code and convert a
- * qualified segment whose dot sits behind the outer comment. When a nested
- * block comment is found, both sides fail closed rather than trust either
- * lexer.
+ * Nested block comments are a second source of disagreement: for some
+ * databases the real lexer nests them (see
+ * {@link NESTED_BLOCK_COMMENT_DIALECTS}) while the guard's tokenizer ends a
+ * comment at the first closer, so its token stream would read the text after
+ * the inner closer as code and convert a qualified segment whose dot sits
+ * behind the outer comment. When a nested block comment is found, that
+ * dialect's conversions fail closed rather than trust either lexer.
  */
 function isQualifierSegment(before: string, after: string, afterTruncated: boolean, databaseType: DatabaseType | undefined, formatDialect: SqlFormatDialect): boolean {
   const dialectId = resolveSqlDialectId({ databaseType });
   // Each side must decide independently: a comment on one side cannot hide a qualifier on the other.
-  const nestedCommentsPossible = NESTED_BLOCK_COMMENT_FORMAT_DIALECTS.has(formatDialect);
+  const nestedCommentsPossible = NESTED_BLOCK_COMMENT_DIALECTS.has(formatDialect);
   if (beforeSideQualified(before, dialectId, nestedCommentsPossible)) return true;
   return afterSideQualified(after, afterTruncated, dialectId, nestedCommentsPossible);
 }
 
 /**
- * Formatter dialects whose sql-formatter lexer nests block comments, which
- * makes sql-formatter disagree with `tokenizeSqlSemantic` (that tokenizer ends
- * a comment at the first closer). Mirrors sql-formatter 15.9.0's
- * `nestedBlockComments` for the languages DBX actually classifies through:
- * `postgres` → postgresql and `sqlserver` → transactsql. DuckDB's own grammar
- * nests too, but DBX classifies duckdb with sql-formatter's generic `sql`
- * grammar (see formatterLanguage), which does not.
+ * Formatter-dialect keys of the databases whose own SQL lexer nests block
+ * comments, so a nested comment there can hide a qualifier dot while
+ * `tokenizeSqlSemantic` (which ends a comment at the first closer) reads the
+ * text after the inner closer as code.
+ *
+ * `postgres` → postgresql and `sqlserver` → transactsql nest in sql-formatter
+ * itself (15.9.0 `nestedBlockComments`). DuckDB also nests in the database
+ * itself, but DBX classifies duckdb with sql-formatter's generic `sql` grammar
+ * (see formatterLanguage), which does not — so without this entry the
+ * classifier and the guard would agree on a token stream that the real DuckDB
+ * lexer contradicts.
  */
-const NESTED_BLOCK_COMMENT_FORMAT_DIALECTS: ReadonlySet<SqlFormatDialect> = new Set<SqlFormatDialect>(["postgres", "sqlserver"]);
+const NESTED_BLOCK_COMMENT_DIALECTS: ReadonlySet<SqlFormatDialect> = new Set<SqlFormatDialect>(["postgres", "sqlserver", "duckdb"]);
 
 /**
  * `#` only starts a comment in the MySQL family; in the other dialects it can

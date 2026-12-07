@@ -47,19 +47,22 @@ const NON_KEYWORD_PRECEDING_CHARACTERS = new Set(['"', "`", "'", "[", "."]);
 /**
  * How far past the word the lookahead for a qualifier dot scans. The gap is
  * normally one space or a line break plus indent; the bound only protects the
- * keystroke cost on large statements.
+ * keystroke cost on large statements. Callers report a clipped lookahead to
+ * {@link isQualifierSegment}, which fails closed instead of guessing.
  */
 const QUALIFIER_LOOKAHEAD_MAX_CHARS = 4 * 1024;
 
 /**
- * How far before the word a comment can start and still hide its qualifier dot.
+ * How far before the word the bounded scan looks for comment syntax that could
+ * hide its qualifier dot.
  *
  * Only trivia directly attached to the word can do that — a comment further up
  * the statement cannot change the token that ends right before the word — so
- * the gate below looks no further than this. The residual gap is a single
- * comment longer than this bound sitting between the dot and the word, which is
- * already outside what {@link QUALIFIER_LOOKAHEAD_MAX_CHARS} handles on the
- * other side.
+ * the gate below looks no further than this. Everything the scan cannot see
+ * (a block comment longer than the bound, a long line comment whose marker
+ * sits outside it) makes the answer *unknown*, not "unqualified": the lexed
+ * view of the statement window decides instead (see
+ * {@link trailingTriviaNeedsLexing}).
  */
 const QUALIFIER_TRIVIA_MAX_CHARS = 4 * 1024;
 
@@ -132,15 +135,19 @@ function isKeywordCaseTrigger(text: string): boolean {
  * same qualified segment as `t. select` while the lexer still calls the segment
  * a keyword (verified against sql-formatter's bundled dialects). The raw-text
  * checks above cannot see the dot behind a comment, and prose such as
- * `-- see t.col.` can satisfy them without any qualifier, so when the trailing
- * text holds a comment it is the lexed view — not the regexes — that decides.
+ * `-- see t.col.` can satisfy them without any qualifier, so when a comment
+ * attaches to the word it is the lexed view — not the regexes — that decides.
+ *
+ * `afterTruncated` says whether `after` was clipped at
+ * {@link QUALIFIER_LOOKAHEAD_MAX_CHARS} instead of at the statement end. A
+ * clipped side that shows only trivia leaves the dot undecided past the bound,
+ * so both sides fail closed there instead of claiming "not qualified".
  */
-function isQualifierSegment(before: string, after: string, databaseType: DatabaseType | undefined): boolean {
+function isQualifierSegment(before: string, after: string, afterTruncated: boolean, databaseType: DatabaseType | undefined): boolean {
   const dialectId = resolveSqlDialectId({ databaseType });
   // Each side must decide independently: a comment on one side cannot hide a qualifier on the other.
-  const qualifiedBefore = commentSitsInTrivia(before, dialectId, "before") ? lastTokenIsDot(before, dialectId) : /\.\s*$/u.test(before);
-  if (qualifiedBefore) return true;
-  return commentSitsInTrivia(after, dialectId, "after") ? startsWithQualifierDot(after.slice(0, QUALIFIER_LOOKAHEAD_MAX_CHARS), dialectId) : /^\s*\.(?!\d)/u.test(after);
+  if (beforeSideQualified(before, dialectId)) return true;
+  return afterSideQualified(after, afterTruncated, dialectId);
 }
 
 /**
@@ -159,21 +166,41 @@ function hasCommentMarker(text: string, dialectId: string): boolean {
 }
 
 /**
- * Whether a comment could sit in the trivia between the word and a qualifier
- * dot on the given side.
+ * Whether the text before the word may hide its qualifier dot behind a comment,
+ * i.e. whether the raw dot regex alone is trustworthy for this side.
  *
- * Only trivia directly attached to the word can do that — a comment further up
- * the statement cannot change the token that ends right before the word — so
- * the scan stops at {@link QUALIFIER_TRIVIA_MAX_CHARS}. That bound is what keeps
- * the common keystroke free; the residual gap is one comment longer than the
- * bound, which is already outside what {@link QUALIFIER_LOOKAHEAD_MAX_CHARS}
- * tolerates on the other side.
+ * The comment scan is bounded to {@link QUALIFIER_TRIVIA_MAX_CHARS}, and the
+ * unseen remainder is *unknown*, not empty: `t.` + a 5 KiB comment + `select`
+ * leaves only comment text and the comment's closing marker in the bounded
+ * tail, without the opening marker, and a
+ * long line comment leaves its marker outside the tail while the word sits on
+ * the next line. In those cases the raw regexes read "not qualified"; the
+ * lexed view of the full statement window is the only sound answer, so this
+ * returns true — fail closed — whenever the bound leaves the trivia undecided.
  */
-function commentSitsInTrivia(text: string, dialectId: string, side: "before" | "after"): boolean {
-  const trivia = side === "before" ? text.slice(Math.max(0, text.length - QUALIFIER_TRIVIA_MAX_CHARS)) : text.slice(0, QUALIFIER_TRIVIA_MAX_CHARS);
-  // A dot has to be nearby too: without one neither the raw regexes nor the
-  // lexer can report a qualifier, so the pass would be wasted.
-  return trivia.includes(".") && hasCommentMarker(trivia, dialectId);
+function trailingTriviaNeedsLexing(before: string, dialectId: string): boolean {
+  const window = before.slice(Math.max(0, before.length - QUALIFIER_TRIVIA_MAX_CHARS));
+  // Any comment syntax attached to the word: the dot may sit behind the comment.
+  if (hasCommentMarker(window, dialectId)) return true;
+  // A block comment may end inside the bound while its `/*` sits outside it.
+  if (window.includes("*/")) return true;
+  // The whole prefix was examined; nothing else can attach to the word.
+  if (before.length <= QUALIFIER_TRIVIA_MAX_CHARS) return false;
+  // The prefix is clipped, so a comment or qualifier dot may sit just past the
+  // bound. Stay on the regexes only when the clipped tail is ordinary code.
+  if (!/\S/u.test(window)) return true;
+  const content = window.replace(/\s+$/u, "");
+  const lastLineBreak = Math.max(content.lastIndexOf("\n"), content.lastIndexOf("\r"));
+  // The nearest content line starts past the bound and the word is on a later
+  // line: the content may be the tail of a line comment longer than the bound.
+  if (lastLineBreak < 0 && /[\r\n]/u.test(window.slice(content.length))) return true;
+  return false;
+}
+
+/** Whether the word is a qualified segment judged from the text before it. */
+function beforeSideQualified(before: string, dialectId: string): boolean {
+  if (trailingTriviaNeedsLexing(before, dialectId)) return lastTokenIsDot(before, dialectId);
+  return /\.\s*$/u.test(before);
 }
 
 /** Tokens with comments removed; whitespace never produces a token. */
@@ -192,14 +219,26 @@ function lastTokenIsDot(before: string, dialectId: string): boolean {
   return last?.kind === "punctuation" && last.text === ".";
 }
 
-/** `after` starts with a qualifier dot once its comments are ignored. */
-function startsWithQualifierDot(after: string, dialectId: string): boolean {
-  const tokens = significantSqlTokens(after, dialectId);
-  const first = tokens[0];
-  if (first?.kind !== "punctuation" || first.text !== ".") return false;
-  // The lexer splits `.5` into "." and "5", but a dot glued to a digit is a
-  // decimal literal, not a qualifier — the same exclusion the regex above makes.
-  return !/\d/.test(after[first.span.end] ?? "");
+/**
+ * Whether the text after the word starts with a qualifier dot, judged with
+ * comments ignored.
+ *
+ * `afterTruncated` marks the lookahead bound: when the clipped text is only
+ * trivia (comment/whitespace), a dot may follow it past the bound, so the
+ * answer is "qualified" (fail closed) rather than "unqualified". A dot directly
+ * followed by a digit is a decimal literal (`select .5`), not a qualifier.
+ */
+function afterSideQualified(after: string, afterTruncated: boolean, dialectId: string): boolean {
+  if (/^\s*\.(?!\d)/u.test(after)) return true;
+  if (!hasCommentMarker(after, dialectId) && !after.includes("*/")) {
+    // No comment syntax was examined: the raw check above already saw the first
+    // significant character. Only a whitespace-only clipped text is undecided.
+    return afterTruncated && !/\S/u.test(after);
+  }
+  const first = significantSqlTokens(after, dialectId)[0];
+  // Everything examined is trivia; the dot may be just past the bound.
+  if (!first) return afterTruncated;
+  return first.kind === "punctuation" && first.text === "." && !/\d/u.test(after[first.span.end] ?? "");
 }
 
 /**
@@ -327,10 +366,13 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     // A qualifier dot may be separated from the word by whitespace (and may
     // already sit after it, when the user space-separates an existing
     // `end.col`); see isQualifierSegment.
-    const afterWordTo = Math.min(transaction.newDoc.length, window.to + typed.length, wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
     const beforeWord = state.sliceDoc(window.from, wordFrom);
+    // The statement end shifts by the typed character; a clipped lookahead is
+    // reported so the guard can fail closed instead of trusting the regexes.
+    const afterLimit = Math.min(transaction.newDoc.length, window.to + typed.length);
+    const afterWordTo = Math.min(afterLimit, wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
     const afterWord = transaction.newDoc.sliceString(wordEnd, afterWordTo);
-    if (isQualifierSegment(beforeWord, afterWord, options.databaseType())) return transaction;
+    if (isQualifierSegment(beforeWord, afterWord, afterWordTo < afterLimit, options.databaseType())) return transaction;
 
     // The formatter's own keyword lists are authoritative. Until their lazy
     // import resolves, the syntax tree answers instead, so the first keyword
@@ -388,7 +430,7 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   // Same guard as the typing path: the document may have gained whitespace or a
   // comment around a qualifier dot since the trigger was captured.
   const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
-  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), pending.databaseType)) return null;
+  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), afterWordTo < window.to, pending.databaseType)) return null;
 
   const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode);
   return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };

@@ -164,6 +164,11 @@ describe("typing-time keyword case while the preload is still pending", () => {
     expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* t.col */ a from " }), pendingFor("select /* t.col */ a from "))).toEqual({ from: 0, to: 6, insert: "SELECT" });
     // Comments do not turn a decimal literal dot into a qualifier.
     expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* c */ .5" }), pendingFor("select /* c */ .5"))).toEqual({ from: 0, to: 6, insert: "SELECT" });
+    // A comment longer than the guard's bounds still hides the qualifier dot on
+    // either side; the guard must fail closed rather than trust the clipped view.
+    const huge = "x".repeat(5 * 1024);
+    expect(deferredKeywordReplacement(EditorState.create({ doc: `t./*${huge}*/select ` }), pendingFor(`t./*${huge}*/select `))).toBeNull();
+    expect(deferredKeywordReplacement(EditorState.create({ doc: `end /*${huge}*/ .col` }), pendingFor("end ", "end"))).toBeNull();
   });
 
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {

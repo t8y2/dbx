@@ -78,3 +78,47 @@ describe("qualifier guard and comments", () => {
     expect(tokenizer.calls).toBeGreaterThan(0);
   });
 });
+
+describe("qualifier guard beyond the bounded trivia window", () => {
+  // Longer than the guard's 4 KiB trivia bound, so the comment's opening marker
+  // (or its whole text, for a line comment) sits outside the bounded tail.
+  const huge = "x".repeat(5 * 1024);
+
+  it("refuses a segment whose qualifier dot hides behind an over-bound block comment", () => {
+    // The bounded tail only sees comment text and `*/`; the raw regexes would
+    // read "not qualified" and turn the qualified segment into SELECT.
+    const doc = `t./*${huge}*/select`;
+    expect(typeSpace(doc)).toBe(`${doc} `);
+  });
+
+  it("refuses a segment whose qualifier dot hides behind an over-bound line comment", () => {
+    // The `--` marker is outside the bounded tail, which holds only comment text
+    // and the line break before the word.
+    const doc = `t. -- ${huge}\nselect`;
+    expect(typeSpace(doc)).toBe(`${doc} `);
+  });
+
+  it("still refuses when only a whitespace tail separates the dot from the word", () => {
+    const doc = `t.${" ".repeat(5 * 1024)}select`;
+    expect(typeSpace(doc)).toBe(`${doc} `);
+  });
+
+  it("refuses when the qualifier dot may sit past the lookahead bound", () => {
+    // The space is typed inside `end /* … */ .col`: the comment swallows the
+    // whole bounded lookahead, so the dot past it must not be dismissed.
+    const doc = `end/*${huge}*/ .col`;
+    expect(typeSpace(doc, 3)).toBe(`end /*${huge}*/ .col`);
+  });
+
+  it("fails closed when only comment text is visible past the lookahead bound", () => {
+    // No dot exists at all, but the clipped tail ends inside the comment, so the
+    // guard cannot prove that and leaves the keyword alone.
+    const doc = `end/*${huge}*/`;
+    expect(typeSpace(doc, 3)).toBe(`end /*${huge}*/`);
+  });
+
+  it("still converts when an over-bound comment is not attached to the word", () => {
+    const doc = `/*${huge}*/ select 1\nfrom`;
+    expect(typeSpace(doc)).toBe(`/*${huge}*/ select 1\nFROM `);
+  });
+});

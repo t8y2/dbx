@@ -915,6 +915,16 @@ export type DeepLinkConnectionConfirmMode = (typeof DEEP_LINK_CONNECTION_CONFIRM
 const DUPLICATE_TAB_TITLE_MODES = ["ordinal", "connection"] as const;
 export type DuplicateTabTitleMode = (typeof DUPLICATE_TAB_TITLE_MODES)[number];
 
+/**
+ * 数据库连接页签标题中连接标识的显示格式。
+ *
+ * - `connection`：仅显示连接名（默认，保持历史行为）
+ * - `user-at-connection`：显示为 `用户名@连接名`（如 `dev@order-db`）；
+ *   无用户名的连接（如 SQLite、未配置用户名的 Redis 等）自动回退为连接名。
+ */
+const CONNECTION_TAB_TITLE_FORMATS = ["connection", "user-at-connection"] as const;
+export type ConnectionTabTitleFormat = (typeof CONNECTION_TAB_TITLE_FORMATS)[number];
+
 export interface CustomThemeColors {
   keyword: string;
   field: string;
@@ -1100,6 +1110,8 @@ export interface EditorSettings {
   crossWindowTabDragPreviewEnabled: boolean;
   /** 重名标签页的区分方式：序号或连接名。见 {@link DuplicateTabTitleMode}。 */
   duplicateTabTitleMode: DuplicateTabTitleMode;
+  /** 数据库连接标签页中连接名称的显示格式：连接名或 `用户名@连接名`。见 {@link ConnectionTabTitleFormat}。 */
+  connectionTabTitleFormat: ConnectionTabTitleFormat;
   tabLayout: TabLayoutMode;
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
@@ -1578,6 +1590,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
   crossWindowTabDragPreviewEnabled: true,
   duplicateTabTitleMode: "ordinal",
+  connectionTabTitleFormat: "connection",
   tabLayout: "scroll",
   tabWrapMaxRows: 0,
   tabPlacement: "top",
@@ -2089,6 +2102,11 @@ function normalizeDuplicateTabTitleMode(value: unknown): DuplicateTabTitleMode {
   return DUPLICATE_TAB_TITLE_MODES.includes(value as DuplicateTabTitleMode) ? (value as DuplicateTabTitleMode) : DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
 }
 
+/** 数据库连接页签标题格式：只接受白名单取值，其余一律回落默认（仅连接名）。 */
+export function normalizeConnectionTabTitleFormat(value: unknown): ConnectionTabTitleFormat {
+  return CONNECTION_TAB_TITLE_FORMATS.includes(value as ConnectionTabTitleFormat) ? (value as ConnectionTabTitleFormat) : DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
+}
+
 /** 记住的连接名 → 数据库映射：只保留合法条目，并限制条目数量避免无限增长。 */
 const REMEMBERED_CONNECTION_DATABASES_LIMIT = 200;
 
@@ -2594,6 +2612,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       (settings as { deepLinkConnectionAutoCreate?: unknown }).deepLinkConnectionAutoCreate,
     ),
     duplicateTabTitleMode: normalizeDuplicateTabTitleMode(settings.duplicateTabTitleMode),
+    connectionTabTitleFormat: normalizeConnectionTabTitleFormat(settings.connectionTabTitleFormat),
     dataTabReuseMode: normalizeDataTabReuseMode(
       settings.dataTabReuseMode,
       (
@@ -3642,6 +3661,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.rememberedConnectionDatabases !== undefined) editorSettings.value.rememberedConnectionDatabases = normalizeRememberedConnectionDatabases(partial.rememberedConnectionDatabases);
     if (partial.deepLinkConnectionConfirmMode !== undefined) editorSettings.value.deepLinkConnectionConfirmMode = normalizeDeepLinkConnectionConfirmMode(partial.deepLinkConnectionConfirmMode);
     if (partial.duplicateTabTitleMode !== undefined) editorSettings.value.duplicateTabTitleMode = normalizeDuplicateTabTitleMode(partial.duplicateTabTitleMode);
+    if (partial.connectionTabTitleFormat !== undefined) editorSettings.value.connectionTabTitleFormat = normalizeConnectionTabTitleFormat(partial.connectionTabTitleFormat);
     if (partial.dataTabReuseMode !== undefined) editorSettings.value.dataTabReuseMode = normalizeDataTabReuseMode(partial.dataTabReuseMode);
     if (partial.openDataTabsNextToActive !== undefined) editorSettings.value.openDataTabsNextToActive = partial.openDataTabsNextToActive === true;
     if (partial.openTablesInDetachedWindow !== undefined) editorSettings.value.openTablesInDetachedWindow = partial.openTablesInDetachedWindow === true;

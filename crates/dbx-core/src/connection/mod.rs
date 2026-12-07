@@ -13203,6 +13203,12 @@ sleep 30
         let expected = super::DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED;
 
         assert_eq!(desktop.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        config.url_params = Some("sqlserverAuth=windows-credentials".to_owned());
+        assert!(
+            desktop.validate_connection_runtime_options(&config).is_ok(),
+            "explicit credentials do not use the process identity"
+        );
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
         assert_eq!(desktop.connection_host_port(&config.id, &config).await.unwrap_err(), expected);
         assert_eq!(
             desktop

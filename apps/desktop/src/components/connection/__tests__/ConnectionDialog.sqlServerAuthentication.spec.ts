@@ -243,6 +243,24 @@ describe("SQL Server Windows authentication", () => {
     );
   });
 
+  it("saves explicit Windows credentials and keeps the strict TLS controls visible", async () => {
+    await mountDialog(sqlServerConnection({ url_params: "sqlserverAuth=windows-credentials" }));
+    expect(buttonByText("Windows (explicit account)")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLInputElement>("input")].some((input) => input.value === "dbx_test")).toBe(true);
+    expect(document.querySelector('input[type="password"]')).toBeTruthy();
+    expect(document.querySelector('input[aria-label="Skip server certificate verification (keep TLS)"]')?.checked).toBe(false);
+    buttonByText("Save")!.click();
+    await settle();
+    expect(store.updateConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url_params: "sqlserverAuth=windows-credentials",
+        username: "dbx_test",
+        password: "secret",
+        save_password: true,
+      }),
+    );
+  });
+
   it("supports configuring a trusted CA certificate and certificate host name for Windows authentication", async () => {
     await mountDialog(sqlServerConnection({ url_params: "sqlserverAuth=windows", username: "", password: "", save_password: false }));
     const caInput = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes(".pem"))!;
@@ -283,9 +301,9 @@ describe("SQL Server Windows authentication", () => {
     );
   });
 
-  it("blocks Windows authentication when TLS encryption is disabled via encrypt=false", async () => {
+  it.each(["Windows (current account, NTLM)", "Windows (explicit account)"])("blocks %s when TLS encryption is disabled via encrypt=false", async (authLabel) => {
     await mountDialog(sqlServerConnection({ url_params: "applicationName={DBX; Client};encrypt=false" }));
-    buttonByText("Windows (current account, NTLM)")!.click();
+    buttonByText(authLabel)!.click();
     await settle();
     expect(document.body.textContent).toContain("Windows authentication requires TLS encryption.");
     expect(buttonByText("Test")?.disabled).toBe(true);

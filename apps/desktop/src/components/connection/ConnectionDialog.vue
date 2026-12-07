@@ -4622,6 +4622,7 @@ const canCloseAgentInstallDialog = computed(() => !agentInstallRunning.value || 
 const sqlServerDriverMode = computed<"auto" | "legacy">(() => (sqlServerUsesLegacyCompatibility(form.value) ? "legacy" : "auto"));
 const sqlServerAuthMode = computed(() => sqlServerAuthentication(form.value.url_params));
 const sqlServerWindowsAuthSelected = computed(() => sqlServerUsesWindowsAuthentication(form.value));
+const sqlServerWindowsAuthModeSelected = computed(() => sqlServerAuthMode.value === "windows" || sqlServerAuthMode.value === "windows-credentials");
 const sqlServerWindowsAuthAvailable = isDesktop && isWindows();
 const sqlServerWindowsTrustServerCertState = computed(() => sqlServerTrustServerCertificate(form.value.url_params));
 const sqlServerWindowsTrustServerCert = computed<boolean>({
@@ -4648,7 +4649,7 @@ const sqlServerWindowsCertHostName = computed<string>({
 const sqlServerAuthError = computed(() => {
   if (form.value.db_type !== "sqlserver") return "";
   if (sqlServerAuthMode.value === "invalid") return t("connection.sqlServerAuthInvalid");
-  if (!sqlServerWindowsAuthSelected.value) return "";
+  if (!sqlServerWindowsAuthModeSelected.value) return "";
   if (!sqlServerWindowsAuthAvailable) return t("connection.sqlServerWindowsAuthUnsupported");
   if (sqlServerDriverMode.value === "legacy") return t("connection.sqlServerWindowsAuthNativeOnly");
   if (sqlServerWindowsTlsEncryptionDisabled(form.value.url_params)) return t("connection.sqlServerWindowsAuthTlsRequired");
@@ -4657,7 +4658,7 @@ const sqlServerAuthError = computed(() => {
   return "";
 });
 function setSqlServerAuthMode(mode: SqlServerAuthentication) {
-  if (mode === "windows" && (!sqlServerWindowsAuthAvailable || sqlServerDriverMode.value === "legacy")) return;
+  if (mode !== "sql" && (!sqlServerWindowsAuthAvailable || sqlServerDriverMode.value === "legacy")) return;
   form.value.url_params = setSqlServerAuthentication(form.value.url_params, mode);
   resetTestState();
 }
@@ -10059,15 +10060,24 @@ function openExternalUrl(url: string) {
                           <Button type="button" size="sm" :variant="sqlServerAuthMode === 'windows' ? 'default' : 'outline'" :aria-pressed="sqlServerAuthMode === 'windows'" :disabled="!sqlServerWindowsAuthAvailable || sqlServerDriverMode === 'legacy'" @click="setSqlServerAuthMode('windows')">{{
                             t("connection.sqlServerAuthWindows")
                           }}</Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            :variant="sqlServerAuthMode === 'windows-credentials' ? 'default' : 'outline'"
+                            :aria-pressed="sqlServerAuthMode === 'windows-credentials'"
+                            :disabled="!sqlServerWindowsAuthAvailable || sqlServerDriverMode === 'legacy'"
+                            @click="setSqlServerAuthMode('windows-credentials')"
+                            >{{ t("connection.sqlServerAuthWindowsCredentials") }}</Button
+                          >
                         </div>
-                        <p v-if="sqlServerWindowsAuthSelected" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthHint") }}</p>
                         <p v-if="sqlServerAuthError" role="alert" class="text-xs text-destructive">{{ sqlServerAuthError }}</p>
-                        <p v-else-if="!sqlServerWindowsAuthAvailable" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthUnsupported") }}</p>
+                        <p v-if="sqlServerWindowsAuthSelected" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthHint") }}</p>
+                        <p v-else-if="sqlServerAuthMode === 'windows-credentials'" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsCredentialsHint") }}</p>
                         <p v-else-if="sqlServerDriverMode === 'legacy'" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthNativeOnly") }}</p>
                       </div>
                     </div>
 
-                    <template v-if="form.db_type === 'sqlserver' && sqlServerWindowsAuthSelected">
+                    <template v-if="form.db_type === 'sqlserver' && sqlServerWindowsAuthModeSelected">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelSmallClass">{{ t("connection.sqlServerWindowsAuthCaCert") }}</Label>
                         <div class="col-span-3 flex items-center gap-1">
@@ -10100,17 +10110,17 @@ function openExternalUrl(url: string) {
                       </div>
                     </template>
 
-                    <div v-if="form.db_type !== 'meilisearch' && form.db_type !== 'spanner' && !(form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey') && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
+                    <div v-if="form.db_type !== 'meilisearch' && form.db_type !== 'spanner' && !(form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey') && (!sqlServerWindowsAuthModeSelected || sqlServerAuthMode === 'windows-credentials')" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.user") }}</Label>
                       <Input v-model="form.username" class="col-span-3" />
                     </div>
 
-                    <div v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
+                    <div v-if="form.db_type !== 'spanner' && (!sqlServerWindowsAuthModeSelected || sqlServerAuthMode === 'windows-credentials')" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "meilisearch" || (form.db_type === "elasticsearch" && elasticsearchAuthType === "apiKey") ? t("connection.mqAuthApiKey") : t("connection.password") }}</Label>
                       <PasswordInput v-model="form.password" class="col-span-3" :placeholder="form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey' ? 'Base64(id:api_key)' : undefined" />
                     </div>
 
-                    <SavePasswordCheckbox v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" v-model="form.save_password" />
+                    <SavePasswordCheckbox v-if="form.db_type !== 'spanner' && (!sqlServerWindowsAuthModeSelected || sqlServerAuthMode === 'windows-credentials')" v-model="form.save_password" />
 
                     <div v-if="form.db_type !== 'hbase' && form.db_type !== 'meilisearch' && form.db_type !== 'solr' && form.db_type !== 'spanner'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ databaseLabel }}</Label>

@@ -96,8 +96,6 @@ export interface ContentAreaSurfaceEmits {
   sendSelectionToAi: [tabId: string, sql: string];
   previewChangesAvailable: [tabId: string, value: boolean];
   execute: [tabId: string, sqlOverride?: SqlExecutionOverride];
-  /** Runs the tab's whole script with no client-side deadline for this run. */
-  executeNoTimeout: [tabId: string, sqlOverride?: SqlExecutionOverride];
   executeInNewResultTab: [tabId: string, sqlOverride?: SqlExecutionOverride];
   saveSql: [tabId: string];
   cancel: [tabId: string];

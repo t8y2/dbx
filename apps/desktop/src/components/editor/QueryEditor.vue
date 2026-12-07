@@ -69,7 +69,7 @@ import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEdi
 
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 
-import { resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
+import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql } from "@/lib/sql/contextMenuExportSql";
 import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
@@ -222,7 +222,6 @@ const emit = defineEmits<{
   previewChangesAvailable: [value: boolean];
   formatError: [message: string, detail?: SqlFormatErrorDetail];
   execute: [source: SqlExecutionOverride];
-  executeNoTimeout: [source: SqlExecutionOverride];
   executeInNewResultTab: [source: SqlExecutionOverride];
   explain: [];
   exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }];
@@ -792,8 +791,8 @@ function emitExecutionRequest(source: SqlExecutionOverride, openInNewResultTab =
   if (typeof source === "string" || source.editorViewportRequestId === undefined) {
     executionViewportOwnership.cancelPendingRequest();
   }
-  if (noClientTimeout) {
-    emit("executeNoTimeout", source);
+  if (noClientTimeout && isSqlExecutionSnapshot(source)) {
+    emit("execute", { ...source, noClientTimeout: true });
   } else if (openInNewResultTab) {
     emit("executeInNewResultTab", source);
   } else {

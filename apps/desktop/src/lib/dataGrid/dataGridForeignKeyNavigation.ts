@@ -57,10 +57,10 @@ function foreignKeyAssociationKey(foreignKey: ForeignKeyInfo): string {
   return JSON.stringify([foreignKey.name, foreignKey.ref_schema ?? "", foreignKey.ref_table, foreignKey.on_update ?? "", foreignKey.on_delete ?? ""]);
 }
 
-function singleColumnTargetSignature(association: ForeignKeyAssociation, identifierOptions?: ForeignKeyIdentifierMatchOptions): string | null {
-  if (association.columnPairs.length !== 1) return null;
+function associationTargetSignature(association: ForeignKeyAssociation, identifierOptions?: ForeignKeyIdentifierMatchOptions): string {
   const fk = association.foreignKey;
-  return [foreignKeyColumnLookupKey(fk.ref_schema ?? "", identifierOptions), foreignKeyColumnLookupKey(fk.ref_table, identifierOptions), foreignKeyColumnLookupKey(fk.ref_column, identifierOptions)].join("\u0000");
+  const pairKeys = association.columnPairs.map((pair) => `${foreignKeyColumnLookupKey(pair.column, identifierOptions)}\u0000${foreignKeyColumnLookupKey(pair.ref_column, identifierOptions)}`).sort();
+  return [foreignKeyColumnLookupKey(fk.ref_schema ?? "", identifierOptions), foreignKeyColumnLookupKey(fk.ref_table, identifierOptions), ...pairKeys].join("\u0001");
 }
 
 function collectAssociations(foreignKeys: readonly ForeignKeyInfo[], virtual: boolean): ForeignKeyAssociation[] {
@@ -88,7 +88,7 @@ export function buildColumnForeignKeyAssociationsMap(physicalForeignKeys: readon
 
   const append = (associations: readonly ForeignKeyAssociation[]) => {
     for (const association of associations) {
-      const targetSig = singleColumnTargetSignature(association, identifierOptions);
+      const targetSig = associationTargetSignature(association, identifierOptions);
       for (const foreignKey of association.columnPairs) {
         const columnKey = foreignKeyColumnLookupKey(foreignKey.column, identifierOptions);
         if (!columnKey) continue;
@@ -125,10 +125,21 @@ export function buildColumnForeignKeyMap(foreignKeys: readonly ForeignKeyInfo[],
   return map;
 }
 
-export function formatForeignKeyTargetLabel(fk: ForeignKeyInfo, currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): string {
+export function formatForeignKeyTargetLabel(association: ForeignKeyAssociation, currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): string {
+  const fk = association.foreignKey;
   const refSchema = fk.ref_schema?.trim();
   const showSchema = !!refSchema && foreignKeyColumnLookupKey(refSchema, identifierOptions) !== foreignKeyColumnLookupKey(currentSchema, identifierOptions);
-  return `${showSchema ? `${refSchema}.` : ""}${fk.ref_table}.${fk.ref_column}`;
+  const refColumns = association.columnPairs.length > 1 ? `(${association.columnPairs.map((pair) => pair.ref_column).join(", ")})` : fk.ref_column;
+  return `${showSchema ? `${refSchema}.` : ""}${fk.ref_table}.${refColumns}`;
+}
+
+export function foreignKeyPairForColumn(association: ForeignKeyAssociation, sourceColumn: string | undefined, identifierOptions?: ForeignKeyIdentifierMatchOptions): ForeignKeyInfo {
+  const key = foreignKeyColumnLookupKey(sourceColumn, identifierOptions);
+  if (key) {
+    const matched = association.columnPairs.find((pair) => foreignKeyColumnLookupKey(pair.column, identifierOptions) === key);
+    if (matched) return matched;
+  }
+  return association.foreignKey;
 }
 
 /** NULL/undefined 没有可跳转的目标记录；0、空串、false 都是合法外键值 */

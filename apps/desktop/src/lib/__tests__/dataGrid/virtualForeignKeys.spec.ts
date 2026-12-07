@@ -17,25 +17,25 @@ import {
 } from "@/lib/dataGrid/virtualForeignKeys";
 
 describe("virtualForeignKeys normalization and storage", () => {
-  it("normalizes rules, drops exact self-references, and merges reversed pairs into bidirectional", () => {
+  it("normalizes single-column rules, drops exact self-references, and merges reversed pairs into bidirectional", () => {
     const normalized = normalizeVirtualForeignKeyRules([
       {
         connectionId: "conn-1",
-        source: { database: "app", schema: "public", table: "orders", column: "customer_id" },
-        target: { database: "app", schema: "public", table: "customers", column: "id" },
+        source: { database: "app", schema: "public", table: "orders", columns: ["customer_id"] },
+        target: { database: "app", schema: "public", table: "customers", columns: ["id"] },
         bidirectional: false,
       },
       {
         connectionId: "conn-1",
-        source: { database: "app", schema: "public", table: "customers", column: "id" },
-        target: { database: "app", schema: "public", table: "orders", column: "customer_id" },
+        source: { database: "app", schema: "public", table: "customers", columns: ["id"] },
+        target: { database: "app", schema: "public", table: "orders", columns: ["customer_id"] },
         bidirectional: false,
         note: "Order customer relation",
       },
       {
         connectionId: "conn-1",
-        source: { table: "orders", column: "id" },
-        target: { table: "orders", column: "id" },
+        source: { table: "orders", columns: ["id"] },
+        target: { table: "orders", columns: ["id"] },
         bidirectional: true,
       },
     ]);
@@ -49,39 +49,36 @@ describe("virtualForeignKeys normalization and storage", () => {
   it("preserves distinct quoted mixed-case identifiers in PostgreSQL and default storage", () => {
     const quotedRule = {
       connectionId: "pg-1",
-      source: { database: "app", schema: "public", table: "orders", column: "CustomerID" },
-      target: { database: "app", schema: "public", table: "vip_customers", column: "ID" },
+      source: { database: "app", schema: "public", table: "orders", columns: ["CustomerID"] },
+      target: { database: "app", schema: "public", table: "vip_customers", columns: ["ID"] },
       bidirectional: false,
       note: "Quoted mixed-case column",
     };
     const lowerRule = {
       connectionId: "pg-1",
-      source: { database: "app", schema: "public", table: "orders", column: "customerid" },
-      target: { database: "app", schema: "public", table: "legacy_customers", column: "id" },
+      source: { database: "app", schema: "public", table: "orders", columns: ["customerid"] },
+      target: { database: "app", schema: "public", table: "legacy_customers", columns: ["id"] },
       bidirectional: false,
       note: "Lowercase column",
     };
 
     expect(createVirtualForeignKeyRuleId("pg-1", quotedRule.source, quotedRule.target)).not.toBe(createVirtualForeignKeyRuleId("pg-1", lowerRule.source, lowerRule.target));
 
-    // Default (database-agnostic) storage must not merge quoted mixed-case rules
     const normalizedDefault = normalizeVirtualForeignKeyRules([quotedRule, lowerRule]);
     expect(normalizedDefault).toHaveLength(2);
 
-    // PostgreSQL explicitly preserves case distinctions on upsert & import
     const pgOpts = { databaseType: "postgres" as const };
     const afterFirst = upsertVirtualForeignKeyRule([], quotedRule, pgOpts);
     const afterSecond = upsertVirtualForeignKeyRule(afterFirst, lowerRule, pgOpts);
     expect(afterSecond).toHaveLength(2);
 
-    // Reverse rule with different case in PostgreSQL must NOT be merged as reverse of `"CustomerID"`
     const mergedPg = mergeVirtualForeignKeyRules(
       afterFirst,
       "pg-1",
       [
         {
-          source: { database: "app", schema: "public", table: "vip_customers", column: "id" },
-          target: { database: "app", schema: "public", table: "orders", column: "customerid" },
+          source: { database: "app", schema: "public", table: "vip_customers", columns: ["id"] },
+          target: { database: "app", schema: "public", table: "orders", columns: ["customerid"] },
           bidirectional: false,
         },
       ],
@@ -91,12 +88,11 @@ describe("virtualForeignKeys normalization and storage", () => {
     expect(mergedPg.upgraded).toBe(0);
     expect(mergedPg.rules).toHaveLength(2);
 
-    // A rule between `"CustomerID"` and `"customerid"` on the same table is NOT a self-reference in PostgreSQL
     const distinctSameTable = parsePortableVirtualForeignKeyBundle(
       JSON.stringify([
         {
-          source: { schema: "public", table: "orders", column: "CustomerID" },
-          target: { schema: "public", table: "orders", column: "customerid" },
+          source: { schema: "public", table: "orders", columns: ["CustomerID"] },
+          target: { schema: "public", table: "orders", columns: ["customerid"] },
         },
       ]),
       pgOpts,
@@ -120,14 +116,14 @@ describe("virtualForeignKeys normalization and storage", () => {
       [
         {
           connectionId: "mysql-1",
-          source: { database: "shop", table: "orders", column: "customer_id" },
-          target: { database: "shop", table: "customers", column: "id" },
+          source: { database: "shop", table: "orders", columns: ["customer_id"] },
+          target: { database: "shop", table: "customers", columns: ["id"] },
           bidirectional: false,
         },
         {
           connectionId: "mysql-1",
-          source: { database: "SHOP", table: "CUSTOMERS", column: "ID" },
-          target: { database: "SHOP", table: "ORDERS", column: "CUSTOMER_ID" },
+          source: { database: "SHOP", table: "CUSTOMERS", columns: ["ID"] },
+          target: { database: "SHOP", table: "ORDERS", columns: ["CUSTOMER_ID"] },
           bidirectional: false,
         },
       ],
@@ -136,14 +132,14 @@ describe("virtualForeignKeys normalization and storage", () => {
     expect(normalizedMysql).toHaveLength(1);
     expect(normalizedMysql[0]?.bidirectional).toBe(true);
 
-    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", column: "id" }, target: { table: "ORDERS", column: "ID" } }]), mysqlOpts).error).toContain("same column");
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: ["id"] }, target: { table: "ORDERS", columns: ["ID"] } }]), mysqlOpts).error).toContain("same column");
   });
 
   it("upserts new rules and upgrades existing direction when adding reverse", () => {
     const afterFirst = upsertVirtualForeignKeyRule([], {
       connectionId: "conn-1",
-      source: { schema: "public", table: "ds_order", column: "customer_id" },
-      target: { schema: "public", table: "ds_customer", column: "id" },
+      source: { schema: "public", table: "ds_order", columns: ["customer_id"] },
+      target: { schema: "public", table: "ds_customer", columns: ["id"] },
       bidirectional: false,
     });
     expect(afterFirst).toHaveLength(1);
@@ -151,8 +147,8 @@ describe("virtualForeignKeys normalization and storage", () => {
 
     const afterReverse = upsertVirtualForeignKeyRule(afterFirst, {
       connectionId: "conn-1",
-      source: { schema: "public", table: "ds_customer", column: "id" },
-      target: { schema: "public", table: "ds_order", column: "customer_id" },
+      source: { schema: "public", table: "ds_customer", columns: ["id"] },
+      target: { schema: "public", table: "ds_order", columns: ["customer_id"] },
       bidirectional: false,
     });
     expect(afterReverse).toHaveLength(1);
@@ -165,22 +161,22 @@ describe("virtualForeignKeysForTable projection", () => {
     {
       id: "rule-order-customer",
       connectionId: "pg-1",
-      source: { database: "shop", schema: "public", table: "orders", column: "customer_id" },
-      target: { database: "shop", schema: "crm", table: "customers", column: "id" },
+      source: { database: "shop", schema: "public", table: "orders", columns: ["customer_id"] },
+      target: { database: "shop", schema: "crm", table: "customers", columns: ["id"] },
       bidirectional: true,
     },
     {
       id: "rule-invoice-customer",
       connectionId: "pg-1",
-      source: { database: "shop", schema: "billing", table: "invoices", column: "customer_id" },
-      target: { database: "shop", schema: "crm", table: "customers", column: "id" },
+      source: { database: "shop", schema: "billing", table: "invoices", columns: ["customer_id"] },
+      target: { database: "shop", schema: "crm", table: "customers", columns: ["id"] },
       bidirectional: true,
     },
     {
       id: "rule-mysql-cross-db",
       connectionId: "mysql-1",
-      source: { database: "trade_db", table: "t_order", column: "user_id" },
-      target: { database: "account_db", table: "t_user", column: "id" },
+      source: { database: "trade_db", table: "t_order", columns: ["user_id"] },
+      target: { database: "account_db", table: "t_user", columns: ["id"] },
       bidirectional: true,
     },
   ]);
@@ -204,7 +200,6 @@ describe("virtualForeignKeysForTable projection", () => {
     expect(isVirtualForeignKeyName(forward[0]?.name)).toBe(true);
     expect(virtualForeignKeyRuleIdFromName(forward[0]?.name)).toBe("rule-order-customer");
 
-    // Quoted mixed-case table `"Orders"` in PostgreSQL must NOT inherit lowercase `orders` rules
     expect(
       virtualForeignKeysForTable(rules, {
         connectionId: "pg-1",
@@ -231,14 +226,14 @@ describe("virtualForeignKeysForTable projection", () => {
     const mixedRules = normalizeVirtualForeignKeyRules([
       {
         connectionId: "pg-1",
-        source: { database: "shop", schema: "public", table: "orders", column: "CustomerID" },
-        target: { database: "shop", schema: "public", table: "customers", column: "id" },
+        source: { database: "shop", schema: "public", table: "orders", columns: ["CustomerID"] },
+        target: { database: "shop", schema: "public", table: "customers", columns: ["id"] },
         bidirectional: false,
       },
       {
         connectionId: "pg-1",
-        source: { database: "shop", schema: "public", table: "orders", column: "customerid" },
-        target: { database: "shop", schema: "public", table: "customers", column: "id" },
+        source: { database: "shop", schema: "public", table: "orders", columns: ["customerid"] },
+        target: { database: "shop", schema: "public", table: "customers", columns: ["id"] },
         bidirectional: false,
       },
     ]);
@@ -330,15 +325,15 @@ describe("portable JSON bundle import and export", () => {
     const initial = normalizeVirtualForeignKeyRules([
       {
         connectionId: "conn-a",
-        source: { schema: "PUBLIC", table: "DS_ORDER", column: "CUSTOMER_ID" },
-        target: { schema: "PUBLIC", table: "DS_CUSTOMER", column: "ID" },
+        source: { schema: "PUBLIC", table: "DS_ORDER", columns: ["CUSTOMER_ID"] },
+        target: { schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["ID"] },
         bidirectional: false,
         note: "Order customer",
       },
       {
         connectionId: "conn-b",
-        source: { table: "logs", column: "actor_id" },
-        target: { table: "users", column: "id" },
+        source: { table: "logs", columns: ["actor_id"] },
+        target: { table: "users", columns: ["id"] },
         bidirectional: false,
       },
     ]);
@@ -352,13 +347,13 @@ describe("portable JSON bundle import and export", () => {
     const merged = mergeVirtualForeignKeyRules(initial, "conn-a", [
       ...parsed.rules,
       {
-        source: { schema: "PUBLIC", table: "DS_CUSTOMER", column: "ID" },
-        target: { schema: "PUBLIC", table: "DS_ORDER", column: "CUSTOMER_ID" },
+        source: { schema: "PUBLIC", table: "DS_CUSTOMER", columns: ["ID"] },
+        target: { schema: "PUBLIC", table: "DS_ORDER", columns: ["CUSTOMER_ID"] },
         bidirectional: false,
       },
       {
-        source: { schema: "PUBLIC", table: "DS_PAYMENT", column: "ORDER_ID" },
-        target: { schema: "PUBLIC", table: "DS_ORDER", column: "ID" },
+        source: { schema: "PUBLIC", table: "DS_PAYMENT", columns: ["ORDER_ID"] },
+        target: { schema: "PUBLIC", table: "DS_ORDER", columns: ["ID"] },
         bidirectional: true,
       },
     ]);
@@ -373,7 +368,104 @@ describe("portable JSON bundle import and export", () => {
   it("rejects invalid JSON, unsupported versions, unknown fields, and self-references", () => {
     expect(parsePortableVirtualForeignKeyBundle("{not-json").error).toBeTruthy();
     expect(parsePortableVirtualForeignKeyBundle(JSON.stringify({ version: 2, rules: [] })).error).toContain("Unsupported version");
-    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", column: "id", extra: "bad" }, target: { table: "users", column: "id" } }])).error).toContain('unsupported field "extra"');
-    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", column: "id" }, target: { table: "orders", column: "id" } }])).error).toContain("same column");
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: ["id"], extra: "bad" }, target: { table: "users", columns: ["id"] } }])).error).toContain('unsupported field "extra"');
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: ["id"] }, target: { table: "orders", columns: ["id"] } }])).error).toContain("same column");
+  });
+
+  it("supports composite multi-column virtual foreign keys across normalization, projection, dedup, and JSON round-trip", () => {
+    const normalized = normalizeVirtualForeignKeyRules(
+      [
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+          target: { database: "app", schema: "crm", table: "customers", columns: ["tenant_id", "id"] },
+          bidirectional: false,
+          note: "Composite tenant customer",
+        },
+        // Same composite mapping in reversed pair order must deduplicate
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "orders", columns: ["customer_id", "tenant_id"] },
+          target: { database: "app", schema: "crm", table: "customers", columns: ["id", "tenant_id"] },
+          bidirectional: false,
+        },
+        // Reverse direction in different column order must upgrade to bidirectional
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "crm", table: "customers", columns: ["id", "tenant_id"] },
+          target: { database: "app", schema: "public", table: "orders", columns: ["customer_id", "tenant_id"] },
+          bidirectional: false,
+        },
+        // Multi-tenant self-table composite FK is valid
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "employees", columns: ["tenant_id", "manager_id"] },
+          target: { database: "app", schema: "public", table: "employees", columns: ["tenant_id", "id"] },
+          bidirectional: false,
+        },
+        // Invalid cases that must be dropped: identity self-ref, duplicate column, mismatched count
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+          target: { database: "app", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+          bidirectional: false,
+        },
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "orders", columns: ["tenant_id", "tenant_id"] },
+          target: { database: "app", schema: "crm", table: "customers", columns: ["tenant_id", "id"] },
+          bidirectional: false,
+        },
+        {
+          connectionId: "pg-1",
+          source: { database: "app", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+          target: { database: "app", schema: "crm", table: "customers", columns: ["id"] },
+          bidirectional: false,
+        },
+      ],
+      { databaseType: "postgres" },
+    );
+
+    expect(normalized).toHaveLength(2);
+    const orderCustomer = normalized[0]!;
+    expect(orderCustomer.bidirectional).toBe(true);
+    expect(orderCustomer.source.columns).toEqual(["tenant_id", "customer_id"]);
+    expect(orderCustomer.target.columns).toEqual(["tenant_id", "id"]);
+    expect(formatVirtualForeignKeyEndpoint(orderCustomer.source)).toBe("app.public.orders.(tenant_id, customer_id)");
+    expect(formatVirtualForeignKeyEndpoint(orderCustomer.target)).toBe("app.crm.customers.(tenant_id, id)");
+
+    const forward = virtualForeignKeysForTable(normalized, {
+      connectionId: "pg-1",
+      database: "app",
+      schema: "public",
+      tableName: "orders",
+      databaseTreeHierarchy: false,
+      databaseType: "postgres",
+    });
+    expect(forward).toHaveLength(2);
+    expect(forward[0]?.name).toBe(forward[1]?.name);
+    expect(forward.map((fk) => `${fk.column}->${fk.ref_schema}.${fk.ref_table}.${fk.ref_column}`)).toEqual(["tenant_id->crm.customers.tenant_id", "customer_id->crm.customers.id"]);
+
+    const reverse = virtualForeignKeysForTable(normalized, {
+      connectionId: "pg-1",
+      database: "app",
+      schema: "crm",
+      tableName: "customers",
+      databaseTreeHierarchy: false,
+      databaseType: "postgres",
+    });
+    expect(reverse).toHaveLength(2);
+    expect(reverse[0]?.name).toBe(reverse[1]?.name);
+    expect(reverse.map((fk) => `${fk.column}->${fk.ref_schema}.${fk.ref_table}.${fk.ref_column}`)).toEqual(["tenant_id->public.orders.tenant_id", "id->public.orders.customer_id"]);
+
+    const exported = exportPortableVirtualForeignKeyBundle(normalized);
+    const parsed = parsePortableVirtualForeignKeyBundle(exported, { databaseType: "postgres" });
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.rules).toHaveLength(2);
+    expect(parsed.rules[0]?.source.columns).toEqual(["tenant_id", "customer_id"]);
+
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: ["a", "b"] }, target: { table: "customers", columns: ["a"] } }])).error).toContain("same number");
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: ["a", "A"] }, target: { table: "customers", columns: ["x", "y"] } }]), { databaseType: "mysql" }).error).toContain("duplicate columns");
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: [] }, target: { table: "customers", columns: ["id"] } }])).error).toContain("non-empty array");
   });
 });

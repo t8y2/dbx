@@ -15,7 +15,8 @@ export interface VirtualForeignKeyEndpoint {
   database?: string;
   schema?: string;
   table: string;
-  column: string;
+  /** Ordered column names (length >= 1; single-column or composite). */
+  columns: string[];
 }
 
 export interface VirtualForeignKeyRule {
@@ -58,7 +59,7 @@ export interface ParsePortableVirtualForeignKeyBundleResult {
   error?: string;
 }
 
-const ALLOWED_ENDPOINT_KEYS = new Set(["database", "schema", "table", "column"]);
+const ALLOWED_ENDPOINT_KEYS = new Set(["database", "schema", "table", "columns"]);
 const ALLOWED_PORTABLE_RULE_KEYS = new Set(["source", "target", "bidirectional", "note"]);
 
 /**
@@ -100,33 +101,75 @@ function trimOptional(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+export function virtualForeignKeyEndpointHasDuplicateColumns(endpoint: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
+  const seen = new Set<string>();
+  for (const col of endpoint.columns) {
+    const key = virtualForeignKeyIdentifierKey(col, options);
+    if (!key || seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
 export function normalizeVirtualForeignKeyEndpoint(value: unknown): VirtualForeignKeyEndpoint | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const table = trimOptional(record.table);
-  const column = trimOptional(record.column);
-  if (!table || !column) return null;
+  if (!table || !Array.isArray(record.columns) || record.columns.length === 0) return null;
+
+  const columns: string[] = [];
+  for (const item of record.columns) {
+    const trimmed = trimOptional(item);
+    if (!trimmed) return null;
+    columns.push(trimmed);
+  }
+
   const database = trimOptional(record.database);
   const schema = trimOptional(record.schema);
   return {
     ...(database ? { database } : {}),
     ...(schema ? { schema } : {}),
     table,
-    column,
+    columns,
   };
 }
 
+function virtualForeignKeyTableKey(endpoint: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): string {
+  return [virtualForeignKeyIdentifierKey(endpoint.database, options), virtualForeignKeyIdentifierKey(endpoint.schema, options), virtualForeignKeyIdentifierKey(endpoint.table, options)].join("\u0000");
+}
+
 export function virtualForeignKeyEndpointKey(endpoint: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): string {
-  return [virtualForeignKeyIdentifierKey(endpoint.database, options), virtualForeignKeyIdentifierKey(endpoint.schema, options), virtualForeignKeyIdentifierKey(endpoint.table, options), virtualForeignKeyIdentifierKey(endpoint.column, options)].join("\u0000");
+  const cols = endpoint.columns.map((col) => virtualForeignKeyIdentifierKey(col, options)).join("\u0001");
+  return [virtualForeignKeyIdentifierKey(endpoint.database, options), virtualForeignKeyIdentifierKey(endpoint.schema, options), virtualForeignKeyIdentifierKey(endpoint.table, options), cols].join("\u0000");
 }
 
 export function virtualForeignKeyEndpointsEqual(left: VirtualForeignKeyEndpoint, right: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
   return virtualForeignKeyEndpointKey(left, options) === virtualForeignKeyEndpointKey(right, options);
 }
 
+export function virtualForeignKeyRuleIsSelfReference(source: VirtualForeignKeyEndpoint, target: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
+  if (virtualForeignKeyTableKey(source, options) !== virtualForeignKeyTableKey(target, options)) return false;
+  if (source.columns.length === 0 || source.columns.length !== target.columns.length) return false;
+  return source.columns.every((col, index) => virtualForeignKeyIdentifierKey(col, options) === virtualForeignKeyIdentifierKey(target.columns[index], options));
+}
+
+function virtualForeignKeyPairSignature(source: VirtualForeignKeyEndpoint, target: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): string {
+  const pairs = source.columns.map((col, index) => `${virtualForeignKeyIdentifierKey(col, options)}\u0000${virtualForeignKeyIdentifierKey(target.columns[index], options)}`).sort();
+  return [virtualForeignKeyTableKey(source, options), virtualForeignKeyTableKey(target, options), ...pairs].join("\u0001");
+}
+
+export function virtualForeignKeyRulesSameDirection(leftSource: VirtualForeignKeyEndpoint, leftTarget: VirtualForeignKeyEndpoint, rightSource: VirtualForeignKeyEndpoint, rightTarget: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
+  return virtualForeignKeyPairSignature(leftSource, leftTarget, options) === virtualForeignKeyPairSignature(rightSource, rightTarget, options);
+}
+
+export function virtualForeignKeyRulesReversed(leftSource: VirtualForeignKeyEndpoint, leftTarget: VirtualForeignKeyEndpoint, rightSource: VirtualForeignKeyEndpoint, rightTarget: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
+  return virtualForeignKeyPairSignature(leftSource, leftTarget, options) === virtualForeignKeyPairSignature(rightTarget, rightSource, options);
+}
+
 export function formatVirtualForeignKeyEndpoint(endpoint: VirtualForeignKeyEndpoint): string {
   const scope = [endpoint.database, endpoint.schema].filter((part): part is string => !!part?.trim()).join(".");
-  const base = `${endpoint.table}.${endpoint.column}`;
+  const colLabel = endpoint.columns.length > 1 ? `(${endpoint.columns.join(", ")})` : (endpoint.columns[0] ?? "");
+  const base = `${endpoint.table}.${colLabel}`;
   return scope ? `${scope}.${base}` : base;
 }
 
@@ -140,7 +183,16 @@ export function createVirtualForeignKeyRuleId(connectionId: string, source: Virt
     hash = Math.imul(hash, 0x01000193);
   }
   const hex = (hash >>> 0).toString(16).padStart(8, "0");
-  return `vfk_${hex}_${source.table.toLowerCase()}_${source.column.toLowerCase()}_${target.table.toLowerCase()}_${target.column.toLowerCase()}`.slice(0, 96);
+  const sourceColsSlug = source.columns.map((col) => col.toLowerCase()).join("_");
+  const targetColsSlug = target.columns.map((col) => col.toLowerCase()).join("_");
+  return `vfk_${hex}_${source.table.toLowerCase()}_${sourceColsSlug}_${target.table.toLowerCase()}_${targetColsSlug}`.slice(0, 96);
+}
+
+function isValidVirtualForeignKeyEndpointPair(source: VirtualForeignKeyEndpoint, target: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
+  if (source.columns.length === 0 || source.columns.length !== target.columns.length) return false;
+  if (virtualForeignKeyEndpointHasDuplicateColumns(source, options) || virtualForeignKeyEndpointHasDuplicateColumns(target, options)) return false;
+  if (virtualForeignKeyRuleIsSelfReference(source, target, options)) return false;
+  return true;
 }
 
 export function normalizeVirtualForeignKeyRule(value: unknown, options?: VirtualForeignKeyIdentifierMatchOptions): VirtualForeignKeyRule | null {
@@ -150,7 +202,7 @@ export function normalizeVirtualForeignKeyRule(value: unknown, options?: Virtual
   if (!connectionId) return null;
   const source = normalizeVirtualForeignKeyEndpoint(record.source);
   const target = normalizeVirtualForeignKeyEndpoint(record.target);
-  if (!source || !target || virtualForeignKeyEndpointsEqual(source, target, options)) return null;
+  if (!source || !target || !isValidVirtualForeignKeyEndpointPair(source, target, options)) return null;
   const id = trimOptional(record.id) ?? createVirtualForeignKeyRuleId(connectionId, source, target);
   const bidirectional = record.bidirectional === true;
   const noteRaw = trimOptional(record.note);
@@ -173,16 +225,14 @@ export function normalizeVirtualForeignKeyRules(value: unknown, options?: Virtua
     if (!normalized) continue;
     const matchIndex = result.findIndex(
       (existing) =>
-        existing.connectionId === normalized.connectionId &&
-        ((virtualForeignKeyEndpointsEqual(existing.source, normalized.source, options) && virtualForeignKeyEndpointsEqual(existing.target, normalized.target, options)) ||
-          (virtualForeignKeyEndpointsEqual(existing.source, normalized.target, options) && virtualForeignKeyEndpointsEqual(existing.target, normalized.source, options))),
+        existing.connectionId === normalized.connectionId && (virtualForeignKeyRulesSameDirection(existing.source, existing.target, normalized.source, normalized.target, options) || virtualForeignKeyRulesReversed(existing.source, existing.target, normalized.source, normalized.target, options)),
     );
     if (matchIndex < 0) {
       result.push(normalized);
       continue;
     }
     const existing = result[matchIndex]!;
-    const reversed = virtualForeignKeyEndpointsEqual(existing.source, normalized.target, options) && virtualForeignKeyEndpointsEqual(existing.target, normalized.source, options);
+    const reversed = virtualForeignKeyRulesReversed(existing.source, existing.target, normalized.source, normalized.target, options);
     result[matchIndex] = {
       ...existing,
       bidirectional: existing.bidirectional || normalized.bidirectional || reversed,
@@ -205,16 +255,14 @@ export function upsertVirtualForeignKeyRule(existing: readonly VirtualForeignKey
   const index = next.findIndex(
     (item) =>
       item.id === normalized.id ||
-      (item.connectionId === normalized.connectionId &&
-        ((virtualForeignKeyEndpointsEqual(item.source, normalized.source, options) && virtualForeignKeyEndpointsEqual(item.target, normalized.target, options)) ||
-          (virtualForeignKeyEndpointsEqual(item.source, normalized.target, options) && virtualForeignKeyEndpointsEqual(item.target, normalized.source, options)))),
+      (item.connectionId === normalized.connectionId && (virtualForeignKeyRulesSameDirection(item.source, item.target, normalized.source, normalized.target, options) || virtualForeignKeyRulesReversed(item.source, item.target, normalized.source, normalized.target, options))),
   );
   if (index < 0) {
     next.push(normalized);
     return next;
   }
   const previous = next[index]!;
-  const reversed = virtualForeignKeyEndpointsEqual(previous.source, normalized.target, options) && virtualForeignKeyEndpointsEqual(previous.target, normalized.source, options);
+  const reversed = virtualForeignKeyRulesReversed(previous.source, previous.target, normalized.source, normalized.target, options);
   next[index] = {
     ...previous,
     bidirectional: reversed ? true : normalized.bidirectional,
@@ -234,15 +282,11 @@ export function mergeVirtualForeignKeyRules(existing: readonly VirtualForeignKey
   for (const item of incoming) {
     const source = normalizeVirtualForeignKeyEndpoint(item.source);
     const target = normalizeVirtualForeignKeyEndpoint(item.target);
-    if (!source || !target || virtualForeignKeyEndpointsEqual(source, target, options)) continue;
+    if (!source || !target || !isValidVirtualForeignKeyEndpointPair(source, target, options)) continue;
     const bidirectional = item.bidirectional === true;
     const note = trimOptional(item.note)?.slice(0, VIRTUAL_FOREIGN_KEY_MAX_NOTE_LENGTH);
 
-    const matchIndex = next.findIndex(
-      (rule) =>
-        rule.connectionId === trimmedConnectionId &&
-        ((virtualForeignKeyEndpointsEqual(rule.source, source, options) && virtualForeignKeyEndpointsEqual(rule.target, target, options)) || (virtualForeignKeyEndpointsEqual(rule.source, target, options) && virtualForeignKeyEndpointsEqual(rule.target, source, options))),
-    );
+    const matchIndex = next.findIndex((rule) => rule.connectionId === trimmedConnectionId && (virtualForeignKeyRulesSameDirection(rule.source, rule.target, source, target, options) || virtualForeignKeyRulesReversed(rule.source, rule.target, source, target, options)));
 
     if (matchIndex < 0) {
       next.push({
@@ -258,7 +302,7 @@ export function mergeVirtualForeignKeyRules(existing: readonly VirtualForeignKey
     }
 
     const current = next[matchIndex]!;
-    const reversed = virtualForeignKeyEndpointsEqual(current.source, target, options) && virtualForeignKeyEndpointsEqual(current.target, source, options);
+    const reversed = virtualForeignKeyRulesReversed(current.source, current.target, source, target, options);
     const nextBidirectional = current.bidirectional || bidirectional || reversed;
     const nextNote = current.note || note;
     if (nextBidirectional !== current.bidirectional || nextNote !== current.note) {
@@ -279,12 +323,18 @@ function parsePortableEndpointStrict(raw: unknown, label: string): { endpoint?: 
   const record = raw as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     if (!ALLOWED_ENDPOINT_KEYS.has(key)) return { error: `${label} has unsupported field "${key}"` };
+    if (key === "columns") {
+      if (!Array.isArray(record[key]) || record[key].length === 0 || record[key].some((entry) => typeof entry !== "string" || !entry.trim())) {
+        return { error: `${label}.columns must be a non-empty array of strings` };
+      }
+      continue;
+    }
     if (record[key] !== undefined && record[key] !== null && typeof record[key] !== "string") {
       return { error: `${label}.${key} must be a string` };
     }
   }
   const endpoint = normalizeVirtualForeignKeyEndpoint(record);
-  if (!endpoint) return { error: `${label} requires non-empty table and column` };
+  if (!endpoint) return { error: `${label} requires non-empty table and columns` };
   return { endpoint };
 }
 
@@ -328,7 +378,16 @@ export function parsePortableVirtualForeignKeyBundle(rawText: string, options?: 
     if (sourceResult.error || !sourceResult.endpoint) return { rules: [], error: sourceResult.error };
     const targetResult = parsePortableEndpointStrict(record.target, `Rule #${index + 1}.target`);
     if (targetResult.error || !targetResult.endpoint) return { rules: [], error: targetResult.error };
-    if (virtualForeignKeyEndpointsEqual(sourceResult.endpoint, targetResult.endpoint, options)) {
+    if (sourceResult.endpoint.columns.length !== targetResult.endpoint.columns.length) {
+      return { rules: [], error: `Rule #${index + 1} must have the same number of source and target columns` };
+    }
+    if (virtualForeignKeyEndpointHasDuplicateColumns(sourceResult.endpoint, options)) {
+      return { rules: [], error: `Rule #${index + 1}.source contains duplicate columns` };
+    }
+    if (virtualForeignKeyEndpointHasDuplicateColumns(targetResult.endpoint, options)) {
+      return { rules: [], error: `Rule #${index + 1}.target contains duplicate columns` };
+    }
+    if (virtualForeignKeyRuleIsSelfReference(sourceResult.endpoint, targetResult.endpoint, options)) {
       return { rules: [], error: `Rule #${index + 1} references the same column on both ends` };
     }
     if (record.bidirectional !== undefined && typeof record.bidirectional !== "boolean") {
@@ -349,12 +408,21 @@ export function parsePortableVirtualForeignKeyBundle(rawText: string, options?: 
   return { rules };
 }
 
+function cloneEndpointForExport(endpoint: VirtualForeignKeyEndpoint): VirtualForeignKeyEndpoint {
+  return {
+    ...(endpoint.database ? { database: endpoint.database } : {}),
+    ...(endpoint.schema ? { schema: endpoint.schema } : {}),
+    table: endpoint.table,
+    columns: [...endpoint.columns],
+  };
+}
+
 export function exportPortableVirtualForeignKeyBundle(rules: readonly VirtualForeignKeyRule[]): string {
   const bundle: PortableVirtualForeignKeyBundle = {
     version: VIRTUAL_FOREIGN_KEY_BUNDLE_VERSION,
     rules: rules.map((rule) => ({
-      source: { ...rule.source },
-      target: { ...rule.target },
+      source: cloneEndpointForExport(rule.source),
+      target: cloneEndpointForExport(rule.target),
       bidirectional: rule.bidirectional,
       ...(rule.note ? { note: rule.note } : {}),
     })),
@@ -405,17 +473,22 @@ export function virtualForeignKeysForTable(rules: readonly VirtualForeignKeyRule
 
   const pushEdge = (rule: VirtualForeignKeyRule, direction: "fwd" | "rev", from: VirtualForeignKeyEndpoint, to: VirtualForeignKeyEndpoint) => {
     if (!endpointMatchesTable(from, context)) return;
+    if (from.columns.length === 0 || from.columns.length !== to.columns.length) return;
     const refSchema = targetRefSchema(to, context);
-    const dedupeKey = [virtualForeignKeyIdentifierKey(from.column, context), virtualForeignKeyIdentifierKey(refSchema ?? "", context), virtualForeignKeyIdentifierKey(to.table, context), virtualForeignKeyIdentifierKey(to.column, context)].join("\u0000");
+    const pairKeys = from.columns.map((fromCol, index) => `${virtualForeignKeyIdentifierKey(fromCol, context)}\u0000${virtualForeignKeyIdentifierKey(to.columns[index], context)}`).sort();
+    const dedupeKey = [virtualForeignKeyIdentifierKey(refSchema ?? "", context), virtualForeignKeyIdentifierKey(to.table, context), ...pairKeys].join("\u0001");
     if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
-    projected.push({
-      name: `${VIRTUAL_FOREIGN_KEY_NAME_PREFIX}${rule.id}:${direction}`,
-      column: from.column,
-      ref_schema: refSchema,
-      ref_table: to.table,
-      ref_column: to.column,
-    });
+    const name = `${VIRTUAL_FOREIGN_KEY_NAME_PREFIX}${rule.id}:${direction}`;
+    for (let index = 0; index < from.columns.length; index += 1) {
+      projected.push({
+        name,
+        column: from.columns[index]!,
+        ref_schema: refSchema,
+        ref_table: to.table,
+        ref_column: to.columns[index]!,
+      });
+    }
   };
 
   for (const rule of rules) {

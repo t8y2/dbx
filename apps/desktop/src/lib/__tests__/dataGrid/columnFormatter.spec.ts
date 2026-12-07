@@ -90,7 +90,7 @@ describe("normalizeColumnFormatter", () => {
         referenceMode: "manual",
         refSchema: " public ",
         refTable: " dictionary ",
-        refColumn: " dict_key ",
+        keyPairs: [{ sourceColumn: " status ", refColumn: " dict_key " }],
         displayColumn: " dict_value ",
         filter: { column: " dict_type ", mode: "equals", value: " order_status " },
       }),
@@ -99,7 +99,7 @@ describe("normalizeColumnFormatter", () => {
       referenceMode: "manual",
       refSchema: "public",
       refTable: "dictionary",
-      refColumn: "dict_key",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
       displayColumn: "dict_value",
       filter: { column: "dict_type", mode: "equals", value: "order_status", endValue: undefined },
     });
@@ -110,7 +110,7 @@ describe("normalizeColumnFormatter", () => {
       kind: "foreign-key-display",
       referenceMode: "manual",
       refTable: "dictionary",
-      refColumn: "dict_key",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
       displayColumn: "dict_value",
     };
     expect(normalizeColumnFormatter({ ...base, filter: { column: "dict_type", mode: "equals", value: "" } })).toBeUndefined();
@@ -124,11 +124,91 @@ describe("normalizeColumnFormatter", () => {
         kind: "foreign-key-display",
         referenceMode: "manual",
         refTable: "dictionary",
-        refColumn: "dict_key",
+        keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
         displayColumn: "dict_value",
         filter: { column: "dict_type", mode },
       }),
     ).toMatchObject({ filter: { column: "dict_type", mode, value: undefined, endValue: undefined } });
+  });
+
+  it("preserves single and composite keyPairs and rejects invalid or duplicate pairs", () => {
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        referenceMode: "foreign-key",
+        refSchema: " public ",
+        refTable: " customers ",
+        keyPairs: [
+          { sourceColumn: " tenant_id ", refColumn: " tenant_id " },
+          { sourceColumn: " customer_id ", refColumn: " id " },
+        ],
+        displayColumn: " name ",
+      }),
+    ).toEqual({
+      kind: "foreign-key-display",
+      referenceMode: "foreign-key",
+      refSchema: "public",
+      refTable: "customers",
+      keyPairs: [
+        { sourceColumn: "tenant_id", refColumn: "tenant_id" },
+        { sourceColumn: "customer_id", refColumn: "id" },
+      ],
+      displayColumn: "name",
+    });
+
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+        displayColumn: "name",
+      }),
+    ).toEqual({
+      kind: "foreign-key-display",
+      refSchema: undefined,
+      refTable: "customers",
+      keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+      displayColumn: "name",
+    });
+
+    // Rejects duplicate columns, missing keyPairs, or empty pairs
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [
+          { sourceColumn: "tenant_id", refColumn: "tenant_id" },
+          { sourceColumn: "tenant_id", refColumn: "id" },
+        ],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [
+          { sourceColumn: "tenant_id", refColumn: "id" },
+          { sourceColumn: "customer_id", refColumn: "id" },
+        ],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
   });
 });
 

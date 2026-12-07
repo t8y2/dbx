@@ -39,14 +39,14 @@ describe("useDataGridSourceForeignKeys", () => {
     const virtualRules = normalizeVirtualForeignKeyRules([
       {
         connectionId: "pg-1",
-        source: { database: "shop", schema: "billing", table: "invoices", column: "id" },
-        target: { database: "shop", schema: "billing", table: "invoice_lines", column: "invoice_id" },
+        source: { database: "shop", schema: "billing", table: "invoices", columns: ["id"] },
+        target: { database: "shop", schema: "billing", table: "invoice_lines", columns: ["invoice_id"] },
         bidirectional: false,
       },
       {
         connectionId: "pg-1",
-        source: { database: "shop", schema: "billing", table: "invoices", column: "customer_id" },
-        target: { database: "shop", schema: "crm", table: "vip_profiles", column: "customer_id" },
+        source: { database: "shop", schema: "billing", table: "invoices", columns: ["customer_id"] },
+        target: { database: "shop", schema: "crm", table: "vip_profiles", columns: ["customer_id"] },
         bidirectional: false,
       },
     ]);
@@ -200,8 +200,8 @@ describe("useDataGridSourceForeignKeys", () => {
     const virtualRules = normalizeVirtualForeignKeyRules([
       {
         connectionId: "pg-1",
-        source: { database: "app", schema: "public", table: "broken_table", column: "ref_id" },
-        target: { database: "app", schema: "public", table: "items", column: "id" },
+        source: { database: "app", schema: "public", table: "broken_table", columns: ["ref_id"] },
+        target: { database: "app", schema: "public", table: "items", columns: ["id"] },
         bidirectional: false,
       },
     ]);
@@ -232,8 +232,8 @@ describe("useDataGridSourceForeignKeys", () => {
     const virtualRules = normalizeVirtualForeignKeyRules([
       {
         connectionId: "pg-1",
-        source: { database: "app", schema: "public", table: "orders", column: "customerid" },
-        target: { database: "app", schema: "public", table: "legacy_customers", column: "id" },
+        source: { database: "app", schema: "public", table: "orders", columns: ["customerid"] },
+        target: { database: "app", schema: "public", table: "legacy_customers", columns: ["id"] },
         bidirectional: false,
       },
     ]);
@@ -339,5 +339,75 @@ describe("useDataGridSourceForeignKeys", () => {
     });
     await ensureSourceForeignKeys();
     expect(mockListForeignKeys).toHaveBeenCalledWith("pg-1", "app", "", "orders", undefined);
+  });
+
+  it("groups composite virtual FKs per source in JOIN results and isolates row cells by sourceKey", async () => {
+    const refs: Array<QueryResultSourceColumnRef | undefined> = [
+      { sourceKey: "o", sourceColumn: "tenant_id", database: "shop", schema: "public", tableName: "orders" },
+      { sourceKey: "o", sourceColumn: "customer_id", database: "shop", schema: "public", tableName: "orders" },
+      { sourceKey: "i", sourceColumn: "tenant_id", database: "shop", schema: "billing", tableName: "invoices" },
+      { sourceKey: "i", sourceColumn: "customer_id", database: "shop", schema: "billing", tableName: "invoices" },
+    ];
+    mockListForeignKeys.mockResolvedValue([]);
+    const virtualRules = normalizeVirtualForeignKeyRules([
+      {
+        connectionId: "pg-1",
+        source: { database: "shop", schema: "public", table: "orders", columns: ["tenant_id", "customer_id"] },
+        target: { database: "shop", schema: "crm", table: "customers", columns: ["tenant_id", "id"] },
+        bidirectional: true,
+      },
+    ]);
+    const props = reactive({
+      connectionId: "pg-1",
+      database: "shop",
+      schema: "public",
+      queryDisplaySourceColumns: refs,
+    });
+    const { sourceForeignKeyAssociationsMaps, ensureSourceForeignKeys } = useDataGridSourceForeignKeys({
+      props,
+      physicalForeignKeysEnabled: () => true,
+      virtualForeignKeys: () => virtualRules,
+      databaseTreeHierarchy: () => false,
+      identifierOptions: () => ({ databaseType: "postgres" }),
+    });
+    await ensureSourceForeignKeys();
+
+    const orderAssocs = foreignKeyAssociationsForRef({
+      connectionId: "pg-1",
+      refs,
+      columnIndex: 1,
+      sourceForeignKeyMaps: sourceForeignKeyAssociationsMaps.value,
+      identifierOptions: { databaseType: "postgres" },
+    });
+    expect(orderAssocs).toHaveLength(1);
+    expect(orderAssocs[0]?.virtual).toBe(true);
+    expect(orderAssocs[0]?.columnPairs.map((pair) => [pair.column, pair.ref_column])).toEqual([
+      ["tenant_id", "tenant_id"],
+      ["customer_id", "id"],
+    ]);
+
+    // Invoices has no matching rule even though it shares the exact same column names
+    expect(
+      foreignKeyAssociationsForRef({
+        connectionId: "pg-1",
+        refs,
+        columnIndex: 3,
+        sourceForeignKeyMaps: sourceForeignKeyAssociationsMaps.value,
+        identifierOptions: { databaseType: "postgres" },
+      }),
+    ).toEqual([]);
+
+    // Composite cells pull strictly from sourceKey "o"
+    const cells = foreignKeyAssociationCellsForSource({
+      association: orderAssocs[0]!,
+      refs,
+      columnIndex: 1,
+      row: ["t-order", 42, "t-invoice", 99],
+      identifierOptions: { databaseType: "postgres" },
+    });
+    expect(cells?.map((cell) => [cell.columnIndex, cell.foreignKey.ref_column, cell.value])).toEqual([
+      [0, "tenant_id", "t-order"],
+      [1, "id", 42],
+    ]);
   });
 });

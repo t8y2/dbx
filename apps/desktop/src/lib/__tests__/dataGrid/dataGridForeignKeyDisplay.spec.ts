@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
-  collectForeignKeyDisplayValues,
+  collectForeignKeyDisplayTuples,
   createForeignKeyDisplayRequestCoordinator,
+  findMatchingForeignKeyDisplayAssociation,
+  foreignKeyDisplayAssociationMatches,
   foreignKeyDisplayConfigIsUsable,
-  foreignKeyDisplayConfigMatches,
   foreignKeyDisplayLookupRequestKey,
   foreignKeyDisplayMapFromResult,
+  foreignKeyDisplayTupleKey,
   formatForeignKeyDisplayValue,
   manualReferenceColumnValidation,
   manualReferenceKeyColumnIsUnique,
   manualReferenceKeyColumns,
-  manualReferenceKeySupportsColumn,
+  manualReferenceKeySupportsColumns,
   reconcileManualReferenceColumn,
-  singleColumnForeignKey,
-  splitForeignKeyDisplayValues,
+  splitForeignKeyDisplayBatches,
 } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
-import { buildColumnForeignKeyMap } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import { buildColumnForeignKeyAssociationsMap } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import type { ColumnInfo, QueryResult } from "@/types/database";
 
 function deferred<T>() {
@@ -29,22 +30,51 @@ function deferred<T>() {
 }
 
 describe("dataGridForeignKeyDisplay", () => {
-  it("only enables dictionary display for a single-column foreign key", () => {
-    const single = buildColumnForeignKeyMap([{ name: "fk_user", column: "user_id", ref_schema: "public", ref_table: "users", ref_column: "id" }]).get("user_id");
-    const composite = buildColumnForeignKeyMap([
-      { name: "fk_item", column: "order_id", ref_table: "items", ref_column: "order_id" },
-      { name: "fk_item", column: "line_no", ref_table: "items", ref_column: "line_no" },
-    ]).get("order_id");
+  it("matches single-column and composite foreign-key associations for dictionary display", () => {
+    const singleAssoc = buildColumnForeignKeyAssociationsMap([{ name: "fk_user", column: "user_id", ref_schema: "public", ref_table: "users", ref_column: "id" }]).get("user_id")!;
+    const singleConfig = {
+      kind: "foreign-key-display" as const,
+      referenceMode: "foreign-key" as const,
+      refSchema: "public",
+      refTable: "users",
+      keyPairs: [{ sourceColumn: "user_id", refColumn: "id" }],
+      displayColumn: "name",
+    };
 
-    expect(singleColumnForeignKey(single)?.ref_table).toBe("users");
-    expect(singleColumnForeignKey(composite)).toBeUndefined();
-  });
+    expect(foreignKeyDisplayAssociationMatches(singleConfig, singleAssoc[0]!, "public")).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable(singleConfig, singleAssoc, "public")).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable({ ...singleConfig, refTable: "accounts" }, singleAssoc, "public")).toBe(false);
+    expect(foreignKeyDisplayConfigIsUsable({ ...singleConfig, refSchema: "archive" }, singleAssoc, "public")).toBe(false);
 
-  it("matches a saved configuration against current foreign-key metadata", () => {
-    const config = { kind: "foreign-key-display" as const, refSchema: "public", refTable: "users", refColumn: "id", displayColumn: "name" };
-    expect(foreignKeyDisplayConfigMatches(config, { name: "fk_user", column: "user_id", ref_schema: "PUBLIC", ref_table: "USERS", ref_column: "ID" })).toBe(true);
-    expect(foreignKeyDisplayConfigMatches(config, { name: "fk_user", column: "user_id", ref_schema: "public", ref_table: "accounts", ref_column: "id" })).toBe(false);
-    expect(foreignKeyDisplayConfigMatches(config, { name: "fk_user", column: "user_id", ref_schema: "archive", ref_table: "users", ref_column: "id" })).toBe(false);
+    const compositeAssocs = buildColumnForeignKeyAssociationsMap(
+      [
+        { name: "fk_phys_comp", column: "tenant_id", ref_schema: "public", ref_table: "users", ref_column: "tenant_id" },
+        { name: "fk_phys_comp", column: "user_id", ref_schema: "public", ref_table: "users", ref_column: "id" },
+      ],
+      [
+        { name: "dbx_vfk:r1:fwd", column: "tenant_id", ref_schema: "crm", ref_table: "profiles", ref_column: "tenant_id" },
+        { name: "dbx_vfk:r1:fwd", column: "user_id", ref_schema: "crm", ref_table: "profiles", ref_column: "profile_id" },
+      ],
+      { databaseType: "postgres" },
+    ).get("user_id")!;
+
+    const compositeConfig = {
+      kind: "foreign-key-display" as const,
+      referenceMode: "foreign-key" as const,
+      refSchema: "crm",
+      refTable: "profiles",
+      keyPairs: [
+        { sourceColumn: "user_id", refColumn: "profile_id" },
+        { sourceColumn: "tenant_id", refColumn: "tenant_id" },
+      ],
+      displayColumn: "display_name",
+    };
+
+    expect(foreignKeyDisplayAssociationMatches(compositeConfig, compositeAssocs[1]!, "public", { databaseType: "postgres" })).toBe(true);
+    expect(foreignKeyDisplayAssociationMatches(compositeConfig, compositeAssocs[0]!, "public", { databaseType: "postgres" })).toBe(false);
+    expect(foreignKeyDisplayConfigIsUsable(compositeConfig, compositeAssocs, "public", { databaseType: "postgres" })).toBe(true);
+    expect(findMatchingForeignKeyDisplayAssociation(compositeConfig, compositeAssocs, "public", { databaseType: "postgres" })).toBe(compositeAssocs[1]);
+    expect(foreignKeyDisplayConfigIsUsable(singleConfig, compositeAssocs, "public", { databaseType: "postgres" })).toBe(false);
   });
 
   it("allows explicit manual references without foreign-key metadata", () => {
@@ -52,14 +82,15 @@ describe("dataGridForeignKeyDisplay", () => {
       kind: "foreign-key-display" as const,
       referenceMode: "manual" as const,
       refTable: "dictionary",
-      refColumn: "dict_key",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
       displayColumn: "dict_value",
     };
     const automatic = { ...manual, referenceMode: "foreign-key" as const };
+    const assocs = buildColumnForeignKeyAssociationsMap([{ name: "fk_dict", column: "status", ref_table: "dictionary", ref_column: "dict_key" }]).get("status")!;
 
-    expect(foreignKeyDisplayConfigIsUsable(manual, undefined)).toBe(true);
-    expect(foreignKeyDisplayConfigIsUsable(automatic, undefined)).toBe(false);
-    expect(foreignKeyDisplayConfigIsUsable(automatic, { name: "fk_dict", column: "status", ref_table: "dictionary", ref_column: "dict_key" })).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable(manual, [])).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable(automatic, [])).toBe(false);
+    expect(foreignKeyDisplayConfigIsUsable(automatic, assocs)).toBe(true);
   });
 
   it("uses backend-approved reference keys with exact metadata identity", () => {
@@ -77,39 +108,33 @@ describe("dataGridForeignKeyDisplay", () => {
     expect(manualReferenceKeyColumnIsUnique(columns, [], "tenant_id")).toBe(false);
   });
 
-  it("supports one column of a two-column unique key only when the other column is fixed", () => {
-    const columns = ["dict_key", "dict_value", "label"].map((name) => ({ name, data_type: "varchar", is_nullable: false, column_default: null, is_primary_key: false, extra: null })) as ColumnInfo[];
-    const referenceKeys = [{ columns: ["dict_key", "dict_value"] }];
+  it("supports composite manual unique keys via extra mapped columns and/or exact equals filters", () => {
+    const columns = ["org_id", "tenant_id", "dict_key", "dict_value", "label"].map((name) => ({ name, data_type: "varchar", is_nullable: false, column_default: null, is_primary_key: false, extra: null })) as ColumnInfo[];
+    const twoColKey = [{ columns: ["dict_key", "dict_value"] }];
     const statusFilter = { column: "dict_key", mode: "equals" as const, value: "status" };
 
-    expect(manualReferenceKeyColumns(columns, referenceKeys, statusFilter).map((column) => column.name)).toEqual(["dict_value"]);
-    expect(manualReferenceKeyColumnIsUnique(columns, referenceKeys, "dict_value", statusFilter)).toBe(true);
-    expect(manualReferenceKeyColumnIsUnique(columns, referenceKeys, "dict_key", statusFilter)).toBe(false);
-  });
+    // 2-column unique key satisfied via equals filter
+    expect(manualReferenceKeyColumns(columns, twoColKey, statusFilter).map((column) => column.name)).toEqual(["dict_value"]);
+    expect(manualReferenceKeyColumnIsUnique(columns, twoColKey, "dict_value", statusFilter)).toBe(true);
+    expect(manualReferenceKeyColumnIsUnique(columns, twoColKey, "dict_key", statusFilter)).toBe(false);
 
-  it("requires an exact non-empty equals filter for composite reference keys", () => {
-    const referenceKeys = [{ columns: ["DictKey", "dict_value"] }];
+    // 2-column unique key satisfied via extra mapped column
+    expect(manualReferenceKeyColumns(columns, twoColKey, undefined, ["dict_key"]).map((column) => column.name)).toEqual(["dict_value"]);
+    expect(manualReferenceKeyColumnIsUnique(columns, twoColKey, "dict_value", undefined, ["dict_key"])).toBe(true);
+    expect(manualReferenceKeyColumnIsUnique(columns, twoColKey, "dict_value", undefined, ["dict_value"])).toBe(false);
 
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "DictKey", mode: "equals", value: "status" })).toBe(true);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "dictkey", mode: "equals", value: "status" })).toBe(false);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "DictKey", mode: "equals", value: "  " })).toBe(false);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "DictKey", mode: "like", value: "status" })).toBe(false);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "DictKey", mode: "in", value: "status,gender" })).toBe(false);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "dict_value", { column: "DictKey", mode: "between", value: "a", endValue: "z" })).toBe(false);
-  });
+    // 3-column unique key satisfied via 1 extra mapped column + 1 equals filter
+    const threeColKey = [{ columns: ["org_id", "tenant_id", "dict_value"] }];
+    expect(manualReferenceKeyColumnIsUnique(columns, threeColKey, "dict_value", { column: "org_id", mode: "equals", value: "acme" })).toBe(false);
+    expect(manualReferenceKeyColumnIsUnique(columns, threeColKey, "dict_value", { column: "org_id", mode: "equals", value: "acme" }, ["tenant_id"])).toBe(true);
 
-  it("does not infer uniqueness from a partially fixed three-column key", () => {
-    const threeColumnKey = [{ columns: ["tenant_id", "dict_key", "dict_value"] }];
-    const filter = { column: "dict_key", mode: "equals" as const, value: "status" };
-
-    expect(manualReferenceKeySupportsColumn(threeColumnKey, "dict_value", filter)).toBe(false);
-  });
-
-  it("accepts a column when any current key proves it unique", () => {
-    const referenceKeys = [{ columns: ["tenant_id", "code"] }, { columns: ["external_id"] }];
-
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "code", { column: "tenant_id", mode: "equals", value: "acme" })).toBe(true);
-    expect(manualReferenceKeySupportsColumn(referenceKeys, "external_id")).toBe(true);
+    // Exact case matching and non-empty equals filter rules
+    const casedKey = [{ columns: ["DictKey", "dict_value"] }];
+    expect(manualReferenceKeySupportsColumns(casedKey, ["dict_value"], { column: "DictKey", mode: "equals", value: "status" })).toBe(true);
+    expect(manualReferenceKeySupportsColumns(casedKey, ["dict_value"], { column: "dictkey", mode: "equals", value: "status" })).toBe(false);
+    expect(manualReferenceKeySupportsColumns(casedKey, ["dict_value"], { column: "DictKey", mode: "equals", value: "  " })).toBe(false);
+    expect(manualReferenceKeySupportsColumns(casedKey, ["dict_value"], { column: "DictKey", mode: "like", value: "status" })).toBe(false);
+    expect(manualReferenceKeySupportsColumns([{ columns: ["dict_key"] }], ["label"], { column: "dict_key", mode: "equals", value: "x" })).toBe(false);
   });
 
   it("preserves saved reference columns when metadata is invalid or unavailable", () => {
@@ -124,31 +149,27 @@ describe("dataGridForeignKeyDisplay", () => {
     expect(manualReferenceColumnValidation(columns, [{ columns: ["tenant_id", "legacy_code"] }], "legacy_code", "available", { column: "tenant_id", mode: "equals", value: "" })).toBe("invalid");
   });
 
-  it("deduplicates current-page keys with type-safe identities and bounded batches", () => {
+  it("deduplicates single-column keys with type-safe identities and bounded batches", () => {
     const rows = [[100], [100], ["100"], [null], [101], [{ id: 1 }]] as QueryResult["rows"];
-    const values = collectForeignKeyDisplayValues(rows, 0);
-    expect(values).toEqual([100, "100", 101]);
-    expect(splitForeignKeyDisplayValues(values, 2)).toEqual([[100, "100"], [101]]);
-  });
+    const tuples = collectForeignKeyDisplayTuples(rows, [0]);
+    expect(tuples).toEqual([[100], ["100"], [101]]);
+    expect(splitForeignKeyDisplayBatches(tuples, undefined, 2)).toEqual([[{ prefixValues: [], lastValues: [100, "100"] }], [{ prefixValues: [], lastValues: [101] }]]);
 
-  it("deduplicates SQL-equivalent numeric values without collapsing text keys", () => {
-    const rows = [[100], ["100.0"], ["1e2"], ["0100"], [101]] as QueryResult["rows"];
+    // SQL-equivalent numeric values collapse without collapsing text keys
+    const numericRows = [[100], ["100.0"], ["1e2"], ["0100"], [101]] as QueryResult["rows"];
+    expect(collectForeignKeyDisplayTuples(numericRows, [0], ["decimal(20, 4)"])).toEqual([[100], [101]]);
+    expect(collectForeignKeyDisplayTuples(numericRows, [0], ["varchar"])).toEqual([[100], ["100.0"], ["1e2"], ["0100"], [101]]);
 
-    expect(collectForeignKeyDisplayValues(rows, 0, "decimal(20, 4)")).toEqual([100, 101]);
-    expect(collectForeignKeyDisplayValues(rows, 0, "varchar")).toEqual([100, "100.0", "1e2", "0100", 101]);
-  });
-
-  it("caps a large page at 2000 unique values and four 500-value batches", () => {
-    const rows = Array.from({ length: 2500 }, (_, index) => [index]) as QueryResult["rows"];
-    const values = collectForeignKeyDisplayValues(rows, 0);
-    const batches = splitForeignKeyDisplayValues(values);
-
-    expect(values).toHaveLength(2000);
+    // Caps large pages at 2000 unique tuples and four 500-value batches
+    const largeRows = Array.from({ length: 2500 }, (_, index) => [index]) as QueryResult["rows"];
+    const largeTuples = collectForeignKeyDisplayTuples(largeRows, [0]);
+    const batches = splitForeignKeyDisplayBatches(largeTuples);
+    expect(largeTuples).toHaveLength(2000);
     expect(batches).toHaveLength(4);
-    expect(batches.every((batch) => batch.length === 500)).toBe(true);
+    expect(batches.every((batch) => batch.length === 1 && batch[0]!.lastValues.length === 500)).toBe(true);
   });
 
-  it("builds labels from query results and preserves raw values when no useful label exists", () => {
+  it("builds labels from single-column query results and matches numeric driver strings cleanly", () => {
     const result = {
       columns: ["id", "name", "code"],
       rows: [
@@ -159,24 +180,22 @@ describe("dataGridForeignKeyDisplay", () => {
         [100, "重复", "U100-duplicate"],
       ],
     } as QueryResult;
-    const labels = foreignKeyDisplayMapFromResult(result);
-    const codeLabels = foreignKeyDisplayMapFromResult(result, "id", "code");
-    const mismatchedCaseLabels = foreignKeyDisplayMapFromResult(result, "ID", "CODE");
+    const labels = foreignKeyDisplayMapFromResult(result, ["id"], "name");
+    const codeLabels = foreignKeyDisplayMapFromResult(result, ["id"], "code");
+    const mismatchedCaseLabels = foreignKeyDisplayMapFromResult(result, ["ID"], "CODE");
 
-    expect(formatForeignKeyDisplayValue(100, labels)).toBe("100 (张三)");
-    expect(formatForeignKeyDisplayValue(102, labels)).toBe("102");
-    expect(formatForeignKeyDisplayValue(103, labels)).toBe("103");
-    expect(formatForeignKeyDisplayValue(null, labels)).toBe("NULL");
+    expect(formatForeignKeyDisplayValue(100, [100], labels)).toBe("100 (张三)");
+    expect(formatForeignKeyDisplayValue(102, [102], labels)).toBe("102");
+    expect(formatForeignKeyDisplayValue(103, [103], labels)).toBe("103");
+    expect(formatForeignKeyDisplayValue(null, [null], labels)).toBe("NULL");
     expect(mismatchedCaseLabels.size).toBe(0);
-    expect(formatForeignKeyDisplayValue("same", new Map([["string\u0000same", "same"]]))).toBe("same");
-    expect(formatForeignKeyDisplayValue(100, codeLabels)).toBe("100 (U100)");
-    expect(foreignKeyDisplayMapFromResult(result, "missing", "code")).toEqual(new Map());
-  });
+    expect(formatForeignKeyDisplayValue("same", ["same"], new Map([["string\u0000same", "same"]]))).toBe("same");
+    expect(formatForeignKeyDisplayValue(100, [100], codeLabels)).toBe("100 (U100)");
+    expect(foreignKeyDisplayMapFromResult(result, ["missing"], "code")).toEqual(new Map());
 
-  it("matches numeric driver strings while preserving distinct text values", () => {
     const numericResult = { columns: ["id", "name"], rows: [["100.00", "numeric label"]] } as QueryResult;
-    const numericLabels = foreignKeyDisplayMapFromResult(numericResult, "id", "name", "decimal(20, 2)");
-    expect(formatForeignKeyDisplayValue(100, numericLabels, "decimal(20, 2)")).toBe("100 (numeric label)");
+    const numericLabels = foreignKeyDisplayMapFromResult(numericResult, ["id"], "name", ["decimal(20, 2)"]);
+    expect(formatForeignKeyDisplayValue(100, [100], numericLabels, ["decimal(20, 2)"])).toBe("100 (numeric label)");
 
     const textResult = {
       columns: ["id", "name"],
@@ -185,9 +204,9 @@ describe("dataGridForeignKeyDisplay", () => {
         ["1", "plain"],
       ],
     } as QueryResult;
-    const textLabels = foreignKeyDisplayMapFromResult(textResult, "id", "name", "varchar");
-    expect(formatForeignKeyDisplayValue("01", textLabels, "varchar")).toBe("01 (leading zero)");
-    expect(formatForeignKeyDisplayValue("1", textLabels, "varchar")).toBe("1 (plain)");
+    const textLabels = foreignKeyDisplayMapFromResult(textResult, ["id"], "name", ["varchar"]);
+    expect(formatForeignKeyDisplayValue("01", ["01"], textLabels, ["varchar"])).toBe("01 (leading zero)");
+    expect(formatForeignKeyDisplayValue("1", ["1"], textLabels, ["varchar"])).toBe("1 (plain)");
 
     const largeNumericResult = {
       columns: ["id", "name"],
@@ -196,9 +215,79 @@ describe("dataGridForeignKeyDisplay", () => {
         ["9007199254740993", "odd"],
       ],
     } as QueryResult;
-    const largeNumericLabels = foreignKeyDisplayMapFromResult(largeNumericResult, "id", "name", "decimal(20, 0)");
-    expect(formatForeignKeyDisplayValue("9007199254740992", largeNumericLabels, "decimal(20, 0)")).toBe("9007199254740992 (even)");
-    expect(formatForeignKeyDisplayValue("9007199254740993", largeNumericLabels, "decimal(20, 0)")).toBe("9007199254740993 (odd)");
+    const largeNumericLabels = foreignKeyDisplayMapFromResult(largeNumericResult, ["id"], "name", ["decimal(20, 0)"]);
+    expect(formatForeignKeyDisplayValue("9007199254740992", ["9007199254740992"], largeNumericLabels, ["decimal(20, 0)"])).toBe("9007199254740992 (even)");
+    expect(formatForeignKeyDisplayValue("9007199254740993", ["9007199254740993"], largeNumericLabels, ["decimal(20, 0)"])).toBe("9007199254740993 (odd)");
+  });
+
+  it("collects, prefix-groups, maps, and formats composite foreign-key tuples across rows with identical single-column values", () => {
+    const rows = [
+      ["t1", 10, "row-1"],
+      ["t2", 10, "row-2"],
+      ["t1", "10.0", "row-1-dup-numeric"],
+      ["t1", 20, "row-3"],
+      [null, 10, "row-null"],
+    ] as QueryResult["rows"];
+    const keyDataTypes = ["varchar", "bigint"];
+
+    const tuples = collectForeignKeyDisplayTuples(rows, [0, 1], keyDataTypes);
+    expect(tuples).toEqual([
+      ["t1", 10],
+      ["t2", 10],
+      ["t1", 20],
+    ]);
+
+    expect(splitForeignKeyDisplayBatches(tuples, keyDataTypes, 200, 50)).toEqual([
+      [
+        { prefixValues: ["t1"], lastValues: [10, 20] },
+        { prefixValues: ["t2"], lastValues: [10] },
+      ],
+    ]);
+    expect(splitForeignKeyDisplayBatches(tuples, keyDataTypes, 200, 1)).toHaveLength(2);
+
+    const requestKeyA = foreignKeyDisplayLookupRequestKey({
+      connectionId: "c1",
+      database: "db",
+      schema: "public",
+      table: "users",
+      refColumns: ["tenant_id", "id"],
+      displayColumn: "name",
+      keyDataTypes,
+      tuples: [
+        ["t1", 10],
+        ["t2", 10],
+      ],
+    });
+    const requestKeyB = foreignKeyDisplayLookupRequestKey({
+      connectionId: "c1",
+      database: "db",
+      schema: "public",
+      table: "users",
+      refColumns: ["tenant_id", "id"],
+      displayColumn: "name",
+      keyDataTypes,
+      tuples: [
+        ["t2", 10],
+        ["t1", "10.00"],
+      ],
+    });
+    expect(requestKeyA).toBe(requestKeyB);
+
+    const lookupResult = {
+      columns: ["tenant_id", "id", "name"],
+      rows: [
+        ["t1", "10.00", "Alice"],
+        ["t2", "10.00", "Bob"],
+        ["t1", "20", "Charlie"],
+      ],
+    } as QueryResult;
+    const labels = foreignKeyDisplayMapFromResult(lookupResult, ["tenant_id", "id"], "name", keyDataTypes);
+
+    expect(foreignKeyDisplayTupleKey(["t1", 10], keyDataTypes)).not.toBe(foreignKeyDisplayTupleKey(["t2", 10], keyDataTypes));
+    expect(formatForeignKeyDisplayValue(10, ["t1", 10], labels, keyDataTypes)).toBe("10 (Alice)");
+    expect(formatForeignKeyDisplayValue(10, ["t2", 10], labels, keyDataTypes)).toBe("10 (Bob)");
+    expect(formatForeignKeyDisplayValue(20, ["t1", 20], labels, keyDataTypes)).toBe("20 (Charlie)");
+    expect(formatForeignKeyDisplayValue(10, [null, 10], labels, keyDataTypes)).toBe("10");
   });
 
   it("deduplicates in-flight requests and reuses the bounded cache across generations", async () => {
@@ -210,15 +299,15 @@ describe("dataGridForeignKeyDisplay", () => {
       calls += 1;
       return gate.promise;
     };
-    const requestScope = { connectionId: "c1", database: "db", schema: "public", table: "users", refColumn: "id", displayColumn: "name" };
-    const firstKey = foreignKeyDisplayLookupRequestKey({ ...requestScope, values: [100, "100"] });
-    const reorderedKey = foreignKeyDisplayLookupRequestKey({ ...requestScope, values: ["100", 100] });
+    const requestScope = { connectionId: "c1", database: "db", schema: "public", table: "users", refColumns: ["id"], displayColumn: "name" };
+    const firstKey = foreignKeyDisplayLookupRequestKey({ ...requestScope, tuples: [[100], ["100"]] });
+    const reorderedKey = foreignKeyDisplayLookupRequestKey({ ...requestScope, tuples: [["100"], [100]] });
     expect(reorderedKey).toBe(firstKey);
     expect(
       foreignKeyDisplayLookupRequestKey({
         ...requestScope,
         filter: { column: "dict_type", mode: "equals", value: "order_status" },
-        values: [100, "100"],
+        tuples: [[100], ["100"]],
       }),
     ).not.toBe(firstKey);
 
@@ -234,30 +323,7 @@ describe("dataGridForeignKeyDisplay", () => {
     coordinator.dispose();
   });
 
-  it("enforces one concurrency limit across many configured-column batches", async () => {
-    const coordinator = createForeignKeyDisplayRequestCoordinator({ concurrency: 2 });
-    const generation = coordinator.beginGeneration();
-    let active = 0;
-    let maxActive = 0;
-    let calls = 0;
-    const requests = Array.from({ length: 12 }, (_, index) =>
-      coordinator.request(generation, `column-batch-${index}`, async () => {
-        calls += 1;
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        await Promise.resolve();
-        active -= 1;
-        return index;
-      }),
-    );
-
-    await expect(Promise.all(requests)).resolves.toEqual(Array.from({ length: 12 }, (_, index) => index));
-    expect(calls).toBe(12);
-    expect(maxActive).toBe(2);
-    coordinator.dispose();
-  });
-
-  it("cancels stale queued work and prevents old-page results after rapid page switches", async () => {
+  it("enforces one concurrency limit and cancels stale queued work across generations", async () => {
     const coordinator = createForeignKeyDisplayRequestCoordinator({ concurrency: 2 });
     const oldGate = deferred<void>();
     const oldGeneration = coordinator.beginGeneration();

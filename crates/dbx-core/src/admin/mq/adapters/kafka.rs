@@ -820,7 +820,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
             }
         })
         .collect();
-    PeekMessagesResult { messages, incomplete }
+    let resume_at = result.get("resumeAt").and_then(|cursor| serde_json::from_value(cursor.clone()).ok());
+    PeekMessagesResult { messages, incomplete, resume_at }
 }
 
 fn reset_cursor_params(topic: &TopicRef, sub: &str, pos: ResetPosition) -> Result<serde_json::Value, String> {
@@ -1105,8 +1106,11 @@ mod tests {
                 "payloadBase64": "aGVsbG8=",
             }],
             "incomplete": true,
+            "resumeAt": {"partition": 2, "offset": 19},
         }));
 
+        let cursor = result.resume_at.unwrap();
+        assert_eq!((cursor.partition, cursor.offset), (2, 19));
         assert!(result.incomplete);
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].properties.get("partition").map(String::as_str), Some("2"));

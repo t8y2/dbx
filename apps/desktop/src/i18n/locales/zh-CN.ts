@@ -13543,6 +13543,8 @@ export default withEnglishFallback({
     filterLoadedPlaceholder: "筛选已加载消息",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "没有已加载消息符合当前筛选条件",
+    kafkaPageLimit: "本页消息已达到大小限制。",
+    kafkaContinueAt: "从偏移量 {offset} 继续浏览分区 {partition}",
     peekIncomplete: "消息结果不完整：Broker 未能在限制内完成快照读取。",
     selectTopicBeforeLoad: "请先选择主题再加载消息",
     partitionMustBeNonNegativeInt: "分区必须是大于等于 0 的整数；留空表示查询全部分区",

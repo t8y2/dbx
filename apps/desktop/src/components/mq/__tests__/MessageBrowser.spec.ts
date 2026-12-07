@@ -372,6 +372,15 @@ describe("MessageBrowser", () => {
     expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", expect.objectContaining({ topic: "events" }), "__dbx_kafka_viewer__", 2, { startPosition: "latest" });
   });
 
+  it("continues from the first record omitted by the byte limit", async () => {
+    backend.mqPeekMessages.mockResolvedValueOnce({ messages: [], incomplete: true, resumeAt: { partition: 2, offset: 146 } });
+    const browser = await mountBrowser();
+    await loadMessages(browser);
+    buttonByText(browser, "mqMessages.kafkaContinueAt").click();
+    await flushUi();
+    expect(backend.mqPeekMessages).toHaveBeenLastCalledWith("mq-1", TOPIC, "__dbx_kafka_viewer__", 20, { startPosition: "offset", partition: 2, offset: 146 });
+  });
+
   it("shows an explicit warning when the broker returns an incomplete snapshot", async () => {
     backend.mqPeekMessages.mockResolvedValueOnce({
       messages: [

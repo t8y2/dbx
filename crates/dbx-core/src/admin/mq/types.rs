@@ -856,6 +856,12 @@ pub struct PeekedMessage {
     pub payload_text: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KafkaPeekCursor {
+    pub partition: i32,
+    pub offset: i64,
+}
+
 /// A message browse response. `incomplete` is set when the adapter could only
 /// return a partial snapshot before its configured deadline or scan limit.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -865,11 +871,13 @@ pub struct PeekMessagesResult {
     pub messages: Vec<PeekedMessage>,
     #[serde(default)]
     pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<KafkaPeekCursor>,
 }
 
 impl PeekMessagesResult {
     pub fn complete(messages: Vec<PeekedMessage>) -> Self {
-        Self { messages, incomplete: false }
+        Self { messages, ..Self::default() }
     }
 }
 

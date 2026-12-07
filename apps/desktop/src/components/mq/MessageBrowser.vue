@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy } from "@lucide/vue";
 import { useEventListener } from "@vueuse/core";
 import { isModRShortcut } from "@/lib/editor/keyboardShortcuts";
 import { formatShortcutDisplay, formatShortcutTooltip, isMacShortcutPlatform } from "@/lib/editor/shortcutDisplay";
-import type { MqSystemKind, PeekedMessage, PeekMessagesOptions, TopicRef } from "@/types/mq";
+import type { MqSystemKind, PeekedMessage, PeekMessagesResult, PeekMessagesOptions, TopicRef } from "@/types/mq";
 import { mqPeekMessages } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -44,6 +44,7 @@ const loadShortcutDisplay = formatShortcutDisplay(loadShortcut);
 const loadAriaShortcut = isMacShortcutPlatform(globalThis.navigator?.platform ?? "") ? "Meta+R" : "Control+R";
 const error = ref<string>();
 const messages = ref<PeekedMessage[]>([]);
+const resumeAt = ref<PeekMessagesResult["resumeAt"]>();
 const incomplete = ref(false);
 const partition = ref<string | number>("");
 const offset = ref<string | number>("");
@@ -141,7 +142,8 @@ async function loadMessages() {
     }
     const result = await mqPeekMessages(props.connectionId, topic, peekGroupName(), resultLimit, options);
     if (requestVersion === messageRequestVersion) {
-      const browseResult = Array.isArray(result) ? { messages: result, incomplete: false } : result;
+      const browseResult: PeekMessagesResult = Array.isArray(result) ? { messages: result, incomplete: false } : result;
+      resumeAt.value = browseResult.resumeAt;
       loaded.value = true;
       messages.value = browseResult.messages;
       incomplete.value = browseResult.incomplete;
@@ -157,7 +159,17 @@ async function loadMessages() {
   }
 }
 
+async function continueFromOffset() {
+  if (!resumeAt.value) return;
+  partition.value = resumeAt.value.partition;
+  offset.value = resumeAt.value.offset;
+  kafkaStartPosition.value = "offset";
+  await nextTick();
+  await loadMessages();
+}
+
 function invalidateMessageRequest() {
+  resumeAt.value = undefined;
   messageRequestVersion += 1;
   loading.value = false;
   error.value = undefined;
@@ -270,7 +282,11 @@ watch(kafkaStartPosition, () => {
     </p>
     <p v-else class="peek-default-hint">{{ t("mqMessages.peekDefaultHint") }}</p>
     <p v-if="incomplete" class="peek-incomplete" role="status" data-testid="peek-incomplete">
-      {{ t("mqMessages.peekIncomplete") }}
+      <template v-if="resumeAt">
+        {{ t("mqMessages.kafkaPageLimit") }}
+        <button type="button" class="btn-sm" :disabled="loading" @click="continueFromOffset">{{ t("mqMessages.kafkaContinueAt", resumeAt) }}</button>
+      </template>
+      <template v-else>{{ t("mqMessages.peekIncomplete") }}</template>
     </p>
 
     <div class="peek-control-row">

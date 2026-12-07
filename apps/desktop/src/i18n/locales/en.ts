@@ -13589,6 +13589,8 @@ export default {
     filterLoadedPlaceholder: "Filter loaded messages",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "No loaded messages match this filter",
+    kafkaPageLimit: "This page reached the message size limit.",
+    kafkaContinueAt: "Browse partition {partition} from offset {offset}",
     peekIncomplete: "The message results are incomplete because the broker did not finish the snapshot.",
     selectTopicBeforeLoad: "Select a topic before loading messages",
     partitionMustBeNonNegativeInt: "Partition must be an integer ≥ 0; leave empty for all partitions",

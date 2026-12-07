@@ -1465,6 +1465,25 @@ class KafkaAgentTest {
     }
 
     @Test
+    void peekStopsBeforeTheEncodedPageExceedsItsByteBudget() {
+        TopicPartition tp = new TopicPartition("events", 0);
+        byte[] payload = "a".repeat(24 * 1024).getBytes(StandardCharsets.UTF_8);
+        AtomicInteger offset = new AtomicInteger();
+        List<Map<String, Object>> messages = KafkaAgent.collectPeekedMessages(
+            timeout -> new ConsumerRecords<>(Map.of(tp, List.of(
+                new ConsumerRecord<>("events", 0, offset.getAndIncrement(), "event", payload)
+            ))),
+            () -> offset.get() >= 10_000, ignored -> true, List.of(tp), 10_000, 10_000,
+            System.nanoTime() + Duration.ofSeconds(10).toNanos(), Duration.ofMillis(1)
+        );
+        assertTrue(messages.size() > 100 && messages.size() < 200);
+        assertEquals(messages.size() + 1, offset.get());
+        assertTrue(new com.google.gson.Gson().toJson(messages).getBytes(StandardCharsets.UTF_8).length
+            <= KafkaAgent.PEEK_PAGE_BYTES);
+        assertEquals((long) messages.size() - 1, messages.get(messages.size() - 1).get("offset"));
+    }
+
+    @Test
     void collectPeekedMessagesRetriesAfterEmptyFirstPoll() {
         TopicPartition tp = new TopicPartition("events", 0);
         ConsumerRecord<String, byte[]> record = new ConsumerRecord<>(

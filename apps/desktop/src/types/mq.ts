@@ -370,6 +370,7 @@ export interface PeekedMessage {
 }
 
 export interface PeekMessagesResult {
+  resumeAt?: { partition: number; offset: number };
   messages: PeekedMessage[];
   /** True when the broker could not finish the requested snapshot before its limit. */
   incomplete: boolean;

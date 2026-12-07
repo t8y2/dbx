@@ -2896,6 +2896,9 @@ export default withEnglishFallback({
     truncatedHint: "{count} satır yüklendikten sonra sonuçlar kısaltıldı. Yüklenen veriye göz atmak için alt bilgideki sayfalamayı kullanın; sonucun tamamını dışa aktarmak veritabanı sorgusunu yeniden çalıştırır.",
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",
+    keylessSaveConfirmTitle: "Birincil anahtarsız tablo kaydetme onayı",
+    keylessAmbiguousRowsWarning: "Bu tabloda birincil anahtar yok; bu değişiklik tüm sütunlarla eşleştirilerek konumlandırılacak ve {count} satırı etkileyecek (hedef satırla yinelenen satırlar dahil). Devam edilsin mi?",
+    keylessSaveConfirm: "Yine de çalıştır",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

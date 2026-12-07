@@ -3922,6 +3922,9 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Utilizza REPLACE INTO (sostituisce il record originale in caso di conflitto di chiave)",
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
+    keylessSaveConfirmTitle: "Conferma salvataggio per tabella senza chiave primaria",
+    keylessAmbiguousRowsWarning: "Questa tabella non ha una chiave primaria; questa modifica individua le righe confrontando tutte le colonne e interesserà {count} righe (comprese le righe duplicate rispetto a quelle di destinazione). Continuare?",
+    keylessSaveConfirm: "Esegui comunque",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

@@ -4011,6 +4011,9 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
+    keylessSaveConfirmTitle: "Подтверждение сохранения таблицы без первичного ключа",
+    keylessAmbiguousRowsWarning: "В этой таблице нет первичного ключа. Это изменение сопоставляется по всем столбцам и затронет {count} строк (включая строки, дублирующие целевые). Продолжить?",
+    keylessSaveConfirm: "Всё равно выполнить",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

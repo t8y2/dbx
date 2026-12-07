@@ -3882,6 +3882,9 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "REPLACE INTO 사용(키 충돌 시 기존 레코드 대체)",
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
+    keylessSaveConfirmTitle: "기본 키 없는 테이블 저장 확인",
+    keylessAmbiguousRowsWarning: "이 테이블에는 기본 키가 없습니다. 이번 수정은 모든 열을 일치시켜 대상을 찾으며, {count}개 행에 영향을 줍니다(대상 행과 중복되는 행 포함). 계속하시겠습니까?",
+    keylessSaveConfirm: "그래도 실행",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

@@ -2902,6 +2902,9 @@ export default withEnglishFallback({
     truncatedHint: "{count} sətir yükləndikdən sonra nəticələr kəsildi. Yüklənmiş məlumatlara baxmaq üçün aşağıdakı səhifələmədən istifadə edin; tam nəticənin ixracı verilənlər bazası sorğusunu yenidən işlədir.",
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
+    keylessSaveConfirmTitle: "İlkin açarı olmayan cədvəl üçün yadda saxlamanın təsdiqi",
+    keylessAmbiguousRowsWarning: "Bu cədvəlin ilkin açarı yoxdur, bu dəyişiklik bütün sütunlar üzrə uyğunlaşdırma ilə müəyyən edilir və {count} sətrə təsir edəcək (hədəf sətirlərlə təkrarlanan sətirlər daxil olmaqla). Davam edilsin?",
+    keylessSaveConfirm: "Yenə də davam et",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

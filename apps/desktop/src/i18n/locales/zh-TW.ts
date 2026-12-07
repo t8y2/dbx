@@ -3905,6 +3905,9 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "清除已儲存的預設條件",
     tableQueryDefaultsSaveFailed: "無法儲存此表預設條件。",
     copyExtractorReplaceInto: "使用 REPLACE INTO（鍵衝突時取代原記錄）",
+    keylessSaveConfirmTitle: "無主鍵表的儲存確認",
+    keylessAmbiguousRowsWarning: "此表沒有主鍵，本次修改按全列匹配定位，將影響 {count} 行（包含與目標行重複的行）。是否繼續？",
+    keylessSaveConfirm: "仍然執行",
   },
   exportProgress: {
     recoveryTitle: "刪除尚未確認結束的匯出？",

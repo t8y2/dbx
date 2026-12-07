@@ -211,8 +211,11 @@ async fn matching_cancel_before_execute_is_admitted_without_any_agent_dispatch()
 async fn early_cancel_cannot_cross_database_workspace_or_transaction() {
     let fixture = Fixture::new().await;
     let access = PlDebugAccess::desktop();
+    // Keep the original transaction alive for all three calls. Replacing it
+    // drops its cleanup guard and detaches the workload pool during this test.
+    let mut request = fixture.manual_request("database").await;
     for (id, field) in [("database", 0), ("workspace", 1), ("transaction", 2)] {
-        let request = fixture.manual_request(id).await;
+        request.execution_id = Some(id.into());
         let mut foreign = PlRoutineCancelScope::from(&request);
         match field {
             0 => foreign.database = "other".into(),
@@ -220,8 +223,13 @@ async fn early_cancel_cannot_cross_database_workspace_or_transaction() {
             _ => foreign.txn_session_id = Some("other".into()),
         }
         assert!(cancel(&fixture.state, &access, "conn", id, &foreign));
-        assert_eq!(execute(fixture.state.clone(), &access, request).await.unwrap()["executionOutcome"], "succeeded");
+        let outcome = execute(fixture.state.clone(), &access, request.clone()).await.unwrap();
+        assert_eq!(outcome["executionOutcome"], "succeeded", "{id}: {outcome}");
+        assert!(!fixture.state.transaction_sessions.read().await["stop-tx"].busy);
     }
+    let calls = fixture.calls();
+    assert_eq!(calls.iter().filter(|call| call["method"] == "pl_routine_execute").count(), 3);
+    assert!(calls.iter().all(|call| call["method"] != "pl_routine_cancel"));
     fixture.runtime.kill();
 }
 

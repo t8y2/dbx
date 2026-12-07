@@ -10472,6 +10472,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Kod źródłowy procedury/funkcji",
     mcpToolGetSchemaContext: "Kontekst schematu",
     mcpToolSearchSchema: "Szukaj w metadanych schematu",
+    mcpToolExplainQuery: "Wyświetl plan wykonania zapytania SQL",
     mcpToolExecuteQuery: "Wykonaj SQL / polecenia Mongo",
     mcpToolExecuteBatch: "Wykonaj partię SQL",
     mcpToolOpenSession: "Otwórz sesję zapytania",

@@ -13113,6 +13113,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "ต้นฉบับ Routine",
     mcpToolGetSchemaContext: "บริบท Schema",
     mcpToolSearchSchema: "ค้นหาข้อมูลเมตาของสคีมา",
+    mcpToolExplainQuery: "ดูแผนการทำงานของคิวรี SQL",
     mcpToolExecuteQuery: "เรียกใช้คำสั่ง SQL / Mongo",
     mcpToolExecuteBatch: "เรียกใช้ SQL Batch",
     mcpToolOpenSession: "เปิดเซสชัน Query",

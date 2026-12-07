@@ -12739,6 +12739,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Исходный код процедуры",
     mcpToolGetSchemaContext: "Контекст схемы",
     mcpToolSearchSchema: "Поиск по метаданным схемы",
+    mcpToolExplainQuery: "Показать план выполнения SQL-запроса",
     mcpToolExecuteQuery: "Выполнить SQL / команды Mongo",
     mcpToolExecuteBatch: "Выполнить пакет SQL",
     mcpToolOpenSession: "Открыть сеанс запросов",

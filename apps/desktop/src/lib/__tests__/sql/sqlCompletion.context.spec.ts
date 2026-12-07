@@ -1667,6 +1667,139 @@ describe("sqlCompletion table aliases", () => {
       expect(table?.apply, databaseType).toMatch(/order_items"? oi$/);
     }
   });
+
+  it("qualifies single-table SELECT columns with the existing alias in SELECT, WHERE, and ORDER BY (#16221)", () => {
+    const columnsByTable = new Map([
+      [
+        "user_detail",
+        [
+          { name: "id", table: "user_detail", dataType: "bigint" },
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const selectSql = "SELECT us FROM user_detail t";
+    const selectItems = buildSqlCompletionItems(selectSql, "SELECT us".length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(selectItems.find((item) => item.type === "column" && item.label === "t.user_id")).toMatchObject({
+      label: "t.user_id",
+      filterText: "user_id",
+      apply: "t.user_id",
+    });
+
+    const whereSql = "SELECT * FROM user_detail t WHERE c";
+    const whereItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(whereItems.find((item) => item.type === "column" && item.label === "t.created_at")).toMatchObject({
+      label: "t.created_at",
+      filterText: "created_at",
+      apply: "t.created_at",
+    });
+
+    const orderBySql = "SELECT * FROM user_detail t ORDER BY cr";
+    const orderByItems = buildSqlCompletionItems(orderBySql, orderBySql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(orderByItems.find((item) => item.type === "column" && item.label === "t.created_at")).toMatchObject({
+      label: "t.created_at",
+      filterText: "created_at",
+      apply: "t.created_at",
+    });
+
+    // Supports explicit AS aliases as well.
+    const explicitAsSql = "SELECT * FROM user_detail AS t WHERE us";
+    const explicitAsItems = buildSqlCompletionItems(explicitAsSql, explicitAsSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(explicitAsItems.find((item) => item.type === "column" && item.label === "t.user_id")).toMatchObject({
+      label: "t.user_id",
+      filterText: "user_id",
+      apply: "t.user_id",
+    });
+  });
+
+  it("keeps single-table columns bare for explicit qualifiers, unaliased tables, disabled toggles, and non-SELECT DML", () => {
+    const columnsByTable = new Map([
+      [
+        "user_detail",
+        [
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const explicitQualifierSql = "SELECT * FROM user_detail t WHERE t.us";
+    const explicitQualifierItems = buildSqlCompletionItems(explicitQualifierSql, explicitQualifierSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(explicitQualifierItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const unaliasedSql = "SELECT * FROM user_detail WHERE us";
+    const unaliasedItems = buildSqlCompletionItems(unaliasedSql, unaliasedSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(unaliasedItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const whereSql = "SELECT * FROM user_detail t WHERE us";
+    const autoAliasOffItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: false,
+      qualifyColumnCompletions: true,
+    });
+    expect(autoAliasOffItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const qualifyOffItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: false,
+    });
+    expect(qualifyOffItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const updateSql = "UPDATE user_detail t SET us";
+    const updateItems = buildSqlCompletionItems(updateSql, updateSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      databaseType: "postgres",
+      dialect: "postgres",
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(updateItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const deleteSql = "DELETE FROM user_detail t WHERE us";
+    const deleteItems = buildSqlCompletionItems(deleteSql, deleteSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(deleteItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+  });
 });
 
 describe("sqlCompletion scoped context classification", () => {

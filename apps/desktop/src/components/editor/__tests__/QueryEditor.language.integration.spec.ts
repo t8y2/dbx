@@ -70,6 +70,30 @@ async function expectSqlCompletion(view: EditorView) {
 }
 
 describe("QueryEditor language capabilities", () => {
+  it("keeps completion closed when Space recases a SQL Server keyword", async () => {
+    const sql = "CREATE TABLE users (label INT);\nSELECT * FROM users where";
+    const { view, settings } = await mountEditor({ databaseType: "sqlserver", dialect: "sqlserver", modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length } });
+    settings.editorSettings.completionTriggerMode = "positional";
+    settings.editorSettings.sqlServerSpaceConfirmsCompletion = true;
+    settings.editorSettings.sqlFormatter.keywordCase = "upper";
+    settings.editorSettings.completionAutoActivationDelayMs = 0;
+    await nextTick();
+    view.focus();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+      expect(view.state.doc.toString()).toBe(sql.replace(/where$/, "WHERE "));
+      expect(view.state.selection.main.head).toBe(sql.length + 1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(completionStatus(view.state)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    view.dispatch(view.state.replaceSelection("exis"), { userEvent: "input.type" });
+    await vi.waitFor(() => expect(currentCompletions(view.state).some((option) => /^exists\b/i.test(option.label))).toBe(true));
+  });
+
   it("updates MyBatis highlighting when parameter substitution settings change", async () => {
     const sql = "SELECT 1 WHERE htm = #{packetCode} AND 1 = 1\nORDER BY htm";
     const { editor, view, settings, onExecute } = await mountEditor({ modelValue: sql, databaseType: "mysql", dialect: "mysql" });

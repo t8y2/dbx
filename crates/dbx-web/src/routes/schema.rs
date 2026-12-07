@@ -426,9 +426,15 @@ pub async fn list_object_statistics(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let database = q.database.as_deref().unwrap_or("");
     let schema = q.schema.as_deref().unwrap_or("");
-    let result = dbx_core::schema::list_object_statistics_core(&state.app, &q.connection_id, database, schema)
-        .await
-        .map_err(AppError::from)?;
+    let result = dbx_core::schema::list_object_statistics_core_with_identity(
+        &state.app,
+        &q.connection_id,
+        database,
+        schema,
+        q.exact_identity.unwrap_or(false),
+    )
+    .await
+    .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 

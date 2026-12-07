@@ -43,6 +43,13 @@ const capabilityByType: Partial<Record<DatabaseType, Partial<TableMetadataCapabi
   },
   opengauss: {
     constraints: true,
+    // openGauss keeps partitions in pg_partition, read by the GaussDB branch.
+    partitions: true,
+  },
+  gaussdb: {
+    // GaussDB/openGauss record partitioning in pg_partition instead of the
+    // PostgreSQL declarative catalogs; the driver maps it into the same tree.
+    partitions: true,
   },
   // PostgreSQL reports full pg_constraint metadata (PK/FK/UNIQUE/CHECK/
   // EXCLUDE/NOT NULL) through list_constraints.

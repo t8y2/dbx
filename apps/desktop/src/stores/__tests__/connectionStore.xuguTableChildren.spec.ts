@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
+import { sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 
 function installLocalStorage() {
   const data = new Map<string, string>();
@@ -86,7 +87,7 @@ async function setup(dbType: ConnectionConfig["db_type"], overrides: Record<stri
   return { api, config, store, tableId };
 }
 
-describe("connectionStore Xugu table child metadata", () => {
+describe("connectionStore table child metadata", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllGlobals();
@@ -131,6 +132,26 @@ describe("connectionStore Xugu table child metadata", () => {
     expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
     expect(partitions.children?.[0]).toMatchObject({ label: "P1 (RANGE: 100)", meta: partition });
     expect(subpartitions.children?.[0]).toMatchObject({ label: "P1_E (LIST: 'east')", meta: subpartition });
+  });
+
+  it("loads native MySQL partition boundaries and keeps zero estimates distinct from unknown", async () => {
+    const partition = { name: "pmax", position: 2, value: "MAXVALUE", partition_type: "RANGE COLUMNS", partition_key: "created_on" };
+    const listPartitions = vi.fn().mockResolvedValue([
+      { ...partition, estimated_rows: 0 },
+      { ...partition, name: "p2026", position: 1, value: "'2027-01-01'" },
+    ]);
+    const { api, config, store, tableId } = await setup("mysql", { listPartitions });
+    const partitions = findNode(store.treeNodes, `${tableId}:__table-partitions`)!;
+    expect(partitions).toBeDefined();
+    expect(findNode(store.treeNodes, `${tableId}:__table-subpartitions`)).toBeUndefined();
+    expect(api.listPartitions).not.toHaveBeenCalled();
+    await store.loadTreeNodeChildren(partitions);
+    expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
+    const children = partitions.children!;
+    expect(children.map((child) => child.label)).toEqual(["pmax (RANGE COLUMNS: MAXVALUE)", "p2026 (RANGE COLUMNS: '2027-01-01')"]);
+    const t = (key: string, params?: Record<string, number>) => `${key}:${params?.count}`;
+    expect(sidebarTreeSecondaryValue(children[0], t)).toBe("~grid.rowsCount:0");
+    expect(sidebarTreeSecondaryValue(children[1], t)).toBeUndefined();
   });
 
   it("routes Xugu child groups to their dedicated metadata calls, including empty results", async () => {

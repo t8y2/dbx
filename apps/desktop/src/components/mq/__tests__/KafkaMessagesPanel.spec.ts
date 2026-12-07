@@ -175,6 +175,8 @@ describe("KafkaMessagesPanel", () => {
     expect(sendPane?.style.display).toBe("none");
     expect(cachePane?.style.display).toBe("none");
 
+    expect(backend.mqKafkaCacheStats).not.toHaveBeenCalled();
+
     const scanButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]');
     if (!scanButton) throw new Error("Scan messages button not found");
     scanButton.click();
@@ -192,6 +194,7 @@ describe("KafkaMessagesPanel", () => {
 
     cacheTab?.click();
     await flushUi();
+    expect(backend.mqKafkaCacheStats).toHaveBeenCalledTimes(1);
     const cacheSettings = panel.querySelector<HTMLElement>('[data-testid="kafka-cache-settings"]');
     expect(cachePane?.style.display).not.toBe("none");
     expect(searchPane?.style.display).toBe("none");
@@ -203,6 +206,51 @@ describe("KafkaMessagesPanel", () => {
     await flushUi();
     expect(searchPane?.style.display).not.toBe("none");
     expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles the Mod+R scan shortcut only in the active search tab and ignores repeats and unrelated controls", async () => {
+    const panel = await mountPanel();
+    await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(1);
+    await flushUi();
+
+    const emptyTrigger = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-empty-trigger"]')!;
+    const modifier = emptyTrigger.getAttribute("aria-keyshortcuts") === "Meta+R" ? { metaKey: true } : { ctrlKey: true };
+    const shortcut = (repeat = false) => new KeyboardEvent("keydown", { ...modifier, key: "r", bubbles: true, cancelable: true, repeat });
+
+    // Unrelated control outside scanner does not trigger scan
+    const unrelated = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-toggle-partitions"]')!;
+    const outsideEvent = shortcut();
+    unrelated.dispatchEvent(outsideEvent);
+    expect(outsideEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).not.toHaveBeenCalled();
+
+    // Key repeat is ignored while still preventing default browser reload
+    const repeatedEvent = shortcut(true);
+    emptyTrigger.dispatchEvent(repeatedEvent);
+    expect(repeatedEvent.defaultPrevented).toBe(true);
+    expect(backend.mqScanKafkaMessages).not.toHaveBeenCalled();
+
+    // Active search tab triggers scan
+    const loadEvent = shortcut();
+    emptyTrigger.dispatchEvent(loadEvent);
+    expect(loadEvent.defaultPrevented).toBe(true);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
+    await flushUi();
+
+    // Switching to send or cache tab disables the search shortcut
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]')?.click();
+    await flushUi();
+    const sendTabEvent = shortcut();
+    panel.querySelector(".send-message-panel")?.dispatchEvent(sendTabEvent);
+    expect(sendTabEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
+
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-cache"]')?.click();
+    await flushUi();
+    const cacheTabEvent = shortcut();
+    panel.querySelector('[data-testid="kafka-cache-settings"]')?.dispatchEvent(cacheTabEvent);
+    expect(cacheTabEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
   });
 
   it("opens the topic picker from the empty message pane before any topic is selected", async () => {

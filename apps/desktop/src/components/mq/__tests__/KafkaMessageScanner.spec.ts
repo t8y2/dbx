@@ -302,4 +302,58 @@ describe("KafkaMessageScanner", () => {
     localApp.unmount();
     host.remove();
   });
+
+  it("handles numeric inputs in offsetRange and timeWindow modes without trim TypeError", async () => {
+    const el = await mountScanner();
+
+    // 1. offsetRange mode with numeric inputs
+    el.querySelector<HTMLButtonElement>('[data-slot="select-item"][data-value="offsetRange"]')?.click();
+    await flushUi();
+
+    const offsetFromInput = el.querySelector<HTMLInputElement>('[data-testid="kafka-scan-offset-from"]')!;
+    const offsetToInput = el.querySelector<HTMLInputElement>('[data-testid="kafka-scan-offset-to"]')!;
+    offsetFromInput.value = "10";
+    offsetFromInput.dispatchEvent(new Event("input", { bubbles: true }));
+    offsetToInput.value = "50";
+    offsetToInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushUi();
+
+    el.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]')?.click();
+    await flushUi();
+
+    expect(backend.mqScanKafkaMessages).toHaveBeenLastCalledWith(
+      "mq-1",
+      expect.objectContaining({
+        mode: "offsetRange",
+        offsetFrom: 10,
+        offsetTo: 50,
+      }),
+    );
+
+    // 2. timeWindow mode with numeric tail limit input
+    el.querySelector<HTMLButtonElement>('[data-slot="select-item"][data-value="timeWindow"]')?.click();
+    await flushUi();
+
+    const sinceInput = el.querySelector<HTMLInputElement>('[data-testid="kafka-scan-since"]')!;
+    const untilInput = el.querySelector<HTMLInputElement>('[data-testid="kafka-scan-until"]')!;
+    const tailInput = el.querySelector<HTMLInputElement>('[data-testid="kafka-scan-window-tail"]')!;
+    sinceInput.value = "2026-12-06T10:00:00";
+    sinceInput.dispatchEvent(new Event("input", { bubbles: true }));
+    untilInput.value = "2026-12-06T11:00:00";
+    untilInput.dispatchEvent(new Event("input", { bubbles: true }));
+    tailInput.value = "25";
+    tailInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushUi();
+
+    el.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]')?.click();
+    await flushUi();
+
+    expect(backend.mqScanKafkaMessages).toHaveBeenLastCalledWith(
+      "mq-1",
+      expect.objectContaining({
+        mode: "timeWindow",
+        lastPerPartition: 25,
+      }),
+    );
+  });
 });

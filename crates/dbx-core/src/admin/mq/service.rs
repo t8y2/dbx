@@ -680,12 +680,9 @@ pub async fn mq_kafka_key_partition_core(
 
 pub async fn mq_kafka_cache_stats_core(state: &AppState) -> Result<KafkaCacheStats, String> {
     let data_dir = state.storage.data_dir().to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let store = crate::mq::kafka_scan::cache::KafkaCacheStore::open(&data_dir)?;
-        store.stats()
-    })
-    .await
-    .map_err(|e| format!("Kafka cache stats task failed: {e}"))?
+    tokio::task::spawn_blocking(move || crate::mq::kafka_scan::cache::KafkaCacheStore::stats_readonly(&data_dir))
+        .await
+        .map_err(|e| format!("Kafka cache stats task failed: {e}"))?
 }
 
 pub async fn mq_kafka_cache_update_config_core(
@@ -694,6 +691,10 @@ pub async fn mq_kafka_cache_update_config_core(
 ) -> Result<KafkaCacheStats, String> {
     let data_dir = state.storage.data_dir().to_path_buf();
     tokio::task::spawn_blocking(move || {
+        if !cfg.enabled && !data_dir.join("kafka-cache.db").exists() {
+            crate::mq::kafka_scan::cache::save_cache_config(&data_dir, &cfg)?;
+            return crate::mq::kafka_scan::cache::KafkaCacheStore::stats_readonly(&data_dir);
+        }
         let mut store = crate::mq::kafka_scan::cache::KafkaCacheStore::open(&data_dir)?;
         store.update_config(cfg)
     })

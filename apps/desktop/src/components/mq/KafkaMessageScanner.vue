@@ -23,10 +23,12 @@ interface Props {
   connectionId: string;
   topic?: TopicRef | null;
   partitionRows?: KafkaPartitionStatsRow[];
+  active?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   partitionRows: () => [],
+  active: true,
 });
 const emit = defineEmits<{ fallbackToLegacy: [] }>();
 
@@ -237,7 +239,7 @@ async function runScan() {
         }
         req.untilMs = parsed;
       }
-      const twLastText = timeWindowLast.value.trim();
+      const twLastText = String(timeWindowLast.value ?? "").trim();
       if (twLastText !== "") {
         const parsedLast = parseNonNegativeSafeInteger(twLastText);
         if (parsedLast == null || parsedLast < 1 || parsedLast > 10_000) {
@@ -246,8 +248,8 @@ async function runScan() {
         req.lastPerPartition = parsedLast;
       }
     } else if (mode.value === "offsetRange") {
-      const fromText = offsetFrom.value.trim();
-      const toText = offsetTo.value.trim();
+      const fromText = String(offsetFrom.value ?? "").trim();
+      const toText = String(offsetTo.value ?? "").trim();
       if (!fromText && !toText) {
         throw new Error(t("mqMessages.offsetRequiredForOffset"));
       }
@@ -298,10 +300,10 @@ async function stopScan() {
 }
 
 useEventListener(
-  () => (props.topic ? document : undefined),
+  () => (props.topic && props.active ? document : undefined),
   "keydown",
   (event: KeyboardEvent) => {
-    if (event.defaultPrevented || !isModRShortcut(event)) return;
+    if (!props.active || event.defaultPrevented || !isModRShortcut(event)) return;
     const el = scannerRef.value;
     const target = event.target;
     if (!el || !(target instanceof Element) || target.closest('[role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
@@ -399,7 +401,7 @@ async function copyMessageText(text: string) {
           </label>
           <label class="scanner-field">
             <span>{{ t("mqMessages.kafkaWindowTailOptional") }}</span>
-            <input v-model="timeWindowLast" type="number" min="1" max="10000" :placeholder="t('mqMessages.kafkaWindowTailPlaceholder')" :disabled="loading" />
+            <input v-model="timeWindowLast" type="number" min="1" max="10000" :placeholder="t('mqMessages.kafkaWindowTailPlaceholder')" :disabled="loading" data-testid="kafka-scan-window-tail" />
           </label>
         </template>
 

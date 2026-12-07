@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,15 @@ import type { KafkaCacheStats } from "@/types/mq";
 
 const DEFAULT_MAX_ENTRIES = 200_000;
 const DEFAULT_MAX_BYTES_MIB = 50;
+
+const props = withDefaults(
+  defineProps<{
+    active?: boolean;
+  }>(),
+  {
+    active: true,
+  },
+);
 
 const { t } = useI18n();
 
@@ -86,9 +95,15 @@ async function clearCache() {
   }
 }
 
-onMounted(() => {
-  void loadStats();
-});
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive) {
+      void loadStats();
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>

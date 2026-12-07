@@ -125,7 +125,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
     <div v-if="!tenant || !namespace" class="panel-placeholder">{{ t("mqMessages.selectNamespaceOrTopicFirst") }}</div>
     <template v-else>
       <div v-show="activeTab === 'cache'" class="kafka-messages-content">
-        <KafkaCacheSettingsPanel />
+        <KafkaCacheSettingsPanel :active="activeTab === 'cache'" />
       </div>
       <div v-show="activeTab === 'send'" class="kafka-messages-content">
         <div v-if="!selectedTopic && topicSelector?.loading" class="topic-empty-state" role="status">
@@ -174,7 +174,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
           {{ t("mqMessages.selectTopicBeforeLoad") }}
         </button>
         <MessageBrowser v-if="useLegacyBrowser" :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
-        <KafkaMessageScanner v-else :connection-id="connectionId" :topic="selectedTopicRef" :partition-rows="partitionRows" @fallback-to-legacy="useLegacyBrowser = true" />
+        <KafkaMessageScanner v-else :connection-id="connectionId" :topic="selectedTopicRef" :partition-rows="partitionRows" :active="activeTab === 'search'" @fallback-to-legacy="useLegacyBrowser = true" />
       </div>
     </template>
   </div>

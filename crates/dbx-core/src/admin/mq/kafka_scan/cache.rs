@@ -153,6 +153,28 @@ pub struct KafkaCacheStore {
 }
 
 impl KafkaCacheStore {
+    pub fn stats_readonly(data_dir: &Path) -> Result<KafkaCacheStats, String> {
+        let cfg = load_cache_config(data_dir);
+        let db_path = data_dir.join(CACHE_DB_FILENAME);
+        if !db_path.exists() {
+            return Ok(KafkaCacheStats {
+                enabled: cfg.enabled,
+                total_entries: 0,
+                total_bytes: 0,
+                physical_bytes: 0,
+                max_entries: cfg.max_entries,
+                max_bytes: cfg.max_bytes,
+                total_hits: 0,
+                total_fetches: 0,
+                total_evicted: 0,
+                topic_count: 0,
+                corrupt_files: 0,
+            });
+        }
+        let store = Self::open_with_config(data_dir, cfg)?;
+        store.stats()
+    }
+
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let cfg = load_cache_config(data_dir);
         Self::open_with_config(data_dir, cfg)
@@ -1095,5 +1117,14 @@ mod tests {
         let stats = store.stats().unwrap();
         assert_eq!(stats.total_entries, 0);
         assert_eq!(stats.total_bytes, 0);
+    }
+
+    #[test]
+    fn stats_readonly_does_not_create_db_when_absent() {
+        let dir = tempdir().unwrap();
+        let stats = KafkaCacheStore::stats_readonly(dir.path()).unwrap();
+        assert!(!stats.enabled);
+        assert_eq!(stats.total_entries, 0);
+        assert!(!dir.path().join(CACHE_DB_FILENAME).exists());
     }
 }

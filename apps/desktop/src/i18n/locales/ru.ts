@@ -1257,6 +1257,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Открыть запрос по умолчанию",
     saveToLibrary: "Сохранить в библиотеку SQL",
     saveToFile: "Сохранить локально",
+    saveToDefaultDirectory: "Сохранить в папку по умолчанию",
+    saveAsLocalFile: "Сохранить как локальный файл",
     save: "Сохранить",
     saved: "SQL сохранён",
     saveFailed: "Не удалось сохранить SQL: {message}",

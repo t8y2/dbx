@@ -41,6 +41,7 @@ export interface EditorToolbarActions {
   /** Flips the keyword-case preference and re-cases the acting tab's editor to match. */
   toggleSqlKeywordCase(tabId: string): void;
   saveSql(tabId: string): void;
+  saveSqlAsLocalFile?(tabId: string): void;
   saveRoutineToDatabase(tabId: string): void;
   saveAllTabs(tabIds?: string[]): void;
   openRecentTables?(): void;

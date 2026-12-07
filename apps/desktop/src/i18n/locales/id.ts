@@ -779,6 +779,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Buka kueri default",
     saveToLibrary: "Simpan ke SQL Library",
     saveToFile: "Simpan Secara Lokal",
+    saveToDefaultDirectory: "Simpan ke folder bawaan",
+    saveAsLocalFile: "Simpan sebagai file lokal",
     save: "Simpan",
     saved: "SQL disimpan",
     saveFailed: "Gagal menyimpan SQL: {message}",

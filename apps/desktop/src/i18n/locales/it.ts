@@ -1276,6 +1276,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Apri query predefinita",
     saveToLibrary: "Salva nella Libreria SQL",
     saveToFile: "Salva localmente",
+    saveToDefaultDirectory: "Salva nella cartella predefinita",
+    saveAsLocalFile: "Salva come file locale",
     save: "Salva",
     saved: "SQL salvato",
     saveFailed: "Impossibile salvare SQL: {message}",

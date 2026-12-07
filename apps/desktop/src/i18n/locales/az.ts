@@ -581,6 +581,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Standart sorğunu aç",
     saveToLibrary: "SQL kitabxanasında yadda saxla",
     saveToFile: "Yerli yaddaşda saxla",
+    saveToDefaultDirectory: "Standart qovluğa yadda saxla",
+    saveAsLocalFile: "Yerli fayl kimi yadda saxla",
     save: "Yadda saxla",
     saved: "SQL yadda saxlanıldı",
     saveFailed: "SQL-i yadda saxlamaq mümkün olmadı: {message}",

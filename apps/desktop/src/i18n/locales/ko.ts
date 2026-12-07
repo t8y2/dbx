@@ -1285,6 +1285,8 @@ export default withEnglishFallback({
     openDefaultQuery: "기본 쿼리 열기",
     saveToLibrary: "SQL 라이브러리에 저장",
     saveToFile: "로컬에 저장",
+    saveToDefaultDirectory: "기본 폴더에 저장",
+    saveAsLocalFile: "로컬 파일로 다른 이름 저장",
     save: "저장",
     saved: "SQL이 저장되었습니다",
     saveFailed: "SQL 저장에 실패했습니다: {message}",

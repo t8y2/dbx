@@ -66,6 +66,7 @@ import {
   RotateCcw,
   RotateCw,
   Rows2,
+  Save,
   Search,
   Server,
   Settings,
@@ -2219,6 +2220,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onToggle: () => queryStore.togglePinnedTab(tab.id),
       }),
     ),
+    ...(tab.savedSqlId && toolbar?.saveSqlAsLocalFile ? [{ label: t("savedSql.saveAsLocalFile"), icon: Save, action: () => toolbar.saveSqlAsLocalFile?.(tab.id) }] : []),
     withTabAction(
       "saveAll",
       createSaveAllTabsMenuItem({

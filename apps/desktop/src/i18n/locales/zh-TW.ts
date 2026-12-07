@@ -1264,6 +1264,8 @@ export default withEnglishFallback({
     openDefaultQuery: "開啟預設查詢",
     saveToLibrary: "儲存到 SQL 庫",
     saveToFile: "儲存到本機",
+    saveToDefaultDirectory: "儲存到預設資料夾",
+    saveAsLocalFile: "另存到本機",
     save: "儲存",
     saved: "SQL 已儲存",
     saveFailed: "儲存 SQL 失敗：{message}",

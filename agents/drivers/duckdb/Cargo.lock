@@ -1528,6 +1528,7 @@ dependencies = [
  "deadpool-postgres",
  "flate2",
  "futures",
+ "hmac 0.12.1",
  "json5",
  "log",
  "mysql_async",

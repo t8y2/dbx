@@ -224,7 +224,8 @@ fn parse_token_response(body: &serde_json::Value, now: SystemTime) -> Result<Ses
 fn account_from_id_token(id_token: &str) -> Option<String> {
     let payload = URL_SAFE_NO_PAD.decode(id_token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
-    ["preferred_username", "upn", "email"]
+    // Not `email`: it is a mutable profile attribute, not proof of which account signed in.
+    ["preferred_username", "upn"]
         .into_iter()
         .find_map(|claim| claims.get(claim)?.as_str().filter(|value| !value.is_empty()))
         .map(str::to_owned)
@@ -300,6 +301,7 @@ mod tests {
     fn account_comes_from_the_id_token_claims() {
         assert_eq!(account_from_id_token(&id_token(r#"{"upn":"u@example.com"}"#)).as_deref(), Some("u@example.com"));
         assert_eq!(account_from_id_token(&id_token(r#"{"preferred_username":""}"#)), None);
+        assert_eq!(account_from_id_token(&id_token(r#"{"email":"me@example.com"}"#)), None);
         assert_eq!(account_from_id_token("not-a-jwt"), None);
     }
 

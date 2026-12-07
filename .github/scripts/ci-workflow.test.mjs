@@ -462,6 +462,8 @@ test("Windows compatibility jobs cache Rust compilation without wrapping C or C+
 
   const win7 = job("windows-win7-bundle");
   assert.ok(win7.includes("needs.changes.outputs.windows_win7_bundle == 'true'"));
+  assert.ok(win7.includes('CARGO_BUILD_JOBS: "2"'));
+  assert.match(win7, /^      RUSTFLAGS: .+ -Zunstable-options --jobs-backend=1$/m);
   assert.doesNotMatch(win7, /x86_64-pc-windows-msvc|Setup Rust for standard Windows/);
   for (const setting of ["RUSTC_WRAPPER: sccache", "SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}", "SCCACHE_GHA_VERSION: win7-webview2-1.0.902.49-v1", 'SCCACHE_IDLE_TIMEOUT: "0"', 'CARGO_PROFILE_RELEASE_LTO: "off"', 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"'])
     assert.ok(win7.includes(setting));

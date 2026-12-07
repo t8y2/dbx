@@ -68,7 +68,8 @@ const CONFIG_SECRET_BLOB_KEY: &str = "config";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
+pub(super) const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
+pub use super::connection_edits::CONFLICT as CONNECTION_EDIT_CONFLICT;
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
 const MAX_SAVED_SQL_EDITOR_POSITIONS: usize = 200;
@@ -1241,6 +1242,22 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         id TEXT PRIMARY KEY,
         config_json TEXT NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS connection_edit_lifetimes (
+        connection_id TEXT PRIMARY KEY,
+        generation TEXT NOT NULL,
+        manages_timeout_inheritance INTEGER NOT NULL DEFAULT 0
+    )",
+    "CREATE TRIGGER IF NOT EXISTS connection_edit_lifetime_insert AFTER INSERT ON connections
+        BEGIN
+            INSERT OR REPLACE INTO connection_edit_lifetimes (connection_id, generation)
+            VALUES (NEW.id, lower(hex(randomblob(16))));
+        END",
+    "CREATE TRIGGER IF NOT EXISTS connection_edit_lifetime_delete AFTER DELETE ON connections
+        BEGIN
+            DELETE FROM connection_edit_lifetimes WHERE connection_id = OLD.id;
+        END",
+    "INSERT OR IGNORE INTO connection_edit_lifetimes (connection_id, generation)
+        SELECT id, lower(hex(randomblob(16))) FROM connections",
     "CREATE TABLE IF NOT EXISTS connection_secrets (
         connection_id TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -6219,6 +6236,29 @@ impl Storage {
         self.save_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY, settings).await
     }
 
+    pub async fn patch_editor_settings(
+        &self,
+        settings: serde_json::Value,
+        patch: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let mut current = super::connection_edits::read_editor_settings(&tx)?;
+            if current.is_empty() {
+                current = settings.as_object().cloned().unwrap_or_default();
+            }
+            for (key, value) in patch {
+                let value = super::connection_edits::preserve_managed_inheritance(&tx, &current, &key, value)?;
+                current.insert(key, value);
+            }
+            super::connection_edits::write_editor_settings(&tx, &current)?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(serde_json::Value::Object(current))
+        })
+        .await
+    }
+
     pub async fn load_editor_settings(&self) -> Result<Option<serde_json::Value>, String> {
         self.load_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY).await
     }
@@ -7446,6 +7486,14 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
     Ok(())
 }
 
+fn delete_saved_connection_in_tx(tx: &Transaction<'_>, id: &str) -> Result<(), String> {
+    tx.execute("DELETE FROM connections WHERE id = ?1", [id]).map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM connection_secrets WHERE connection_id = ?1", [id]).map_err(|error| error.to_string())?;
+    let mqtt_history_key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{id}");
+    tx.execute("DELETE FROM state_store WHERE key = ?1", [mqtt_history_key]).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn persist_connection_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
@@ -8181,13 +8229,82 @@ impl Storage {
         oracle_mode_change_ids: Option<&[String]>,
         oracle_originals: &[ConnectionConfig],
     ) -> Result<Vec<ConnectionConfig>, String> {
+        self.save_connection_batch(configs, oracle_mode_change_ids, oracle_originals, &[], None, false)
+            .await
+            .map(|rows| rows.into_iter().map(|row| row.config).collect())
+    }
+
+    pub async fn check_connection_save_conditions(
+        &self,
+        configs: &[ConnectionConfig],
+        removed: &[String],
+        conditions: &dbx_types::models::connection::ConnectionSaveConditions,
+    ) -> Result<(), String> {
+        let configs = configs.to_vec();
+        let removed = removed.to_vec();
+        let conditions = conditions.clone();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let settings = super::connection_edits::read_editor_settings(&tx)?;
+            super::connection_edits::check_conditions(&tx, &settings, &configs, &removed, &conditions)
+        })
+        .await
+    }
+
+    pub async fn refresh_connection_timeouts(
+        &self,
+        ids: &[String],
+        browser_values: Option<&dbx_types::models::connection::ConnectionTimeoutValues>,
+    ) -> Result<Vec<dbx_types::models::connection::ConnectionTimeoutRefresh>, String> {
+        let ids = ids.to_vec();
+        let browser_values = browser_values.cloned();
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let settings = super::connection_edits::read_editor_settings(&tx)?;
+            let mut updates = Vec::new();
+            for id in ids.iter().collect::<std::collections::BTreeSet<_>>() {
+                if let Some(update) =
+                    super::connection_edits::refresh_inherited_timeouts(&tx, &settings, id, browser_values.as_ref())?
+                {
+                    updates.push(update);
+                }
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(updates)
+        })
+        .await
+    }
+
+    pub async fn save_connection_batch(
+        &self,
+        configs: &[ConnectionConfig],
+        oracle_mode_change_ids: Option<&[String]>,
+        oracle_originals: &[ConnectionConfig],
+        removed: &[String],
+        conditions: Option<&dbx_types::models::connection::ConnectionSaveConditions>,
+        browser_timeouts: bool,
+    ) -> Result<Vec<dbx_types::models::connection::ConnectionResponse>, String> {
+        use super::connection_edits;
+        use dbx_types::models::connection::{ConnectionResponse, ConnectionTimeoutInheritance};
+
         let mut configs = configs.to_vec();
         let oracle_mode_change_ids = oracle_mode_change_ids.map(<[String]>::to_vec);
         let oracle_originals = oracle_originals.to_vec();
+        let removed = removed.to_vec();
+        let conditions = conditions.cloned();
         let needs_key = configs.iter().any(connection_config_has_inline_secrets);
         let codec = self.secret_codec_for_write(needs_key).await?;
         self.with_conn(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = if let Some(conditions) = &conditions {
+                let settings = connection_edits::read_editor_settings(&tx)?;
+                connection_edits::check_conditions(&tx, &settings, &configs, &removed, conditions)?;
+                Some(settings)
+            } else {
+                None
+            };
+            let previous_browser_settings = if browser_timeouts { settings.clone() } else { None };
             for original in &oracle_originals {
                 let current = tx
                     .query_row("SELECT config_json FROM connections WHERE id = ?1", [&original.id], |row| {
@@ -8208,6 +8325,23 @@ impl Storage {
                     return Err(source_changed());
                 }
             }
+            let defer_legacy_deletion = conditions.is_none() && !oracle_originals.is_empty();
+            if !defer_legacy_deletion {
+                for id in &removed {
+                    delete_saved_connection_in_tx(&tx, id)?;
+                    if let Some(settings) = &mut settings {
+                        connection_edits::apply_inheritance(settings, id, ConnectionTimeoutInheritance::default());
+                    }
+                }
+            }
+            if let (Some(conditions), Some(settings)) = (&conditions, &mut settings) {
+                for (id, flags) in &conditions.inheritance {
+                    connection_edits::apply_inheritance(settings, id, *flags);
+                }
+                if !conditions.inheritance.is_empty() || !removed.is_empty() {
+                    connection_edits::write_editor_settings(&tx, settings)?;
+                }
+            }
             for config in &mut configs {
                 if oracle_mode_change_ids.as_ref().is_some_and(|ids| !ids.contains(&config.id))
                     && !oracle_originals.iter().any(|original| original.id == config.id)
@@ -8216,13 +8350,53 @@ impl Storage {
                 }
                 // The frontend may submit a list from before its latest subscription edits.
                 preserve_saved_mqtt_topics(&tx, config)?;
+                if let Some(settings) = &settings {
+                    let current = connection_edits::load_row(&tx, &config.id)?;
+                    let mut row = serde_json::to_value(&*config).map_err(|error| error.to_string())?;
+                    if let Some(fields) = row.as_object_mut() {
+                        connection_edits::materialize_inherited_timeouts(
+                            settings,
+                            &config.id,
+                            fields,
+                            current.as_deref(),
+                            previous_browser_settings.as_ref(),
+                        )?;
+                    }
+                    *config = serde_json::from_value(row).map_err(|error| error.to_string())?;
+                }
                 // `persist_connection_in_tx` uses a plain INSERT, so an update of
                 // an already saved connection has to drop the old row first.
                 tx.execute("DELETE FROM connections WHERE id = ?1", [&config.id]).map_err(|e| e.to_string())?;
                 persist_connection_in_tx(&tx, &codec, config)?;
+                if conditions.as_ref().is_some_and(|conditions| conditions.inheritance.contains_key(&config.id)) {
+                    tx.execute(
+                        "UPDATE connection_edit_lifetimes SET manages_timeout_inheritance = 1 WHERE connection_id = ?1",
+                        [&config.id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
+            if defer_legacy_deletion {
+                for id in &removed {
+                    delete_saved_connection_in_tx(&tx, id)?;
+                }
+            }
+            let saved = configs
+                .into_iter()
+                .map(|config| {
+                    if let Some(settings) = &settings {
+                        let raw = connection_edits::load_row(&tx, &config.id)?
+                            .ok_or_else(|| CONNECTION_EDIT_CONFLICT.to_string())?;
+                        let version = connection_edits::edit_version(&tx, settings, &config.id, &raw)?;
+                        Ok(ConnectionResponse::from_config(config.canonicalized())
+                            .with_edit_version(version.revision, version.inheritance))
+                    } else {
+                        Ok(ConnectionResponse::from_config(config))
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             tx.commit().map_err(|e| e.to_string())?;
-            Ok(configs)
+            Ok(saved)
         })
         .await
     }
@@ -8239,11 +8413,7 @@ impl Storage {
         self.with_conn(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
             for id in &ids {
-                tx.execute("DELETE FROM connections WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
-                tx.execute("DELETE FROM connection_secrets WHERE connection_id = ?1", [id])
-                    .map_err(|e| e.to_string())?;
-                let mqtt_history_key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{id}");
-                tx.execute("DELETE FROM state_store WHERE key = ?1", [mqtt_history_key]).map_err(|e| e.to_string())?;
+                delete_saved_connection_in_tx(&tx, id)?;
             }
             tx.commit().map_err(|e| e.to_string())
         })
@@ -8816,18 +8986,55 @@ impl Storage {
     }
 
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
-        let rows: Vec<(String, String)> = self
-            .with_conn(|conn| {
-                let mut stmt = conn.prepare("SELECT id, config_json FROM connections").map_err(|e| e.to_string())?;
-                let rows = stmt
-                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-                    .map_err(|e| e.to_string())?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        self.load_connection_rows(false).await.map(|rows| rows.into_iter().map(|row| row.config).collect())
+    }
+
+    pub async fn load_connections_for_edit(
+        &self,
+    ) -> Result<Vec<dbx_types::models::connection::ConnectionResponse>, String> {
+        self.load_connection_rows(true).await
+    }
+
+    async fn load_connection_rows(
+        &self,
+        with_edit_version: bool,
+    ) -> Result<Vec<dbx_types::models::connection::ConnectionResponse>, String> {
+        use super::connection_edits;
+        use dbx_types::models::connection::ConnectionResponse;
+
+        let rows = self
+            .with_conn(move |conn| {
+                let tx = conn.transaction().map_err(|error| error.to_string())?;
+                let rows = {
+                    let mut stmt = tx.prepare("SELECT id, config_json FROM connections").map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                        .map_err(|e| e.to_string())?;
+                    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+                };
+                let settings = with_edit_version.then(|| connection_edits::read_editor_settings(&tx)).transpose()?;
+                let rows = rows
+                    .into_iter()
+                    .map(|(id, raw)| {
+                        let version = match &settings {
+                            Some(settings)
+                                if serde_json::from_str::<serde_json::Value>(&raw)
+                                    .is_ok_and(|value| value.is_object()) =>
+                            {
+                                Some(connection_edits::edit_version(&tx, settings, &id, &raw)?)
+                            }
+                            _ => None,
+                        };
+                        Ok((id, raw, version))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                tx.commit().map_err(|error| error.to_string())?;
+                Ok(rows)
             })
             .await?;
 
         let mut configs = Vec::new();
-        for (id, json) in rows {
+        for (id, json, version) in rows {
             let mut config: ConnectionConfig = match serde_json::from_str(&json) {
                 Ok(config) => config,
                 Err(error) => {
@@ -8940,15 +9147,19 @@ impl Storage {
                 let update_id = id.clone();
                 self.with_conn(move |conn| {
                     conn.execute(
-                        "UPDATE connections SET config_json = ?1 WHERE id = ?2",
-                        params![sanitized_json, update_id],
+                        "UPDATE connections SET config_json = ?1 WHERE id = ?2 AND config_json = ?3",
+                        params![sanitized_json, update_id, json],
                     )
                     .map(|_| ())
                     .map_err(|e| e.to_string())
                 })
                 .await?;
             }
-            configs.push(config.canonicalized());
+            let response = ConnectionResponse::from_config(config.canonicalized());
+            configs.push(match version {
+                Some(version) => response.with_edit_version(version.revision, version.inheritance),
+                None => response,
+            });
         }
         Ok(configs)
     }

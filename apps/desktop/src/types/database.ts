@@ -148,6 +148,8 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  /** Opaque version of the persisted target returned by the connection API. */
+  edit_revision?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -295,9 +297,27 @@ export type RedisAuthMode = "none" | "password" | "username_password";
 export interface ConnectionSaveOptions {
   redisSessionPasswordIds?: string[];
   oracleModeChangeIds?: string[];
+  conditions?: {
+    updates: Record<string, string | null>;
+    creates: string[];
+    deletes: Record<string, string | null>;
+    inheritance: Record<string, ConnectionTimeoutInheritance>;
+  };
+  refreshTimeoutIds?: string[];
+  refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id">;
 }
 
+export interface ConnectionTimeoutInheritance {
+  connect_timeout_inherit: boolean;
+  query_timeout_inherit: boolean;
+  write_timeout_inherit: boolean;
+  idle_disconnect_inherit: boolean;
+  keepalive_interval_inherit: boolean;
+}
+
+export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
 export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
+export type ConnectionSaveResult = SavedOracleModes | { connections: ConnectionConfig[] } | { timeouts: ConnectionTimeoutRefresh[] } | null;
 
 export type OracleConnectVariant = "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name";
 

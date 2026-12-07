@@ -584,6 +584,8 @@ pub struct AppState {
     connection_lifecycles: std::sync::Mutex<HashMap<String, ConnectionLifecycle>>,
     shared_resource_budgets: std::sync::Mutex<HashMap<String, SharedResourceBudget>>,
     pub configs: RwLock<HashMap<String, ConnectionConfig>>,
+    /// Serializes durable connection saves and reloads through runtime publication.
+    pub persisted_connection_io: tokio::sync::Mutex<()>,
     pub running_queries: RunningQueries,
     pub routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry,
     pub tunnels: Arc<TunnelManager>,
@@ -2432,6 +2434,7 @@ impl AppState {
             connection_lifecycles: std::sync::Mutex::new(HashMap::new()),
             shared_resource_budgets: std::sync::Mutex::new(HashMap::new()),
             configs: RwLock::new(HashMap::new()),
+            persisted_connection_io: tokio::sync::Mutex::new(()),
             running_queries: RunningQueries::default(),
             routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry::default(),
             tunnels: Arc::new(TunnelManager::new(data_dir)),

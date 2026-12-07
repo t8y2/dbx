@@ -2869,7 +2869,7 @@ export const useSettingsStore = defineStore("settings", () => {
     const snapshot = editorSettingsSnapshot(editorSettings.value);
     const fields = new Map(pendingSharedSettingsFields);
     const patch = Object.fromEntries([...fields.keys()].map((key) => [key, snapshot[key]]));
-    const saved = isTauriRuntime() && fields.size ? await api.saveEditorSettings(snapshot, patch) : await api.saveEditorSettings(snapshot);
+    const saved = isTauriRuntime() ? await api.saveEditorSettings(snapshot, patch) : await api.saveEditorSettings(snapshot);
     for (const [key, revision] of fields) {
       if (pendingSharedSettingsFields.get(key) === revision) pendingSharedSettingsFields.delete(key);
     }

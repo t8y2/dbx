@@ -3295,7 +3295,7 @@ export async function exportDocsHtml(filePath: string, snapshot: SchemaSnapshot,
   return invoke("docs_export_html", { filePath, snapshot, annotations, lang });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").SavedOracleModes | null> {
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").ConnectionSaveResult> {
   return invoke("save_connections", { configs, removedIds, options });
 }
 

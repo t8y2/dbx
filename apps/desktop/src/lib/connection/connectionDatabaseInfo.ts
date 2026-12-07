@@ -131,6 +131,7 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
     redis_key_filter: _redisKeyFilter,
     watermark: _watermark,
     jdbc_dialect: _jdbcDialect,
+    edit_revision: _editRevision,
     ...submittedConfig
   } = config;
   const serialized = JSON.stringify(stableValue({ config: submittedConfig, sourceName }));

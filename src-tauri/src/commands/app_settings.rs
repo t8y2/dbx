@@ -459,18 +459,11 @@ pub async fn save_editor_settings(
 ) -> Result<serde_json::Value, String> {
     let _guard = EDITOR_SETTINGS_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let settings = if let Some(serde_json::Value::Object(patch)) = patch {
-        let mut current = state
-            .storage
-            .load_editor_settings()
-            .await?
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_else(|| settings.as_object().cloned().unwrap_or_default());
-        current.extend(patch);
-        serde_json::Value::Object(current)
+        state.storage.patch_editor_settings(settings, patch).await?
     } else {
+        state.storage.save_editor_settings(&settings).await?;
         settings
     };
-    state.storage.save_editor_settings(&settings).await?;
     let _ = app.emit("dbx:editor-settings-changed", &settings);
     Ok(settings)
 }

@@ -369,7 +369,7 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     expect(store.connections.map((c) => c.id)).toEqual(["b"]);
   });
 
-  it.each(["layout", "connections", "timeout"] as const)("restores memory and storage after %s failure, preserving concurrent group edits", async (failure) => {
+  it.each(["layout", "connections"] as const)("restores memory and storage after %s failure, preserving concurrent group edits", async (failure) => {
     const { store, settings, api } = await deletionFixture();
     const original = JSON.parse(JSON.stringify(store.sidebarLayout));
     const disk = { layout: original, ids: ["a", "b"] };
@@ -386,7 +386,6 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     });
     if (failure === "layout") saveSidebarLayout.mockImplementationOnce(() => blocked);
     if (failure === "connections") (api.saveConnections as Mock).mockImplementationOnce(() => blocked);
-    if (failure === "timeout") (api.saveEditorSettings as Mock).mockImplementationOnce(() => blocked);
     const outcome = store.removeConnections(["a"]).then(
       () => null,
       (reason: unknown) => reason,
@@ -428,6 +427,7 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     expect(store.sidebarLayout).toEqual(original);
     expect(store.connections.map((c) => c.id)).toEqual(["a", "b"]);
     expect((api.saveConnections as Mock).mock.calls.at(-1)?.[0].map((c: ConnectionConfig) => c.id)).toEqual(["a"]);
+    expect((api.saveConnections as Mock).mock.calls.at(-1)?.[2].conditions.creates).toEqual(["a"]);
     expect(settings.editorSettings.queryTimeoutInheritConnectionIds).toEqual(["a"]);
   });
 
@@ -438,11 +438,11 @@ describe("connectionStore deleting a connection while the layout changes", () =>
       { type: "group", id: "original", children: [{ type: "group", id: "nested", children: [{ type: "connection", id: "a" }] }] },
       { type: "connection", id: "b" },
     ];
-    let rejectSettings: (error: Error) => void = () => {};
-    (api.saveEditorSettings as Mock).mockImplementationOnce(
+    let rejectLayout: (error: Error) => void = () => {};
+    saveSidebarLayout.mockImplementationOnce(
       () =>
         new Promise<void>((_, reject) => {
-          rejectSettings = reject;
+          rejectLayout = reject;
         }),
     );
     const outcome = store.deleteConnectionGroups(["original"], true).then(
@@ -453,7 +453,7 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     const groupId = store.createConnectionGroup("Concurrent");
     store.moveConnectionToGroup("b", groupId);
     await vi.advanceTimersByTimeAsync(300);
-    rejectSettings(new Error("settings failed"));
+    rejectLayout(new Error("layout failed"));
     await vi.advanceTimersByTimeAsync(0);
     expect(await outcome).toBeInstanceOf(Error);
     expect(store.groupIdForConnection("a")).toBe("nested");
@@ -461,12 +461,11 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     expect(store.sidebarLayout.groups.map((g) => g.id)).toEqual(expect.arrayContaining(["original", "nested", groupId]));
   });
 
-  it.each(["connections", "timeout"] as const)("restores the original layout after %s failure without another edit", async (failure) => {
+  it("leaves the original layout and inheritance intact when the guarded connection deletion fails", async () => {
     const { store, settings, api } = await deletionFixture();
     const original = JSON.parse(JSON.stringify(store.sidebarLayout));
-    const error = new Error(`${failure} failed`);
-    const failing = failure === "connections" ? api.saveConnections : api.saveEditorSettings;
-    (failing as Mock).mockRejectedValueOnce(error);
+    const error = new Error("connections failed");
+    (api.saveConnections as Mock).mockRejectedValueOnce(error);
     const outcome = store.removeConnections(["a"]).then(
       () => null,
       (reason: unknown) => reason,
@@ -474,12 +473,13 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     await vi.advanceTimersByTimeAsync(0);
     expect(await outcome).toBe(error);
     expect(store.sidebarLayout).toEqual(original);
-    expect(saveSidebarLayout.mock.calls.at(-1)?.[0]).toEqual(original);
+    expect(saveSidebarLayout).not.toHaveBeenCalled();
+    expect(api.saveEditorSettings).not.toHaveBeenCalled();
     expect(store.connections.map((c) => c.id)).toEqual(["a", "b"]);
     expect(settings.editorSettings.queryTimeoutInheritConnectionIds).toEqual(["a"]);
   });
 
-  it("consumes an exhausted layout save while connection persistence is still pending", async () => {
+  it("waits for the guarded deletion before writing the layout and recovers after exhausted retries", async () => {
     const { store, api } = await deletionFixture();
     const error = new Error("layout failed");
     for (let i = 0; i < 4; i++) saveSidebarLayout.mockRejectedValueOnce(error);
@@ -496,8 +496,9 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     );
     await vi.advanceTimersByTimeAsync(3000);
     expect(store.connections.map((c) => c.id)).toContain("a");
+    expect(saveSidebarLayout).not.toHaveBeenCalled();
     resolveConnections();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
     expect(await outcome).toBe(error);
     expect(store.groupIdForConnection("a")).toBe("original");
   });

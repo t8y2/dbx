@@ -23,8 +23,8 @@ use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
     database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionConnectResult,
-    ConnectionLivenessMessage, ConnectionResponse, ConnectionSaveOptions, ConnectionTestResult, DatabaseConnectionInfo,
-    DatabaseType, OracleConnectVariant,
+    ConnectionLivenessMessage, ConnectionResponse, ConnectionSaveOptions, ConnectionSaveResult, ConnectionTestResult,
+    DatabaseConnectionInfo, DatabaseType, OracleConnectVariant,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -518,7 +518,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("descriptor_sid"));
+        let super::ConnectionSaveResult::Legacy(Some(modes)) = modes else {
+            panic!("expected legacy Oracle mode response");
+        };
+        assert_eq!(modes["oracle"].as_deref(), Some("descriptor_sid"));
         let mut actual = load_connection_configs(&stale_window).await.unwrap().remove(0);
         assert_eq!(actual.oracle_connection_type.as_deref(), Some("descriptor_sid"));
         assert_eq!(actual.name, "Renamed from an older window");
@@ -531,8 +534,121 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("sid"));
+        let super::ConnectionSaveResult::Legacy(Some(modes)) = modes else {
+            panic!("expected legacy Oracle mode response");
+        };
+        assert_eq!(modes["oracle"].as_deref(), Some("sid"));
         assert_eq!(first.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(), Some("sid"));
+    }
+
+    #[tokio::test]
+    async fn desktop_guarded_connection_save_rejects_stale_windows_and_restores_only_an_absent_id() {
+        use dbx_core::models::connection::{
+            ConnectionSaveConditions, ConnectionSaveResult, ConnectionTimeoutInheritance,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("storage.db");
+        let first = dbx_core::persistence::test_storage::open(&path).await.unwrap();
+        let second = dbx_core::persistence::test_storage::open(&path).await.unwrap();
+        let window = AppState::new_with_plugin_dir(second, directory.path().join("plugins"));
+        let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "name": "Original", "db_type": "mysql", "host": "old.example.test",
+            "port": 3306, "username": "user", "password": "fixture-password-1", "save_password": true,
+            "query_timeout_secs": 30
+        }))
+        .unwrap();
+        first.save_connections(std::slice::from_ref(&fixture)).await.unwrap();
+        let current = super::load_connection_responses(&window).await.unwrap().remove(0);
+        let inherited = ConnectionTimeoutInheritance { query_timeout_inherit: true, ..Default::default() };
+        let update = |edit_revision, flags| super::ConnectionSaveOptions {
+            conditions: Some(ConnectionSaveConditions {
+                updates: [("fixture".into(), edit_revision)].into(),
+                inheritance: [("fixture".into(), flags)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        first.save_editor_settings(&serde_json::json!({ "globalQueryTimeoutSecs": 60 })).await.unwrap();
+        let mut replacement = fixture.clone();
+        replacement.host = "replacement.example.test".into();
+        replacement.password = "fixture-password-2".into();
+        let ConnectionSaveResult::Guarded { connections } = super::save_connection_configs_with_options(
+            &window,
+            std::slice::from_ref(&replacement),
+            vec![],
+            update(current.edit_revision.clone(), inherited),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected saved connection")
+        };
+        let saved = &connections[0];
+        assert_ne!(saved.edit_revision, current.edit_revision);
+        assert_eq!(saved.config.query_timeout_secs, 60);
+        let error = super::save_connection_configs_with_options(
+            &window,
+            &[fixture],
+            vec![],
+            update(current.edit_revision, ConnectionTimeoutInheritance::default()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, dbx_core::storage::CONNECTION_EDIT_CONFLICT);
+        let mut fresh_password = replacement;
+        fresh_password.password = "fixture-password-3".into();
+        let ConnectionSaveResult::Guarded { connections } = super::save_connection_configs_with_options(
+            &window,
+            std::slice::from_ref(&fresh_password),
+            vec![],
+            update(saved.edit_revision.clone(), inherited),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected new credential revision")
+        };
+        let latest = &connections[0];
+        let mut stale_rename = saved.config.clone();
+        stale_rename.name = "Stale rename".into();
+        let error = super::save_connection_configs_with_options(
+            &window,
+            &[stale_rename],
+            vec![],
+            update(saved.edit_revision.clone(), inherited),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, dbx_core::storage::CONNECTION_EDIT_CONFLICT);
+        let stored = first.load_connections_for_edit().await.unwrap().remove(0);
+        assert_eq!(stored.config.host, "replacement.example.test");
+        assert_eq!(stored.config.password, "fixture-password-3");
+        assert_eq!(stored.config.query_timeout_secs, 60);
+        assert_eq!(stored.timeout_inheritance, Some(inherited));
+
+        let delete = super::ConnectionSaveOptions {
+            conditions: Some(ConnectionSaveConditions {
+                deletes: [("fixture".into(), latest.edit_revision.clone())].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        super::save_connection_configs_with_options(&window, &[], vec!["fixture".into()], delete).await.unwrap();
+        assert!(first.load_connections().await.unwrap().is_empty());
+        let restore = super::ConnectionSaveOptions {
+            conditions: Some(ConnectionSaveConditions {
+                creates: vec!["fixture".into()],
+                inheritance: [("fixture".into(), inherited)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        super::save_connection_configs_with_options(&window, &[fresh_password], vec![], restore.clone()).await.unwrap();
+        let restored = first.load_connections_for_edit().await.unwrap().remove(0);
+        assert_ne!(restored.edit_revision, latest.edit_revision);
+        let error =
+            super::save_connection_configs_with_options(&window, &[stored.config], vec![], restore).await.unwrap_err();
+        assert_eq!(error, dbx_core::storage::CONNECTION_EDIT_CONFLICT);
+        assert_eq!(first.load_connections_for_edit().await.unwrap()[0].edit_revision, restored.edit_revision);
     }
 
     #[tokio::test]
@@ -1505,7 +1621,7 @@ pub async fn save_connections(
     configs: Vec<ConnectionConfig>,
     removed_ids: Option<Vec<String>>,
     options: Option<ConnectionSaveOptions>,
-) -> Result<Option<SavedOracleModes>, String> {
+) -> Result<ConnectionSaveResult, String> {
     let configs: Vec<ConnectionConfig> = configs.into_iter().map(|config| config.canonicalized()).collect();
     save_connection_configs_with_options(
         state.inner(),
@@ -1527,14 +1643,33 @@ async fn save_connection_configs(
         .map(|_| ())
 }
 
-type SavedOracleModes = HashMap<String, Option<String>>;
-
 async fn save_connection_configs_with_options(
     state: &AppState,
     configs: &[ConnectionConfig],
     removed_ids: Vec<String>,
     options: ConnectionSaveOptions,
-) -> Result<Option<SavedOracleModes>, String> {
+) -> Result<ConnectionSaveResult, String> {
+    let _durable_io = state.persisted_connection_io.lock().await;
+    if !options.refresh_timeout_ids.is_empty() {
+        if !configs.is_empty()
+            || !removed_ids.is_empty()
+            || options.conditions.is_some()
+            || options.refresh_timeout_values.is_some()
+        {
+            return Err("A timeout refresh cannot save or remove connections".to_string());
+        }
+        let mut current = state.configs.write().await;
+        let timeouts = state.storage.refresh_connection_timeouts(&options.refresh_timeout_ids, None).await?;
+        for update in &timeouts {
+            if let Some(config) = current.get_mut(&update.id) {
+                update.apply_to(config);
+            }
+        }
+        return Ok(ConnectionSaveResult::Refreshed { timeouts });
+    }
+    if let Some(conditions) = &options.conditions {
+        state.storage.check_connection_save_conditions(configs, &removed_ids, conditions).await?;
+    }
     for config in configs {
         if config.db_type == DatabaseType::Sqlite && !db::sqlite_worker::sqlite_remote_worker_requested(config) {
             db::sqlite::validate_persistent_attachments(
@@ -1562,10 +1697,17 @@ async fn save_connection_configs_with_options(
             .collect()
     };
     let configs: Vec<_> = prepared.iter().map(|(config, _)| config.clone()).collect();
-    if !removed_ids.is_empty() {
-        state.storage.delete_connections(&removed_ids).await?;
-    }
-    let saved = state.storage.save_connection_edits(&configs, options.oracle_mode_change_ids.as_deref(), &[]).await?;
+    let saved = state
+        .storage
+        .save_connection_batch(
+            &configs,
+            options.oracle_mode_change_ids.as_deref(),
+            &[],
+            &removed_ids,
+            options.conditions.as_ref(),
+            false,
+        )
+        .await?;
     // Saving upserts, so the request only covers this window's connections. Sync
     // against the whole persisted list to keep connections saved by another
     // window/process alive in the runtime cache as well.
@@ -1582,14 +1724,18 @@ async fn save_connection_configs_with_options(
     remove_connection_pools_for_connection_ids(state, &sync.connection_pool_ids_to_drop).await;
     drop_nacos_adapters_for_connection_ids(state, &sync.nacos_adapter_ids_to_drop).await;
     drop_mq_adapters_for_connection_ids(state, &sync.mq_adapter_ids_to_drop).await;
+    if options.conditions.is_some() {
+        return Ok(ConnectionSaveResult::Guarded { connections: saved });
+    }
     let oracle_modes = options.oracle_mode_change_ids.map(|_| {
         saved
             .into_iter()
+            .map(|response| response.config)
             .filter(|config| config.db_type == DatabaseType::Oracle)
             .map(|config| (config.id, config.oracle_connection_type))
             .collect()
     });
-    Ok(oracle_modes)
+    Ok(ConnectionSaveResult::Legacy(oracle_modes))
 }
 
 struct ConnectionConfigSync {
@@ -1696,17 +1842,19 @@ pub async fn load_connections(
 }
 
 async fn load_connection_responses(state: &AppState) -> Result<Vec<ConnectionResponse>, String> {
-    Ok(load_connection_configs(state).await?.into_iter().map(ConnectionResponse::from_config).collect())
-}
-
-async fn load_connection_configs(state: &AppState) -> Result<Vec<ConnectionConfig>, String> {
-    let configs: Vec<ConnectionConfig> =
-        state.storage.load_connections().await?.into_iter().map(|config| config.canonicalized()).collect();
+    let _durable_io = state.persisted_connection_io.lock().await;
+    let responses = state.storage.load_connections_for_edit().await?;
+    let configs: Vec<ConnectionConfig> = responses.iter().map(|response| response.config.clone()).collect();
     let sync = sync_connection_configs(state, &configs).await;
     remove_connection_pools_for_connection_ids(state, &sync.connection_pool_ids_to_drop).await;
     drop_nacos_adapters_for_connection_ids(state, &sync.nacos_adapter_ids_to_drop).await;
     drop_mq_adapters_for_connection_ids(state, &sync.mq_adapter_ids_to_drop).await;
-    Ok(configs)
+    Ok(responses)
+}
+
+#[cfg(test)]
+async fn load_connection_configs(state: &AppState) -> Result<Vec<ConnectionConfig>, String> {
+    Ok(load_connection_responses(state).await?.into_iter().map(|response| response.config).collect())
 }
 
 #[tauri::command]

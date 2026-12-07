@@ -175,6 +175,76 @@ pub enum RedisAuthMode {
 pub struct ConnectionSaveOptions {
     pub redis_session_password_ids: Vec<String>,
     pub oracle_mode_change_ids: Option<Vec<String>>,
+    pub conditions: Option<ConnectionSaveConditions>,
+    pub refresh_timeout_ids: Vec<String>,
+    pub refresh_timeout_values: Option<ConnectionTimeoutValues>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConnectionSaveConditions {
+    pub updates: HashMap<String, Option<String>>,
+    pub creates: Vec<String>,
+    pub deletes: HashMap<String, Option<String>>,
+    pub inheritance: HashMap<String, ConnectionTimeoutInheritance>,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConnectionTimeoutInheritance {
+    pub connect_timeout_inherit: bool,
+    pub query_timeout_inherit: bool,
+    pub write_timeout_inherit: bool,
+    pub idle_disconnect_inherit: bool,
+    pub keepalive_interval_inherit: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ConnectionSaveResult {
+    Legacy(Option<HashMap<String, Option<String>>>),
+    Guarded { connections: Vec<ConnectionResponse> },
+    Refreshed { timeouts: Vec<ConnectionTimeoutRefresh> },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConnectionTimeoutRefresh {
+    pub id: String,
+    #[serde(flatten)]
+    pub values: ConnectionTimeoutValues,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConnectionTimeoutValues {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_disconnect_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keepalive_interval_secs: Option<u64>,
+}
+
+impl ConnectionTimeoutRefresh {
+    pub fn apply_to(&self, config: &mut ConnectionConfig) {
+        if let Some(seconds) = self.values.connect_timeout_secs {
+            config.connect_timeout_secs = seconds;
+        }
+        if let Some(seconds) = self.values.query_timeout_secs {
+            config.query_timeout_secs = seconds;
+        }
+        if let Some(seconds) = self.values.write_timeout_secs {
+            config.write_timeout_secs = seconds;
+        }
+        if let Some(seconds) = self.values.idle_disconnect_secs {
+            config.idle_disconnect_secs = seconds;
+        }
+        if let Some(seconds) = self.values.keepalive_interval_secs {
+            config.keepalive_interval_secs = seconds;
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -823,16 +893,26 @@ pub struct ConnectionResponse {
     pub config: ConnectionConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jdbc_dialect: Option<JdbcDialectHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_revision: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub timeout_inheritance: Option<ConnectionTimeoutInheritance>,
 }
 
 impl ConnectionResponse {
     pub fn from_config(config: ConnectionConfig) -> Self {
         let jdbc_dialect = jdbc_dialect_hint(&config);
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, edit_revision: None, timeout_inheritance: None }
     }
 
     pub fn with_jdbc_dialect(config: ConnectionConfig, jdbc_dialect: Option<JdbcDialectHint>) -> Self {
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, edit_revision: None, timeout_inheritance: None }
+    }
+
+    pub fn with_edit_version(mut self, revision: String, inheritance: Option<ConnectionTimeoutInheritance>) -> Self {
+        self.edit_revision = Some(revision);
+        self.timeout_inheritance = inheritance;
+        self
     }
 }
 

@@ -17,8 +17,8 @@ use dbx_core::connection::{
 };
 use dbx_core::models::connection::{
     ConnectionConfig, ConnectionConnectResult, ConnectionIdleClosedEvent, ConnectionLivenessMessage,
-    ConnectionResponse, ConnectionSaveOptions, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
-    OracleConnectVariant,
+    ConnectionResponse, ConnectionSaveOptions, ConnectionSaveResult, ConnectionTestResult, DatabaseConnectionInfo,
+    DatabaseType, OracleConnectVariant,
 };
 use dbx_core::nacos::config::{
     take_transient_passwords, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -1270,7 +1270,33 @@ pub async fn save_connections(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
     Json(body): Json<SaveConnectionsRequest>,
-) -> Result<Json<Option<SavedOracleModes>>, AppError> {
+) -> Result<Json<ConnectionSaveResult>, AppError> {
+    let _durable_io = state.app.persisted_connection_io.lock().await;
+    if !body.options.refresh_timeout_ids.is_empty() {
+        if !body.configs.is_empty() || !body.removed_ids.is_empty() || body.options.conditions.is_some() {
+            return Err(AppError::bad_request("A timeout refresh cannot save or remove connections"));
+        }
+        let Some(values) = &body.options.refresh_timeout_values else {
+            return Err(AppError::bad_request("A Web timeout refresh requires the browser's current settings"));
+        };
+        let mut current = state.app.configs.write().await;
+        let timeouts =
+            state.app.storage.refresh_connection_timeouts(&body.options.refresh_timeout_ids, Some(values)).await?;
+        for update in &timeouts {
+            if let Some(config) = current.get_mut(&update.id) {
+                update.apply_to(config);
+            }
+        }
+        return Ok(Json(ConnectionSaveResult::Refreshed { timeouts }));
+    }
+    if let Some(conditions) = &body.options.conditions {
+        state
+            .app
+            .storage
+            .check_connection_save_conditions(&body.configs, &body.removed_ids, conditions)
+            .await
+            .map_err(connection_save_error)?;
+    }
     let mut configs = body.configs;
     let owner = connection_credential_owner(&state, &headers);
     let mut oracle_originals = Vec::new();
@@ -1326,8 +1352,16 @@ pub async fn save_connections(
             dbx_core::query::pl_debug::PlDebugMutationScope::Connections(allowed.clone()),
         )
         .await?;
+        if let Some(conditions) = &body.options.conditions {
+            state
+                .app
+                .storage
+                .check_connection_save_conditions(&configs, &body.removed_ids, conditions)
+                .await
+                .map_err(connection_save_error)?;
+        }
         let attempt = permit
-            .after_debug_cleanup(async {
+            .after_debug_cleanup_with_error::<_, AppError>(async {
                 let mut current = state.app.configs.write().await;
                 let mut configs = configs.clone();
                 for config in &mut configs {
@@ -1347,35 +1381,31 @@ pub async fn save_connections(
                 if !plan.protected_mutation_ids.iter().all(|id| allowed.contains(id)) {
                     return Ok(ConnectionConfigSyncAttempt::NeedsReplan);
                 }
-                let saved = if oracle_originals.is_empty() {
-                    state.app.storage.delete_connections(&body.removed_ids).await?;
-                    state
-                        .app
-                        .storage
-                        .save_connection_edits(&configs, body.options.oracle_mode_change_ids.as_deref(), &[])
-                        .await?
-                } else {
-                    let saved = state
-                        .app
-                        .storage
-                        .save_connection_edits(
-                            &configs,
-                            body.options.oracle_mode_change_ids.as_deref(),
-                            &oracle_originals,
-                        )
-                        .await?;
-                    state.app.storage.delete_connections(&body.removed_ids).await?;
-                    saved
-                };
+                let saved = state
+                    .app
+                    .storage
+                    .save_connection_batch(
+                        &configs,
+                        body.options.oracle_mode_change_ids.as_deref(),
+                        &oracle_originals,
+                        &body.removed_ids,
+                        body.options.conditions.as_ref(),
+                        true,
+                    )
+                    .await
+                    .map_err(connection_save_error)?;
                 let oracle_modes = body.options.oracle_mode_change_ids.as_ref().map(|_| {
                     saved
                         .iter()
+                        .map(|response| &response.config)
                         .filter(|config| config.db_type == DatabaseType::Oracle)
                         .map(|config| (config.id.clone(), config.oracle_connection_type.clone()))
                         .collect()
                 });
-                let runtime_configs =
-                    saved.into_iter().map(|config| prepare_runtime_config(config.canonicalized())).collect::<Vec<_>>();
+                let runtime_configs = saved
+                    .iter()
+                    .map(|response| prepare_runtime_config(response.config.clone().canonicalized()))
+                    .collect::<Vec<_>>();
                 let upserts = runtime_configs.iter().map(|(config, _)| config.clone()).collect::<Vec<_>>();
                 let plan = plan_connection_config_sync(
                     &current,
@@ -1395,7 +1425,14 @@ pub async fn save_connections(
                 remove_connection_pools_for_connection_ids(&state, &plan.connection_pool_ids_to_drop).await?;
                 drop_nacos_adapters_for_connection_ids(&state, &plan.nacos_adapter_ids_to_drop).await;
                 drop_mq_adapters_for_connection_ids(&state, &plan.mq_adapter_ids_to_drop).await;
-                Ok(ConnectionConfigSyncAttempt::Applied(oracle_modes))
+                let response = if body.options.conditions.is_some() {
+                    ConnectionSaveResult::Guarded {
+                        connections: saved.into_iter().map(|row| state.protect_connection_response(row)).collect(),
+                    }
+                } else {
+                    ConnectionSaveResult::Legacy(oracle_modes)
+                };
+                Ok(ConnectionConfigSyncAttempt::Applied(response))
             })
             .await?;
         if let ConnectionConfigSyncAttempt::Applied(oracle_modes) = attempt {
@@ -1418,7 +1455,13 @@ pub async fn save_connections(
     Err(AppError::conflict("Connection configuration changed while saving; reload before trying again"))
 }
 
-type SavedOracleModes = HashMap<String, Option<String>>;
+fn connection_save_error(error: String) -> AppError {
+    if error == dbx_core::storage::CONNECTION_EDIT_CONFLICT {
+        AppError::conflict(error)
+    } else {
+        AppError::from(error)
+    }
+}
 
 pub async fn mcp_add_connection(
     State(state): State<Arc<WebState>>,
@@ -1509,6 +1552,7 @@ pub async fn load_connections(
     headers: HeaderMap,
     Query(query): Query<LoadConnectionsQuery>,
 ) -> Result<Json<Vec<ConnectionResponse>>, AppError> {
+    let _durable_io = state.app.persisted_connection_io.lock().await;
     if let Some(visible) = query.legacy_sidebar_show_user_admin {
         state.app.storage.migrate_sidebar_user_admin_visibility(visible).await?;
     }
@@ -1527,7 +1571,8 @@ pub async fn load_connections(
         let attempt = permit
             .after_debug_cleanup(async {
                 let mut current = state.app.configs.write().await;
-                let configs = state.app.storage.load_connections().await?;
+                let responses = state.app.storage.load_connections_for_edit().await?;
+                let configs: Vec<_> = responses.iter().map(|response| response.config.clone()).collect();
                 let plan = plan_connection_config_sync(&current, ConnectionConfigSyncInput::Snapshot(&configs));
                 if !plan.protected_mutation_ids.iter().all(|id| allowed.contains(id)) {
                     return Ok(ConnectionConfigSyncAttempt::NeedsReplan);
@@ -1537,11 +1582,11 @@ pub async fn load_connections(
                 remove_connection_pools_for_connection_ids(&state, &plan.connection_pool_ids_to_drop).await?;
                 drop_nacos_adapters_for_connection_ids(&state, &plan.nacos_adapter_ids_to_drop).await;
                 drop_mq_adapters_for_connection_ids(&state, &plan.mq_adapter_ids_to_drop).await;
-                Ok(ConnectionConfigSyncAttempt::Applied((plan, configs)))
+                Ok(ConnectionConfigSyncAttempt::Applied(responses))
             })
             .await?;
-        if let ConnectionConfigSyncAttempt::Applied((_, configs)) = attempt {
-            return Ok(Json(configs.into_iter().map(|config| state.connection_response(config)).collect()));
+        if let ConnectionConfigSyncAttempt::Applied(responses) = attempt {
+            return Ok(Json(responses.into_iter().map(|row| state.protect_connection_response(row)).collect()));
         }
     }
     Err(AppError::conflict("Connection configuration changed while loading; reload before trying again"))
@@ -1790,8 +1835,9 @@ mod tests {
     use axum::Json;
     use dbx_core::connection::{AppState, PoolKind};
     use dbx_core::models::connection::{
-        AttachedDatabaseConfig, ConnectionConfig, ConnectionSaveOptions, DatabaseConnectionInfo, DatabaseType,
-        ProxyTunnelConfig, ProxyType, TransportLayerConfig,
+        AttachedDatabaseConfig, ConnectionConfig, ConnectionResponse, ConnectionSaveConditions, ConnectionSaveOptions,
+        ConnectionSaveResult, ConnectionTimeoutInheritance, ConnectionTimeoutValues, DatabaseConnectionInfo,
+        DatabaseType, ProxyTunnelConfig, ProxyType, TransportLayerConfig,
     };
     use dbx_core::nacos::config::{
         NacosAuthConfig, NacosRNacosConsoleAuth, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -2363,19 +2409,130 @@ for line in sys.stdin:
                 }),
             )
         };
-        let Json(modes) = save(stale, vec![]).await.unwrap();
-        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("descriptor_sid"));
+        let Json(ConnectionSaveResult::Legacy(Some(modes))) = save(stale, vec![]).await.unwrap() else {
+            panic!("expected legacy Oracle mode response");
+        };
+        assert_eq!(modes["oracle"].as_deref(), Some("descriptor_sid"));
         let mut actual = state.app.storage.load_connections().await.unwrap().remove(0);
         assert_eq!(actual.oracle_connection_type.as_deref(), Some("descriptor_sid"));
         assert_eq!(actual.visible_database_patterns.as_ref().unwrap(), &["REPORTING%"]);
         assert_eq!(state.app.configs.read().await["oracle"].oracle_connection_type.as_deref(), Some("descriptor_sid"));
         actual.oracle_connection_type = Some("sid".into());
-        let Json(modes) = save(actual, vec!["oracle".into()]).await.unwrap();
-        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("sid"));
+        let Json(ConnectionSaveResult::Legacy(Some(modes))) = save(actual, vec!["oracle".into()]).await.unwrap() else {
+            panic!("expected legacy Oracle mode response");
+        };
+        assert_eq!(modes["oracle"].as_deref(), Some("sid"));
         assert_eq!(
             state.app.storage.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(),
             Some("sid")
         );
+    }
+
+    #[tokio::test]
+    async fn guarded_web_saves_preserve_new_target_password_and_browser_timeout() {
+        let (state, dir) = test_web_state().await;
+        let old: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "saved", "name": "Saved", "db_type": "mysql", "host": "initial.example.test",
+            "port": 3306, "username": "user", "password": "fixture-one", "query_timeout_secs": 30,
+            "save_password": true
+        }))
+        .unwrap();
+        let original_flags = ConnectionTimeoutInheritance { query_timeout_inherit: true, ..Default::default() };
+        let save = |owner: &'static str, configs: Vec<ConnectionConfig>, conditions| {
+            save_connections(
+                State(state.clone()),
+                cookie_headers(owner),
+                Json(SaveConnectionsRequest {
+                    configs,
+                    removed_ids: vec![],
+                    options: ConnectionSaveOptions { conditions: Some(conditions), ..Default::default() },
+                }),
+            )
+        };
+        let Json(ConnectionSaveResult::Guarded { connections }) = save(
+            "window-a",
+            vec![old],
+            ConnectionSaveConditions {
+                creates: vec!["saved".into()],
+                inheritance: [("saved".into(), original_flags)].into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a saved row with its revision")
+        };
+        assert_eq!(connections[0].timeout_inheritance, Some(original_flags));
+        let load = |owner: &'static str| {
+            load_connections(State(state.clone()), cookie_headers(owner), Query(LoadConnectionsQuery::default()))
+        };
+        let Json(mut opened) = load("window-a").await.unwrap();
+        let opened = opened.remove(0);
+        let update = |row: &ConnectionResponse, flags| ConnectionSaveConditions {
+            updates: [("saved".into(), row.edit_revision.clone())].into(),
+            inheritance: [("saved".into(), flags)].into(),
+            ..Default::default()
+        };
+        let mut replacement = opened.config.clone();
+        replacement.host = "latest.example.test".into();
+        replacement.password = "fixture-two".into();
+        save("window-b", vec![replacement], update(&opened, original_flags)).await.unwrap();
+        let mut stale = opened.config.clone();
+        stale.name = "Stale rename".into();
+        let error =
+            save("window-a", vec![stale], update(&opened, ConnectionTimeoutInheritance::default())).await.unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+
+        let Json(mut opened) = load("window-a").await.unwrap();
+        let opened = opened.remove(0);
+        let mut fresh_password = opened.config.clone();
+        fresh_password.password = "fixture-three".into();
+        save("window-b", vec![fresh_password], update(&opened, original_flags)).await.unwrap();
+        let error = save("window-a", vec![opened.config.clone()], update(&opened, original_flags)).await.unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+
+        let Json(mut opened) = load("window-a").await.unwrap();
+        let opened = opened.remove(0);
+        assert_eq!(opened.config.query_timeout_secs, 30);
+        let Json(ConnectionSaveResult::Refreshed { timeouts }) = save_connections(
+            State(state.clone()),
+            cookie_headers("window-b"),
+            Json(SaveConnectionsRequest {
+                configs: vec![],
+                removed_ids: vec![],
+                options: ConnectionSaveOptions {
+                    refresh_timeout_ids: vec!["saved".into()],
+                    refresh_timeout_values: Some(ConnectionTimeoutValues {
+                        query_timeout_secs: Some(60),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            }),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected field-only timeout response")
+        };
+        assert_eq!(timeouts[0].values.query_timeout_secs, Some(60));
+        let Json(current) = load("window-a").await.unwrap();
+        assert_eq!(current[0].edit_revision, opened.edit_revision);
+        assert_eq!(current[0].config.query_timeout_secs, 60);
+
+        let mut rename = opened.config.clone();
+        rename.name = "Allowed older draft".into();
+        let Json(ConnectionSaveResult::Guarded { connections }) =
+            save("window-a", vec![rename], update(&opened, original_flags)).await.unwrap()
+        else {
+            panic!("expected the row committed using current timeout values")
+        };
+        assert_eq!(connections[0].config.query_timeout_secs, 60);
+        let stored = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(stored.host, "latest.example.test");
+        assert_eq!(stored.password, "fixture-three");
+        assert_eq!(stored.query_timeout_secs, 60);
+        assert_eq!(stored.name, "Allowed older draft");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

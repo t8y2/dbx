@@ -435,7 +435,7 @@ const inheritedTimeoutFields = [
   ["keepalive_interval_inherit", "keepalive_interval_secs"],
 ] as const;
 type InheritedTimeoutValues = Partial<Pick<ConnectionConfig, (typeof inheritedTimeoutFields)[number][1]>>;
-let editingTarget: { id: string; fingerprint: string; inheritedTimeouts: InheritedTimeoutValues; oracleMode?: { value: ConnectionConfig["oracle_connection_type"] } } | undefined;
+let editingTarget: { id: string; fingerprint: string; inheritedTimeouts: InheritedTimeoutValues; editRevision?: string; oracleMode?: { value: ConnectionConfig["oracle_connection_type"] } } | undefined;
 
 function rememberEditingTarget(config?: ConnectionConfig) {
   if (!config) {
@@ -450,6 +450,7 @@ function rememberEditingTarget(config?: ConnectionConfig) {
     id: config.id,
     fingerprint: connectionConfigFingerprint(config),
     inheritedTimeouts,
+    editRevision: config.edit_revision,
     oracleMode: usesStructuredOracleConnectVariant(config) ? { value: config.oracle_connection_type } : undefined,
   };
 }
@@ -7433,6 +7434,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await persistGlobalRedisValuePreviewLimit();
       validateConnectionUpdateTarget();
       normalizeCurrentConnectionTimeouts(updated);
+      updated.edit_revision = editingTarget?.editRevision;
       if (updated.db_type === "oracle" && initialOracleConnectionType !== undefined) {
         await store.updateConnection(updated, { oracleModeChanged: (updated.oracle_connection_type || "service_name") !== initialOracleConnectionType });
       } else if (updated.db_type === "redis" && updated.save_password === true && initialRedisSavePassword === false) {

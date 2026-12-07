@@ -324,7 +324,7 @@ describe("connectionStore timeout recovery", () => {
     expect(settingsStore.editorSettings.connectTimeoutInheritConnectionIds).toEqual(["default", "inherited"]);
     expect(settingsStore.editorSettings.queryTimeoutInheritConnectionIds).toEqual(["default", "inherited"]);
     expect(settingsStore.editorSettings.timeoutInheritanceMigrationVersion).toBe(2);
-    expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ id: "default", connect_timeout_secs: 7, query_timeout_secs: 12 }), expect.objectContaining({ id: "inherited", connect_timeout_secs: 7, query_timeout_secs: 12 })]);
+    expect(saveConnections).not.toHaveBeenCalled();
   });
 
   it("keeps a persisted global query timeout over a stale backup when upgrading", async () => {
@@ -560,7 +560,9 @@ describe("connectionStore timeout recovery", () => {
   });
 
   it("applies global write, idle-disconnect, and keepalive values only to inheriting connections", async () => {
-    const saveConnections = vi.fn().mockResolvedValue(undefined);
+    const saveConnections = vi.fn().mockResolvedValue({
+      timeouts: [{ id: "inherited", write_timeout_secs: 45, idle_disconnect_secs: 600, keepalive_interval_secs: 20 }],
+    });
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
@@ -615,7 +617,58 @@ describe("connectionStore timeout recovery", () => {
       keepalive_interval_secs: 15,
       keepalive_interval_inherit: false,
     });
-    expect(saveConnections).toHaveBeenCalled();
+    expect(saveConnections).toHaveBeenCalledExactlyOnceWith([], [], {
+      refreshTimeoutIds: ["inherited", "local"],
+      refreshTimeoutValues: {
+        write_timeout_secs: 45,
+        idle_disconnect_secs: 600,
+        keepalive_interval_secs: 20,
+      },
+    });
+  });
+
+  it("does not write a browser's older inherited timeout during reload or adopt its delayed acknowledgement", async () => {
+    type Result = import("@/types/database").ConnectionSaveResult;
+    let finishRefresh!: (result: Result) => void;
+    const saveConnections = vi.fn().mockImplementation(() => new Promise<Result>((resolve) => { finishRefresh = resolve; }));
+    const original = postgresConnection({
+      id: "shared",
+      host: "original.example.test",
+      edit_revision: "window-a",
+      connect_timeout_inherit: false,
+      query_timeout_inherit: true,
+      query_timeout_secs: 30,
+    });
+    const latest = { ...original, host: "latest.example.test", edit_revision: "window-b", query_timeout_secs: 60 };
+    const loadConnections = vi.fn().mockResolvedValueOnce([original]).mockResolvedValue([latest]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      loadEditorSettings: vi.fn().mockResolvedValue({ globalQueryTimeoutSecs: 30, timeoutInheritanceMigrationVersion: 2 }),
+      loadConnections,
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveConnections,
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await store.initFromDisk();
+    expect(saveConnections).not.toHaveBeenCalled();
+    const refresh = store.applyGlobalTimeouts({ queryTimeoutSecs: 45 });
+    await store.reloadFromDisk();
+    finishRefresh({ timeouts: [{ id: "shared", query_timeout_secs: 45 }] });
+    await refresh;
+
+    expect(saveConnections).toHaveBeenCalledExactlyOnceWith([], [], {
+      refreshTimeoutIds: ["shared"],
+      refreshTimeoutValues: { query_timeout_secs: 45 },
+    });
+    expect(store.getConfig("shared")).toMatchObject({ host: "latest.example.test", edit_revision: "window-b", query_timeout_secs: 60 });
   });
 
   it("defaults missing write/idle-disconnect/keepalive inherit flags to false for existing connections", async () => {

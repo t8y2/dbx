@@ -58,7 +58,7 @@ export function filterTunnelProfilesByIds(profiles: TunnelProfile[], selectedIds
 }
 
 export function snapshotConnectionsForExport(connections: ConnectionConfig[], options: ConnectionConfigSnapshotOptions): ConnectionConfig[] {
-  return connections.map((connection) => ({
+  return connections.map(({ edit_revision: _editRevision, ...connection }) => ({
     ...connection,
     connect_timeout_secs: connection.connect_timeout_inherit === true ? options.connectTimeoutSecs(connection) : connection.connect_timeout_secs,
     query_timeout_secs: connection.query_timeout_inherit === true ? options.queryTimeoutSecs(connection) : connection.query_timeout_secs,
@@ -71,6 +71,7 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
 /** Remove every credential-bearing field before creating a plaintext bundle. */
 export function scrubConnectionForPlaintextExport(connection: ConnectionConfig): ConnectionConfig {
   const scrubbed: ConnectionConfig = JSON.parse(JSON.stringify(connection)) as ConnectionConfig;
+  delete scrubbed.edit_revision;
   scrubbed.password = "";
   const sqlServer = connection.db_type === "sqlserver" || (connection.db_type === "jdbc" && /^jdbc:(?:jtds:)?sqlserver:/i.test(connection.connection_string?.trim() ?? ""));
   scrubbed.url_params = scrubUrlParams(scrubbed.url_params, sqlServer, connection.db_type === "cloudflare-d1");

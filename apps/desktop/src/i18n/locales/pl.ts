@@ -11392,6 +11392,8 @@ export default withEnglishFallback({
     resendMessage: "Wyślij ponownie",
     payloadCopied: "Skopiowano",
     dlqConsumerGroupPlaceholder: "Grupa konsumentów (opcjonalnie)",
+    kafkaPageLimit: "Wiadomości na tej stronie osiągnęły limit rozmiaru.",
+    kafkaContinueAt: "Kontynuuj przeglądanie partycji {partition} od offsetu {offset}",
   },
   mqMonitoring: {
     title: "Monitorowanie",

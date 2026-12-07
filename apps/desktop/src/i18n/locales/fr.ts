@@ -12911,6 +12911,8 @@ export default withEnglishFallback({
     startTimestamp: "Heure de début",
     timestampRequired: "Choisissez une heure de début, ou sélectionnez une autre position de départ.",
     unixSeconds: "Secondes Unix",
+    kafkaPageLimit: "Les messages de cette page ont atteint la limite de taille.",
+    kafkaContinueAt: "Continuer de parcourir la partition {partition} à partir de l'offset {offset}",
   },
   mqMonitoring: {
     title: "Surveillance",

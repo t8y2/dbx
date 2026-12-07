@@ -12242,6 +12242,8 @@ export default withEnglishFallback({
     payloadCopied: "복사했습니다",
     dlqConsumerGroupPlaceholder: "컨슈머 그룹 (선택)",
     decodePayload: "디코딩",
+    kafkaPageLimit: "이 페이지의 메시지가 크기 제한에 도달했습니다.",
+    kafkaContinueAt: "오프셋 {offset}부터 파티션 {partition} 계속 탐색",
   },
   mqMonitoring: {
     title: "모니터링",

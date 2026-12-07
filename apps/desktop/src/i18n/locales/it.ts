@@ -12537,6 +12537,8 @@ export default withEnglishFallback({
     payloadCopied: "Copiato",
     dlqConsumerGroupPlaceholder: "Gruppo di consumatori (opzionale)",
     decodePayload: "Decodifica",
+    kafkaPageLimit: "I messaggi di questa pagina hanno raggiunto il limite di dimensione.",
+    kafkaContinueAt: "Continua a sfogliare la partizione {partition} dall'offset {offset}",
   },
   mqMonitoring: {
     title: "Monitoraggio",

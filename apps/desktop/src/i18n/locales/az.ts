@@ -10488,6 +10488,8 @@ export default withEnglishFallback({
     resendMessage: "Yenidən göndər",
     payloadCopied: "Kopyalandı",
     dlqConsumerGroupPlaceholder: "İstehlakçı qrupu (istəyə bağlı)",
+    kafkaPageLimit: "Bu səhifədəki mesajlar ölçü limitinə çatıb.",
+    kafkaContinueAt: "{partition} bölməsini {offset} ofsetindən davam edərək nəzərdən keçirin",
   },
   mqMonitoring: {
     title: "Monitorinq",

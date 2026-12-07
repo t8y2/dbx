@@ -11339,6 +11339,8 @@ export default withEnglishFallback({
     resendMessage: "Kirim ulang",
     payloadCopied: "Disalin",
     dlqConsumerGroupPlaceholder: "Consumer group (opsional)",
+    kafkaPageLimit: "Pesan di halaman ini telah mencapai batas ukuran.",
+    kafkaContinueAt: "Lanjutkan menelusuri partisi {partition} dari offset {offset}",
   },
   mqMonitoring: {
     title: "Pemantauan",

@@ -13751,6 +13751,8 @@ export default withEnglishFallback({
     payloadCopied: "Скопировано",
     dlqConsumerGroupPlaceholder: "Группа потребителей (необязательно)",
     decodePayload: "Декодировать",
+    kafkaPageLimit: "Сообщения на этой странице достигли лимита размера.",
+    kafkaContinueAt: "Продолжить просмотр партиции {partition} со смещения {offset}",
   },
   mqMonitoring: {
     title: "Мониторинг",

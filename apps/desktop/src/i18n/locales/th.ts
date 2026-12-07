@@ -14112,6 +14112,8 @@ export default withEnglishFallback({
     payloadCopied: "คัดลอกแล้ว",
     dlqConsumerGroupPlaceholder: "Consumer Group (ไม่บังคับ)",
     decodePayload: "ถอดรหัส",
+    kafkaPageLimit: "ข้อความในหน้านี้ถึงขีดจำกัดขนาดแล้ว",
+    kafkaContinueAt: "เรียกดูพาร์ทิชัน {partition} ต่อจากออฟเซ็ต {offset}",
   },
   mqMonitoring: {
     title: "การตรวจสอบ",

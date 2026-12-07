@@ -12511,6 +12511,8 @@ export default withEnglishFallback({
     payloadCopied: "已複製",
     dlqConsumerGroupPlaceholder: "消費組（可選）",
     decodePayload: "解碼",
+    kafkaPageLimit: "本頁訊息已達到大小限制。",
+    kafkaContinueAt: "從偏移量 {offset} 繼續瀏覽分區 {partition}",
   },
   mqMonitoring: {
     title: "監控統計",

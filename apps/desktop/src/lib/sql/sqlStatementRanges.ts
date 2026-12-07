@@ -3131,6 +3131,12 @@ function sqlServerResultBatchKeywordAt(sql: string, pos: number, parameterOption
   return SQLSERVER_RESULT_BATCH_KEYWORDS.find((keyword) => keyword === word);
 }
 
+export function isSqlServerMultiStatementBatch(sql: string): boolean {
+  const statements = splitSqlStatementRanges(sql, "sqlserver");
+  if (statements.length !== 1) return statements.length > 1;
+  return splitStatementRangeAtSoftStarts(sql, statements[0]!, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length > 1;
+}
+
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */
 export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlParameterOptions): SqlServerResultBatch | undefined {
   const statements = splitSqlStatementRanges(sql, "sqlserver", parameterOptions);

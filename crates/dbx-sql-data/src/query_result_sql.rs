@@ -3336,7 +3336,7 @@ fn has_sql_server_implicit_multi_statement(sql: &str) -> bool {
             continue;
         }
         if matches!(ch, '\'' | '"') {
-            i = skip_sql_quoted(sql, i, ch);
+            i = skip_sql_quoted_with_escapes(sql, i, ch, false);
             continue;
         }
         if ch == '[' {
@@ -3526,6 +3526,10 @@ fn skip_sql_dollar_quoted(sql: &str, pos: usize) -> Option<usize> {
 }
 
 fn skip_sql_quoted(sql: &str, pos: usize, quote: char) -> usize {
+    skip_sql_quoted_with_escapes(sql, pos, quote, true)
+}
+
+fn skip_sql_quoted_with_escapes(sql: &str, pos: usize, quote: char, backslash_escapes: bool) -> usize {
     let mut i = pos + quote.len_utf8();
     while i < sql.len() {
         let ch = next_char(sql, i);
@@ -3537,7 +3541,7 @@ fn skip_sql_quoted(sql: &str, pos: usize, quote: char) -> usize {
             }
             return i + ch.len_utf8();
         }
-        if quote == '\'' && ch == '\\' {
+        if backslash_escapes && quote == '\'' && ch == '\\' {
             i += ch.len_utf8();
             if i < sql.len() {
                 i += next_char(sql, i).len_utf8();
@@ -4454,6 +4458,24 @@ mod tests {
                 assert_eq!(sorted.reason.as_deref(), Some("multi"));
             }
         }
+    }
+
+    #[test]
+    fn sqlserver_sort_preserves_tsql_string_literals() {
+        let sql = r"SELECT 'C:\' AS path, 'SELECT' AS label";
+        let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: sql.into(),
+            database_type: Some(DatabaseType::SqlServer),
+            result_columns: vec!["path".into(), "label".into()],
+            column_index: 0,
+            column: "path".into(),
+            direction: QuerySortDirection::Asc,
+            identifier_quote: None,
+            tie_breaker_column_indexes: vec![],
+        });
+        let sorted = sorted.sql.expect("single T-SQL SELECT should be sortable");
+        assert!(sorted.contains(sql));
+        assert!(sorted.contains("ORDER BY"));
     }
 
     #[test]

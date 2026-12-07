@@ -1513,18 +1513,35 @@ describe("useDataGridActions", () => {
     expect(mocks.executeTabSql).toHaveBeenCalledWith(tab.id, sql, expect.objectContaining({ executionTarget: original }));
   });
 
-  it("rejects database sorting for an unmapped implicit SQL Server batch", async () => {
-    const sql = "SELECT * INTO #copied FROM products\nSELECT * FROM #copied";
+  it.each(["\n", ";\n"])("rejects sorting and clearing an unmapped SQL Server batch separated by %j", async (separator) => {
+    const sql = ["SELECT * INTO #copied FROM products", "SELECT * FROM #copied"].join(separator);
     const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
-    const tab = { ...tableDataTab(), mode: "query", connectionId: "sql-1", database: "app", sql, resultBaseSql: sql, result } as QueryTab;
+    const tab = { ...tableDataTab(), mode: "query", connectionId: "sql-1", database: "app", sql, resultBaseSql: sql, result, resultSortDirection: "desc" } as QueryTab;
     mocks.getConfig.mockReturnValue({ id: "sql-1", db_type: "sqlserver" });
     const actions = useDataGridActions(computed(() => tab));
 
     await actions.onSort(tab.id, "id", 0, "asc");
 
+    expect(tab.resultSortDirection).toBe("desc");
+    await actions.onSort(tab.id, "id", 0, null);
+
+    expect(tab.resultSortDirection).toBe("desc");
     expect(mocks.buildSortedQuerySql).not.toHaveBeenCalled();
     expect(mocks.executeTabSql).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("grid.sortUnsupported", 5000);
+  });
+
+  it("database-sorts a single T-SQL query with a trailing backslash in a string", async () => {
+    const sql = "SELECT 'C:\\' AS path, 'SELECT' AS label";
+    const result = { columns: ["path", "label"], rows: [["C:\\", "SELECT"]], affected_rows: 0, execution_time_ms: 1 };
+    const tab = { ...tableDataTab(), mode: "query", connectionId: "sql-1", sql, resultBaseSql: sql, result } as QueryTab;
+    mocks.getConfig.mockReturnValue({ id: "sql-1", db_type: "sqlserver" });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "path", 0, "asc");
+
+    expect(mocks.buildSortedQuerySql).toHaveBeenCalledWith(expect.objectContaining({ originalSql: sql }));
+    expect(mocks.executeTabSql).toHaveBeenCalledWith(tab.id, "SELECT sorted", expect.anything());
   });
 
   it("database-sorts a paginated table from the first page instead of reordering the current page", async () => {

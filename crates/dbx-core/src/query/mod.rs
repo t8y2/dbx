@@ -2156,14 +2156,14 @@ fn apply_mysql_client_session_context<'a>(
     pool_key: &'a str,
     pool: &'a db::mysql::MySqlPool,
     conn: &'a mut mysql_async::Conn,
-    database: &'a str,
+    database: Option<&'a str>,
     may_change_database: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         if pool.is_stateless_http_tunnel() {
             // COM_INIT_DB updates the bridge's per-client request database;
             // there is no physical MySQL session to pin or restore here.
-            if !database.is_empty() {
+            if let Some(database) = database.filter(|database| !database.is_empty()) {
                 db::mysql::select_session_database(conn, database).await?;
             }
             return Ok(());
@@ -2181,14 +2181,30 @@ fn apply_mysql_client_session_context<'a>(
             })
         };
         if is_logical_session {
-            if state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await? {
-                db::mysql::select_session_database(conn, database).await?;
-                state.record_mysql_client_session_database(pool_key, pool, database).await;
+            let needs_context = state
+                .mysql_client_session_database_change(pool_key, pool, conn.id(), database.unwrap_or_default())
+                .await?;
+            if let Some(database) = database.filter(|_| needs_context) {
+                if database.is_empty() {
+                    let (current,): (Option<String>,) = conn
+                        .query_first("SELECT DATABASE()")
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or("MySQL did not return the current database")?;
+                    if let Some(current) = current {
+                        return Err(format!(
+                            "This query requires a session without a default database, but the current MySQL session uses '{current}'. Open a new query tab without a default database. The statement was not executed."
+                        ));
+                    }
+                } else {
+                    db::mysql::select_session_database(conn, database).await?;
+                }
+                state.record_mysql_client_session_database(pool_key, pool, Some(database)).await;
             }
             if may_change_database {
                 // A submitted USE can change the physical session's database.
                 // Reapply the next request's database without resetting the session.
-                state.record_mysql_client_session_database(pool_key, pool, "").await;
+                state.record_mysql_client_session_database(pool_key, pool, None).await;
             }
         }
         Ok(())
@@ -2327,15 +2343,7 @@ async fn do_execute_typed(
             let connection_id = conn.id();
             let may_change_database =
                 starts_with_executable_sql_keyword_for_database(sql, &["USE"], DatabaseType::Mysql);
-            apply_mysql_client_session_context(
-                state,
-                pool_key,
-                &p,
-                &mut conn,
-                database.unwrap_or_default(),
-                may_change_database,
-            )
-            .await?;
+            apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database, may_change_database).await?;
             if let Some(ref execution_id) = options.execution_id {
                 let kill_opts = conn.opts().clone();
                 // The interrupt runs after the user asked to cancel; give the
@@ -5694,7 +5702,7 @@ async fn execute_multi_mysql(
     let may_change_database = statements
         .iter()
         .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
-    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, database, may_change_database).await?;
+    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, Some(database), may_change_database).await?;
     let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
@@ -9156,6 +9164,47 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DBX_NAVICAT_MYSQL_SOCKET for an isolated MySQL instance"]
+    async fn mysql_no_database_replay_preserves_physical_session() {
+        let socket = std::env::var("DBX_NAVICAT_MYSQL_SOCKET").unwrap();
+        let opts = mysql_async::OptsBuilder::default().socket(Some(socket)).user(Some("root"));
+        let pool = db::mysql::MySqlPool::new(opts, 1);
+        let mut conn = db::mysql::get_conn_with_health_check(&pool).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap());
+        let key = "conn:session:no-default";
+        let mut config = test_connection_config(DatabaseType::Mysql);
+        config.id = "conn".into();
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(key.into(), PoolKind::Mysql(pool.clone(), crate::connection::MysqlMode::Normal))
+            })
+            .await;
+
+        let probe = "SELECT CONNECTION_ID(), DATABASE()";
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(""), true).await.unwrap();
+        let (id, initial): (u32, Option<String>) = conn.query_first(probe).await.unwrap().unwrap();
+        assert_eq!(initial, None);
+        conn.query_drop("USE information_schema").await.unwrap();
+        let expected = Some((id, Some("information_schema".to_owned())));
+        assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+
+        // Replaying the first result and refreshing the entire batch both require no default database.
+        for batch in [false, true] {
+            let error =
+                apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(""), batch).await.unwrap_err();
+            assert!(error.contains("without a default database"), "{error}");
+            assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+        }
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some("information_schema"), false)
+            .await
+            .unwrap();
+        assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_NAVICAT_MYSQL_SOCKET for an isolated MySQL instance"]
     async fn stateless_mysql_context_survives_pool_replacement_on_first_execution() {
         use mysql_async::prelude::Queryable;
         let socket = std::env::var("DBX_NAVICAT_MYSQL_SOCKET").unwrap();
@@ -9186,9 +9235,11 @@ mod tests {
             .await;
         // First execution after replacement must apply database context, not
         // consume the query with a false persistent-session-loss error.
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, &database, false).await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(&database), false).await.unwrap();
         assert_eq!(conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(), Some(database.clone()));
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, "information_schema", false).await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some("information_schema"), false)
+            .await
+            .unwrap();
         assert_eq!(
             conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(),
             Some("information_schema".into())

@@ -649,12 +649,18 @@ async function applyPendingSql() {
         }
         const passwordProof = passwordChange?.selfChange ? await connectionStore.preparePasswordRetirement(connection) : undefined;
         if (passwordProof && !passwordProof.runtimeReceipt) throw new Error(t("userAdmin.passwordChangedCleanupFailed"));
-        if (passwordProof && (
-          !sqlDialogOpen.value || pendingSql.value !== sql || generation !== previewGeneration || selectedUserKey.value !== subjectKey ||
-          (oracleAction && execution?.stopRequested) || props.connection.id !== connection.id ||
-          props.connection.password_retirement_proof !== passwordProof.credentialRevision ||
-          (passwordProof.ephemeralFingerprint !== undefined && connectionConfigFingerprint(props.connection) !== passwordProof.ephemeralFingerprint)
-        )) return undefined;
+        if (
+          passwordProof &&
+          (!sqlDialogOpen.value ||
+            pendingSql.value !== sql ||
+            generation !== previewGeneration ||
+            selectedUserKey.value !== subjectKey ||
+            (oracleAction && execution?.stopRequested) ||
+            props.connection.id !== connection.id ||
+            props.connection.password_retirement_proof !== passwordProof.credentialRevision ||
+            (passwordProof.ephemeralFingerprint !== undefined && connectionConfigFingerprint(props.connection) !== passwordProof.ephemeralFingerprint))
+        )
+          return undefined;
         let queryResults: Awaited<ReturnType<typeof api.executeMulti>>;
         try {
           if (oracleAction && execution) execution.dispatchedStepIds.add(execution.plan.steps[0].id);
@@ -714,13 +720,7 @@ async function applyPendingSql() {
             });
             if (execution) execution.retiring = false;
             if (passwordRetirement.value?.id === retirementId) passwordRetirement.value.retiring = false;
-            if (
-              retirement.status === "retired" &&
-              connectionIdentity.value === `${connection.id}:${retirement.fingerprint}` &&
-              selectedUserKey.value === displayedUser &&
-              passwordRetirement.value?.id === retirementId &&
-              (!execution || oracleExecution.value?.id === execution.id)
-            ) {
+            if (retirement.status === "retired" && connectionIdentity.value === `${connection.id}:${retirement.fingerprint}` && selectedUserKey.value === displayedUser && passwordRetirement.value?.id === retirementId && (!execution || oracleExecution.value?.id === execution.id)) {
               passwordReconnectRequired.value = true;
               passwordDialogOpen.value = false;
               toast(t("userAdmin.passwordChangedReconnect"), 8000);

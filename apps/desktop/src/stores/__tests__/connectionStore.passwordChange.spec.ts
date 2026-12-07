@@ -128,11 +128,7 @@ describe("connectionStore password retirement", () => {
     expect(api.disconnectDb).not.toHaveBeenCalled();
     expect(store.getConfig(config.id)).toMatchObject({ password: "", save_password: false });
     expect(store.getConfig("other-connection")?.password).toBe("other-secret");
-    expect(api.saveConnections).toHaveBeenCalledWith(
-      [],
-      [],
-      { retirePassword: { id: config.id, proof: retirementProof } },
-    );
+    expect(api.saveConnections).toHaveBeenCalledWith([], [], { retirePassword: { id: config.id, proof: retirementProof } });
     await expect(store.ensureConnected(config.id, { forceReconnect: true })).rejects.toThrow();
   });
 
@@ -199,8 +195,11 @@ describe("connectionStore password retirement", () => {
       let nextRevision = 0;
       api.saveConnections.mockImplementation(async (snapshot: ConnectionConfig[], _: string[], options: ConnectionSaveOptions) => {
         if (options.retirePassword) {
-          const result = passwordRetirementReply(persisted.find((connection) => connection.id === config.id)!, options);
-          persisted = persisted.map((connection) => connection.id === config.id ? result.connection : connection);
+          const result = passwordRetirementReply(
+            persisted.find((connection) => connection.id === config.id)!,
+            options,
+          );
+          persisted = persisted.map((connection) => (connection.id === config.id ? result.connection : connection));
           return result;
         }
         const saved = snapshot.map((connection) => ({ ...connection }));
@@ -286,11 +285,7 @@ describe("connectionStore password retirement", () => {
 
       expect(store.connections).toEqual(current);
       expect(api.saveConnections).toHaveBeenCalledTimes(1);
-      expect(api.saveConnections).toHaveBeenLastCalledWith(
-        [],
-        [],
-        { retirePassword: { id: config.id, proof: retirementProof } },
-      );
+      expect(api.saveConnections).toHaveBeenLastCalledWith([], [], { retirePassword: { id: config.id, proof: retirementProof } });
       expect(store.connectedIds.has(config.id)).toBe(reconnect);
       expect(store.activeConnectionId).toBe(active);
       expect(store.connectionErrors[config.id]).toBe(currentError);

@@ -1299,7 +1299,7 @@ pub async fn save_connections(
             let (connection, runtime_retired) =
                 state.app.retire_connection_password(request, &owner, false).await.map_err(connection_save_error)?;
             return Ok(Json(ConnectionSaveResult::PasswordRetired {
-                connection: state.protect_connection_response(connection),
+                connection: Box::new(state.protect_connection_response(connection)),
                 runtime_retired,
             }));
         }

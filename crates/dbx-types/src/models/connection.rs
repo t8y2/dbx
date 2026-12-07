@@ -238,7 +238,7 @@ pub enum ConnectionSaveResult {
         runtime_receipt: uuid::Uuid,
     },
     PasswordRetired {
-        connection: ConnectionResponse,
+        connection: Box<ConnectionResponse>,
         #[serde(rename = "runtimeRetired")]
         runtime_retired: bool,
     },

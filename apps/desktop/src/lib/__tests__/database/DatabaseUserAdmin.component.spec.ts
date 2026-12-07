@@ -664,9 +664,9 @@ describe("DatabaseUserAdmin Vastbase passwords", () => {
     store.connections = [{ ...storeConfig }];
     store.connectedIds.add(storeConfig.id);
     mocks.disconnectDb.mockResolvedValue(undefined);
-    mocks.saveConnections.mockImplementation(async (_rows, _ids, options: ConnectionSaveOptions) => options.preparePasswordRetirement
-      ? { runtimeReceipt: "fixture-runtime" }
-      : { connection: { ...store.getConfig(storeConfig.id), password: "", save_password: false, edit_revision: "retired-version", password_retirement_proof: "retired-proof" }, runtimeRetired: true });
+    mocks.saveConnections.mockImplementation(async (_rows, _ids, options: ConnectionSaveOptions) =>
+      options.preparePasswordRetirement ? { runtimeReceipt: "fixture-runtime" } : { connection: { ...store.getConfig(storeConfig.id), password: "", save_password: false, edit_revision: "retired-version", password_retirement_proof: "retired-proof" }, runtimeRetired: true },
+    );
     mocks.sessionCredentialStatus.mockResolvedValue(true);
     mocks.forgetSessionCredential.mockResolvedValue(undefined);
     mocks.loadSchemaCache.mockResolvedValue(null);
@@ -695,7 +695,12 @@ describe("DatabaseUserAdmin Vastbase passwords", () => {
     findButton("userAdmin.previewSql")!.click();
     await nextTick();
     let finishDdl!: (rows: []) => void;
-    mocks.executeMulti.mockImplementationOnce(() => new Promise<[]>((resolve) => { finishDdl = resolve; }));
+    mocks.executeMulti.mockImplementationOnce(
+      () =>
+        new Promise<[]>((resolve) => {
+          finishDdl = resolve;
+        }),
+    );
     findButton("userAdmin.applySql")!.click();
     await vi.waitFor(() => expect(finishDdl).toBeDefined());
     store.connections = [{ ...store.getConfig(storeConfig.id)!, name: "Renamed elsewhere", note: "Keep the newer note", edit_revision: "renamed-version" }];
@@ -724,7 +729,9 @@ describe("DatabaseUserAdmin Vastbase passwords", () => {
     let finishStatus!: () => void;
     mocks.saveConnections.mockImplementation(async (_rows, _ids, options: ConnectionSaveOptions) => {
       if (options.preparePasswordRetirement) return { runtimeReceipt: "fixture-runtime" };
-      await new Promise<void>((resolve) => { finishStatus = resolve; });
+      await new Promise<void>((resolve) => {
+        finishStatus = resolve;
+      });
       return { connection: { ...storeConfig, password: "", save_password: false, edit_revision: "retired-version", password_retirement_proof: "retired-proof" }, runtimeRetired: true };
     });
     mocks.forgetSessionCredential.mockResolvedValue(undefined);

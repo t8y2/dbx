@@ -1764,7 +1764,7 @@ async fn save_connection_configs_with_options(
         }
         if let Some(request) = &options.retire_password {
             let (connection, runtime_retired) = state.retire_connection_password(request, "", true).await?;
-            return Ok(ConnectionSaveResult::PasswordRetired { connection, runtime_retired });
+            return Ok(ConnectionSaveResult::PasswordRetired { connection: Box::new(connection), runtime_retired });
         }
     }
     if !options.browser_legacy_timeout_inheritance.is_empty() {

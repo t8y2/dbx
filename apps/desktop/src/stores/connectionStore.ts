@@ -6113,11 +6113,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const writes = rememberedPasswordWrites.get(config.id) ?? new Set<RememberedPasswordWrite>();
     const pending: RememberedPasswordWrite = {
       credentialProof: original.password_retirement_proof,
-      write: persistConnections(
-        [{ ...original, ...redisCredentials, password: config.password, save_password: true }],
-        usesExplicitRedisAuthentication(config) ? { redisSessionPasswordIds: [config.id] } : undefined,
-        { publish: false },
-      ),
+      write: persistConnections([{ ...original, ...redisCredentials, password: config.password, save_password: true }], usesExplicitRedisAuthentication(config) ? { redisSessionPasswordIds: [config.id] } : undefined, { publish: false }),
       ownedByRetirement: false,
     };
     writes.add(pending);
@@ -6659,9 +6655,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function retirePasswordAfterChange(connectionId: string, originalProof: import("@/types/database").PasswordRetirementProof, onCommitted?: (connection: ConnectionConfig) => void): Promise<{ status: "retired"; fingerprint: string } | { status: "skipped" }> {
-    const pending = originalProof.credentialRevision ? [...(rememberedPasswordWrites.get(connectionId) ?? [])].filter(
-      (write) => write.credentialProof === originalProof.credentialRevision && !write.ownedByRetirement,
-    ) : [];
+    const pending = originalProof.credentialRevision ? [...(rememberedPasswordWrites.get(connectionId) ?? [])].filter((write) => write.credentialProof === originalProof.credentialRevision && !write.ownedByRetirement) : [];
     for (const write of pending) write.ownedByRetirement = true;
     const matchesEphemeral = (row: ConnectionConfig) => row.one_time === true && connectionConfigFingerprint(row) === originalProof.ephemeralFingerprint;
     const ownsLocalConnection = () => {
@@ -6685,11 +6679,13 @@ export const useConnectionStore = defineStore("connection", () => {
       } catch (error) {
         if (!isConnectionEditConflict(error) || !pending.length) throw error;
         // Only a write initiated by this window can provide a replacement proof.
-        const ownProof = await Promise.any(pending.map(async ({ write }) => {
-          const [remembered] = await write;
-          if (!remembered?.password_retirement_proof) throw error;
-          return remembered.password_retirement_proof;
-        })).catch(() => undefined);
+        const ownProof = await Promise.any(
+          pending.map(async ({ write }) => {
+            const [remembered] = await write;
+            if (!remembered?.password_retirement_proof) throw error;
+            return remembered.password_retirement_proof;
+          }),
+        ).catch(() => undefined);
         if (!ownProof) throw error;
         result = await retire({ ...originalProof, credentialRevision: ownProof });
         acceptedProof = ownProof;
@@ -6699,9 +6695,7 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       const actual = normalizeConnection(result.connection, true);
       const live = getConfig(connectionId);
-      if (!live || (originalProof.credentialRevision
-        ? live.password_retirement_proof !== originalProof.credentialRevision && live.password_retirement_proof !== acceptedProof
-        : !matchesEphemeral(live))) {
+      if (!live || (originalProof.credentialRevision ? live.password_retirement_proof !== originalProof.credentialRevision && live.password_retirement_proof !== acceptedProof : !matchesEphemeral(live))) {
         return stopRetirementForChangedConfig();
       }
       onCommitted?.(actual);
@@ -12036,11 +12030,7 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function persistConnections(
-    nextConnections: ConnectionConfig[],
-    options?: import("@/types/database").ConnectionSaveOptions,
-    action: { create?: boolean; removed?: ConnectionConfig[]; publish?: false } = {},
-  ): Promise<ConnectionConfig[]> {
+  async function persistConnections(nextConnections: ConnectionConfig[], options?: import("@/types/database").ConnectionSaveOptions, action: { create?: boolean; removed?: ConnectionConfig[]; publish?: false } = {}): Promise<ConnectionConfig[]> {
     const pending = nextConnections.filter((connection) => !connection.one_time);
     const removed = (action.removed ?? []).filter((connection) => !connection.one_time);
     const revisions = new Map(nextConnections.map((connection) => [connection.id, connection.edit_revision]));
@@ -12066,9 +12056,7 @@ export const useConnectionStore = defineStore("connection", () => {
         saved = result.connections.map((row) => normalizeConnection(row, true));
       } else if (result && savesOracle) {
         const modes = result as import("@/types/database").SavedOracleModes;
-        saved = pending.map((connection) => connection.db_type === "oracle" && Object.prototype.hasOwnProperty.call(modes, connection.id)
-          ? { ...connection, oracle_connection_type: modes[connection.id] ?? undefined }
-          : connection);
+        saved = pending.map((connection) => (connection.db_type === "oracle" && Object.prototype.hasOwnProperty.call(modes, connection.id) ? { ...connection, oracle_connection_type: modes[connection.id] ?? undefined } : connection));
       }
     }
     const committed = [...saved, ...nextConnections.filter((connection) => connection.one_time)];
@@ -12182,12 +12170,14 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!revisions.size) return;
     const sequence = ++timeoutRefreshSequence;
     const browserLegacyTimeoutInheritance = browserValues
-      ? Object.fromEntries(rows.flatMap((row) => {
-          const revision = browserLegacyTimeoutRevisions.get(row.id);
-          if (!revision || revisions.get(row.id) !== revision) return [];
-          const inheritance = timeoutInheritanceOf(row);
-          return Object.values(inheritance).some(Boolean) ? [[row.id, { revision, inheritance }] as const] : [];
-        }))
+      ? Object.fromEntries(
+          rows.flatMap((row) => {
+            const revision = browserLegacyTimeoutRevisions.get(row.id);
+            if (!revision || revisions.get(row.id) !== revision) return [];
+            const inheritance = timeoutInheritanceOf(row);
+            return Object.values(inheritance).some(Boolean) ? [[row.id, { revision, inheritance }] as const] : [];
+          }),
+        )
       : {};
     const result = await api.saveConnections([], [], {
       refreshTimeoutIds: [...revisions.keys()],
@@ -12213,7 +12203,7 @@ export const useConnectionStore = defineStore("connection", () => {
       keepalive_interval_secs: keepaliveIntervalSecs,
     };
     if (Object.values(values).every((seconds) => seconds === undefined)) return;
-    connections.value = connections.value.map((row) => row.one_time ? withInheritedTimeouts(row, values) : row);
+    connections.value = connections.value.map((row) => (row.one_time ? withInheritedTimeouts(row, values) : row));
     if (isDesktop) {
       await refreshSavedConnectionTimeouts(connections.value);
     } else {

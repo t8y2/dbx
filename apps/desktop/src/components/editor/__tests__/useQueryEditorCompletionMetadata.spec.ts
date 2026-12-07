@@ -248,6 +248,23 @@ describe("QueryEditor completion metadata ownership", () => {
     expect(store.listCompletionColumns).not.toHaveBeenCalled();
   });
 
+  it("keeps reading the array the store refreshes in place after a snapshot load", async () => {
+    const { metadata, store } = createHarness();
+    const snapshot: SqlCompletionColumn[] = [{ name: "id", table: "users", dataType: "bigint" }];
+    store.listCompletionColumns.mockResolvedValue(snapshot);
+
+    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(true);
+    expect(metadata.cachedColumnsByTable.get("public.users")).toBe(snapshot);
+
+    // Background revalidation mutates the array held by the store index and
+    // therefore by this editor tab; no cache revision is needed.
+    snapshot.push({ name: "created_at", table: "users", dataType: "timestamp" });
+
+    expect(metadata.getCachedColumnsForTable({ name: "users" })?.map((column) => column.name)).toEqual(expect.arrayContaining(["id", "created_at"]));
+    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(true);
+    expect(metadata.cachedColumnsByTable.get("public.users")?.map((column) => column.name)).toContain("created_at");
+  });
+
   it("retries empty remote responses rather than marking them as loaded", async () => {
     const { metadata, store } = createHarness();
     store.listCompletionColumns.mockResolvedValueOnce([]).mockResolvedValueOnce(columns);

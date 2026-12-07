@@ -671,6 +671,43 @@ describe("connectionStore timeout recovery", () => {
     expect(store.getConfig("shared")).toMatchObject({ host: "latest.example.test", edit_revision: "window-b", query_timeout_secs: 60 });
   });
 
+  it("keeps a local deletion and addition when a previously read connection list arrives later", async () => {
+    const old = postgresConnection({ id: "old", edit_revision: "original", connect_timeout_inherit: false, query_timeout_inherit: false });
+    let resolveRead!: (rows: ConnectionConfig[]) => void;
+    const loadConnections = vi.fn().mockResolvedValueOnce([old]).mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+    const saveConnections = vi.fn().mockImplementation(async (rows: ConnectionConfig[]) => ({
+      connections: rows.map((row) => ({ ...row, edit_revision: "accepted" })),
+    }));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      deleteTableVGroupsForConnection: vi.fn().mockResolvedValue(undefined),
+      loadEditorSettings: vi.fn().mockResolvedValue({ timeoutInheritanceMigrationVersion: 2 }),
+      loadConnections,
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveConnections,
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+      savePinnedTreeNodeIds: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await store.initFromDisk();
+    const reloading = store.reloadFromDisk();
+    await vi.waitFor(() => expect(loadConnections).toHaveBeenCalledTimes(2));
+    await store.removeConnections(["old"]);
+    await store.addConnection(postgresConnection({ id: "new" }));
+    resolveRead([old]);
+    await reloading;
+
+    expect(store.getConfig("old")).toBeUndefined();
+    expect(store.getConfig("new")).toMatchObject({ id: "new", edit_revision: "accepted" });
+    expect(saveConnections).toHaveBeenCalledTimes(2);
+  });
+
   it("defaults missing write/idle-disconnect/keepalive inherit flags to false for existing connections", async () => {
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({

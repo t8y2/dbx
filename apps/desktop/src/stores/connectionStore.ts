@@ -13162,20 +13162,21 @@ export const useConnectionStore = defineStore("connection", () => {
             saved = await api.loadConnections(settingsStore.editorSettings.sidebarShowUserAdmin !== false);
           }
         }
-        const loadedConnections = saved.map((row) => normalizeConnection(row, row.edit_revision !== undefined)).map((loadedConfig) => {
-          const currentConfig = connections.value.find((connection) => connection.id === loadedConfig.id);
-          const starting = startingConfigs.get(loadedConfig.id);
-          if (currentConfig && (!starting || currentConfig.edit_revision !== starting.revision || connectionConfigFingerprint(currentConfig) !== starting.fingerprint)) {
-            return currentConfig;
-          }
-          return loadedConfig;
+        const liveConfigs = new Map(connections.value.map((connection) => [connection.id, connection]));
+        const changedDuringRead = (connection: ConnectionConfig) => {
+          const starting = startingConfigs.get(connection.id);
+          return !starting || connection.edit_revision !== starting.revision || connectionConfigFingerprint(connection) !== starting.fingerprint;
+        };
+        const loadedConnections = saved.flatMap((row) => {
+          const current = liveConfigs.get(row.id);
+          if (!current && startingConfigs.has(row.id)) return [];
+          if (current && changedDuringRead(current)) return [current];
+          return [normalizeConnection(row, row.edit_revision !== undefined)];
         });
         const loadedIds = new Set(loadedConnections.map((connection) => connection.id));
-        // One-time deep-link connections are intentionally filtered from disk
-        // persistence. Keep them in the live list when an unrelated disk reload
-        // (for example, the scheduled-backup poll) completes while they are open.
-        const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
-        connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
+        // Include runtime-only connections and rows changed after the read began.
+        const liveChanges = connections.value.filter((connection) => !loadedIds.has(connection.id) && (connection.one_time || changedDuringRead(connection)));
+        connections.value = [...loadedConnections, ...liveChanges];
         if (isDesktop) {
           const inherited = loadedConnections.filter((row) => row.connect_timeout_inherit || row.query_timeout_inherit || row.write_timeout_inherit || row.idle_disconnect_inherit || row.keepalive_interval_inherit);
           await refreshSavedConnectionTimeouts(inherited);

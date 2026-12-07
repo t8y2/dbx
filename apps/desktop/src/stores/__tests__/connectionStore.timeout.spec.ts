@@ -673,9 +673,8 @@ describe("connectionStore timeout recovery", () => {
 
   it("sends the browser's legacy inheritance only for an explicit global change and renews its revision", async () => {
     const old = postgresConnection({ id: "legacy", edit_revision: "first", query_timeout_secs: 30 });
-    const saveConnections = vi.fn().mockResolvedValueOnce({
-      timeouts: [{ id: "legacy", query_timeout_secs: 60, edit_revision: "second" }],
-    }).mockResolvedValueOnce({
+    let finishFirst!: (result: import("@/types/database").ConnectionSaveResult) => void;
+    const saveConnections = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; })).mockResolvedValueOnce({
       timeouts: [{ id: "legacy", query_timeout_secs: 90, edit_revision: "third" }],
     });
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -694,8 +693,13 @@ describe("connectionStore timeout recovery", () => {
     await store.initFromDisk();
     expect(saveConnections).not.toHaveBeenCalled();
     expect(store.getConfig("legacy")).toMatchObject({ query_timeout_secs: 30, query_timeout_inherit: true });
-    await store.applyGlobalTimeouts({ queryTimeoutSecs: 60 });
-    await store.applyGlobalTimeouts({ queryTimeoutSecs: 90 });
+    const first = store.applyGlobalTimeouts({ queryTimeoutSecs: 60 });
+    await vi.waitFor(() => expect(saveConnections).toHaveBeenCalledTimes(1));
+    const second = store.applyGlobalTimeouts({ queryTimeoutSecs: 90 });
+    await Promise.resolve();
+    expect(saveConnections).toHaveBeenCalledTimes(1);
+    finishFirst({ timeouts: [{ id: "legacy", query_timeout_secs: 60, edit_revision: "second" }] });
+    await Promise.all([first, second]);
 
     expect(saveConnections.mock.calls.map(([, , options]) => options.browserLegacyTimeoutInheritance.legacy.revision)).toEqual(["first", "second"]);
     expect(saveConnections.mock.calls[0][2].browserLegacyTimeoutInheritance.legacy.inheritance).toMatchObject({ query_timeout_inherit: true, write_timeout_inherit: false });

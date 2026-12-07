@@ -542,6 +542,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_password_retirement_preserves_a_rename_and_a_newer_runtime_credential() {
+        use dbx_core::models::connection::{ConnectionSaveResult, PasswordRetirementProof, PasswordRetirementRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.db");
+        let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
+        let other = dbx_core::persistence::test_storage::open(&path).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        let initial: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "name": "Before", "db_type": "postgres", "host": "original.example.test",
+            "port": 5432, "username": "user", "password": "old-fixture", "save_password": true
+        }))
+        .unwrap();
+        other.save_connections(std::slice::from_ref(&initial)).await.unwrap();
+        let opened = super::load_connection_responses(&state).await.unwrap().remove(0);
+        let credential_revision = opened.password_retirement_proof.unwrap();
+        state.begin_connection_attempt("fixture").await;
+        state.session_credentials.set("", "fixture", "temporary-old");
+        state
+            .update_connection_pools(|pools| pools.insert("fixture".into(), dbx_core::connection::PoolKind::Nacos))
+            .await;
+        let mut request = PasswordRetirementRequest {
+            id: "fixture".into(),
+            proof: PasswordRetirementProof { credential_revision: credential_revision.clone(), runtime_receipt: None },
+        };
+        let ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt } =
+            super::save_connection_configs_with_options(
+                &state,
+                &[],
+                vec![],
+                super::ConnectionSaveOptions {
+                    prepare_password_retirement: Some(request.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a captured runtime receipt");
+        };
+        request.proof.runtime_receipt = Some(runtime_receipt);
+
+        let mut renamed = initial;
+        renamed.name = "Renamed in another window".into();
+        renamed.note = "Keep the newer note".into();
+        other.save_connections(std::slice::from_ref(&renamed)).await.unwrap();
+        assert_eq!(
+            other.load_connections_for_edit().await.unwrap()[0].password_retirement_proof.as_deref(),
+            Some(credential_revision.as_str())
+        );
+        state.begin_connection_attempt("fixture").await;
+        state.session_credentials.set("", "fixture", "temporary-new");
+        state
+            .update_connection_pools(|pools| pools.insert("fixture".into(), dbx_core::connection::PoolKind::Nacos))
+            .await;
+        let ConnectionSaveResult::PasswordRetired { connection, runtime_retired } =
+            super::save_connection_configs_with_options(
+                &state,
+                &[],
+                vec![],
+                super::ConnectionSaveOptions { retire_password: Some(request.clone()), ..Default::default() },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a password retirement response");
+        };
+        assert!(!runtime_retired);
+        assert!(state.has_connection_pools("fixture").await);
+        assert_eq!(state.session_credentials.get("", "fixture").as_deref(), Some("temporary-new"));
+        let actual = other.load_connections_for_edit().await.unwrap().remove(0);
+        assert_eq!(actual.edit_revision, connection.edit_revision);
+        assert_eq!(actual.config.name, renamed.name);
+        assert_eq!(actual.config.note, renamed.note);
+        assert!(!actual.config.save_password);
+        assert!(actual.config.password.is_empty());
+
+        renamed.password = "new-fixture".into();
+        other.save_connections(&[renamed]).await.unwrap();
+        let error = super::save_connection_configs_with_options(
+            &state,
+            &[],
+            vec![],
+            super::ConnectionSaveOptions { retire_password: Some(request), ..Default::default() },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, dbx_core::storage::CONNECTION_EDIT_CONFLICT);
+        assert_eq!(other.load_connections().await.unwrap()[0].password, "new-fixture");
+    }
+
+    #[tokio::test]
     async fn desktop_guarded_connection_save_rejects_stale_windows_and_restores_only_an_absent_id() {
         use dbx_core::models::connection::{
             ConnectionSaveConditions, ConnectionSaveResult, ConnectionTimeoutInheritance,
@@ -1650,6 +1742,27 @@ async fn save_connection_configs_with_options(
     options: ConnectionSaveOptions,
 ) -> Result<ConnectionSaveResult, String> {
     let _durable_io = state.persisted_connection_io.lock().await;
+    if options.prepare_password_retirement.is_some() || options.retire_password.is_some() {
+        if !configs.is_empty()
+            || !removed_ids.is_empty()
+            || options.conditions.is_some()
+            || !options.refresh_timeout_ids.is_empty()
+            || options.refresh_timeout_values.is_some()
+            || !options.browser_legacy_timeout_inheritance.is_empty()
+            || (options.prepare_password_retirement.is_some() && options.retire_password.is_some())
+        {
+            return Err("Password retirement cannot be combined with other connection writes".to_string());
+        }
+        if let Some(request) = &options.prepare_password_retirement {
+            let runtime_receipt =
+                state.prepare_password_retirement(&request.id, &request.proof.credential_revision, "").await?;
+            return Ok(ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt });
+        }
+        if let Some(request) = &options.retire_password {
+            let (connection, runtime_retired) = state.retire_connection_password(request, "").await?;
+            return Ok(ConnectionSaveResult::PasswordRetired { connection, runtime_retired });
+        }
+    }
     if !options.browser_legacy_timeout_inheritance.is_empty() {
         return Err("Legacy browser inheritance is not available on desktop".to_string());
     }

@@ -150,6 +150,7 @@ export interface ConnectionConfig {
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
   /** Opaque version of the persisted target returned by the connection API. */
   edit_revision?: string;
+  password_retirement_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -306,6 +307,18 @@ export interface ConnectionSaveOptions {
   refreshTimeoutIds?: string[];
   refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id" | "edit_revision">;
   browserLegacyTimeoutInheritance?: Record<string, { revision: string; inheritance: ConnectionTimeoutInheritance }>;
+  preparePasswordRetirement?: PasswordRetirementRequest;
+  retirePassword?: PasswordRetirementRequest;
+}
+
+export interface PasswordRetirementProof {
+  credentialRevision: string;
+  runtimeReceipt?: string;
+}
+
+export interface PasswordRetirementRequest {
+  id: string;
+  proof: PasswordRetirementProof;
 }
 
 export interface ConnectionTimeoutInheritance {
@@ -318,7 +331,13 @@ export interface ConnectionTimeoutInheritance {
 
 export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "edit_revision" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
 export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
-export type ConnectionSaveResult = SavedOracleModes | { connections: ConnectionConfig[] } | { timeouts: ConnectionTimeoutRefresh[] } | null;
+export type ConnectionSaveResult =
+  | SavedOracleModes
+  | { connections: ConnectionConfig[] }
+  | { timeouts: ConnectionTimeoutRefresh[] }
+  | { runtimeReceipt: string }
+  | { connection: ConnectionConfig; runtimeRetired: boolean }
+  | null;
 
 export type OracleConnectVariant = "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name";
 

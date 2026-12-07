@@ -1272,6 +1272,35 @@ pub async fn save_connections(
     Json(body): Json<SaveConnectionsRequest>,
 ) -> Result<Json<ConnectionSaveResult>, AppError> {
     let _durable_io = state.app.persisted_connection_io.lock().await;
+    if body.options.prepare_password_retirement.is_some() || body.options.retire_password.is_some() {
+        if !body.configs.is_empty()
+            || !body.removed_ids.is_empty()
+            || body.options.conditions.is_some()
+            || !body.options.refresh_timeout_ids.is_empty()
+            || body.options.refresh_timeout_values.is_some()
+            || !body.options.browser_legacy_timeout_inheritance.is_empty()
+            || (body.options.prepare_password_retirement.is_some() && body.options.retire_password.is_some())
+        {
+            return Err(AppError::bad_request("Password retirement cannot be combined with other connection writes"));
+        }
+        let owner = connection_credential_owner(&state, &headers);
+        if let Some(request) = &body.options.prepare_password_retirement {
+            let runtime_receipt = state
+                .app
+                .prepare_password_retirement(&request.id, &request.proof.credential_revision, &owner)
+                .await
+                .map_err(connection_save_error)?;
+            return Ok(Json(ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt }));
+        }
+        if let Some(request) = &body.options.retire_password {
+            let (connection, runtime_retired) =
+                state.app.retire_connection_password(request, &owner).await.map_err(connection_save_error)?;
+            return Ok(Json(ConnectionSaveResult::PasswordRetired {
+                connection: state.protect_connection_response(connection),
+                runtime_retired,
+            }));
+        }
+    }
     if !body.options.refresh_timeout_ids.is_empty() {
         if !body.configs.is_empty() || !body.removed_ids.is_empty() || body.options.conditions.is_some() {
             return Err(AppError::bad_request("A timeout refresh cannot save or remove connections"));
@@ -2436,6 +2465,77 @@ for line in sys.stdin:
             state.app.storage.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(),
             Some("sid")
         );
+    }
+
+    #[tokio::test]
+    async fn web_password_retirement_keeps_another_login_and_rejects_a_replaced_target() {
+        use dbx_core::models::connection::{PasswordRetirementProof, PasswordRetirementRequest};
+
+        let (state, dir) = test_web_state().await;
+        let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "retire-web", "name": "Saved", "db_type": "postgres", "host": "old.example.test",
+            "port": 5432, "username": "user", "password": "old-fixture", "save_password": true
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&fixture)).await.unwrap();
+        let load = || {
+            load_connections(State(state.clone()), cookie_headers("old-owner"), Query(LoadConnectionsQuery::default()))
+        };
+        let Json(mut opened) = load().await.unwrap();
+        let opened = opened.remove(0);
+        let mut request = PasswordRetirementRequest {
+            id: "retire-web".into(),
+            proof: PasswordRetirementProof {
+                credential_revision: opened.password_retirement_proof.unwrap(),
+                runtime_receipt: None,
+            },
+        };
+        let owner_headers = cookie_headers("old-owner");
+        let owner = super::connection_credential_owner(&state, &owner_headers);
+        state.app.begin_connection_attempt("retire-web").await;
+        state.app.session_credentials.set(&owner, "retire-web", "older-temp");
+        let commit = |options| {
+            save_connections(
+                State(state.clone()),
+                cookie_headers("old-owner"),
+                Json(SaveConnectionsRequest { configs: vec![], removed_ids: vec![], options }),
+            )
+        };
+        let Json(ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt }) =
+            commit(ConnectionSaveOptions { prepare_password_retirement: Some(request.clone()), ..Default::default() })
+                .await
+                .unwrap()
+        else {
+            panic!("expected a captured runtime receipt")
+        };
+        request.proof.runtime_receipt = Some(runtime_receipt);
+        let mut replaced = fixture.clone();
+        replaced.host = "new.example.test".into();
+        replaced.password = "new-fixture".into();
+        state.app.storage.save_connections(&[replaced]).await.unwrap();
+        let error = commit(ConnectionSaveOptions { retire_password: Some(request.clone()), ..Default::default() })
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+        assert_eq!(state.app.session_credentials.get(&owner, "retire-web").as_deref(), Some("older-temp"));
+        assert_eq!(state.app.storage.load_connections().await.unwrap()[0].password, "new-fixture");
+
+        // The same real target and password can still be retired after a metadata edit.
+        let mut renamed = fixture;
+        renamed.name = "New display name".into();
+        state.app.storage.save_connections(&[renamed]).await.unwrap();
+        state.app.begin_connection_attempt("retire-web").await;
+        state.app.session_credentials.set(&owner, "retire-web", "newer-temp");
+        let Json(ConnectionSaveResult::PasswordRetired { connection, runtime_retired }) =
+            commit(ConnectionSaveOptions { retire_password: Some(request), ..Default::default() }).await.unwrap()
+        else {
+            panic!("expected retirement of the matching password")
+        };
+        assert!(!runtime_retired);
+        assert_eq!(connection.config.name, "New display name");
+        assert!(connection.config.password.is_empty());
+        assert_eq!(state.app.session_credentials.get(&owner, "retire-web").as_deref(), Some("newer-temp"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

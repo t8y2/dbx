@@ -179,6 +179,23 @@ pub struct ConnectionSaveOptions {
     pub refresh_timeout_ids: Vec<String>,
     pub refresh_timeout_values: Option<ConnectionTimeoutValues>,
     pub browser_legacy_timeout_inheritance: HashMap<String, BrowserLegacyTimeoutInheritance>,
+    pub prepare_password_retirement: Option<PasswordRetirementRequest>,
+    pub retire_password: Option<PasswordRetirementRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordRetirementRequest {
+    pub id: String,
+    pub proof: PasswordRetirementProof,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordRetirementProof {
+    pub credential_revision: String,
+    #[serde(default)]
+    pub runtime_receipt: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -209,8 +226,21 @@ pub struct ConnectionTimeoutInheritance {
 #[serde(untagged)]
 pub enum ConnectionSaveResult {
     Legacy(Option<HashMap<String, Option<String>>>),
-    Guarded { connections: Vec<ConnectionResponse> },
-    Refreshed { timeouts: Vec<ConnectionTimeoutRefresh> },
+    Guarded {
+        connections: Vec<ConnectionResponse>,
+    },
+    Refreshed {
+        timeouts: Vec<ConnectionTimeoutRefresh>,
+    },
+    PasswordRetirementPrepared {
+        #[serde(rename = "runtimeReceipt")]
+        runtime_receipt: uuid::Uuid,
+    },
+    PasswordRetired {
+        connection: ConnectionResponse,
+        #[serde(rename = "runtimeRetired")]
+        runtime_retired: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -904,6 +934,8 @@ pub struct ConnectionResponse {
     pub jdbc_dialect: Option<JdbcDialectHint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_retirement_proof: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub timeout_inheritance: Option<ConnectionTimeoutInheritance>,
 }
@@ -911,11 +943,11 @@ pub struct ConnectionResponse {
 impl ConnectionResponse {
     pub fn from_config(config: ConnectionConfig) -> Self {
         let jdbc_dialect = jdbc_dialect_hint(&config);
-        Self { config, jdbc_dialect, edit_revision: None, timeout_inheritance: None }
+        Self { config, jdbc_dialect, edit_revision: None, password_retirement_proof: None, timeout_inheritance: None }
     }
 
     pub fn with_jdbc_dialect(config: ConnectionConfig, jdbc_dialect: Option<JdbcDialectHint>) -> Self {
-        Self { config, jdbc_dialect, edit_revision: None, timeout_inheritance: None }
+        Self { config, jdbc_dialect, edit_revision: None, password_retirement_proof: None, timeout_inheritance: None }
     }
 
     pub fn with_edit_version(mut self, revision: String, inheritance: Option<ConnectionTimeoutInheritance>) -> Self {

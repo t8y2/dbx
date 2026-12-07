@@ -235,6 +235,15 @@ pub struct ConnectionPoolReceipt {
     publication: PoolPublication,
 }
 
+struct PasswordRetirementRuntime {
+    connection_id: String,
+    owner: String,
+    captured_at: Instant,
+    server_attempt: Option<u64>,
+    pools: Vec<ConnectionPoolReceipt>,
+    credential: Option<crate::session_credentials::SessionCredentialWriteToken>,
+}
+
 impl ConnectionPoolReceipt {
     pub fn oracle_connect_variant(&self) -> Option<OracleConnectVariant> {
         self.publication.oracle_connect_variant
@@ -586,6 +595,7 @@ pub struct AppState {
     pub configs: RwLock<HashMap<String, ConnectionConfig>>,
     /// Serializes durable connection saves and reloads through runtime publication.
     pub persisted_connection_io: tokio::sync::Mutex<()>,
+    password_retirement_runtimes: tokio::sync::Mutex<HashMap<uuid::Uuid, PasswordRetirementRuntime>>,
     pub running_queries: RunningQueries,
     pub routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry,
     pub tunnels: Arc<TunnelManager>,
@@ -2435,6 +2445,7 @@ impl AppState {
             shared_resource_budgets: std::sync::Mutex::new(HashMap::new()),
             configs: RwLock::new(HashMap::new()),
             persisted_connection_io: tokio::sync::Mutex::new(()),
+            password_retirement_runtimes: tokio::sync::Mutex::new(HashMap::new()),
             running_queries: RunningQueries::default(),
             routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry::default(),
             tunnels: Arc::new(TunnelManager::new(data_dir)),
@@ -3436,6 +3447,99 @@ impl AppState {
 
     pub async fn discard_connection_pool_receipt(&self, receipt: &ConnectionPoolReceipt) {
         self.remove_stale_pool_if_current(&receipt.pool_key, &receipt.publication).await;
+    }
+
+    pub async fn prepare_password_retirement(
+        &self,
+        connection_id: &str,
+        credential_proof: &str,
+        owner: &str,
+    ) -> Result<uuid::Uuid, String> {
+        self.storage.verify_password_retirement_proof(connection_id, credential_proof).await?;
+        let _mutation = self.lock_connection_mutation(connection_id).await;
+        let server_attempt =
+            self.connection_attempts.read().await.get(connection_id).map(|attempt| attempt.server_attempt);
+        let pools = self
+            .connections
+            .read()
+            .await
+            .publications
+            .iter()
+            .filter_map(|(key, publication)| {
+                let owner_matches = publication.redis_credential_owner.as_deref().is_none_or(|stored| stored == owner)
+                    && (!self.session_credentials.has_pool_owner(key)
+                        || !self.session_credentials.pool_owner_mismatch(key, owner));
+                (owner_matches && pool_key_belongs_to_connection(key, connection_id))
+                    .then(|| ConnectionPoolReceipt { pool_key: key.clone(), publication: publication.clone() })
+            })
+            .collect();
+        let credential = self.session_credentials.current_write_token(owner, connection_id);
+        let receipt = uuid::Uuid::new_v4();
+        let mut runtimes = self.password_retirement_runtimes.lock().await;
+        runtimes.retain(|_, previous| previous.captured_at.elapsed() < Duration::from_secs(300));
+        runtimes.insert(
+            receipt,
+            PasswordRetirementRuntime {
+                connection_id: connection_id.to_owned(),
+                owner: owner.to_owned(),
+                captured_at: Instant::now(),
+                server_attempt,
+                pools,
+                credential,
+            },
+        );
+        Ok(receipt)
+    }
+
+    pub async fn retire_connection_password(
+        &self,
+        request: &dbx_types::models::connection::PasswordRetirementRequest,
+        owner: &str,
+    ) -> Result<(dbx_types::models::connection::ConnectionResponse, bool), String> {
+        let connection =
+            self.storage.retire_saved_connection_password(&request.id, &request.proof.credential_revision).await?;
+        let captured = if let Some(receipt) = request.proof.runtime_receipt {
+            let mut runtimes = self.password_retirement_runtimes.lock().await;
+            if runtimes.get(&receipt).is_some_and(|runtime| {
+                runtime.connection_id == request.id
+                    && runtime.owner == owner
+                    && runtime.captured_at.elapsed() < Duration::from_secs(300)
+            }) {
+                runtimes.remove(&receipt)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(captured) = captured else {
+            return Ok((connection, false));
+        };
+        let _mutation = self.lock_connection_mutation(&request.id).await;
+        if let Some(credential) = &captured.credential {
+            self.session_credentials.remove_if_current(credential);
+        }
+        let current_attempt =
+            self.connection_attempts.read().await.get(&request.id).map(|attempt| attempt.server_attempt);
+        if current_attempt != captured.server_attempt {
+            return Ok((connection, false));
+        }
+
+        // Preserve runtime configuration published by unrelated paths. Only
+        // clear the login password fields on the matching live target.
+        if let Some(runtime) = self.configs.write().await.get_mut(&request.id) {
+            let mut updated = runtime.clone();
+            updated.save_password = false;
+            updated.password.clear();
+            if connection_password_retirement_context(updated)
+                == connection_password_retirement_context(connection.config.clone())
+            {
+                runtime.save_password = false;
+                runtime.password.clear();
+            }
+        }
+        futures::future::join_all(captured.pools.iter().map(|pool| self.discard_connection_pool_receipt(pool))).await;
+        Ok((connection, true))
     }
 
     pub async fn pool_handle_for_receipt(&self, receipt: &ConnectionPoolReceipt) -> Option<PoolKind> {
@@ -9563,57 +9667,65 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
 /// scope and therefore do not change which account a transient password
 /// belongs to.
 pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
-    fn normalize(mut config: ConnectionConfig) -> ConnectionConfig {
-        normalize_rocketmq_runtime_credentials(&mut config);
-        config.name.clear();
-        config.note.clear();
-        config.driver_label = None;
-        config.default_schema = None;
-        config.visible_databases = None;
-        config.visible_schemas = None;
-        config.show_system_schemas = false;
-        config.sidebar_auto_load_all_tables = false;
-        config.show_database_links = None;
-        config.show_native_jobs = None;
-        config.show_user_admin = None;
-        config.color = None;
-        config.watermark = None;
-        config.docs_notes_path = None;
-        config.connect_timeout_secs = 0;
-        config.query_timeout_secs = 0;
-        config.idle_timeout_secs = 0;
-        config.keepalive_interval_secs = 0;
-        config.redis_key_filter = None;
-        config.redis_key_separator.clear();
-        config.redis_scan_page_size = None;
-        config.redis_database_aliases.clear();
-        config.one_time = false;
-        config.read_only = false;
-        config.is_production = false;
-        config.production_databases.clear();
-        config.database_info = None;
+    connection_session_credential_context(a.clone()) == connection_session_credential_context(b.clone())
+}
 
-        if config.db_type == DatabaseType::Nacos {
-            if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
-                external.remove("managedNamespaces");
-                external.remove("managed_namespaces");
-                if !config.save_password {
-                    for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
-                        if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
-                            auth.insert("password".to_string(), serde_json::Value::String(String::new()));
-                        }
+pub(crate) fn connection_password_retirement_context(config: ConnectionConfig) -> ConnectionConfig {
+    let mut config = connection_session_credential_context(config);
+    config.write_timeout_secs = 0;
+    config.idle_disconnect_secs = 0;
+    config.keepalive_interval_secs = 0;
+    config
+}
+
+fn connection_session_credential_context(mut config: ConnectionConfig) -> ConnectionConfig {
+    normalize_rocketmq_runtime_credentials(&mut config);
+    config.name.clear();
+    config.note.clear();
+    config.driver_label = None;
+    config.default_schema = None;
+    config.visible_databases = None;
+    config.visible_schemas = None;
+    config.show_system_schemas = false;
+    config.sidebar_auto_load_all_tables = false;
+    config.show_database_links = None;
+    config.show_native_jobs = None;
+    config.show_user_admin = None;
+    config.color = None;
+    config.watermark = None;
+    config.docs_notes_path = None;
+    config.connect_timeout_secs = 0;
+    config.query_timeout_secs = 0;
+    config.idle_timeout_secs = 0;
+    config.keepalive_interval_secs = 0;
+    config.redis_key_filter = None;
+    config.redis_key_separator.clear();
+    config.redis_scan_page_size = None;
+    config.redis_database_aliases.clear();
+    config.one_time = false;
+    config.read_only = false;
+    config.is_production = false;
+    config.production_databases.clear();
+    config.database_info = None;
+
+    if config.db_type == DatabaseType::Nacos {
+        if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external.remove("managedNamespaces");
+            external.remove("managed_namespaces");
+            if !config.save_password {
+                for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
+                    if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
+                        auth.insert("password".to_string(), serde_json::Value::String(String::new()));
                     }
                 }
             }
         }
-        if !config.save_password {
-            config.password.clear();
-            connection_secrets::clear_redis_transient_credentials(&mut config);
-        }
-        config
     }
-
-    normalize(a.clone()) == normalize(b.clone())
+    if !config.save_password {
+        config.password.clear();
+        connection_secrets::clear_redis_transient_credentials(&mut config);
+    }
+    config
 }
 
 fn uses_owner_scoped_connection_pool(config: &ConnectionConfig) -> bool {

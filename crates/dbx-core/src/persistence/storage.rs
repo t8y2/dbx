@@ -8308,6 +8308,65 @@ impl Storage {
         .await
     }
 
+    pub async fn verify_password_retirement_proof(&self, id: &str, expected: &str) -> Result<(), String> {
+        use super::connection_edits;
+        let id = id.to_owned();
+        let expected = expected.to_owned();
+        let codec = self.secret_codec(false).ok();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let json = connection_edits::load_row(&tx, &id)?.ok_or_else(|| CONNECTION_EDIT_CONFLICT.to_owned())?;
+            let state = connection_edits::read_edit_storage_state(&tx, &id)?;
+            let actual = connection_edits::password_retirement_proof(&id, &json, &state, codec.as_ref())?;
+            if actual != expected {
+                return Err(CONNECTION_EDIT_CONFLICT.to_owned());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn retire_saved_connection_password(
+        &self,
+        id: &str,
+        expected: &str,
+    ) -> Result<dbx_types::models::connection::ConnectionResponse, String> {
+        use super::connection_edits;
+        let id = id.to_owned();
+        let expected = expected.to_owned();
+        let codec = self.secret_codec(false).ok();
+        let snapshot = self
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                let json = connection_edits::load_row(&tx, &id)?.ok_or_else(|| CONNECTION_EDIT_CONFLICT.to_owned())?;
+                let state = connection_edits::read_edit_storage_state(&tx, &id)?;
+                let actual = connection_edits::password_retirement_proof(&id, &json, &state, codec.as_ref())?;
+                if actual != expected {
+                    return Err(CONNECTION_EDIT_CONFLICT.to_owned());
+                }
+                let mut row: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&json).map_err(|error| error.to_string())?;
+                row.insert("save_password".to_owned(), false.into());
+                row.insert("password".to_owned(), String::new().into());
+                let json = serde_json::to_string(&row).map_err(|error| error.to_string())?;
+                tx.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", (&json, &id))
+                    .map_err(|error| error.to_string())?;
+                tx.execute("DELETE FROM connection_secrets WHERE connection_id = ?1 AND key = 'password'", [&id])
+                    .map_err(|error| error.to_string())?;
+                let settings = connection_edits::read_editor_settings(&tx)?;
+                let state = connection_edits::read_edit_storage_state(&tx, &id)?;
+                let version = Some(connection_edits::edit_version_from_state(&settings, &id, &json, &state)?);
+                tx.commit().map_err(|error| error.to_string())?;
+                Ok(SavedConnectionSnapshot { id, json, state, version })
+            })
+            .await?;
+        self.hydrate_saved_connection(&snapshot)?
+            .map(|saved| saved.response)
+            .ok_or_else(|| "The committed connection could not be read".to_owned())
+    }
+
     pub async fn save_connection_batch(
         &self,
         configs: &[ConnectionConfig],
@@ -8419,9 +8478,14 @@ impl Storage {
                     if let Some(settings) = &settings {
                         let raw = connection_edits::load_row(&tx, &config.id)?
                             .ok_or_else(|| CONNECTION_EDIT_CONFLICT.to_string())?;
-                        let version = connection_edits::edit_version(&tx, settings, &config.id, &raw)?;
-                        Ok(ConnectionResponse::from_config(config.canonicalized())
-                            .with_edit_version(version.revision, version.inheritance))
+                        let state = connection_edits::read_edit_storage_state(&tx, &config.id)?;
+                        let version = connection_edits::edit_version_from_state(settings, &config.id, &raw, &state)?;
+                        let proof =
+                            connection_edits::password_retirement_proof(&config.id, &raw, &state, Some(&codec))?;
+                        let mut response = ConnectionResponse::from_config(config.canonicalized())
+                            .with_edit_version(version.revision, version.inheritance);
+                        response.password_retirement_proof = Some(proof);
+                        Ok(response)
                     } else {
                         Ok(ConnectionResponse::from_config(config))
                     }
@@ -9185,7 +9249,24 @@ impl Storage {
             .filter(|json| json != &snapshot.json);
         let response = ConnectionResponse::from_config(config.canonicalized());
         let response = match &snapshot.version {
-            Some(version) => response.with_edit_version(version.revision.clone(), version.inheritance),
+            Some(version) => {
+                let codec = snapshot
+                    .state
+                    .secrets
+                    .iter()
+                    .any(|(_, _, encrypted)| encrypted.as_ref().is_some_and(|value| !value.is_empty()))
+                    .then(|| self.secret_codec(false))
+                    .transpose()?;
+                let proof = super::connection_edits::password_retirement_proof(
+                    &snapshot.id,
+                    &snapshot.json,
+                    &snapshot.state,
+                    codec.as_ref(),
+                )?;
+                let mut response = response.with_edit_version(version.revision.clone(), version.inheritance);
+                response.password_retirement_proof = Some(proof);
+                response
+            }
             None => response,
         };
         Ok(Some(HydratedSavedConnection { response, json, secrets: secrets.repairs }))

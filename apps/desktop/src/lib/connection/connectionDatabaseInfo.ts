@@ -132,6 +132,7 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
     watermark: _watermark,
     jdbc_dialect: _jdbcDialect,
     edit_revision: _editRevision,
+    password_retirement_proof: _passwordRetirementProof,
     ...submittedConfig
   } = config;
   const serialized = JSON.stringify(stableValue({ config: submittedConfig, sourceName }));

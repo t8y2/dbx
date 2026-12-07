@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 
+use super::secret_codec::SecretCodec;
 use super::storage::APP_STATE_EDITOR_SETTINGS_KEY;
 
 pub const CONFLICT: &str = "CONNECTION_EDIT_CONFLICT: The saved connection changed. Reload and try again.";
@@ -271,6 +272,34 @@ pub(super) fn edit_version_from_state(
     }
     let mut target = Value::Object(target);
     stable_json(&mut target);
+    let revision = sign(&(id, &state.generation, target, &state.secrets, flags))?;
+    Ok(EditVersion { revision, inheritance })
+}
+
+pub(super) fn password_retirement_proof(
+    id: &str,
+    raw: &str,
+    state: &EditStorageState,
+    codec: Option<&SecretCodec>,
+) -> Result<String, String> {
+    let config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    let config = crate::connection::connection_password_retirement_context(config);
+    let mut target = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    stable_json(&mut target);
+    let mut credentials = Vec::with_capacity(state.secrets.len());
+    for (key, plaintext, encrypted) in &state.secrets {
+        let secret = match encrypted.as_deref().filter(|value| !value.is_empty()) {
+            Some(encrypted) => {
+                codec.ok_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_owned())?.decrypt(id, key, encrypted)?
+            }
+            None => plaintext.clone(),
+        };
+        credentials.push((key, secret));
+    }
+    sign(&("password-retirement", id, target, credentials))
+}
+
+fn sign(proof: &impl serde::Serialize) -> Result<String, String> {
     // Include the actual stored credentials in the condition without exposing
     // them or allowing the client to guess a legacy plaintext value offline.
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
@@ -281,10 +310,9 @@ pub(super) fn edit_version_from_state(
         key
     });
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("valid connection edit key");
-    let proof = serde_json::to_vec(&(id, &state.generation, target, &state.secrets, flags))
-        .map_err(|error| error.to_string())?;
+    let proof = serde_json::to_vec(proof).map_err(|error| error.to_string())?;
     mac.update(&proof);
-    Ok(EditVersion { revision: format!("{:x}", mac.finalize().into_bytes()), inheritance })
+    Ok(format!("{:x}", mac.finalize().into_bytes()))
 }
 
 pub(super) fn load_row(conn: &Connection, id: &str) -> Result<Option<String>, String> {

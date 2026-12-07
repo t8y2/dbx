@@ -5525,6 +5525,8 @@ export default withEnglishFallback({
     loadFailed: "載入資料庫失敗：{message}",
   },
   visibleSchemas: {
+    excludeSelected: "排除選取的 Schema",
+    excludedCount: "已排除 {count} 個 Schema",
     applyToOtherDatabases: "套用至其他可見資料庫",
     applyToOtherDatabasesHint: "覆寫同一連線下包含所選 Schema 的可見資料庫的現有篩選。",
     batchSaveFailed: "無法套用 Schema 篩選：{message}",

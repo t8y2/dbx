@@ -5847,6 +5847,8 @@ export default withEnglishFallback({
     loadFailed: "โหลดฐานข้อมูลไม่สำเร็จ: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "ยกเว้นสคีมาที่เลือก",
+    excludedCount: "ยกเว้น {count} สคีมา",
     applyToOtherDatabases: "ใช้กับฐานข้อมูลอื่นที่แสดงอยู่",
     applyToOtherDatabasesHint: "แทนที่ตัวกรองของฐานข้อมูลที่แสดงอยู่ในการเชื่อมต่อนี้และมีสคีมาที่เลือกอย่างน้อยหนึ่งรายการ",
     batchSaveFailed: "ใช้ตัวกรองสคีมาไม่ได้: {message}",

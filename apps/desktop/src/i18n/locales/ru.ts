@@ -5670,6 +5670,8 @@ export default withEnglishFallback({
     loadFailed: "Не удалось загрузить базы данных: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "Исключить выбранные схемы",
+    excludedCount: "Исключено схем: {count}",
     applyToOtherDatabases: "Применить к другим видимым базам данных",
     applyToOtherDatabasesHint: "Заменяет фильтры видимых баз данных этого подключения, в которых есть хотя бы одна выбранная схема.",
     batchSaveFailed: "Не удалось применить фильтры схем: {message}",

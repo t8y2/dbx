@@ -6036,6 +6036,8 @@ export default {
     loadFailed: "Failed to load databases: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "Exclude selected schemas",
+    excludedCount: "{count} schemas excluded",
     applyToOtherDatabases: "Apply to other visible databases",
     applyToOtherDatabasesHint: "Replace filters in visible databases on this connection that contain any selected schema.",
     batchSaveFailed: "Could not apply schema filters: {message}",

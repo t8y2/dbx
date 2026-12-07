@@ -829,10 +829,21 @@ pub async fn list_schemas_core_with_visible_filter(
     database: &str,
     apply_visible_filter: bool,
 ) -> Result<Vec<String>, String> {
-    retry_metadata_connection(state, connection_id, Some(database), || {
+    let mut schemas = retry_metadata_connection(state, connection_id, Some(database), || {
         list_schemas_once(state, connection_id, database, apply_visible_filter)
     })
-    .await
+    .await?;
+    if apply_visible_filter {
+        let config = connection_config(state, connection_id).await;
+        let key = if database == "_" { "" } else { database };
+        if let Some(excluded) =
+            config.as_ref().and_then(|config| config.excluded_schemas.as_ref()).and_then(|filters| filters.get(key))
+        {
+            let excluded: std::collections::HashSet<_> = excluded.iter().collect();
+            schemas.retain(|schema| !excluded.contains(schema));
+        }
+    }
+    Ok(schemas)
 }
 
 pub async fn list_schema_infos_core(
@@ -4019,6 +4030,7 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            excluded_schemas: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,

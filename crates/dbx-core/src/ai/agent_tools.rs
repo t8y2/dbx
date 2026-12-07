@@ -2154,6 +2154,7 @@ for line in sys.stdin:
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            excluded_schemas: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,

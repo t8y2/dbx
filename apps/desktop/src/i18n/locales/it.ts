@@ -5545,6 +5545,8 @@ export default withEnglishFallback({
     loadFailed: "Impossibile caricare i database: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "Escludi gli schemi selezionati",
+    excludedCount: "{count} schemi esclusi",
     applyToOtherDatabases: "Applica agli altri database visibili",
     applyToOtherDatabasesHint: "Sostituisce i filtri dei database visibili di questa connessione che contengono almeno uno degli schemi selezionati.",
     batchSaveFailed: "Impossibile applicare i filtri degli schemi: {message}",

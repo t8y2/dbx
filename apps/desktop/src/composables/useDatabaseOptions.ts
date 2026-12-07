@@ -8,7 +8,10 @@ import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDiale
 import type { CatalogInfo, ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 
-type NamespaceOptionsConnection = Pick<ConnectionConfig, "database" | "db_type" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_driver_class" | "jdbc_driver_paths" | "visible_databases" | "visible_database_patterns" | "visible_schemas" | "username" | "show_system_schemas"> &
+type NamespaceOptionsConnection = Pick<
+  ConnectionConfig,
+  "database" | "db_type" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_driver_class" | "jdbc_driver_paths" | "visible_databases" | "visible_database_patterns" | "visible_schemas" | "excluded_schemas" | "username" | "show_system_schemas"
+> &
   Partial<Pick<ConnectionConfig, "database_info">>;
 export function catalogDatabaseOptionsKey(connectionId: string, catalog: string): string {
   return `${connectionId}:${catalog}`;

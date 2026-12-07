@@ -4732,6 +4732,8 @@ export default withEnglishFallback({
     loadFailed: "Gagal memuat database: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "Kecualikan skema yang dipilih",
+    excludedCount: "{count} skema dikecualikan",
     title: "Filter Skema",
     detailLabel: "Skema yang terlihat",
     detailActionLabel: 'Konfigurasikan skema yang terlihat untuk "{connection}"',

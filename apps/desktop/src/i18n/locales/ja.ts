@@ -5910,6 +5910,8 @@ export default withEnglishFallback({
     loadFailed: "データベースの読み込みに失敗しました: {message}",
   },
   visibleSchemas: {
+    excludeSelected: "選択したスキーマを除外",
+    excludedCount: "{count} 個のスキーマを除外",
     applyToOtherDatabases: "ほかの表示中のデータベースにも適用",
     applyToOtherDatabasesHint: "この接続で、選択したスキーマを含む表示中のデータベースのフィルターを置き換えます。",
     batchSaveFailed: "スキーマフィルターを適用できませんでした：{message}",

@@ -5956,6 +5956,8 @@ export default withEnglishFallback({
     loadFailed: "加载数据库失败：{message}",
   },
   visibleSchemas: {
+    excludeSelected: "排除选中的 Schema",
+    excludedCount: "已排除 {count} 个 Schema",
     applyToOtherDatabases: "应用到其他可见数据库",
     applyToOtherDatabasesHint: "覆盖同一连接下含有已选 Schema 的可见数据库的现有筛选。",
     batchSaveFailed: "无法应用 Schema 筛选：{message}",

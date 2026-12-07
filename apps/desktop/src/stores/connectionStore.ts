@@ -5809,25 +5809,25 @@ export const useConnectionStore = defineStore("connection", () => {
     rebuildTreeNodes();
   }
 
-  async function setVisibleSchemas(connectionId: string, database: string, schemaNames: string[]) {
+  async function setVisibleSchemas(connectionId: string, database: string, schemaNames: string[], exclude = false) {
     const config = getConfig(connectionId);
     if (!config) return;
     const key = database || "";
-    await updateVisibleSchemasConfig(connectionId, new Map([[key, schemaNames]]));
+    await updateVisibleSchemasConfig(connectionId, new Map([[key, schemaNames]]), exclude);
     await reloadSchemaChildren(connectionId, database);
   }
 
   async function clearVisibleSchemas(connectionId: string, database: string) {
     const config = getConfig(connectionId);
-    if (!config || !config.visible_schemas) return;
+    if (!config || (!config.visible_schemas && !config.excluded_schemas)) return;
     const key = database || "";
     await updateVisibleSchemasConfig(connectionId, new Map([[key, undefined]]));
     await reloadSchemaChildren(connectionId, database);
   }
 
-  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[], currentAction: "none" | "clear" | "set" = "set") {
+  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[], currentAction: "none" | "clear" | "set" = "set", exclude = false) {
     const config = getConfig(connectionId);
-    if (!config || !schemaNames.length) return;
+    if (!config || (!schemaNames.length && currentAction !== "clear")) return;
     const revision = connectionStateRevision(connectionId);
     const databases = await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases");
     const visibleDatabases = filterDatabaseNamesForConnection(
@@ -5841,7 +5841,7 @@ export const useConnectionStore = defineStore("connection", () => {
       selections.set(database, schemaNames);
     }
     for (const name of new Set(visibleDatabases)) {
-      if (name === database) continue;
+      if (name === database || !schemaNames.length) continue;
       const schemas = await withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, name), `schemas for ${name}`);
       const matching = normalizeVisibleSchemaSelection(schemaNames, schemas);
       if (matching.length) selections.set(name, matching);
@@ -5851,22 +5851,26 @@ export const useConnectionStore = defineStore("connection", () => {
     }
 
     // Resolve the whole selection before persisting so metadata errors cannot leave a partial update.
-    await updateVisibleSchemasConfig(connectionId, selections);
+    await updateVisibleSchemasConfig(connectionId, selections, exclude);
     await reloadSchemaChildren(connectionId, ...selections.keys());
   }
 
-  async function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>) {
+  async function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>, exclude = false) {
     const idx = connections.value.findIndex((connection) => connection.id === connectionId);
     if (idx < 0) return;
     const nextSchemas = new Map(Object.entries(connections.value[idx].visible_schemas ?? {}));
+    const nextExcluded = new Map(Object.entries(connections.value[idx].excluded_schemas ?? {}));
+    const [activeSchemas, inactiveSchemas] = exclude ? [nextExcluded, nextSchemas] : [nextSchemas, nextExcluded];
     for (const [database, schemaNames] of selections) {
-      if (schemaNames) nextSchemas.set(database, schemaNames);
-      else nextSchemas.delete(database);
+      inactiveSchemas.delete(database);
+      if (schemaNames) activeSchemas.set(database, schemaNames);
+      else activeSchemas.delete(database);
     }
     const nextConnections = [...connections.value];
     nextConnections[idx] = {
       ...nextConnections[idx],
       visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined,
+      excluded_schemas: nextExcluded.size ? Object.fromEntries(nextExcluded) : undefined,
     };
     await persistConnections(nextConnections);
     connections.value = nextConnections;
@@ -5879,14 +5883,17 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config) return;
     const visibleSchemas = config.visible_schemas?.[database];
     const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
+    const excludedSchemas = config.excluded_schemas?.[database];
+    const renamedExcludedSchemas = excludedSchemas?.includes(oldName) ? [...new Set(excludedSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
     const updateDefaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database;
-    if (!renamedVisibleSchemas && !updateDefaultSchema) return;
+    if (!renamedVisibleSchemas && !renamedExcludedSchemas && !updateDefaultSchema) return;
 
     const updated = [...connections.value];
     updated[index] = {
       ...config,
       default_schema: updateDefaultSchema ? newName : config.default_schema,
       visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [database]: renamedVisibleSchemas } : config.visible_schemas,
+      excluded_schemas: renamedExcludedSchemas ? { ...config.excluded_schemas, [database]: renamedExcludedSchemas } : config.excluded_schemas,
     };
     await persistConnections(updated);
     connections.value = updated;

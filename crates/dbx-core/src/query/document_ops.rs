@@ -571,38 +571,84 @@ async fn mongo_agent_cleanup_orphaned_gridfs_chunks(
         .await;
 }
 
-fn assemble_and_validate_gridfs_chunks(
-    expected_length: i64,
-    raw_chunks: &[serde_json::Value],
-) -> Result<Vec<u8>, String> {
+/// Hard ceiling on a single GridFS download assembled over the Legacy Agent.
+///
+/// The agent answers with one JSON-RPC line per call, so the whole file has to
+/// fit in `MAX_AGENT_RESPONSE_BYTES` as base64-inflated Extended JSON. The cap
+/// below is the largest payload we can safely assemble in memory, and it is
+/// enforced against the *metadata* length before any chunk is fetched.
+pub const MAX_GRIDFS_DOWNLOAD_BYTES: i64 = 256 * 1024 * 1024;
+
+/// Number of chunk documents requested per Legacy Agent round trip.
+const GRIDFS_DOWNLOAD_CHUNK_BATCH: i64 = 16;
+
+/// Validates the metadata length before any chunk is fetched or allocated.
+fn validate_gridfs_expected_length(expected_length: i64) -> Result<usize, String> {
     if expected_length < 0 {
         return Err(format!("Invalid GridFS file metadata: negative length {expected_length}"));
     }
+    if expected_length > MAX_GRIDFS_DOWNLOAD_BYTES {
+        return Err(format!(
+            "GridFS file length {expected_length} bytes exceeds the {MAX_GRIDFS_DOWNLOAD_BYTES} byte Legacy Agent download limit"
+        ));
+    }
+    usize::try_from(expected_length)
+        .map_err(|_| format!("Invalid GridFS file metadata: unsupported length {expected_length}"))
+}
 
-    let mut bytes = if expected_length > 0 { Vec::with_capacity(expected_length as usize) } else { Vec::new() };
-    let mut expected_n: i64 = 0;
+/// Appends one already-fetched batch of chunk documents onto `bytes`.
+///
+/// The buffer is never pre-sized from the metadata length: it grows with the
+/// bytes actually received, so corrupt metadata can no longer trigger a huge
+/// allocation before validation reports the problem.
+fn append_and_validate_gridfs_chunks(
+    expected_length: usize,
+    raw_chunks: &[serde_json::Value],
+    bytes: &mut Vec<u8>,
+    expected_n: &mut i64,
+) -> Result<(), String> {
     for raw in raw_chunks {
         let chunk_n = json_number_to_i64(raw.get("n"))
             .ok_or_else(|| "GridFS chunk missing valid 'n' sequence field".to_string())?;
-        if chunk_n != expected_n {
+        if chunk_n != *expected_n {
             return Err(format!(
                 "Corrupt GridFS file: chunk index gap, expected chunk n={expected_n}, but got n={chunk_n}"
             ));
         }
         let doc = mongo_driver::json_object_to_document_extended_json(raw)?;
         let chunk_bytes = mongo_driver::extract_gridfs_chunk_bytes(&doc)?;
+        if bytes.len().saturating_add(chunk_bytes.len()) > expected_length {
+            return Err(format!(
+                "GridFS file length mismatch: metadata specifies {expected_length} bytes, but chunk n={chunk_n} pushes the assembled payload past that length"
+            ));
+        }
         bytes.extend_from_slice(&chunk_bytes);
-        expected_n += 1;
+        *expected_n += 1;
     }
+    Ok(())
+}
 
-    if bytes.len() != expected_length as usize {
+/// Final length check once every batch has been appended.
+fn finish_gridfs_assembly(expected_length: usize, bytes: Vec<u8>, expected_n: i64) -> Result<Vec<u8>, String> {
+    if bytes.len() != expected_length {
         return Err(format!(
             "GridFS file length mismatch: metadata specifies {expected_length} bytes, but found {} bytes across {expected_n} chunks",
             bytes.len()
         ));
     }
-
     Ok(bytes)
+}
+
+#[cfg(test)]
+fn assemble_and_validate_gridfs_chunks(
+    expected_length: i64,
+    raw_chunks: &[serde_json::Value],
+) -> Result<Vec<u8>, String> {
+    let expected_length = validate_gridfs_expected_length(expected_length)?;
+    let mut bytes = Vec::new();
+    let mut expected_n: i64 = 0;
+    append_and_validate_gridfs_chunks(expected_length, raw_chunks, &mut bytes, &mut expected_n)?;
+    finish_gridfs_assembly(expected_length, bytes, expected_n)
 }
 
 async fn mongo_agent_download_gridfs_file(
@@ -631,38 +677,54 @@ async fn mongo_agent_download_gridfs_file(
     let Some(raw_file_doc) = raw_file_doc else {
         return Err("GridFS file not found".to_string());
     };
-    let expected_length = json_number_to_i64(raw_file_doc.get("length"))
+    let metadata_length = json_number_to_i64(raw_file_doc.get("length"))
         .ok_or_else(|| "GridFS file metadata missing 'length' field".to_string())?;
-    if expected_length < 0 {
-        return Err(format!("Invalid GridFS file metadata: negative length {expected_length}"));
-    }
+    let expected_length = validate_gridfs_expected_length(metadata_length)?;
 
     let chunks_filter = serde_json::json!({ "files_id": canonical_id }).to_string();
-    let chunks_params = serde_json::json!({
-        "database": database,
-        "collection": format!("{bucket}.chunks"),
-        "filter": chunks_filter,
-        "sort": r#"{"n":1}"#,
-        "skip": 0,
-        "limit": 0,
-    });
+    let chunks_collection = format!("{bucket}.chunks");
 
-    let chunks_res = match client.mongo_find_documents_extended_json::<DocumentQueryResult>(chunks_params.clone()).await
-    {
-        Ok(res) => res,
-        Err(err) if crate::mongo_ops::is_unknown_agent_method_error(&err, "find_documents_extended_json") => {
-            client.mongo_find_documents::<DocumentQueryResult>(chunks_params).await?
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut expected_n: i64 = 0;
+    let mut skip: i64 = 0;
+    loop {
+        let chunks_params = serde_json::json!({
+            "database": database,
+            "collection": &chunks_collection,
+            "filter": &chunks_filter,
+            "sort": r#"{"n":1}"#,
+            "skip": skip,
+            "limit": GRIDFS_DOWNLOAD_CHUNK_BATCH,
+        });
+
+        let chunks_res =
+            match client.mongo_find_documents_extended_json::<DocumentQueryResult>(chunks_params.clone()).await {
+                Ok(res) => res,
+                Err(err) if crate::mongo_ops::is_unknown_agent_method_error(&err, "find_documents_extended_json") => {
+                    client.mongo_find_documents::<DocumentQueryResult>(chunks_params).await?
+                }
+                Err(err) => return Err(err),
+            };
+
+        let raw_chunks = if let Some(ext) = chunks_res.extended_documents.filter(|d| !d.is_empty()) {
+            ext
+        } else {
+            chunks_res.documents
+        };
+        if raw_chunks.is_empty() {
+            break;
         }
-        Err(err) => return Err(err),
-    };
+        let fetched = raw_chunks.len() as i64;
 
-    let raw_chunks = if let Some(ext) = chunks_res.extended_documents.filter(|d| !d.is_empty()) {
-        ext
-    } else {
-        chunks_res.documents
-    };
+        append_and_validate_gridfs_chunks(expected_length, &raw_chunks, &mut bytes, &mut expected_n)?;
 
-    assemble_and_validate_gridfs_chunks(expected_length, &raw_chunks)
+        if fetched < GRIDFS_DOWNLOAD_CHUNK_BATCH {
+            break;
+        }
+        skip += fetched;
+    }
+
+    finish_gridfs_assembly(expected_length, bytes, expected_n)
 }
 
 async fn mongo_agent_insert_documents_checked(
@@ -1981,6 +2043,110 @@ mod tests {
 
         // Length mismatch: chunk data longer than metadata length fails
         let err_long = assemble_and_validate_gridfs_chunks(5, &valid_chunks).unwrap_err();
-        assert!(err_long.contains("length mismatch: metadata specifies 5 bytes, but found 12 bytes"));
+        assert!(err_long.contains("length mismatch: metadata specifies 5 bytes"));
+    }
+
+    #[test]
+    fn rejects_abnormal_gridfs_metadata_length_before_allocating() {
+        use super::{assemble_and_validate_gridfs_chunks, validate_gridfs_expected_length, MAX_GRIDFS_DOWNLOAD_BYTES};
+
+        // Metadata larger than the Legacy Agent download ceiling is rejected up front.
+        let err = validate_gridfs_expected_length(MAX_GRIDFS_DOWNLOAD_BYTES + 1).unwrap_err();
+        assert!(err.contains("exceeds the"), "expected limit error, got: {err}");
+        assert!(err.contains(&MAX_GRIDFS_DOWNLOAD_BYTES.to_string()));
+
+        // Absurd metadata length must not reach the assembly buffer at all.
+        let err_huge = validate_gridfs_expected_length(i64::MAX).unwrap_err();
+        assert!(err_huge.contains("exceeds the"), "expected limit error, got: {err_huge}");
+
+        // The boundary itself is accepted.
+        assert_eq!(
+            validate_gridfs_expected_length(MAX_GRIDFS_DOWNLOAD_BYTES).unwrap(),
+            MAX_GRIDFS_DOWNLOAD_BYTES as usize
+        );
+        assert_eq!(validate_gridfs_expected_length(0).unwrap(), 0);
+
+        // Assembly also refuses to grow past the metadata length mid-stream,
+        // so a lying length field cannot make the buffer balloon.
+        use base64::Engine;
+        let oversized = vec![serde_json::json!({
+            "n": 0,
+            "data": {
+                "$binary": {
+                    "base64": base64::engine::general_purpose::STANDARD.encode(vec![0u8; 4096]),
+                    "subType": "00"
+                }
+            }
+        })];
+        let err_overflow = assemble_and_validate_gridfs_chunks(16, &oversized).unwrap_err();
+        assert!(
+            err_overflow.contains("length mismatch: metadata specifies 16 bytes"),
+            "expected early overflow error, got: {err_overflow}"
+        );
+    }
+
+    #[test]
+    fn detects_gridfs_chunk_gaps_across_download_batches() {
+        use super::{append_and_validate_gridfs_chunks, finish_gridfs_assembly, GRIDFS_DOWNLOAD_CHUNK_BATCH};
+        use base64::Engine;
+
+        let chunk = |n: i64, payload: &[u8]| {
+            serde_json::json!({
+                "n": n,
+                "data": {
+                    "$binary": {
+                        "base64": base64::engine::general_purpose::STANDARD.encode(payload),
+                        "subType": "00"
+                    }
+                }
+            })
+        };
+
+        let batch = GRIDFS_DOWNLOAD_CHUNK_BATCH as usize;
+        let total_chunks = batch * 2;
+        let payload = b"x";
+        let expected_length = total_chunks * payload.len();
+
+        // A gap that only appears on the second batch boundary is still caught.
+        let mut bytes = Vec::new();
+        let mut expected_n: i64 = 0;
+        let first_batch: Vec<serde_json::Value> = (0..batch as i64).map(|n| chunk(n, payload)).collect();
+        append_and_validate_gridfs_chunks(expected_length, &first_batch, &mut bytes, &mut expected_n).unwrap();
+        assert_eq!(expected_n, batch as i64);
+
+        let mut missing_n = batch as i64 + 1;
+        let second_batch: Vec<serde_json::Value> = (0..batch as i64)
+            .map(|_| {
+                let n = missing_n;
+                missing_n += 1;
+                chunk(n, payload)
+            })
+            .collect();
+        let err =
+            append_and_validate_gridfs_chunks(expected_length, &second_batch, &mut bytes, &mut expected_n).unwrap_err();
+        assert!(
+            err.contains("chunk index gap") && err.contains(&format!("expected chunk n={batch}")),
+            "expected cross-batch gap error, got: {err}"
+        );
+
+        // Contiguous batches assemble cleanly through the same incremental path.
+        let mut clean_bytes = Vec::new();
+        let mut clean_n: i64 = 0;
+        for batch_index in 0..2 {
+            let start = (batch_index * batch) as i64;
+            let docs: Vec<serde_json::Value> = (start..start + batch as i64).map(|n| chunk(n, payload)).collect();
+            append_and_validate_gridfs_chunks(expected_length, &docs, &mut clean_bytes, &mut clean_n).unwrap();
+        }
+        let assembled = finish_gridfs_assembly(expected_length, clean_bytes, clean_n).unwrap();
+        assert_eq!(assembled.len(), expected_length);
+        assert_eq!(clean_n, total_chunks as i64);
+
+        // A short final batch (missing trailing chunks) reports a length mismatch.
+        let mut short_bytes = Vec::new();
+        let mut short_n: i64 = 0;
+        let short_batch: Vec<serde_json::Value> = (0..batch as i64).map(|n| chunk(n, payload)).collect();
+        append_and_validate_gridfs_chunks(expected_length, &short_batch, &mut short_bytes, &mut short_n).unwrap();
+        let err_short = finish_gridfs_assembly(expected_length, short_bytes, short_n).unwrap_err();
+        assert!(err_short.contains("length mismatch"), "expected length mismatch, got: {err_short}");
     }
 }

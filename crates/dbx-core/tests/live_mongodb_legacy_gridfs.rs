@@ -331,13 +331,80 @@ async fn gridfs_full_lifecycle_runs_over_the_legacy_agent() {
             .await;
     }
 
-    // 13. Delete single file
+    // 13. Cross-batch chunk gap: the download pages chunks in bounded batches,
+    // so a missing chunk on a batch boundary must still be rejected.
+    // 40 chunks spans three 16-chunk download batches.
+    let cross_batch_binary = vec![0x7eu8; chunk_size * 40];
+    let cross_batch_id =
+        upload_gridfs_file_core(&state, id, &database, bucket, "cross_batch.bin", &cross_batch_binary, None)
+            .await
+            .unwrap();
+
+    let downloaded_cross_batch =
+        download_gridfs_file_core(&state, id, &database, bucket, &cross_batch_id).await.unwrap();
+    assert_eq!(downloaded_cross_batch, cross_batch_binary, "batched download must return identical bytes");
+
+    // Delete chunk n=16, the first chunk of the second download batch.
+    {
+        let mut client = agent_client.lock().await;
+        let delete_chunk_filter = serde_json::json!({
+            "files_id": { "$oid": &cross_batch_id },
+            "n": 16,
+        })
+        .to_string();
+        let delete_res = client
+            .mongo_delete_documents::<serde_json::Value>(serde_json::json!({
+                "database": &database,
+                "collection": format!("{bucket}.chunks"),
+                "filter": &delete_chunk_filter,
+                "filter_json": &delete_chunk_filter,
+                "many": false,
+            }))
+            .await;
+        assert!(delete_res.is_ok(), "delete cross-batch chunk failed: {:?}", delete_res);
+    }
+    let cross_batch_err = download_gridfs_file_core(&state, id, &database, bucket, &cross_batch_id).await.unwrap_err();
+    assert!(
+        cross_batch_err.contains("chunk index gap") && cross_batch_err.contains("expected chunk n=16"),
+        "expected cross-batch chunk gap error, got: {cross_batch_err}"
+    );
+    delete_gridfs_file_core(&state, id, &database, bucket, &cross_batch_id).await.unwrap();
+
+    // 14. Corrupt metadata length: an oversized `length` must be rejected
+    // before any chunk is fetched or any buffer is allocated.
+    let lying_length_id =
+        upload_gridfs_file_core(&state, id, &database, bucket, "lying_length.bin", &vec![0x33u8; 1024], None)
+            .await
+            .unwrap();
+    {
+        let mut client = agent_client.lock().await;
+        let update_filter = serde_json::json!({ "_id": { "$oid": &lying_length_id } }).to_string();
+        let update_res = client
+            .mongo_update_documents::<serde_json::Value>(serde_json::json!({
+                "database": &database,
+                "collection": format!("{bucket}.files"),
+                "filter_json": &update_filter,
+                "update_json": r#"{"$set":{"length":{"$numberLong":"9223372036854775807"}}}"#,
+                "many": false,
+            }))
+            .await;
+        assert!(update_res.is_ok(), "corrupt metadata length update failed: {:?}", update_res);
+    }
+    let lying_length_err =
+        download_gridfs_file_core(&state, id, &database, bucket, &lying_length_id).await.unwrap_err();
+    assert!(
+        lying_length_err.contains("exceeds the") && lying_length_err.contains("download limit"),
+        "expected metadata length limit error, got: {lying_length_err}"
+    );
+    delete_gridfs_file_core(&state, id, &database, bucket, &lying_length_id).await.unwrap();
+
+    // 15. Delete single file
     delete_gridfs_file_core(&state, id, &database, bucket, &file_id_1).await.unwrap();
     let files_after_delete = list_gridfs_files_core(&state, id, &database, bucket, None, None).await.unwrap();
     assert_eq!(files_after_delete.len(), 1);
     assert_eq!(files_after_delete[0].id, file_id_2);
 
-    // 14. Delete entire bucket
+    // 16. Delete entire bucket
     delete_gridfs_bucket_core(&state, id, &database, bucket).await.unwrap();
     let buckets_after_delete = list_gridfs_buckets_core(&state, id, &database, None, None).await.unwrap();
     assert!(!buckets_after_delete.iter().any(|b| b.name == bucket));

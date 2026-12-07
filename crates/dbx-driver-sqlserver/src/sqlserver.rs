@@ -5870,9 +5870,10 @@ mod tests {
             assert!(sqlserver_tls_policy(Mode::Windows, Some(params)).is_err(), "expected error for {params}");
         }
 
-        // SQL username/password authentication keeps existing compatibility behavior.
+        // Unspecified encryption stays compatible for SQL credentials. Explicit
+        // opt-outs are honored only for SQL credentials, as checked above.
         assert_eq!(sqlserver_tls_policy(Mode::SqlServer, None), Ok(Policy::LegacyCompatible));
-        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, Some("encrypt=false")), Ok(Policy::LegacyCompatible));
+        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, Some("encrypt=false")), Ok(Policy::NotRequired));
         assert_eq!(
             sqlserver_tls_policy(Mode::SqlServer, Some("trustServerCertificate=true")),
             Ok(Policy::LegacyCompatible)

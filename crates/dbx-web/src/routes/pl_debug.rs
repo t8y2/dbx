@@ -1204,6 +1204,60 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn configuration_load_does_not_block_a_save_to_the_same_connection() {
+        let (_directory, state, routes) = fixture(true).await;
+        configure_agent(&state, &routes).await;
+        let original = state.app.configs.read().await["conn"].clone().canonicalized();
+        state.app.configs.write().await.insert("conn".into(), original.clone());
+        let mut persisted = original;
+        persisted.host = "127.0.0.2".into();
+        state.app.storage.save_connections(std::slice::from_ref(&persisted)).await.unwrap();
+        start_session(&state, &routes, "first").await;
+        let driver = state.app.agent_manager.driver_dir("oracle");
+        std::fs::write(driver.join("delay-close"), "ready").unwrap();
+        let address = routes.address;
+        let load = tokio::spawn(async move {
+            reqwest::Client::new()
+                .get(format!("http://{address}/connection/list"))
+                .header("cookie", "dbx_session=first")
+                .send()
+                .await
+                .unwrap()
+        });
+        wait_events(&state, "pl_debug_close", 1).await;
+        persisted.host = "127.0.0.3".into();
+        let save = tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(format!("http://{address}/connection/save"))
+                .header("cookie", "dbx_session=first")
+                .json(&serde_json::json!({"configs":[persisted],"removedIds":[]}))
+                .send()
+                .await
+                .unwrap()
+        });
+        let save_waiting_at_fence = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while state.app.persisted_connection_io.try_lock().is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        std::fs::write(driver.join("close-gate"), "ready").unwrap();
+        save_waiting_at_fence.expect("save did not reach the persistence lock");
+        let (loaded, saved) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::try_join!(load, save) })
+                .await
+                .expect("connection list and save blocked each other")
+                .unwrap();
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(loaded.status(), StatusCode::OK);
+        let configs: Value = loaded.json().await.unwrap();
+        let loaded = configs.as_array().unwrap().iter().find(|config| config["id"] == "conn").unwrap();
+        assert_eq!(loaded["host"], "127.0.0.3");
+        assert_eq!(state.app.configs.read().await["conn"].host, "127.0.0.3");
+        state.app.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
     async fn configuration_load_and_save_with_no_effect_on_a_debugger_do_not_require_its_owner() {
         let (_directory, state, routes) = fixture(true).await;
         configure_agent(&state, &routes).await;

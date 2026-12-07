@@ -10606,7 +10606,7 @@ mod tests {
         let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
             "id": "password-fixture", "name": "Temporary", "db_type": "postgres",
             "host": "temporary.example.test", "port": 5432, "username": "fixture-user",
-            "one_time": true, "save_password": false
+            "password": "", "one_time": true, "save_password": false
         }))
         .unwrap();
         let id = fixture.id.clone();

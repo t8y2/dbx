@@ -1594,12 +1594,13 @@ pub async fn load_connections(
     headers: HeaderMap,
     Query(query): Query<LoadConnectionsQuery>,
 ) -> Result<Json<Vec<ConnectionResponse>>, AppError> {
-    let _durable_io = state.app.persisted_connection_io.lock().await;
     if let Some(visible) = query.legacy_sidebar_show_user_admin {
+        let _durable_io = state.app.persisted_connection_io.lock().await;
         state.app.storage.migrate_sidebar_user_admin_visibility(visible).await?;
     }
     for _ in 0..3 {
         let allowed = {
+            let _durable_io = state.app.persisted_connection_io.lock().await;
             let current = state.app.configs.read().await;
             let configs = state.app.storage.load_connections().await?;
             plan_connection_config_sync(&current, ConnectionConfigSyncInput::Snapshot(&configs)).protected_mutation_ids
@@ -1612,6 +1613,11 @@ pub async fn load_connections(
         .await?;
         let attempt = permit
             .after_debug_cleanup(async {
+                // A save can hold this lock while waiting for our debugger
+                // fence. Release the fence and replan instead of waiting here.
+                let Ok(_durable_io) = state.app.persisted_connection_io.try_lock() else {
+                    return Ok(ConnectionConfigSyncAttempt::NeedsReplan);
+                };
                 let mut current = state.app.configs.write().await;
                 let responses = state.app.storage.load_connections_for_edit().await?;
                 let configs: Vec<_> = responses.iter().map(|response| response.config.clone()).collect();

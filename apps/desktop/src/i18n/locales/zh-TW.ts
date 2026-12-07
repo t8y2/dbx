@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -71,7 +70,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.zhTW },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -108,11 +106,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "執行結果尚未確認，暫時不能繼續操作。",
-    },
     compile: {
-      preparationUnavailable: "無法確認偵錯資訊。請檢查物件及偵錯中繼資料的讀取權限。",
       title: "偵錯資訊",
       preview: "預覽偵錯編譯",
       ready: "已就緒",
@@ -203,9 +197,6 @@ export default withEnglishFallback({
       unsupported: "此伺服器不支援 PL/SQL 偵錯。",
       invalidObject: "物件無效。請檢查編譯錯誤，或明確編譯物件。",
       anonymousTitle: "匿名區塊",
-      editorDeclaration: "請選取程序或函式的宣告名稱；套件成員須選取套件層級宣告。",
-      editorContextChanged: "編輯器內容與原物件不一致，請重新開啟物件原始碼。",
-      finishCurrent: "請先結束或還原目前的偵錯工作階段。",
       anonymousInvalid: "不是匿名區塊：文字必須以 DECLARE、BEGIN 或 <<標籤>> 開頭。",
       anonymousEmpty: "沒有可偵錯的內容：請選取匿名區塊，或在編輯器中撰寫。",
     },
@@ -233,13 +224,10 @@ export default withEnglishFallback({
       textValue: "值",
       defaultValue: "使用預設值",
       metadataUnavailable: "目前沒有已確認可執行的簽章。請重新整理預覽，或檢查物件及其錯誤。",
-      executionHelp: "程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       riskAcknowledgement: "我了解此程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       recover: "還原原始工作階段",
     },
     breakpoints: {
-      sourceChanged: "原始碼已變更",
-      confirmOriginalLine: "原始碼已變更。要將這個中斷點重新設在原本的第 {line} 行嗎？",
       object: "物件",
       line: "行",
       actions: "動作",
@@ -964,7 +952,6 @@ export default withEnglishFallback({
     saveSql: "儲存到 SQL 庫",
     saveRoutineToDatabase: "儲存至資料庫",
     saveSqlFile: "儲存到原始檔案",
-    saveRoutineToFile: "儲存至檔案",
     openSql: "開啟 SQL 檔案",
     exPasteSqlInCondition: "ExPaste：貼上為 IN 條件",
     theme: "主題",
@@ -6061,6 +6048,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "清除類型篩選",
     loadingTableStatistics: "正在讀取資料表統計…",
     moveIndexSqlToQueryEditor: "移至查詢編輯器",
+    loadTableStatistics: "查看資料表統計",
+    refreshTableStatistics: "重新整理資料表統計",
+    tableStatisticsUnavailable: "暫無統計",
     nextColumnMatch: "定位下一個符合欄位",
     searchIndexes: "搜尋索引",
     nextIndexMatch: "定位下一個符合索引",
@@ -8908,7 +8898,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "資料表節點雙擊動作",
     sidebarTableDoubleClickActionDescription: "單擊定位到已開啟的同表資料分頁，雙擊依此處選擇的動作執行。僅影響側邊欄中的資料表。",
     sidebarTableDoubleClickDefault: "預設行為（跟隨側邊欄開啟方式與資料分頁重用設定）",
-    sidebarTableDoubleClickNewTab: "單擊定位，雙擊另開資料分頁",
+    sidebarTableDoubleClickNewTab: "單擊定位，雙擊開啟資料分頁（遵循重用策略）",
     sidebarTableDoubleClickStructure: "單擊定位，雙擊編輯資料表結構",
     openTabsRestoreMode: "啟動時還原分頁",
     openTabsRestoreModeDescription: "選擇 DBX 啟動時如何還原上次開啟的分頁。",

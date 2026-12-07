@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuEs as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogEs as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -68,7 +67,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.es },
   oracleTrigger: {
     errorPositionUnavailable: "Código fuente abierto. No se pudo verificar la ubicación del error; consulte la línea y la columna indicadas.",
     reconcileStructure: "Reconciliar cambios aplicados",
@@ -104,11 +102,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "El resultado de la ejecución no está confirmado. No se pueden realizar más operaciones.",
-    },
     compile: {
-      preparationUnavailable: "No se puede confirmar la información de depuración. Compruebe el objeto y el acceso a sus metadatos.",
       title: "Información de depuración",
       preview: "Vista previa de la compilación de depuración",
       ready: "Disponible",
@@ -220,9 +214,6 @@ export default withEnglishFallback({
       unsupported: "Este servidor no admite la depuración PL/SQL.",
       invalidObject: "El objeto no es válido. Revise sus errores de compilación o compílelo explícitamente.",
       anonymousTitle: "Bloque anónimo",
-      editorDeclaration: "Seleccione el nombre de la declaración del procedimiento o función. Para un miembro de paquete, seleccione su declaración a nivel de paquete.",
-      editorContextChanged: "El editor ya no coincide con el objeto original. Vuelva a abrir su código fuente.",
-      finishCurrent: "Finalice o restaure primero la sesión de depuración actual.",
       anonymousInvalid: "No es un bloque anónimo: el texto debe comenzar con DECLARE, BEGIN o <<etiqueta>>.",
       anonymousEmpty: "No hay nada que depurar: seleccione un bloque anónimo o escríbalo en el editor.",
     },
@@ -250,14 +241,11 @@ export default withEnglishFallback({
       textValue: "Valor",
       defaultValue: "Usar valor predeterminado",
       metadataUnavailable: "No hay una firma ejecutable confirmada. Actualice la vista previa o revise el objeto y sus errores.",
-      executionHelp: "Este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       riskAcknowledgement:
         "Entiendo que este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       recover: "Restaurar sesión original",
     },
     breakpoints: {
-      sourceChanged: "El código fuente ha cambiado",
-      confirmOriginalLine: "El código fuente ha cambiado. ¿Restaurar el punto de interrupción en la línea original {line}?",
       object: "Objeto",
       line: "Línea",
       actions: "Acciones",
@@ -986,7 +974,6 @@ export default withEnglishFallback({
     saveSql: "Guardar en biblioteca SQL",
     saveRoutineToDatabase: "Guardar en la base de datos",
     saveSqlFile: "Guardar en el archivo original",
-    saveRoutineToFile: "Guardar en un archivo",
     openSql: "Abrir archivo SQL",
     exPasteSqlInCondition: "ExPaste: pegar como condición IN",
     theme: "Tema",
@@ -6744,6 +6731,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "Quitar filtro de tipo",
     loadingTableStatistics: "Cargando estadísticas de la tabla…",
     moveIndexSqlToQueryEditor: "Mover SQL al editor de consultas",
+    loadTableStatistics: "Estadísticas de tabla",
+    refreshTableStatistics: "Actualizar estadísticas de tabla",
+    tableStatisticsUnavailable: "Estadísticas no disponibles",
     nextColumnMatch: "Ir a la siguiente columna coincidente",
     searchIndexes: "Buscar índice",
     nextIndexMatch: "Ir al siguiente índice coincidente",
@@ -10054,7 +10044,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Acción del doble clic en nodos de tabla",
     sidebarTableDoubleClickActionDescription: "Un clic activa una pestaña abierta de la misma tabla. Elige qué hace el doble clic en las tablas de la barra lateral. Solo se aplica a las tablas de la barra lateral.",
     sidebarTableDoubleClickDefault: "Comportamiento predeterminado (seguir el modo de apertura lateral y la reutilización de pestañas de datos)",
-    sidebarTableDoubleClickNewTab: "Enfocar con un clic, abrir una pestaña de datos nueva con doble clic",
+    sidebarTableDoubleClickNewTab: "Enfocar con un clic, abrir pestaña de datos con doble clic (según reutilización)",
     sidebarTableDoubleClickStructure: "Enfocar con un clic, editar la estructura de la tabla con doble clic",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'Si está activado, al activar un nodo de base de datos o esquema con el modo seleccionado de uno o dos clics también se abre la pestaña "Explorar objetos".',
     sidebarAutoExpandOnDatabaseActivation: "Expandir automáticamente la barra lateral al activar una base de datos",

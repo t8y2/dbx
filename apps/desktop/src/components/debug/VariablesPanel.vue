@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { usePlDebugStore, type PlDebugWatchRow } from "@/stores/plDebugStore";
 import type { PlDebugValueContext, PlDebugVariable } from "@/lib/debug/plDebugProtocol";
 import { copyToClipboard } from "@/lib/common/clipboard";
-import { formatRoutineScalar } from "@/lib/debug/plDebugResults";
 
 const { t } = useI18n();
 const store = usePlDebugStore();
@@ -44,7 +43,7 @@ async function copyCell(text: string) {
 
 function copyableValue(row: Pick<PlDebugVariable, "state" | "value">): string | null {
   if (row.state === "null") return "NULL";
-  return (row.state === "value" || row.state === "empty") && row.value !== null ? formatRoutineScalar(row.value) : null;
+  return row.state === "value" || row.state === "empty" ? row.value : null;
 }
 const nameWidth = ref<number | null>(null);
 const containerWidth = ref(800);
@@ -210,7 +209,7 @@ async function saveWatchValue(name: string) {
 
 /** A watch row's value cell: the value, or the explicit out-of-scope placeholder. */
 function valueText(row: Pick<PlDebugVariable, "state" | "value">): string {
-  if (row.state === "value") return formatRoutineScalar(row.value ?? undefined);
+  if (row.state === "value") return row.value ?? "";
   if (row.state === "null") return "SQL NULL";
   if (row.state === "empty") return t("plDebug.variables.emptyString");
   if (row.state === "out_of_scope") return t("plDebug.watch.notInScope");
@@ -220,7 +219,6 @@ function valueText(row: Pick<PlDebugVariable, "state" | "value">): string {
 function editText(row: Pick<PlDebugVariable, "state" | "value">): string {
   if (row.state === "null") return "NULL";
   if (row.state === "empty") return "''";
-  if (row.value?.trim().toUpperCase() === "NULL") return `'${row.value}'`;
   return row.value ?? "";
 }
 </script>

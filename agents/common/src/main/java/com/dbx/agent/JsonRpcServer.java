@@ -114,20 +114,6 @@ public final class JsonRpcServer {
         }
     }
 
-    JdbcExecutor.NativeOperation acceptRoutine() {
-        return jdbcExecutor.beginRoutineOperation();
-    }
-
-    Object runRoutine(JsonObject params, JdbcExecutor.NativeOperation operation) throws Exception {
-        try {
-            operation.checkCancelled();
-        } catch (java.util.concurrent.CancellationException error) {
-            return Map.of("executionOutcome", "not_started", "executionError", error.getMessage());
-        }
-        return AgentExecutionContext.withStatementTimeout(0, operation, pooledJdbcAgent(),
-            () -> dispatchForRuntime(AgentProtocol.METHOD_PL_ROUTINE_EXECUTE, params));
-    }
-
     Object dispatchForRuntime(String method, JsonObject params) throws Exception {
         boolean timedQuery = agent.supportsQueryTiming()
             && (AgentProtocol.METHOD_EXECUTE_QUERY.equals(method)
@@ -270,9 +256,7 @@ public final class JsonRpcServer {
             observingAgent.beforeAgentMethod(method, stringOrNull(params, "sessionId"));
         }
         if (AgentProtocol.METHOD_HANDSHAKE.equals(method)) {
-            AgentProtocol.HandshakeResult handshake =
-                AgentProtocol.withExactMetadataIdentity(AgentProtocol.handshakeResult(), agent.supportsExactMetadataIdentity());
-            return handshake;
+            return AgentProtocol.withExactMetadataIdentity(AgentProtocol.handshakeResult(), agent.supportsExactMetadataIdentity());
         }
         if (AgentProtocol.METHOD_CONNECT.equals(method)) {
             ConnectParams connectParams = gson.fromJson(params, ConnectParams.class);
@@ -524,23 +508,8 @@ public final class JsonRpcServer {
                 () -> agent.executeBatch(statements, stringOrNull(params, "schema")));
         }
         if (AgentProtocol.METHOD_PL_DEBUG_PROBE.equals(method)) return agent.plDebugProbe();
-        if (AgentProtocol.METHOD_PL_ROUTINE_INSPECT.equals(method)) {
-            return agent.plRoutineInspect(gson.fromJson(params.get("target"), PlDebugStartRequest.class));
-        }
-        if (AgentProtocol.METHOD_PL_ROUTINE_EXECUTE.equals(method)) {
-            if (AgentExecutionContext.statementOperation() == null) {
-                throw new IllegalArgumentException("Routine execution requires an accepted logical session operation");
-            }
-            return agent.plRoutineExecute(gson.fromJson(params.get("target"), PlDebugStartRequest.class));
-        }
         if (AgentProtocol.METHOD_PL_DEBUG_INSPECT.equals(method)) {
-            long unixMillis = 0;
-            try {
-                unixMillis = debugInteger(params, "parameterDefaultsDeadlineUnixMs", 0L);
-            } catch (IllegalArgumentException | ArithmeticException ignored) {
-                // This deadline only permits optional metadata; the original preview remains available.
-            }
-            return agent.plDebugInspect(gson.fromJson(params.get("target"), PlDebugStartRequest.class), unixMillis);
+            return agent.plDebugInspect(gson.fromJson(params.get("target"), PlDebugStartRequest.class));
         }
         if (AgentProtocol.METHOD_PL_DEBUG_RESOLVE_TARGET.equals(method)) {
             return agent.plDebugResolveTarget(gson.fromJson(params, PlDebugStartRequest.class));

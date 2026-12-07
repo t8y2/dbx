@@ -77,11 +77,9 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import { Switch } from "@/components/ui/switch";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
-import { oracleDeclarationDiagnosticOffset } from "@/lib/table/routineSourceDiagnosticOffset";
 import ColumnInfoPanel from "@/components/editor/ColumnInfoPanel.vue";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
-const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
@@ -507,30 +505,9 @@ const packageProcedureContext = computed(() => {
 const packageProcedureTarget = shallowRef<OraclePackageProcedureTarget & { catalog?: string; databaseType: "oracle" | "oceanbase-oracle" }>();
 const packageProcedureOpen = ref(false);
 
-let packageRoutineOpen: object | undefined;
-async function openPackageProcedure(member: OraclePackageMemberEntry) {
+function openPackageProcedure(member: OraclePackageMemberEntry) {
   const context = packageProcedureContext.value;
-  if (!context || queryStore.isTabDirty(props.activeTab)) return;
-  const opening = {};
-  packageRoutineOpen = opening;
-  const current = () => packageRoutineOpen === opening && packageProcedureContext.value === context && !queryStore.isTabDirty(props.activeTab);
-  if (props.activeConnection?.driver_profile?.trim().toLowerCase() !== "oci") {
-    try {
-      const supported = await api.plRoutineSupports(context.connectionId, context.database);
-      if (!current()) return;
-      if (supported) {
-        queryStore.openRoutineExecution({ connectionId: context.connectionId, database: context.database, schema: context.schema, objectName: member.databaseName, packageName: context.packageName, objectType: member.isFunction ? "FUNCTION" : "PROCEDURE" });
-        return;
-      }
-    } catch (error) {
-      if (current()) toast(String(error), 5000);
-      return;
-    }
-  }
-  if (member.isFunction) {
-    toast(t("routineExecution.signatureUnavailable"), 5000);
-    return;
-  }
+  if (!context || member.isFunction || queryStore.isTabDirty(props.activeTab)) return;
   packageProcedureTarget.value = { ...context, member };
   packageProcedureOpen.value = true;
 }
@@ -1471,19 +1448,10 @@ const objectSourceCompileErrors = computed(() => {
   const reported = props.activeTab.objectSourceCompileErrors;
   const source = props.activeTab.objectSource;
   if (!reported || !source || reported.name !== source.name || reported.objectType !== source.objectType) return null;
-  if (reported.editorRevision !== undefined && reported.editorRevision !== (props.activeTab.objectSourceEditorRevision ?? 0)) return null;
   return reported;
 });
-function revealCompileError(position: { line: number; column: number; text?: string }) {
-  const tab = props.activeTab;
-  if (effectiveDatabaseTypeForConnection(props.activeConnection) === "oceanbase-oracle" && objectSourceCompileErrors.value?.editorRevision !== undefined) {
-    const offset = oracleDeclarationDiagnosticOffset(tab.sql, { line: position.line, position: position.column }, position.text ?? "");
-    if (offset === null) return;
-    const lines = tab.sql.slice(0, offset).split("\n");
-    queryStore.revealEditorPosition(tab.id, { line: lines.length, column: (lines[lines.length - 1]?.length ?? 0) + 1 });
-    return;
-  }
-  queryStore.revealEditorPosition(tab.id, position);
+function revealCompileError(position: { line: number; column: number }) {
+  queryStore.revealEditorPosition(props.activeTab.id, position);
 }
 const objectSourceSaveLabel = computed(() => {
   const stage = props.activeTab.objectSourceSave?.stage;
@@ -2554,15 +2522,7 @@ defineExpose({
                 </Button>
               </div>
               <div v-else :class="showPackageMembers ? 'flex min-h-0 min-w-0 flex-1' : 'contents'">
-                <OraclePackageMembers
-                  v-if="showPackageMembers"
-                  :key="activeTab.id"
-                  :source="activeTab.sql"
-                  :can-execute-procedure="!!packageProcedureContext && !queryStore.isTabDirty(activeTab)"
-                  @navigate="queryEditorRef?.focusPackageMember($event)"
-                  :can-execute-function="!!packageProcedureContext && !queryStore.isTabDirty(activeTab) && props.activeConnection?.driver_profile?.trim().toLowerCase() !== 'oci'"
-                  @execute-procedure="openPackageProcedure"
-                />
+                <OraclePackageMembers v-if="showPackageMembers" :key="activeTab.id" :source="activeTab.sql" :can-execute-procedure="!!packageProcedureContext && !queryStore.isTabDirty(activeTab)" @navigate="queryEditorRef?.focusPackageMember($event)" @execute-procedure="openPackageProcedure" />
                 <ProcedureExecutionDialog
                   v-if="packageProcedureTarget"
                   v-model:open="packageProcedureOpen"
@@ -4311,10 +4271,6 @@ defineExpose({
 
     <template v-else-if="activeTab.mode === 'pl-debug'">
       <PlDebugPanel :key="activeTab.id" class="min-h-0 flex-1" />
-    </template>
-
-    <template v-else-if="activeTab.mode === 'pl-routine' && activeTab.routineExecutionTarget">
-      <RoutineExecutionPanel :key="activeTab.id" :tab-id="activeTab.id" :target="activeTab.routineExecutionTarget" />
     </template>
 
     <template v-else-if="activeTab.mode === 'users' && activeConnection">

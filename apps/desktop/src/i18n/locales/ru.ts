@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -9,7 +8,6 @@ import { meilisearchManagementRu } from "./meilisearchManagement";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ru },
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",
@@ -45,11 +43,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "Результат выполнения не подтверждён. Дальнейшие операции недоступны.",
-    },
     compile: {
-      preparationUnavailable: "Не удалось подтвердить отладочную информацию. Проверьте объект и права чтения отладочных метаданных.",
       title: "Сведения об отладке",
       preview: "Предварительный просмотр компиляции для отладки",
       ready: "Доступно",
@@ -161,9 +155,6 @@ export default withEnglishFallback({
       unsupported: "Этот сервер не поддерживает отладку PL/SQL.",
       invalidObject: "Объект недействителен. Проверьте ошибки компиляции или скомпилируйте его явно.",
       anonymousTitle: "Анонимный блок",
-      editorDeclaration: "Выберите имя в объявлении процедуры или функции. Для члена пакета выберите объявление уровня пакета.",
-      editorContextChanged: "Содержимое редактора не соответствует исходному объекту. Откройте исходный код объекта заново.",
-      finishCurrent: "Сначала завершите или восстановите текущий сеанс отладки.",
       anonymousInvalid: "Это не анонимный блок: текст должен начинаться с DECLARE, BEGIN или <<метка>>.",
       anonymousEmpty: "Нечего отлаживать: выберите анонимный блок или напишите его в редакторе.",
     },
@@ -191,13 +182,10 @@ export default withEnglishFallback({
       textValue: "Значение",
       defaultValue: "Использовать значение по умолчанию",
       metadataUnavailable: "Нет подтверждённой исполняемой сигнатуры. Обновите предварительный просмотр или проверьте объект и ошибки.",
-      executionHelp: "Программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксации, выполненные самой программой, или автономные транзакции; при потере управляющего соединения выполнение может продолжиться.",
       riskAcknowledgement: "Я понимаю, что программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксацию, выполненную самой программой, и автономные транзакции; при потере управляющего соединения программа может продолжить выполнение.",
       recover: "Восстановить исходный сеанс",
     },
     breakpoints: {
-      sourceChanged: "Исходный код изменился",
-      confirmOriginalLine: "Исходный код изменился. Восстановить точку останова на исходной строке {line}?",
       object: "Объект",
       line: "Строка",
       actions: "Действия",
@@ -956,7 +944,6 @@ export default withEnglishFallback({
     saveSql: "Сохранить в библиотеку SQL",
     saveRoutineToDatabase: "Сохранить в базу данных",
     saveSqlFile: "Сохранить в исходный файл",
-    saveRoutineToFile: "Сохранить в файл",
     openSql: "Открыть файл SQL",
     exPasteSqlInCondition: "ExPaste: вставить как условие IN",
     theme: "Тема",
@@ -7259,6 +7246,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "Сбросить фильтр по типу",
     loadingTableStatistics: "Загрузка статистики таблицы…",
     moveIndexSqlToQueryEditor: "Перенести SQL в редактор запросов",
+    loadTableStatistics: "Статистика таблицы",
+    refreshTableStatistics: "Обновить статистику таблицы",
+    tableStatisticsUnavailable: "Статистика недоступна",
     nextColumnMatch: "Перейти к следующему совпадению столбца",
     searchIndexes: "Поиск индекса",
     nextIndexMatch: "Перейти к следующему совпадению индекса",
@@ -11399,7 +11389,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Действие двойного щелчка на узле таблицы",
     sidebarTableDoubleClickActionDescription: "Щелчок активирует открытую вкладку той же таблицы. Выберите, что делает двойной щелчок по таблицам на боковой панели. Применяется только к таблицам на боковой панели.",
     sidebarTableDoubleClickDefault: "Поведение по умолчанию (следовать режиму открытия боковой панели и повторному использованию вкладок данных)",
-    sidebarTableDoubleClickNewTab: "Переход по щелчку, новая вкладка данных по двойному щелчку",
+    sidebarTableDoubleClickNewTab: "Переход по щелчку, открытие вкладки данных по двойному щелчку (по политике повторного использования)",
     sidebarTableDoubleClickStructure: "Переход по щелчку, редактирование структуры таблицы по двойному щелчку",
     sidebarBrowseObjectsOnDatabaseActivationDescription: "Если включено, активация узла базы данных или схемы выбранным режимом (один или двойной клик) также открывает вкладку «Просмотр объектов».",
     sidebarAutoExpandOnDatabaseActivation: "Автоматически разворачивать боковую панель при активации базы данных",

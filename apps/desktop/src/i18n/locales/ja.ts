@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -243,7 +242,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ja },
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -279,11 +277,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "実行結果を確認できていないため、続けて操作できません。",
-    },
     compile: {
-      preparationUnavailable: "デバッグ情報を確認できません。オブジェクトとデバッグメタデータの読み取り権限を確認してください。",
       title: "デバッグ情報",
       preview: "デバッグコンパイルをプレビュー",
       ready: "利用可能",
@@ -395,9 +389,6 @@ export default withEnglishFallback({
       unsupported: "このサーバーは PL/SQL デバッグに対応していません。",
       invalidObject: "オブジェクトが無効です。コンパイルエラーを確認するか、明示的にコンパイルしてください。",
       anonymousTitle: "匿名ブロック",
-      editorDeclaration: "プロシージャまたは関数の宣言名を選択してください。パッケージメンバーはパッケージ直下の宣言を選択してください。",
-      editorContextChanged: "エディターの内容が元のオブジェクトと一致しません。オブジェクトのソースを開き直してください。",
-      finishCurrent: "現在のデバッグセッションを終了または復元してください。",
       anonymousInvalid: "匿名ブロックではありません。テキストは DECLARE、BEGIN、または <<ラベル>> で始める必要があります。",
       anonymousEmpty: "デバッグ対象がありません。匿名ブロックを選択するか、エディターに記述してください。",
     },
@@ -425,13 +416,10 @@ export default withEnglishFallback({
       textValue: "値",
       defaultValue: "既定値を使用",
       metadataUnavailable: "実行可能と確認されたシグネチャがありません。プレビューを更新するか、オブジェクトとエラーを確認してください。",
-      executionHelp: "プログラムはデータの書き込み、コミット、DDL を実行する場合があります。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける場合があります。",
       riskAcknowledgement: "このプログラムがデータを書き込み、コミット、または DDL を実行する可能性を理解しました。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける可能性があります。",
       recover: "元のセッションを復元",
     },
     breakpoints: {
-      sourceChanged: "ソースが変更されました",
-      confirmOriginalLine: "ソースが変更されました。元の {line} 行目にブレークポイントを復元しますか？",
       object: "オブジェクト",
       line: "行",
       actions: "操作",
@@ -1156,7 +1144,6 @@ export default withEnglishFallback({
     saveSql: "SQLライブラリに保存",
     saveRoutineToDatabase: "データベースに保存",
     saveSqlFile: "元のファイルに保存",
-    saveRoutineToFile: "ファイルに保存",
     openSql: "SQLファイルを開く",
     exPasteSqlInCondition: "ExPaste: IN条件として貼り付け",
     theme: "テーマ",
@@ -6943,6 +6930,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "型の絞り込みを解除",
     loadingTableStatistics: "テーブルの統計情報を読み込み中…",
     moveIndexSqlToQueryEditor: "SQL をクエリエディターへ移動",
+    loadTableStatistics: "テーブル統計を表示",
+    refreshTableStatistics: "テーブル統計を更新",
+    tableStatisticsUnavailable: "統計情報なし",
     nextColumnMatch: "次の一致する列へ移動",
     searchIndexes: "インデックスを検索",
     nextIndexMatch: "次の一致するインデックスへ移動",
@@ -10184,7 +10174,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "表ノードのダブルクリック動作",
     sidebarTableDoubleClickActionDescription: "クリックで同じ表の開いているタブに切り替えます。ダブルクリック時の動作をここで選択します。サイドバーの表のみに適用されます。",
     sidebarTableDoubleClickDefault: "デフォルト（サイドバーの開き方とデータタブの再利用設定に従う）",
-    sidebarTableDoubleClickNewTab: "クリックでタブに切り替え、ダブルクリックで新しいデータタブを開く",
+    sidebarTableDoubleClickNewTab: "クリックでタブに切り替え、ダブルクリックでデータタブを開く（再利用設定に従う）",
     sidebarTableDoubleClickStructure: "クリックでタブに切り替え、ダブルクリックで表構造を編集",
     openTabsRestoreMode: "起動時にタブを復元",
     openTabsRestoreModeDescription: "DBX 起動時に前回開いていたタブをどのように復元するかを選択します。",

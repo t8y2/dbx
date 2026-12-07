@@ -236,16 +236,6 @@ class PlDebugCompileTest {
                 var observed = (Map<?, ?>) receipt.get("readback");
                 assertEquals("INVALID", observed.get("status"));
                 assertEquals(!scenario.equals("diagnostics_failure"), observed.get("diagnosticsComplete"));
-                if (scenario.equals("diagnostics_failure")) {
-                    assertFalse(receipt.containsKey("postCompileSources"));
-                } else {
-                    var versions = (List<?>) receipt.get("postCompileSources");
-                    assertEquals(2, versions.size());
-                    var body = (PlDebugSource.Version) versions.getFirst();
-                    assertEquals("PACKAGE BODY", body.objectType());
-                    assertEquals("2026-10-25 02:00:00", body.lastDdl());
-                    assertEquals(jdbc.bodyText, body.text());
-                }
                 if (scenario.equals("close_failure")) {
                     assertEquals("close failed", receipt.get("statementCloseError"));
                     assertEquals("unconfirmed", receipt.get("statementReleaseState"));
@@ -283,18 +273,6 @@ class PlDebugCompileTest {
                 return compileRows(List.of(List.of("1", "3", "4", "missing identifier", "ERROR", "201")));
             }
             if (ddl.get() > 0 && sql.contains("ALL_OBJECTS") && !sql.contains("JOIN SYS.ALL_SOURCE")) return compileRows(List.of(List.of("123", "INVALID")));
-            if (ddl.get() > 0 && sql.contains("JOIN SYS.ALL_SOURCE")) {
-                return proxy(PreparedStatement.class, (member, values) -> {
-                    if (!member.getName().equals("executeQuery")) return empty(member.getReturnType());
-                    int[] cursor = {-1};
-                    return proxy(ResultSet.class, (column, index) -> switch (column.getName()) {
-                        case "next" -> ++cursor[0] == 0;
-                        case "getInt" -> 1;
-                        case "getString" -> List.of("123", "INVALID", "2026-10-25 02:00:00", "1", jdbc.bodyText).get((int) index[0] - 1);
-                        default -> empty(column.getReturnType());
-                    });
-                });
-            }
             return jdbc.query(sql);
         });
     }

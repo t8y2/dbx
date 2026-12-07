@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -15,7 +14,6 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.zhCN },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",
@@ -52,9 +50,6 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "执行结果尚未确认，暂不能继续操作。",
-    },
     compile: {
       currentObservation: "当前字典读回",
       title: "调试信息",
@@ -63,8 +58,6 @@ export default withEnglishFallback({
       requires_compile: "需要编译",
       unknown: "待确认",
       ddlImpact: "此 DDL 可能隐式提交，并使依赖对象失效、影响其他调用者。",
-      onStart: "开始调试可能会先编译例程。编译可能隐式提交，并影响其他调用者。",
-      preparationUnavailable: "无法确认调试信息。请检查对象及调试元数据读取权限。",
       packageImpact: "将编译整个 PACKAGE BODY，包括所有成员和初始化代码，现有包状态可能失效。",
       settingsImpact: "编译设置可能重新取自编译会话。",
       sourceUnavailable: "无法取得完整源码或精确对象身份。请修正权限或源码后重新读取预览。",
@@ -206,9 +199,6 @@ export default withEnglishFallback({
       unsupported: "该服务器不支持 PL/SQL 调试。",
       invalidObject: "对象无效，请查看编译错误或显式编译。",
       anonymousTitle: "匿名块",
-      editorDeclaration: "请选择过程或函数的声明名称；包成员须选择包级声明。",
-      editorContextChanged: "编辑器内容与原对象不一致，请重新打开对象源码。",
-      finishCurrent: "请先结束或恢复当前调试会话。",
       anonymousInvalid: "不是匿名块：文本必须以 DECLARE、BEGIN 或 <<标签>> 开头。",
       anonymousEmpty: "没有可调试的内容：请先选中匿名块，或在编辑器中写入匿名块。",
     },
@@ -236,13 +226,10 @@ export default withEnglishFallback({
       textValue: "输入值",
       defaultValue: "使用默认值",
       metadataUnavailable: "尚无已确认的可执行签名。请刷新预览，或检查对象及其编译错误。",
-      executionHelp: "程序可能写入数据、提交事务或执行 DDL。关闭调试器无法回滚程序自行提交或自治事务的结果；控制连接丢失后，程序可能继续执行。",
       riskAcknowledgement: "我已了解：程序可能写入数据、提交事务或执行 DDL。关闭调试器无法回滚程序自行提交或自治事务的结果；控制连接丢失后，程序可能继续执行。",
       recover: "恢复原会话",
     },
     breakpoints: {
-      sourceChanged: "源码已变化",
-      confirmOriginalLine: "源码已变化。要把这个断点重新设在原来的第 {line} 行吗？",
       object: "对象名",
       line: "行号",
       actions: "操作",
@@ -1133,7 +1120,6 @@ export default withEnglishFallback({
     saveSql: "保存到 SQL 库",
     saveRoutineToDatabase: "保存到数据库",
     saveSqlFile: "保存到原文件",
-    saveRoutineToFile: "保存至文件",
     openSql: "打开 SQL 文件",
     exPasteSqlInCondition: "ExPaste：粘贴为 IN 条件",
     theme: "主题",
@@ -7642,6 +7628,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "清除类型筛选",
     loadingTableStatistics: "正在读取表统计…",
     moveIndexSqlToQueryEditor: "移至查询编辑器",
+    loadTableStatistics: "查看表统计",
+    refreshTableStatistics: "刷新表统计",
+    tableStatisticsUnavailable: "暂无统计",
     nextColumnMatch: "定位下一个匹配字段",
     searchIndexes: "搜索索引",
     nextIndexMatch: "定位下一个匹配索引",
@@ -11236,7 +11225,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "表节点双击动作",
     sidebarTableDoubleClickActionDescription: "单击定位到已打开的同表数据标签页，双击按此处选择的动作执行。仅影响侧边栏中的表。",
     sidebarTableDoubleClickDefault: "默认行为（跟随侧边栏打开方式与数据标签页复用设置）",
-    sidebarTableDoubleClickNewTab: "单击定位，双击新开数据标签页",
+    sidebarTableDoubleClickNewTab: "单击定位，双击打开数据标签页（遵循复用策略）",
     sidebarTableDoubleClickStructure: "单击定位，双击编辑表结构",
     openTabsRestoreMode: "启动时恢复标签页",
     openTabsRestoreModeDescription: "选择 DBX 启动时如何恢复上次打开的标签页。",

@@ -285,9 +285,6 @@ func (capture *plDebugNativeCapture) finishReferences(ctx context.Context, alloc
 	cursorsReleased := true
 	cursorBudget := plDebugCursorPreviewBytes
 	for _, cursor := range refs.cursors {
-		if cursor.paged {
-			continue
-		}
 		cursor.collect(ctx, allocation, cursorBudget)
 		cursorBudget -= cursor.previewBytes
 		cursorsReleased = cursorsReleased && cursor.released
@@ -296,17 +293,6 @@ func (capture *plDebugNativeCapture) finishReferences(ctx context.Context, alloc
 	for _, lob := range refs.lobs {
 		lob.collect(ctx, allocation, remaining)
 		remaining -= len(lob.data)
-	}
-	if remaining > plDebugCursorRetainedBytes {
-		remaining = plDebugCursorRetainedBytes
-	}
-	for _, cursor := range refs.cursors {
-		if !cursor.paged {
-			continue
-		}
-		cursor.collect(ctx, allocation, remaining)
-		remaining -= cursor.retainedBytes
-		cursorsReleased = cursorsReleased && cursor.released
 	}
 	if !refs.readAttempted {
 		capture.OutputError = ""

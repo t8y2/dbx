@@ -432,8 +432,6 @@ pub enum TxnConnection {
 pub struct TransactionSession {
     /// Immutable interpretation from the pool that owns the pinned connection.
     pub mysql_data_charset: Option<db::mysql::MySqlDataCharset>,
-    /// Editor workspace that started a named routine transaction.
-    pub workspace_client_session_id: Option<String>,
     pub sqlserver: Option<crate::query::sqlserver_manual_transaction::SessionMetadata>,
     pub connection: Arc<Mutex<TxnConnection>>,
     pub pool_key: String,
@@ -573,7 +571,6 @@ pub struct AppState {
     pub host_observations: crate::observability::HostObservationBus,
     pub agent_manager: crate::agent_manager::AgentManager,
     pub pl_debug: Arc<crate::query::pl_debug::PlDebugRegistry>,
-    pub pl_routine: crate::query::pl_routine::PlRoutineRegistry,
     pub nacos_registry: crate::nacos::NacosAdminRegistry,
     desktop_process_identity_authentication: AtomicBool,
     duckdb_worker_process_isolation: AtomicBool,
@@ -2307,7 +2304,6 @@ impl AppState {
                 app_version,
             ),
             pl_debug: Arc::new(crate::query::pl_debug::PlDebugRegistry::default()),
-            pl_routine: crate::query::pl_routine::PlRoutineRegistry::default(),
             nacos_registry: crate::nacos::NacosAdminRegistry::new(),
             desktop_process_identity_authentication: AtomicBool::new(false),
             duckdb_worker_process_isolation: AtomicBool::new(false),

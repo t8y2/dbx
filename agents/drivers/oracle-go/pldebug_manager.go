@@ -27,8 +27,6 @@ type plDebugNativeStart struct {
 	Params              []interface{}          `json:"params"`
 	TargetSignature     map[string]interface{} `json:"targetSignature"`
 	MetadataPreparation string                 `json:"metadataPreparation,omitempty"`
-	RetainCursorRows    bool                   `json:"retainCursorRows,omitempty"`
-	ordinary            bool
 }
 
 type plDebugNativeEntry struct {
@@ -660,26 +658,6 @@ func (e *plDebugNativeEntry) executeTarget(tx *sql.Tx, p *plDebugSession, block 
 					}
 				}
 			}
-			for i, argument := range e.namedCall.plan.outputs() {
-				cursor := e.namedCall.cursors[i]
-				if cursor == nil || cursor.rows == nil {
-					continue
-				}
-				path := "$return"
-				if argument.Name != nil {
-					path = *argument.Name
-				}
-				reference, err := e.resultCache.retainCursor(cursor.rows, path, cursor.err, cursor.released)
-				cursor.rows = nil
-				if err != nil {
-					cursor.state, cursor.err = "error", errors.Join(cursor.err, err)
-				} else {
-					cursor.reference = reference
-					if reference["complete"] != true {
-						cursor.state = "partial"
-					}
-				}
-			}
 			e.namedResult = e.namedCall.result(capture, executionErr)
 		}
 		if executionErr != nil {
@@ -737,9 +715,6 @@ func (e *plDebugNativeEntry) executeTarget(tx *sql.Tx, p *plDebugSession, block 
 		arguments = e.namedCall.arguments
 		observer.lobs = e.namedCall.lobOutputs()
 		observer.cursors = e.namedCall.cursorOutputs()
-		for _, cursor := range observer.cursors {
-			cursor.paged = e.request.RetainCursorRows
-		}
 	}
 	capture, executionErr = plDebugExecuteObservedCapture(ctx, tx, e.server.nativeDebuggeeAllocation(), p.oci, block, arguments, observer)
 }

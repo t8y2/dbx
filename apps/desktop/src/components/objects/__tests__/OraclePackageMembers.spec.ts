@@ -25,27 +25,6 @@ function rightClick(element: HTMLElement) {
 }
 
 describe("Oracle package member context menu", () => {
-  it("sends the selected package function to the execution handler", async () => {
-    const execute = vi.fn();
-    const app = createApp({
-      setup: () => () => h(OraclePackageMembers, { source, canExecuteFunction: true, onExecuteProcedure: execute }),
-    });
-    const host = document.createElement("div");
-    document.body.append(host);
-    app.use(i18n).mount(host);
-
-    try {
-      await rightClick(buttonWithLabel("ƒread_task3", host)!);
-      const menu = document.querySelector("[data-dbx-context-menu]")!;
-      buttonWithLabel(i18n.global.t("routineExecution.functionTitle"), menu)!.click();
-      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ databaseName: "READ_TASK", isFunction: true }));
-      expect(api.executeQuery).not.toHaveBeenCalled();
-    } finally {
-      app.unmount();
-      host.remove();
-    }
-  });
-
   it.each(["oracle", "oceanbase-oracle"] as const)("previews a %s procedure from the menu and waits for explicit execution", async (databaseType) => {
     vi.clearAllMocks();
     const navigate = vi.fn();

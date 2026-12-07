@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -51,7 +50,6 @@ const damengDump = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.th },
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",
@@ -91,11 +89,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "ยังยืนยันผลการทำงานไม่ได้ จึงยังดำเนินการต่อไม่ได้",
-    },
     compile: {
-      preparationUnavailable: "ยืนยันข้อมูลการดีบักไม่ได้ โปรดตรวจสอบออบเจ็กต์และสิทธิ์อ่านเมทาดาทาการดีบัก",
       title: "ข้อมูลการดีบัก",
       preview: "ดูตัวอย่างการคอมไพล์เพื่อดีบัก",
       ready: "พร้อมใช้งาน",
@@ -197,9 +191,6 @@ export default withEnglishFallback({
       unsupported: "เซิร์ฟเวอร์นี้ไม่รองรับการดีบัก PL/SQL",
       invalidObject: "ออบเจ็กต์ไม่ถูกต้อง ตรวจสอบข้อผิดพลาดในการคอมไพล์หรือคอมไพล์อย่างชัดเจน",
       anonymousTitle: "บล็อกนิรนาม",
-      editorDeclaration: "เลือกชื่อในการประกาศโพรซีเยอร์หรือฟังก์ชัน สำหรับสมาชิกแพ็กเกจ ให้เลือกการประกาศระดับแพ็กเกจ",
-      editorContextChanged: "เนื้อหาในตัวแก้ไขไม่ตรงกับออบเจ็กต์เดิม โปรดเปิดซอร์สของออบเจ็กต์อีกครั้ง",
-      finishCurrent: "โปรดจบหรือกู้คืนเซสชันดีบักปัจจุบันก่อน",
       anonymousInvalid: "ไม่ใช่บล็อกนิรนาม: ข้อความต้องขึ้นต้นด้วย DECLARE, BEGIN หรือ <<label>>",
       anonymousEmpty: "ไม่มีสิ่งให้ดีบัก: เลือกบล็อกนิรนามหรือเขียนในตัวแก้ไข",
     },
@@ -227,13 +218,10 @@ export default withEnglishFallback({
       textValue: "ค่า",
       defaultValue: "ใช้ค่าเริ่มต้น",
       metadataUnavailable: "ไม่มีซิกเนเจอร์ที่ยืนยันแล้วว่าสามารถเรียกใช้ได้ โปรดรีเฟรชตัวอย่างหรือตรวจสอบออบเจ็กต์และข้อผิดพลาด",
-      executionHelp: "โปรแกรมอาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       riskAcknowledgement: "ฉันเข้าใจว่าโปรแกรมนี้อาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       recover: "คืนค่าเซสชันเดิม",
     },
     breakpoints: {
-      sourceChanged: "ซอร์สโค้ดเปลี่ยนไป",
-      confirmOriginalLine: "ซอร์สโค้ดเปลี่ยนไป ต้องการคืนค่าจุดพักที่บรรทัดเดิม {line} หรือไม่",
       object: "ออบเจ็กต์",
       line: "บรรทัด",
       actions: "การดำเนินการ",
@@ -1060,7 +1048,6 @@ export default withEnglishFallback({
     saveSql: "บันทึกไปยังไลบรารี SQL",
     saveRoutineToDatabase: "บันทึกลงฐานข้อมูล",
     saveSqlFile: "บันทึกไปยังไฟล์ต้นฉบับ",
-    saveRoutineToFile: "บันทึกเป็นไฟล์",
     openSql: "เปิดไฟล์ SQL",
     exPasteSqlInCondition: "ExPaste: วางเป็นเงื่อนไข IN",
     theme: "ธีม",
@@ -7522,6 +7509,9 @@ export default withEnglishFallback({
     clearColumnTypeFilter: "ล้างตัวกรองชนิดคอลัมน์",
     loadingTableStatistics: "กำลังโหลดสถิติของตาราง…",
     moveIndexSqlToQueryEditor: "ย้าย SQL ไปยังตัวแก้ไขคำสั่งค้นหา",
+    loadTableStatistics: "ดูสถิติตาราง",
+    refreshTableStatistics: "รีเฟรชสถิติตาราง",
+    tableStatisticsUnavailable: "ไม่มีข้อมูลสถิติ",
     nextColumnMatch: "ไปยัง Column ที่ตรงกันถัดไป",
     searchIndexes: "ค้นหา Index",
     nextIndexMatch: "ไปยัง Index ที่ตรงกันถัดไป",
@@ -11789,7 +11779,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "การทำงานเมื่อดับเบิลคลิกโหนดตาราง",
     sidebarTableDoubleClickActionDescription: "คลิกเพื่อไปยังแท็บที่เปิดอยู่ของตารางเดียวกัน เลือกว่าดับเบิลคลิกตารางในแถบด้านข้างจะทำอะไร ใช้กับตารางในแถบด้านข้างเท่านั้น",
     sidebarTableDoubleClickDefault: "ค่าเริ่มต้น (ตามโหมดเปิดแถบด้านข้างและการใช้แท็บข้อมูลซ้ำ)",
-    sidebarTableDoubleClickNewTab: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อเปิดแท็บข้อมูลใหม่",
+    sidebarTableDoubleClickNewTab: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อเปิดแท็บข้อมูล (ตามนโยบายการใช้ซ้ำ)",
     sidebarTableDoubleClickStructure: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อแก้ไขโครงสร้างตาราง",
     sidebarBrowseObjectsOnDatabaseActivationDescription: "เมื่อเปิดใช้ การเปิดโหนดฐานข้อมูลหรือ Schema ด้วยโหมดคลิกเดียวหรือดับเบิลคลิกที่เลือก จะเปิดแท็บ Browse Objects ด้วย",
     sidebarAutoExpandOnDatabaseActivation: "ขยายแถบด้านข้างอัตโนมัติเมื่อเปิดใช้งานฐานข้อมูล",

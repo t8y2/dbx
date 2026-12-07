@@ -34,7 +34,6 @@ import {
   UserRound,
   Copy,
   MessageSquareText,
-  Terminal,
 } from "@lucide/vue";
 import { supportsInsertValueHints } from "@/lib/sql/insertValueHints";
 import { Button } from "@/components/ui/button";
@@ -111,7 +110,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   toolbarExecute: [source: "pointer" | "keyboard"];
   toolbarExecuteAll: [source: "pointer" | "keyboard"];
-  toolbarExecuteScript: [source: "pointer" | "keyboard"];
   toolbarExecuteInNewResultTab: [source: "pointer" | "keyboard"];
   executePointerDown: [];
   cancel: [];
@@ -461,9 +459,6 @@ const executeButtonClass = computed(() => {
   if (props.activeTab.isExecuting) return "";
   return activeProductionContext.value.active ? "bg-red-500/10 text-red-700 hover:bg-red-500/20 hover:text-red-800 dark:text-red-300 dark:hover:text-red-200" : "bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200";
 });
-const executeScriptButtonClass = computed(() => {
-  return activeProductionContext.value.active ? "text-red-700 hover:bg-red-500/10 hover:text-red-800 dark:text-red-300 dark:hover:text-red-200" : "text-cyan-600 hover:bg-cyan-500/10 hover:text-cyan-700 dark:text-cyan-300 dark:hover:text-cyan-200";
-});
 const executeAllButtonClass = computed(() => {
   return activeProductionContext.value.active ? "text-red-700 hover:bg-red-500/10 hover:text-red-800 dark:text-red-300 dark:hover:text-red-200" : "text-emerald-600 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-200";
 });
@@ -620,10 +615,6 @@ function onExecuteAllClick(event: MouseEvent) {
   emit("toolbarExecuteAll", event.detail > 0 ? "pointer" : "keyboard");
 }
 
-function onExecuteScriptClick(event: MouseEvent) {
-  emit("toolbarExecuteScript", event.detail > 0 ? "pointer" : "keyboard");
-}
-
 function onExecuteInNewResultTabClick(event: MouseEvent) {
   emit("toolbarExecuteInNewResultTab", event.detail > 0 ? "pointer" : "keyboard");
 }
@@ -706,14 +697,6 @@ defineExpose({
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ executeAllShortcutTooltip }}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6" :class="executeScriptButtonClass" :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasExecutableSql" :aria-label="t('toolbar.executeScript')" @click="onExecuteScriptClick">
-            <Terminal class="h-3.5 w-3.5" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{{ t("toolbar.executeScriptTooltip") }}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>

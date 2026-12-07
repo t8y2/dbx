@@ -222,6 +222,7 @@ const emit = defineEmits<{
   previewChangesAvailable: [value: boolean];
   formatError: [message: string, detail?: SqlFormatErrorDetail];
   execute: [source: SqlExecutionOverride];
+  executeNoTimeout: [source: SqlExecutionOverride];
   executeInNewResultTab: [source: SqlExecutionOverride];
   explain: [];
   exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }];
@@ -787,11 +788,13 @@ function onEditorGestureEnd(event: Event) {
   zoomCommitScheduler.flush(liveFontSize.value);
 }
 
-function emitExecutionRequest(source: SqlExecutionOverride, openInNewResultTab = false) {
+function emitExecutionRequest(source: SqlExecutionOverride, openInNewResultTab = false, noClientTimeout = false) {
   if (typeof source === "string" || source.editorViewportRequestId === undefined) {
     executionViewportOwnership.cancelPendingRequest();
   }
-  if (openInNewResultTab) {
+  if (noClientTimeout) {
+    emit("executeNoTimeout", source);
+  } else if (openInNewResultTab) {
     emit("executeInNewResultTab", source);
   } else {
     emit("execute", source);
@@ -1094,6 +1097,12 @@ function executeFromContextMenu() {
 function executeAllFromContextMenu() {
   if (!canExecuteContextSql.value) return;
   requestExecuteAll();
+  focusEditor();
+}
+
+function executeAllWithoutClientTimeout() {
+  if (!canExecuteContextSql.value) return;
+  requestExecuteAll({ noClientTimeout: true });
   focusEditor();
 }
 
@@ -1444,6 +1453,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
+  executeAllWithoutClientTimeout,
   executeScriptFromContextPosition,
   executeInNewResultTabFromContextMenu,
   explainFromContextMenu,

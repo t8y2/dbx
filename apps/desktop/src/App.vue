@@ -1425,7 +1425,6 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   captureExecutionSnapshot: captureActiveEditorExecutionSnapshot,
   toolbarExecute: requestActiveEditorExecute,
   toolbarExecuteAll: requestActiveEditorExecuteAll,
-  toolbarExecuteScript: requestActiveEditorExecuteScript,
   toolbarExecuteInNewResultTab: requestActiveEditorExecuteInNewResultTab,
   cancelExecution: (tabId: string) => cancelActiveExecution(tabId),
   explain: (tabId: string) => tryExplain(undefined, { tabId }),
@@ -6170,6 +6169,7 @@ onUnmounted(() => {
                     "
                     @execute="(tabId: string, override?: SqlExecutionOverride) => tryExecute(override, { tabId })"
                     @execute-in-new-result-tab="(tabId: string, override?: SqlExecutionOverride) => tryExecuteInNewResultTab(override, { tabId })"
+                    @execute-no-timeout="(tabId: string) => requestActiveEditorExecuteScript(undefined, tabId)"
                     @cancel="(tabId: string) => cancelActiveExecution(tabId)"
                     @explain="(tabId: string) => tryExplain(undefined, { tabId })"
                     @editor-update="(tabId: string, v: string) => queryStore.updateSql(tabId, v, 'editor')"

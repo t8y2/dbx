@@ -16,6 +16,7 @@ export const contentSurfaceEventNames = [
   "sendSelectionToAi",
   "previewChangesAvailable",
   "execute",
+  "executeNoTimeout",
   "executeInNewResultTab",
   "saveSql",
   "cancel",

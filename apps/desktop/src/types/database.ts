@@ -310,7 +310,13 @@ export type ConnectionLivenessFailureKind = "probe_failed" | "timed_out";
  * connection it still shows as connected — without it, a dropped `lost` would leave a
  * sidebar green indefinitely.
  */
-export type ConnectionLivenessMessage = { kind: "lost"; connectionId: string; failureKind: ConnectionLivenessFailureKind } | { kind: "resync" };
+export type ConnectionLivenessMessage =
+  | { kind: "lost"; connectionId: string; failureKind: ConnectionLivenessFailureKind }
+  | { kind: "invalidated"; connectionId: string; generation: string }
+  | { kind: "resync" }
+  // Web uses these local signals for reconnects that do not replay missed stream messages.
+  | { kind: "transport_lost" }
+  | { kind: "transport_ready" };
 
 /**
  * 后端「空闲自动断开」事件（`dbx:connection-idle-closed`）的载荷：某个连接的连接池因空闲

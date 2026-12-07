@@ -7,6 +7,7 @@ export type WindowContext =
   | { kind: "plugin-window"; windowLabel: string; pluginId: string; contributionId: string; creatorLabel: string; pluginContext?: Record<string, unknown> };
 
 const DETACHED_WINDOW_PARAM = "dbxDetachedTab";
+const DETACHED_WINDOW_LABEL_PREFIX = "detached-tab-";
 const PLUGIN_WINDOW_PARAM = "dbxPluginWindow";
 const PLUGIN_WINDOW_CONTRIBUTION_PARAM = "dbxPluginContribution";
 const PLUGIN_WINDOW_CONTEXT_PARAM = "dbxPluginWindowContext";
@@ -19,7 +20,11 @@ export const MAX_PLUGIN_WINDOW_CONTEXT_BYTES = 4 * 1024;
 let cachedContext: WindowContext | undefined;
 
 export function detachedWindowLabel(tabId: string): string {
-  return `detached-tab-${tabId}`;
+  return `${DETACHED_WINDOW_LABEL_PREFIX}${tabId}`;
+}
+
+export function isDetachedWindowLabel(label: string): boolean {
+  return label.startsWith(DETACHED_WINDOW_LABEL_PREFIX);
 }
 
 /**

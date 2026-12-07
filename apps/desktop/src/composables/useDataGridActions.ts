@@ -9,7 +9,7 @@ import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
 import { editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { captureRowIdLocatorScope, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
@@ -116,7 +116,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     return typeof limit === "number" && limit > 0 ? { limit, offset: 0 } : undefined;
   }
 
-  function buildTableSql(tab: QueryTab, options: { orderBy?: string; limit?: number; offset?: number; whereInput?: string; previewPageSize?: number; includeRowId?: boolean } = {}): Promise<string> {
+  function buildTableSql(tab: QueryTab, options: { orderBy?: string; limit?: number; offset?: number; whereInput?: string; previewPageSize?: number; includeRowId?: boolean } = {}) {
     const { previewPageSize, includeRowId, ...sqlOptions } = options;
     const config = connectionStore.getConfig(tab.connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
@@ -124,8 +124,9 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : (tableMeta?.primaryKeys ?? []);
     // 已确认该连接拒绝合成行定位器（如 Hologres 拒绝 tableoid，#12647）时不再注入，
     // 避免无主键表每次打开都报错。
+    const locatorScope = captureRowIdLocatorScope(connectionStore, tab.connectionId);
     const locatorTableKey = tableMeta ? rowIdLocatorTableKey(tab.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName) : undefined;
-    const useRowId = includeRowId ?? (shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType, tableMeta?.accessMethod) && !rowIdLocatorUnsupported(tab.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config));
+    const useRowId = includeRowId ?? (shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType, tableMeta?.accessMethod) && !rowIdLocatorUnsupported(locatorScope, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config));
     // 列投影只信任真实元数据列：tableMetaForDataTab 的 fallback 列来自查询
     // 结果（可能是失败结果的 ["Error"]），进入 SQL 会生成非法投影；
     // 真实列缺失时省略 columns 让 builder 生成 SELECT *
@@ -133,7 +134,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const limit = sqlOptions.limit ?? tableDataPageLimit(tab);
     // The preview budget is a per-fetch byte budget, so it has to be spread over
     // the rows this fetch returns rather than over the rows it asks for.
-    return buildTableSelectSql({
+    const sql = buildTableSelectSql({
       databaseType: effectiveDbType,
       driverProfile: config?.driver_profile,
       serverVersion: config?.database_info?.productVersion,
@@ -152,27 +153,31 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       guardUnboundedScan: true,
       ...sqlOptions,
     });
+    return { sql, locatorScope, locatorTableKey };
   }
 
   // 行定位器被服务端拒绝时的降级执行（#12647）：首次带定位器的加载失败后，
   // 去掉定位器重试一次；重试成功才记住该连接，之后由 buildTableSql 直接跳过
   // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
-  async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
-    await queryStore.executeTabSql(tab.id, sql, executeOptions);
-    if (!shouldRetryWithoutRowIdLocator(sql, tabResultFor(tab))) return;
+  async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, { locatorScope, locatorTableKey }: ReturnType<typeof buildTableSql>, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
+    const connectionId = tab.connectionId;
+    const connectionRevision = connectionStore.connectionStateRevision(connectionId);
+    const stillOwnsTarget = () => queryStore.tabs.find((entry) => entry.id === tab.id) === tab && !tab.isExecuting && tab.connectionId === connectionId && connectionStore.isCurrentConnectionStateRevision(connectionId, connectionRevision) && locatorScope?.isCurrent() !== false;
+    const published = await queryStore.executeTabSql(tab.id, sql, executeOptions);
+    const failedResult = tab.result;
+    if (published === false || !stillOwnsTarget() || !shouldRetryWithoutRowIdLocator(sql, failedResult)) return;
+    const failedGeneration = tab.resultViewGeneration;
     try {
       const fallbackSql = await rebuildSql();
+      if (!stillOwnsTarget() || tab.result !== failedResult || tab.resultViewGeneration !== failedGeneration) return;
       queryStore.updateSql(tab.id, fallbackSql);
-      await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
-      const fallbackMeta = tableMetaForDataTab(tab);
-      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
+      const fallbackPublished = await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
+      if (fallbackPublished !== false && stillOwnsTarget() && locatorTableKey && shouldKeepRowIdLocatorDisabled(tab.result)) {
+        markRowIdLocatorUnsupported(locatorScope, locatorTableKey);
+      }
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
     }
-  }
-
-  function tabResultFor(tab: QueryTab) {
-    return queryStore.tabs.find((entry) => entry.id === tab.id)?.result;
   }
 
   async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
@@ -510,7 +515,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         }
         try {
           console.info("[DBX][reloadData:build-sql:start]", { traceId, elapsed: elapsed() });
-          const nextSql = await buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset });
+          const prepared = buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset });
+          const nextSql = await prepared.sql;
           console.info("[DBX][reloadData:build-sql:done]", { traceId, elapsed: elapsed() });
           if (!stillCurrent() || connectionStore.metadataGenerationFor(tab.connectionId, tab.database) !== connectionGeneration) {
             stopPreparing();
@@ -523,11 +529,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             await executeTableDataSqlWithRowIdFallback(
               tab,
               nextSql,
+              prepared,
               {
                 pagination: { limit: pageLimit, offset: pageOffset },
                 preserveResultDuringExecution: true,
               },
-              () => buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset, includeRowId: false }),
+              () => buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset, includeRowId: false }).sql,
             );
           } else {
             await queryStore.executeTabSql(tab.id, nextSql, {
@@ -727,7 +734,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
 
     if (!tableMetaForDataTab(tab)) return;
     tab.whereInput = whereInput ?? "";
-    const sql = await buildTableSql(tab, {
+    const prepared = buildTableSql(tab, {
       limit,
       offset,
       whereInput,
@@ -739,6 +746,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         loadedRowCount: tab.result?.rows.length ?? 0,
       }),
     });
+    const sql = await prepared.sql;
     queryStore.updateSql(tab.id, sql);
     const expectedNextOffset = appendResult ? tab.result?.rows.length : (tab.resultPageOffset ?? 0) + (tab.resultPageLimit ?? limit);
     const continuesResultSession = offset === expectedNextOffset && limit === tab.resultPageLimit;
@@ -752,20 +760,25 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     };
     // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
     if (sql.includes("__DBX_ROWID")) {
-      await executeTableDataSqlWithRowIdFallback(tab, sql, reloadOptions, () =>
-        buildTableSql(tab, {
-          limit,
-          offset,
-          whereInput,
-          orderBy: orderBy ?? tab.orderByInput,
-          includeRowId: false,
-          previewPageSize: tableDataPreviewRowBudget({
+      await executeTableDataSqlWithRowIdFallback(
+        tab,
+        sql,
+        prepared,
+        reloadOptions,
+        () =>
+          buildTableSql(tab, {
             limit,
             offset,
-            expectedTotalRows: tab.resultTotalRowCount,
-            loadedRowCount: tab.result?.rows.length ?? 0,
-          }),
-        }),
+            whereInput,
+            orderBy: orderBy ?? tab.orderByInput,
+            includeRowId: false,
+            previewPageSize: tableDataPreviewRowBudget({
+              limit,
+              offset,
+              expectedTotalRows: tab.resultTotalRowCount,
+              loadedRowCount: tab.result?.rows.length ?? 0,
+            }),
+          }).sql,
       );
     } else {
       await queryStore.executeTabSql(tab.id, sql, reloadOptions);
@@ -799,7 +812,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const limit = tableDataPageLimit(tab);
       const pagination = { limit, offset: 0 };
       tab.orderByInput = headerOrderBy;
-      const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
+      const prepared = buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
+      const sql = await prepared.sql;
       queryStore.updateSql(tab.id, sql);
       const sortOptions = {
         pagination,
@@ -810,7 +824,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       // 与重载/翻页同一降级契约——带定位器的排序失败后去掉定位器重试一次，
       // 表仍可排序浏览（只读）；成功后才记住该连接。
       if (sql.includes("__DBX_ROWID")) {
-        await executeTableDataSqlWithRowIdFallback(tab, sql, sortOptions, () => buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset, includeRowId: false }));
+        await executeTableDataSqlWithRowIdFallback(tab, sql, prepared, sortOptions, () => buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset, includeRowId: false }).sql);
       } else {
         await queryStore.executeTabSql(tab.id, sql, sortOptions);
       }

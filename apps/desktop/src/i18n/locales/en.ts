@@ -9071,7 +9071,6 @@ export default {
   cosmosdb: {
     jsonReplaceHint: "JSON save replaces the whole document and fails if it changed since it was loaded (_etag). Changing id or the partition key creates a new document and deletes the old one; _id and system properties are ignored.",
     pageCursorUnavailable: "The Azure Cosmos DB continuation token is unavailable. Reload from the first page.",
-    repeatedCursor: "Azure Cosmos DB returned a repeated continuation token. Export was stopped.",
   },
   dynamodb: {
     tableMetadataUnavailable: "DynamoDB table metadata is not loaded. Refresh and try again.",

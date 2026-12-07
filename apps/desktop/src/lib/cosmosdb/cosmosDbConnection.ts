@@ -1,7 +1,9 @@
 export type CosmosDbEndpointInput = {
   host: string;
-  port: number;
-  ssl: boolean;
+  /** Only set when the input names a port or a scheme; a bare host keeps the form's port. */
+  port?: number;
+  /** Only set when the input names a scheme; a bare host keeps the form's TLS setting. */
+  ssl?: boolean;
   /** Account key, when the input was a portal connection string. */
   accountKey?: string;
 };
@@ -34,7 +36,8 @@ export function parseCosmosDbEndpointInput(input: string): CosmosDbEndpointInput
     accountKey = parts.get("accountkey") || undefined;
   }
 
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint);
+  const withScheme = hasScheme ? endpoint : `https://${endpoint}`;
   let url: URL;
   try {
     url = new URL(withScheme);
@@ -45,7 +48,10 @@ export function parseCosmosDbEndpointInput(input: string): CosmosDbEndpointInput
   const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
   // DNS names and IPv4 addresses, or IPv6 literals (which contain ":").
   if (!host || (!/^[A-Za-z0-9.-]+$/.test(host) && !host.includes(":"))) return null;
-  const ssl = url.protocol === "https:";
-  const port = url.port ? Number(url.port) : ssl ? DEFAULT_COSMOS_DB_PORT : 80;
-  return { host, port, ssl, ...(accountKey ? { accountKey } : {}) };
+  const result: CosmosDbEndpointInput = { host };
+  if (hasScheme) result.ssl = url.protocol === "https:";
+  if (url.port) result.port = Number(url.port);
+  else if (hasScheme) result.port = result.ssl ? DEFAULT_COSMOS_DB_PORT : 80;
+  if (accountKey) result.accountKey = accountKey;
+  return result;
 }

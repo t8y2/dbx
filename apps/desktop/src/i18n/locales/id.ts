@@ -7087,7 +7087,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "Menyimpan JSON mengganti seluruh dokumen dan gagal jika dokumen berubah sejak dimuat (_etag). Mengubah id atau kunci partisi membuat dokumen baru dan menghapus yang lama; _id dan properti sistem diabaikan.",
     pageCursorUnavailable: "Token lanjutan Azure Cosmos DB tidak tersedia. Muat ulang dari halaman pertama.",
-    repeatedCursor: "Azure Cosmos DB mengembalikan token lanjutan yang berulang. Ekspor dihentikan.",
   },
   dynamodb: {
     tableMetadataUnavailable: "Metadata tabel DynamoDB belum dimuat. Segarkan dan coba lagi.",

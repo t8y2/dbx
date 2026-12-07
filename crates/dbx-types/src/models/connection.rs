@@ -3267,10 +3267,6 @@ fn bracket_ipv6(host: &str) -> String {
     }
 }
 
-/// Salesforce connections store the org instance in `host`: either a full URL
-/// (`https://acme.my.salesforce.com`) or a bare hostname. The access token
-/// lives in the password field and never appears in the URL, so the redacted
-/// and full forms are identical.
 /// Azure Cosmos DB endpoint `https://host:port`. Accepts a bare account host
 /// or a pasted account URI (`https://acct.documents.azure.com:443/`); the
 /// separate `port` argument wins so tunnels can substitute a local port.
@@ -3293,6 +3289,10 @@ fn cosmos_endpoint_url(raw_host: &str, ssl: bool, port: u16) -> String {
     format!("{scheme}://{}:{port}", bracket_ipv6(host))
 }
 
+/// Salesforce connections store the org instance in `host`: either a full URL
+/// (`https://acme.my.salesforce.com`) or a bare hostname. The access token
+/// lives in the password field and never appears in the URL, so the redacted
+/// and full forms are identical.
 fn salesforce_instance_url(raw_host: &str, ssl: bool, port: u16) -> String {
     let trimmed = raw_host.trim().trim_end_matches('/');
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {

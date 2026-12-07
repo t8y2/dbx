@@ -9,4 +9,9 @@ describe("cosmosDbContainerQueryTemplate", () => {
   it("quotes ids that are not SQL identifiers", () => {
     expect(cosmosDbContainerQueryTemplate("order-items")).toBe('SELECT * FROM "order-items" c');
   });
+
+  it("quotes ids that are Cosmos SQL keywords", () => {
+    expect(cosmosDbContainerQueryTemplate("order")).toBe('SELECT * FROM "order" c');
+    expect(cosmosDbContainerQueryTemplate("Value")).toBe('SELECT * FROM "Value" c');
+  });
 });

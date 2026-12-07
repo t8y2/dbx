@@ -6985,7 +6985,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "JSON 儲存會整體取代文件，若文件在載入後已被他人修改（_etag 不一致）則儲存失敗。修改 id 或分割區索引鍵會建立新文件並刪除舊文件；_id 與系統欄位會被忽略。",
     pageCursorUnavailable: "Azure Cosmos DB 接續權杖無法使用，請從第一頁重新載入。",
-    repeatedCursor: "Azure Cosmos DB 傳回了重複的接續權杖，已停止匯出。",
   },
   dynamodb: {
     tableMetadataUnavailable: "尚未載入 DynamoDB 表結構，請重新整理後再試",

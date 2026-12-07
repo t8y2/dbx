@@ -84,7 +84,7 @@ import {
   stringifyDocumentStoreValue,
   documentStoreValueForGrid,
 } from "@/lib/app/documentJsonValues";
-import { applyDocumentStoreIdentityPlan, formatMeilisearchDocumentOperationPreview, formatSolrDocumentOperationPreview, insertDocumentStoreDocument as insertDocumentStoreDocumentCore } from "@/lib/app/documentStoreSave";
+import { applyDocumentStoreIdentityPlan, formatCosmosDbDocumentOperationPreview, formatMeilisearchDocumentOperationPreview, formatSolrDocumentOperationPreview, insertDocumentStoreDocument as insertDocumentStoreDocumentCore } from "@/lib/app/documentStoreSave";
 import { restoreDocumentBrowserState, saveDocumentBrowserState, type DocumentBrowserDataSnapshot } from "@/lib/tabs/documentBrowserStateCache";
 import RedisJsonEditor from "@/components/redis/RedisJsonEditor.vue";
 import { isLosslessJsonNumber, parseJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
@@ -1947,6 +1947,12 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
         const normalized = prepareDynamoDbDocumentIdentity(updated);
         const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind: "dynamodb", mode: "update" });
         stmts.push(formatDynamoDbOperationPreview("put", documentId, writeDocument));
+      } else if (kind === "cosmosdb") {
+        const sourceDocument = documents.value[rowIdx];
+        if (!sourceDocument) continue;
+        const updated = buildPathIdentityUpdatedDocument(sourceDocument, dirtyCols, columns, "cosmosdb");
+        const writeDocument = prepareDocumentStoreWriteDocument(updated, { kind: "cosmosdb", mode: "update" });
+        stmts.push(formatCosmosDbDocumentOperationPreview({ action: "update", container: coll, id: sourceDocument._id ?? id, document: writeDocument }));
       } else {
         const sourceDocument = documents.value[rowIdx];
         if (!sourceDocument) continue;
@@ -1968,6 +1974,10 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
     if (isPathIdentityStore) {
       if (kind === "dynamodb") {
         stmts.push(formatDynamoDbOperationPreview("delete", documents.value[rowIdx]?._id ?? id));
+        continue;
+      }
+      if (kind === "cosmosdb") {
+        stmts.push(formatCosmosDbDocumentOperationPreview({ action: "delete", container: coll, id: documents.value[rowIdx]?._id ?? id }));
         continue;
       }
       if (!isEs) {
@@ -1993,6 +2003,11 @@ async function previewDocumentChanges(changes: DocumentGridChanges): Promise<str
         const normalized = prepareDynamoDbDocumentIdentity(doc);
         const writeDocument = prepareDocumentStoreWriteDocument(normalized.document, { kind: "dynamodb", mode: "insert" });
         stmts.push(formatDynamoDbOperationPreview("insert", JSON.parse(normalized.id), writeDocument));
+        continue;
+      }
+      if (kind === "cosmosdb") {
+        // New rows are always inserted; the backend derives the identity.
+        stmts.push(formatCosmosDbDocumentOperationPreview({ action: "insert", container: coll, document: prepareDocumentStoreWriteDocument(doc, { kind: "cosmosdb", mode: "insert" }) }));
         continue;
       }
       if (!isEs) {

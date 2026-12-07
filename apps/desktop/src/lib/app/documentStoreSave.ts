@@ -28,6 +28,13 @@ export function formatCouchDbDocumentOperationPreview(options: { action: "insert
   return lines.join("\n");
 }
 
+export function formatCosmosDbDocumentOperationPreview(options: { action: "insert" | "update" | "delete"; container: string; id?: unknown; document?: Record<string, unknown> }): string {
+  const lines = [`DBX COSMOSDB ${options.action.toUpperCase()} DOCUMENT`, `container: ${JSON.stringify(options.container)}`];
+  if (options.id !== undefined) lines.push(`id: ${stringifyDocumentStoreValue(options.id, "cosmosdb")}`);
+  if (options.document) lines.push("document:", stringifyDocumentStoreValue(options.document, "cosmosdb", 2));
+  return lines.join("\n");
+}
+
 /**
  * Write a document body under a known identity.
  * - `put`: Elasticsearch index-by-id / Mongo update-by-id (identity via path, not body).

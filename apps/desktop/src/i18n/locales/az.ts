@@ -6420,7 +6420,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "JSON yadda saxlanması sənədi tam əvəz edir və sənəd yükləndikdən sonra dəyişibsə (_etag) uğursuz olur. id və ya bölmə açarını dəyişmək yeni sənəd yaradır və köhnəsini silir; _id və sistem xüsusiyyətləri nəzərə alınmır.",
     pageCursorUnavailable: "Azure Cosmos DB davam tokeni əlçatan deyil. Birinci səhifədən yenidən yükləyin.",
-    repeatedCursor: "Azure Cosmos DB təkrarlanan davam tokeni qaytardı. İxrac dayandırıldı.",
   },
   dynamodb: {
     tableMetadataUnavailable: "DynamoDB cədvəlinin metaməlumatları yüklənməyib. Yeniləyin və yenidən cəhd edin.",

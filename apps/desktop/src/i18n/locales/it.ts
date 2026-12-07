@@ -7888,7 +7888,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "Il salvataggio del JSON sostituisce l'intero documento e non riesce se è cambiato dopo il caricamento (_etag). Modificare id o la chiave di partizione crea un nuovo documento ed elimina quello vecchio; _id e le proprietà di sistema vengono ignorati.",
     pageCursorUnavailable: "Il token di continuazione di Azure Cosmos DB non è disponibile. Ricarica dalla prima pagina.",
-    repeatedCursor: "Azure Cosmos DB ha restituito un token di continuazione ripetuto. L'esportazione è stata interrotta.",
   },
   dynamodb: {
     tableMetadataUnavailable: "I metadati della tabella DynamoDB non sono caricati. Aggiorna e riprova.",

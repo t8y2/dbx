@@ -6317,7 +6317,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "JSON kaydı belgenin tamamını değiştirir ve belge yüklendikten sonra değiştiyse (_etag) başarısız olur. id veya bölüm anahtarını değiştirmek yeni bir belge oluşturur ve eskisini siler; _id ve sistem özellikleri yok sayılır.",
     pageCursorUnavailable: "Azure Cosmos DB devamlılık belirteci kullanılamıyor. İlk sayfadan yeniden yükleyin.",
-    repeatedCursor: "Azure Cosmos DB yinelenen bir devamlılık belirteci döndürdü. Dışa aktarma durduruldu.",
   },
   dynamodb: {
     tableMetadataUnavailable: "DynamoDB tablo meta verisi yüklenmedi. Yenileyip tekrar deneyin.",

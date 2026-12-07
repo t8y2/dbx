@@ -9037,7 +9037,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "JSON 保存会整体替换文档，如果文档在加载后被他人修改（_etag 不一致）则保存失败。修改 id 或分区键会新建文档并删除旧文档；_id 和系统字段会被忽略。",
     pageCursorUnavailable: "Azure Cosmos DB 续页令牌不可用，请从第一页重新加载。",
-    repeatedCursor: "Azure Cosmos DB 返回了重复的续页令牌，已停止导出。",
   },
   dynamodb: {
     tableMetadataUnavailable: "尚未加载 DynamoDB 表结构，请刷新后重试",

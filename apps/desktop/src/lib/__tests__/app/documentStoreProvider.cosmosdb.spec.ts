@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { formatDocumentStoreIdLabel, serializeDocumentStoreId } from "@/lib/app/documentJsonValues";
 import { buildDocumentFilterCondition, documentFilterModeOptionsFor, documentStoreProviderFor } from "@/lib/app/documentStoreProvider";
-import { applyDocumentStoreIdentityPlan, insertDocumentStoreDocument } from "@/lib/app/documentStoreSave";
+import { applyDocumentStoreIdentityPlan, formatCosmosDbDocumentOperationPreview, insertDocumentStoreDocument } from "@/lib/app/documentStoreSave";
 
 describe("Azure Cosmos DB document store provider", () => {
   it("uses a dedicated provider and previews the container query", () => {
@@ -27,6 +27,11 @@ describe("Azure Cosmos DB document store provider", () => {
     expect(modes).toEqual(expect.arrayContaining(["in", "not-in", "between", "begins-with", "is-null"]));
     expect(buildDocumentFilterCondition({ id: "like", fieldName: "customer", mode: "like", rawValue: "Acme", conjunction: "AND" }, { kind: "cosmosdb" })).toEqual({ customer: { $regex: "Acme", $options: "i" } });
     expect(buildDocumentFilterCondition({ id: "in", fieldName: "status", mode: "in", rawValue: "open, closed", conjunction: "AND" }, { kind: "cosmosdb" })).toEqual({ status: { $in: ["open", "closed"] } });
+  });
+
+  it("previews grid changes as Cosmos DB operations", () => {
+    expect(formatCosmosDbDocumentOperationPreview({ action: "delete", container: "orders", id: { id: "o1", partitionKey: ["t1"] } })).toBe('DBX COSMOSDB DELETE DOCUMENT\ncontainer: "orders"\nid: {"id":"o1","partitionKey":["t1"]}');
+    expect(formatCosmosDbDocumentOperationPreview({ action: "insert", container: "orders", document: { tenant: "t1" } })).toBe('DBX COSMOSDB INSERT DOCUMENT\ncontainer: "orders"\ndocument:\n{\n  "tenant": "t1"\n}');
   });
 
   it("always inserts new documents; the backend derives their identity", async () => {

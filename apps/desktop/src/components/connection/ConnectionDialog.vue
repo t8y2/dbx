@@ -583,8 +583,8 @@ function applyCosmosDbEndpointInput() {
   const endpoint = parseCosmosDbEndpointInput(form.value.host);
   if (!endpoint) return;
   form.value.host = endpoint.host;
-  form.value.port = endpoint.port;
-  form.value.ssl = endpoint.ssl;
+  if (endpoint.port !== undefined) form.value.port = endpoint.port;
+  if (endpoint.ssl !== undefined) form.value.ssl = endpoint.ssl;
   if (endpoint.accountKey) form.value.password = endpoint.accountKey;
 }
 
@@ -5397,8 +5397,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     const endpoint = parseCosmosDbEndpointInput(config.host);
     if (endpoint) {
       config.host = endpoint.host;
-      config.port = endpoint.port;
-      config.ssl = endpoint.ssl;
+      if (endpoint.port !== undefined) config.port = endpoint.port;
+      if (endpoint.ssl !== undefined) config.ssl = endpoint.ssl;
       if (endpoint.accountKey && !config.password.trim()) config.password = endpoint.accountKey;
     }
     config.username = "";

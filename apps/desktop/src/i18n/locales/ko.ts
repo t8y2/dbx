@@ -7839,7 +7839,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "JSON 저장은 문서 전체를 바꿉니다. 불러온 뒤 문서가 변경된 경우(_etag 불일치) 저장에 실패합니다. id 또는 파티션 키를 바꾸면 새 문서를 만들고 이전 문서를 삭제합니다. _id와 시스템 속성은 무시됩니다.",
     pageCursorUnavailable: "Azure Cosmos DB 연속 토큰을 사용할 수 없습니다. 첫 페이지부터 다시 불러오세요.",
-    repeatedCursor: "Azure Cosmos DB가 같은 연속 토큰을 반환하여 내보내기를 중지했습니다.",
   },
   dynamodb: {
     tableMetadataUnavailable: "DynamoDB 테이블 메타데이터가 로드되지 않았습니다. 새로 고친 후 다시 시도하세요.",

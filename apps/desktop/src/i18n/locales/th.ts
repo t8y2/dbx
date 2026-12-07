@@ -9597,7 +9597,6 @@ export default withEnglishFallback({
   cosmosdb: {
     jsonReplaceHint: "การบันทึก JSON จะแทนที่ทั้งเอกสาร และจะล้มเหลวหากเอกสารถูกแก้ไขหลังจากโหลด (_etag ไม่ตรงกัน) การเปลี่ยน id หรือคีย์พาร์ติชันจะสร้างเอกสารใหม่และลบเอกสารเดิม ระบบจะไม่สนใจ _id และคุณสมบัติของระบบ",
     pageCursorUnavailable: "โทเค็นการต่อเนื่องของ Azure Cosmos DB ใช้ไม่ได้ โปรดโหลดใหม่จากหน้าแรก",
-    repeatedCursor: "Azure Cosmos DB ส่งโทเค็นการต่อเนื่องซ้ำ จึงหยุดการส่งออก",
   },
   dynamodb: {
     tableMetadataUnavailable: "ยังไม่ได้โหลด Metadata ของ Table DynamoDB รีเฟรชแล้วลองอีกครั้ง",

@@ -1128,7 +1128,10 @@ impl FilterBuilder {
         for (operator, value) in operators {
             clauses.push(match operator.as_str() {
                 "$eq" => self.equals(&reference, value),
-                "$ne" => format!("NOT ({})", self.equals(&reference, value)),
+                // Comparing a missing field yields undefined, and NOT undefined
+                // still drops the row; Mongo's $ne and $not match missing fields.
+                "$ne" if value.is_null() => format!("NOT ({})", self.equals(&reference, value)),
+                "$ne" => format!("(NOT IS_DEFINED({reference}) OR NOT ({}))", self.equals(&reference, value)),
                 "$gt" => format!("{reference} > {}", self.parameter(value.clone())),
                 "$gte" => format!("{reference} >= {}", self.parameter(value.clone())),
                 "$lt" => format!("{reference} < {}", self.parameter(value.clone())),
@@ -1167,7 +1170,7 @@ impl FilterBuilder {
                 "$beginsWith" => format!("STARTSWITH({reference}, {})", self.parameter(value.clone())),
                 "$not" => {
                     let inner = self.condition(&reference, value)?;
-                    format!("NOT ({inner})")
+                    format!("(NOT IS_DEFINED({reference}) OR NOT ({inner}))")
                 }
                 "$elemMatch" => {
                     let element = value.as_object().ok_or("$elemMatch expects an object")?;
@@ -1568,10 +1571,23 @@ pub async fn update_document(
     let target = DocumentIdentity { id: id.clone(), partition_key: partition_key.clone() };
 
     if target != current {
+        // A rekey creates the new document before deleting the original, so
+        // reject a stale edit up front instead of leaving two copies behind.
+        let stored_etag = stored.get("_etag").and_then(Value::as_str);
+        if etag.as_deref().zip(stored_etag).is_some_and(|(loaded, stored)| loaded != stored) {
+            return Err(concurrent_change_error(&current.id));
+        }
         create_document(client, database, container, &document, &partition_key).await?;
-        delete_by_identity(client, database, container, &current, etag.as_deref()).await.map_err(|error| {
-            format!("Created the document under its new id/partition key, but removing the original failed: {error}")
-        })?;
+        if let Err(error) = delete_by_identity(client, database, container, &current, etag.as_deref()).await {
+            // The original changed (or vanished) between the check and the
+            // delete: undo the create so the container holds one version.
+            return Err(match delete_by_identity(client, database, container, &target, None).await {
+                Ok(()) => format!("{error} The new copy under the changed id/partition key was removed again."),
+                Err(rollback) => format!(
+                    "Created the document under its new id/partition key, but removing the original failed: {error}. Removing the new copy also failed: {rollback}"
+                ),
+            });
+        }
         return Ok(1);
     }
 
@@ -2124,6 +2140,17 @@ mod tests {
             r#"EXISTS(SELECT VALUE e1 FROM e1 IN c["items"] WHERE (e1["sku"] = @p0 AND e1["qty"] > @p1)) AND EXISTS(SELECT VALUE e2 FROM e2 IN c["scores"] WHERE e2 >= @p2)"#
         );
 
+        // Like Mongo, $ne and $not also match documents without the field.
+        let (clause, _) = build_where_clause(Some(
+            r#"{"status":{"$ne":"closed"},"total":{"$not":{"$gt":5}},"deleted":{"$ne":null}}"#,
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            clause,
+            r#"(NOT IS_DEFINED(c["status"]) OR NOT (c["status"] = @p0)) AND (NOT IS_DEFINED(c["total"]) OR NOT (c["total"] > @p1)) AND NOT ((NOT IS_DEFINED(c["deleted"]) OR IS_NULL(c["deleted"])))"#
+        );
+
         assert!(build_where_clause(Some("{}")).unwrap().is_none());
         assert!(build_where_clause(Some(r#"{"a":{"$where":"x"}}"#)).is_err());
         assert!(build_where_clause(Some("[1]")).is_err());
@@ -2623,6 +2650,73 @@ mod tests {
         let edited = r#"{"_id":{"id":"a b","partitionKey":["t1"]},"id":"a b","tenant":"t1","status":"done","_etag":"\"loaded\"","_ts":1}"#;
         let error = update_document(&client, "app", "orders", identity, edited).await.unwrap_err();
         assert!(error.contains("ETag mismatch"), "{error}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_a_stale_rekey_before_creating_the_new_document() {
+        // Only the read and the container lookup happen: no create, no delete.
+        let (url, server) = simulator(vec![
+            (
+                Box::new(|request: &RecordedRequest| {
+                    assert!(request.request_line.starts_with("GET /dbs/app/colls/orders/docs/o1 "))
+                }),
+                http_response("200 OK", &[], r#"{"id":"o1","tenant":"a","_etag":"\"newer\""}"#),
+            ),
+            (Box::new(|_: &RecordedRequest| {}), http_response("200 OK", &[], CONTAINER_BODY)),
+        ])
+        .await;
+        let client = CosmosDbClient::for_test(&url, DOCS_KEY);
+        let edited = r#"{"id":"o1","tenant":"b","_etag":"\"loaded\""}"#;
+        let error =
+            update_document(&client, "app", "orders", r#"{"id":"o1","partitionKey":["a"]}"#, edited).await.unwrap_err();
+        assert!(error.contains("ETag mismatch"), "{error}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rolls_back_the_new_document_when_the_original_cannot_be_removed() {
+        let (url, server) = simulator(vec![
+            (
+                Box::new(|_: &RecordedRequest| {}),
+                http_response("200 OK", &[], r#"{"id":"o1","tenant":"a","_etag":"\"loaded\""}"#),
+            ),
+            (Box::new(|_: &RecordedRequest| {}), http_response("200 OK", &[], CONTAINER_BODY)),
+            (
+                Box::new(|request: &RecordedRequest| {
+                    assert_eq!(request.request_line, "POST /dbs/app/colls/orders/docs HTTP/1.1")
+                }),
+                http_response("201 Created", &[], "{}"),
+            ),
+            (
+                Box::new(|request: &RecordedRequest| {
+                    assert_eq!(request.request_line, "DELETE /dbs/app/colls/orders/docs/o1 HTTP/1.1");
+                    assert_eq!(
+                        request.headers.get("x-ms-documentdb-partitionkey").map(String::as_str),
+                        Some(r#"["a"]"#)
+                    );
+                    assert_eq!(request.headers.get("if-match").map(String::as_str), Some("\"loaded\""));
+                }),
+                http_response("412 Precondition Failed", &[], r#"{"code":"PreconditionFailed","message":"x"}"#),
+            ),
+            (
+                Box::new(|request: &RecordedRequest| {
+                    assert_eq!(request.request_line, "DELETE /dbs/app/colls/orders/docs/o1 HTTP/1.1");
+                    assert_eq!(
+                        request.headers.get("x-ms-documentdb-partitionkey").map(String::as_str),
+                        Some(r#"["b"]"#)
+                    );
+                    assert!(!request.headers.contains_key("if-match"));
+                }),
+                http_response("204 No Content", &[], ""),
+            ),
+        ])
+        .await;
+        let client = CosmosDbClient::for_test(&url, DOCS_KEY);
+        let edited = r#"{"id":"o1","tenant":"b","_etag":"\"loaded\""}"#;
+        let error =
+            update_document(&client, "app", "orders", r#"{"id":"o1","partitionKey":["a"]}"#, edited).await.unwrap_err();
+        assert!(error.contains("ETag mismatch") && error.contains("removed again"), "{error}");
         server.await.unwrap();
     }
 

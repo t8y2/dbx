@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { parseCosmosDbEndpointInput } from "@/lib/cosmosdb/cosmosDbConnection";
 
 describe("parseCosmosDbEndpointInput", () => {
-  it("accepts a bare account host", () => {
-    expect(parseCosmosDbEndpointInput("acct.documents.azure.com")).toEqual({ host: "acct.documents.azure.com", port: 443, ssl: true });
+  it("leaves the form's port and TLS setting alone for a bare host", () => {
+    expect(parseCosmosDbEndpointInput("acct.documents.azure.com")).toEqual({ host: "acct.documents.azure.com" });
+    expect(parseCosmosDbEndpointInput("localhost:8081")).toEqual({ host: "localhost", port: 8081 });
   });
 
   it("accepts the portal URI", () => {

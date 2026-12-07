@@ -5,7 +5,6 @@ import StartupLoading from "@/components/layout/StartupLoading.vue";
 import { useMigrationStore } from "@/stores/migrationStore";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { webPath } from "@/lib/common/webPath";
-import { loadSavedLocale } from "@/i18n";
 import { checkStartupAuthentication, type StartupAuthentication } from "@/lib/startup/startupAuthentication";
 import { markStartupPhase } from "@/lib/startup/startupTiming";
 import { retryStartupAfterPreloadFailure } from "@/lib/startup/startupPreloadRecovery";
@@ -37,7 +36,6 @@ const authFailed = ref(false);
 const startupAuthentication = shallowRef<StartupAuthentication>();
 const checkingLocale = ref(Boolean(props.localeReady));
 const localeFailed = ref(false);
-let initialLocaleReady = props.localeReady;
 let authRequest: AbortController | undefined;
 
 watch(migration.blocking, (blocked) => {
@@ -45,17 +43,14 @@ watch(migration.blocking, (blocked) => {
 });
 
 async function initializeLocale() {
-  if (!initialLocaleReady && !localeFailed.value) return;
-  checkingLocale.value = true;
-  localeFailed.value = false;
+  if (!props.localeReady) return;
   try {
-    await (initialLocaleReady ?? loadSavedLocale());
+    await props.localeReady;
     markStartupPhase("locale-ready");
     window.dispatchEvent(new Event("dbx:startup-ready"));
   } catch {
     localeFailed.value = true;
   } finally {
-    initialLocaleReady = undefined;
     checkingLocale.value = false;
   }
 }
@@ -99,7 +94,13 @@ onMounted(() => {
 onUnmounted(() => authRequest?.abort());
 </script>
 <template>
-  <StartupLoading v-if="checkingLocale || localeFailed || checkingAuth || authFailed" :label="authFailed ? t('migration.authFailed') : !checkingLocale && !localeFailed ? t('migration.checking') : undefined" :error="localeFailed || authFailed" :retry="localeFailed ? initializeLocale : initialize" />
+  <!-- The default Retry reloads the startup document so the browser can fetch the locale module again. -->
+  <StartupLoading
+    v-if="checkingLocale || localeFailed || checkingAuth || authFailed"
+    :label="localeFailed || (checkingLocale && !authFailed) ? undefined : t(authFailed ? 'migration.authFailed' : 'migration.checking')"
+    :error="localeFailed || authFailed"
+    :retry="localeFailed ? undefined : initialize"
+  />
   <LoginPage v-else-if="loginRequired" :setup-mode="setupRequired" @authenticated="authenticated" />
   <SecurityMigrationWizard v-else-if="blocking" :store="migration" />
   <App v-else :startup-authentication="startupAuthentication" />

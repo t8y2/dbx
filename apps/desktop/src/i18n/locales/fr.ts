@@ -14941,7 +14941,8 @@ export default withEnglishFallback({
       textValue: "Valeur",
       title: "Déboguer en PL/SQL",
       utcOffset: "Décalage UTC",
-      executionHelp: "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
+      executionHelp:
+        "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
     },
     state: {
       finished: "terminé",

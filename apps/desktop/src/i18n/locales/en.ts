@@ -2305,6 +2305,7 @@ export default {
     objectCacheRefreshFailed: "Object cache refresh failed: {message}",
     driverNotInstalled: "{driver} driver is not installed. Please install it from the Driver Manager.",
     phoenixDriverNotInstalled: "The Apache Phoenix JDBC driver is not installed. Install it from the Driver Manager, then retry.",
+    jdbcCompatibilityPluginUpdateRequired: "Update the DBX JDBC plugin in the Driver Manager before using this JDBC compatibility runtime.",
     jreNotInstalled: "JRE {jre} runtime is not installed. Please install it from the Driver Manager.",
     systemJavaNotFound: "System Java runtime was not found in JAVA_HOME or PATH. Please install Java or choose a custom Java executable.",
     customJavaPathEmpty: "Custom Java runtime path is empty. Please choose a Java executable.",

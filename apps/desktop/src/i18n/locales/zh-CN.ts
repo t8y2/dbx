@@ -2242,6 +2242,7 @@ export default withEnglishFallback({
     objectCacheRefreshFailed: "对象缓存刷新失败：{message}",
     driverNotInstalled: "{driver} 驱动未安装，请在驱动管理器中安装。",
     phoenixDriverNotInstalled: "Apache Phoenix JDBC 驱动未安装，请在驱动管理器中安装后重试。",
+    jdbcCompatibilityPluginUpdateRequired: "请在驱动管理器中更新 DBX JDBC 插件后再使用此 JDBC 兼容运行时。",
     jreNotInstalled: "JRE {jre} 运行环境未安装，请在驱动管理器中安装。",
     systemJavaNotFound: "未在 JAVA_HOME 或 PATH 中找到系统 Java 运行环境，请安装 Java 或选择自定义 Java 可执行文件。",
     customJavaPathEmpty: "自定义 Java 运行环境路径为空，请选择 Java 可执行文件。",

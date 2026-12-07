@@ -1,5 +1,7 @@
-import type { ConnectionConfig, DatabaseType, JdbcMavenBundleInfo } from "@/types/database";
-import { jdbcBundleHasArtifacts, type ManagedJdbcDriverDefinition } from "@/lib/database/managedJdbcDriver";
+import type { ConnectionConfig, DatabaseType, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
+import { jdbcBundleHasArtifacts, managedJdbcPluginReady, type ManagedJdbcDriverDefinition } from "@/lib/database/managedJdbcDriver";
+
+export const JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED = "Update the DBX JDBC plugin in the Driver Manager before using this JDBC compatibility runtime.";
 
 export type JdbcProductConnectionFields = {
   connectionString: string;
@@ -19,6 +21,7 @@ export type JdbcProductModeDefinition = {
 
 export type JdbcProductRuntimeDefinition = {
   requiredArtifactNames?: readonly string[];
+  requiredPluginCapabilities?: readonly string[];
   id: string;
   modeId: string;
   labelKey: string;
@@ -53,7 +56,7 @@ export type JdbcProductProfileDefinition = {
 };
 
 export type JdbcProductRuntimeApi = {
-  jdbcPluginStatus: () => Promise<{ installed: boolean; compatible: boolean }>;
+  jdbcPluginStatus: () => Promise<Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities">>;
   listJdbcMavenBundles: () => Promise<JdbcMavenBundleInfo[]>;
 };
 
@@ -65,7 +68,7 @@ export type JdbcProductRuntimeResult = {
   runtimeSelectionId?: string;
 };
 
-export type JdbcProductRuntimeErrorKind = "plugin-missing" | "driver-missing";
+export type JdbcProductRuntimeErrorKind = "plugin-missing" | "plugin-update-required" | "driver-missing";
 
 export class JdbcProductRuntimeError extends Error {
   readonly kind: JdbcProductRuntimeErrorKind;
@@ -73,7 +76,12 @@ export class JdbcProductRuntimeError extends Error {
   readonly managedDriverId: string;
 
   constructor(kind: JdbcProductRuntimeErrorKind, profile: JdbcProductProfileDefinition, managedDriverId = profile.managedDriverId) {
-    super(kind === "plugin-missing" ? profile.missingPluginError : profile.missingDriverError);
+    const message = {
+      "plugin-missing": profile.missingPluginError,
+      "plugin-update-required": JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED,
+      "driver-missing": profile.missingDriverError,
+    }[kind];
+    super(message);
     this.name = "JdbcProductRuntimeError";
     this.kind = kind;
     this.profileId = profile.id;
@@ -213,7 +221,7 @@ export function isJdbcProductManagedMavenPath(profile: JdbcProductProfileDefinit
 }
 
 export function isJdbcProductRuntimeInstallError(profile: JdbcProductProfileDefinition, message: string): boolean {
-  return message.includes(profile.missingDriverError) || message.includes(profile.missingPluginError);
+  return message.includes(profile.missingDriverError) || message.includes(profile.missingPluginError) || message.includes(JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED);
 }
 
 export async function ensureJdbcProductRuntimeDrivers(profile: JdbcProductProfileDefinition, config: ConnectionConfig, api: JdbcProductRuntimeApi): Promise<JdbcProductRuntimeResult | undefined> {
@@ -230,6 +238,9 @@ export async function ensureJdbcProductRuntimeDrivers(profile: JdbcProductProfil
   const pluginStatus = await api.jdbcPluginStatus();
   if (!pluginStatus.installed || !pluginStatus.compatible) {
     throw new JdbcProductRuntimeError("plugin-missing", profile, runtime.managedDriverId);
+  }
+  if (!managedJdbcPluginReady(runtime, pluginStatus)) {
+    throw new JdbcProductRuntimeError("plugin-update-required", profile, runtime.managedDriverId);
   }
 
   const bundles = await api.listJdbcMavenBundles();

@@ -1720,6 +1720,7 @@ export default withEnglishFallback({
     objectCacheRefreshFailed: "物件快取重新整理失敗：{message}",
     driverNotInstalled: "{driver} 驅動程式未安裝，請在驅動程式管理器中安裝。",
     phoenixDriverNotInstalled: "Apache Phoenix JDBC 驅動程式未安裝，請在驅動程式管理器中安裝後再試。",
+    jdbcCompatibilityPluginUpdateRequired: "請在驅動程式管理器中更新 DBX JDBC 外掛程式後再使用此 JDBC 相容執行環境。",
     jreNotInstalled: "JRE {jre} 執行環境未安裝，請在驅動程式管理器中安裝。",
     systemJavaNotFound: "未在 JAVA_HOME 或 PATH 中找到系統 Java 執行環境，請安裝 Java 或選擇自訂 Java 可執行檔。",
     customJavaPathEmpty: "自訂 Java 執行環境路徑為空，請選擇 Java 可執行檔。",

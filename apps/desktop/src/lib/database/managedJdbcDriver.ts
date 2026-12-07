@@ -83,7 +83,7 @@ export function managedJdbcDriverPaths(definition: ManagedJdbcDriverDefinition, 
   return requiredBundles.flatMap((bundle) => (bundle?.artifacts ?? []).map((artifact) => artifact.path).filter(Boolean));
 }
 
-export function managedJdbcPluginReady(definition: ManagedJdbcDriverDefinition, status?: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null): boolean {
+export function managedJdbcPluginReady(definition: Pick<ManagedJdbcDriverDefinition, "requiredPluginCapabilities">, status?: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null): boolean {
   return status?.installed === true && status.compatible && (definition.requiredPluginCapabilities ?? []).every((capability) => (status.capabilities ?? []).includes(capability));
 }
 

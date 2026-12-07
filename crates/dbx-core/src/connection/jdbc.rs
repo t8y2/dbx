@@ -6,7 +6,7 @@ pub use compatibility::{
 
 use crate::agent_service::AgentProgressEvent;
 use crate::plugins::PluginRuntimeEnv;
-use crate::plugins::{PluginManifest, SUPPORTED_PLUGIN_PROTOCOL_VERSION};
+use crate::plugins::{lock_plugin_store, PluginManifest, SUPPORTED_PLUGIN_PROTOCOL_VERSION};
 use crate::update::{fetch_latest_release, is_newer_version, JdbcPluginLatest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -128,6 +128,7 @@ pub fn list_jdbc_local_bundles(plugins_root: &Path) -> Result<Vec<JdbcLocalBundl
 }
 
 pub fn import_jdbc_drivers(plugins_root: &Path, paths: &[String]) -> Result<Vec<JdbcDriverInfo>, String> {
+    let _lock = lock_plugin_store(plugins_root)?;
     if paths.len() > 1 {
         install_jdbc_local_bundle(plugins_root, paths)?;
         return list_jdbc_drivers(plugins_root);
@@ -160,18 +161,13 @@ pub fn import_jdbc_drivers(plugins_root: &Path, paths: &[String]) -> Result<Vec<
 }
 
 pub fn delete_jdbc_driver(plugins_root: &Path, path: &str) -> Result<Vec<JdbcDriverInfo>, String> {
+    let _lock = lock_plugin_store(plugins_root)?;
     let drivers_dir = jdbc_drivers_dir(plugins_root);
     let drivers_dir = drivers_dir.canonicalize().map_err(|err| err.to_string())?;
     let target = PathBuf::from(path).canonicalize().map_err(|err| err.to_string())?;
     if !target.starts_with(&drivers_dir) {
         return Err("Driver file is outside the JDBC drivers directory".to_string());
     }
-    let bundle_id = target
-        .strip_prefix(drivers_dir.join("maven"))
-        .ok()
-        .and_then(|relative| relative.components().next())
-        .and_then(|component| component.as_os_str().to_str());
-    let _lock = bundle_id.map(|id| compatibility::lock_bundle(plugins_root, id)).transpose()?;
     std::fs::remove_file(&target).map_err(|err| err.to_string())?;
     list_jdbc_drivers_from_dir(&drivers_dir)
 }
@@ -180,7 +176,7 @@ pub fn delete_jdbc_maven_bundle(plugins_root: &Path, bundle_id: &str) -> Result<
     if !is_safe_bundle_id(bundle_id) {
         return Err("Invalid JDBC Maven bundle id".to_string());
     }
-    let _lock = compatibility::lock_bundle(plugins_root, bundle_id)?;
+    let _lock = lock_plugin_store(plugins_root)?;
     let bundles_dir = jdbc_maven_drivers_dir(plugins_root);
     let target = bundles_dir.join(bundle_id);
     if target.exists() {
@@ -193,6 +189,7 @@ pub fn delete_jdbc_local_bundle(plugins_root: &Path, bundle_id: &str) -> Result<
     if !is_safe_bundle_id(bundle_id) {
         return Err("Invalid JDBC local bundle id".to_string());
     }
+    let _lock = lock_plugin_store(plugins_root)?;
     let target = jdbc_local_drivers_dir(plugins_root).join(bundle_id);
     if target.exists() {
         std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
@@ -361,37 +358,33 @@ pub fn import_offline_jdbc_payload(
 
     let plugin_bytes = read_zip_entry(&mut archive, &manifest.plugin_entry, 512 * 1024 * 1024)?;
     let maven_dir = jdbc_maven_drivers_dir(plugins_root);
+    std::fs::create_dir_all(plugins_root).map_err(|err| err.to_string())?;
+    let staging = tempfile::Builder::new()
+        .prefix(".jdbc-offline-import-")
+        .tempdir_in(plugins_root)
+        .map_err(|err| err.to_string())?;
+    let mut staged_bundles = Vec::with_capacity(manifest.bundles.len());
+    for bundle in &manifest.bundles {
+        let staged = stage_offline_jdbc_bundle(&mut archive, bundle, staging.path(), &maven_dir)?;
+        staged_bundles.push((&bundle.id, staged));
+    }
+
+    let _lock = lock_plugin_store(plugins_root)?;
+    install_jdbc_plugin_zip(&plugin_bytes, &plugins_root.join("jdbc"))?;
     std::fs::create_dir_all(&maven_dir).map_err(|err| err.to_string())?;
-    let staging_root = maven_dir.join(format!(".offline-import-{}", uuid::Uuid::new_v4()));
-
-    let import_result = (|| {
-        std::fs::create_dir_all(&staging_root).map_err(|err| err.to_string())?;
-        let mut staged_bundles = Vec::with_capacity(manifest.bundles.len());
-        for bundle in &manifest.bundles {
-            let staged = stage_offline_jdbc_bundle(&mut archive, bundle, &staging_root, &maven_dir)?;
-            staged_bundles.push((bundle.id.clone(), staged));
+    for (bundle_id, staged_dir) in staged_bundles {
+        let target = maven_dir.join(bundle_id);
+        if target.exists() {
+            std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
         }
+        std::fs::rename(staged_dir, &target)
+            .map_err(|err| format!("Failed to install offline JDBC bundle {bundle_id}: {err}"))?;
+    }
 
-        install_jdbc_plugin_zip(&plugin_bytes, &plugins_root.join("jdbc"))?;
-
-        for (bundle_id, staged_dir) in &staged_bundles {
-            let _lock = compatibility::lock_bundle(plugins_root, bundle_id)?;
-            let target = maven_dir.join(bundle_id);
-            if target.exists() {
-                std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
-            }
-            std::fs::rename(staged_dir, &target)
-                .map_err(|err| format!("Failed to install offline JDBC bundle {bundle_id}: {err}"))?;
-        }
-
-        Ok(Some(OfflineJdbcImportResult {
-            plugin_installed: true,
-            bundles_installed: manifest.bundles.iter().map(|bundle| bundle.coordinate.clone()).collect(),
-        }))
-    })();
-
-    let _ = std::fs::remove_dir_all(&staging_root);
-    import_result
+    Ok(Some(OfflineJdbcImportResult {
+        plugin_installed: true,
+        bundles_installed: manifest.bundles.into_iter().map(|bundle| bundle.coordinate).collect(),
+    }))
 }
 
 // ---- JDBC Plugin ----
@@ -409,37 +402,42 @@ pub async fn install_jdbc_plugin_with_progress(
     progress: impl Fn(AgentProgressEvent),
 ) -> Result<JdbcPluginStatus, String> {
     let bytes = download_jdbc_plugin_zip_with_progress(&progress).await?;
+    let root = plugins_root.to_path_buf();
     let plugin_dir = plugins_root.join("jdbc");
     let status_dir = plugin_dir.clone();
     progress(AgentProgressEvent::transfer("jdbc-plugin-extract", 0, 0));
     // Blocking on purpose: extraction, process scanning, and the kill-wait loop
     // all sleep on the thread; see stop_jdbc_plugin_processes (#12004).
-    tokio::task::spawn_blocking(move || install_jdbc_plugin_zip(&bytes, &plugin_dir))
-        .await
-        .map_err(|err| err.to_string())??;
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock_plugin_store(&root)?;
+        install_jdbc_plugin_zip(&bytes, &plugin_dir)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let status = jdbc_plugin_status_from_dir(&status_dir).await;
     progress(AgentProgressEvent::step("done"));
     status
 }
 
 pub async fn install_jdbc_plugin_from_file(plugins_root: &Path, file_path: &str) -> Result<JdbcPluginStatus, String> {
+    let root = plugins_root.to_path_buf();
     let plugin_dir = plugins_root.join("jdbc");
-    let status_dir = plugin_dir.clone();
     let file_path = file_path.to_string();
     // Blocking on purpose: file read, extraction, and process kill-wait all
     // sleep on the thread; see stop_jdbc_plugin_processes (#12004).
     tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to read file: {e}"))?;
-        install_jdbc_plugin_zip(&bytes, &plugin_dir)
+        let _lock = lock_plugin_store(&root)?;
+        install_jdbc_plugin_zip(&bytes, &plugin_dir)?;
+        // Local installation reads status without checking for a remote release.
+        jdbc_plugin_status_from_dir_local(&plugin_dir)
     })
     .await
-    .map_err(|err| err.to_string())??;
-    // Local install must stay fully offline: build status from the local
-    // manifest only, do not check for a newer release over the network.
-    jdbc_plugin_status_from_dir_local(&status_dir)
+    .map_err(|err| err.to_string())?
 }
 
 pub fn uninstall_jdbc_plugin(plugins_root: &Path) -> Result<JdbcPluginStatus, String> {
+    let _lock = lock_plugin_store(plugins_root)?;
     let plugin_dir = plugins_root.join("jdbc");
     // Same file-holding problem as the update path (#12004): a live sidecar
     // java.exe keeps bin/ undeletable. Callers run this on the blocking pool.
@@ -699,6 +697,8 @@ fn stop_jdbc_plugin_processes(plugin_dir: &Path) -> Result<(), String> {
     }
 }
 
+// The caller holds the plugin store lock through replacement and any bundle
+// commits that belong to the same install.
 fn install_jdbc_plugin_zip(bytes: &[u8], plugin_dir: &Path) -> Result<(), String> {
     let cursor = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor).map_err(|err| err.to_string())?;
@@ -1115,7 +1115,10 @@ fn install_jdbc_maven_bundle(
         return Err("Maven resolver did not return any JAR artifacts".to_string());
     }
     let bundle_id = maven_bundle_id(coordinate);
-    let _lock = compatibility::lock_bundle(plugins_root, &bundle_id)?;
+    if !is_safe_bundle_id(&bundle_id) {
+        return Err("Invalid JDBC Maven bundle id".to_string());
+    }
+    let _lock = lock_plugin_store(plugins_root)?;
     let bundle_dir = jdbc_maven_drivers_dir(plugins_root).join(&bundle_id);
     let temp_dir = bundle_dir.with_extension("tmp");
     if temp_dir.exists() {
@@ -1188,7 +1191,10 @@ fn install_single_jdbc_maven_artifact(
         return Err(format!("Driver JAR does not exist: {}", source.display()));
     }
     let bundle_id = maven_bundle_id(coordinate);
-    let _lock = compatibility::lock_bundle(plugins_root, &bundle_id)?;
+    if !is_safe_bundle_id(&bundle_id) {
+        return Err("Invalid JDBC Maven bundle id".to_string());
+    }
+    let _lock = lock_plugin_store(plugins_root)?;
     let bundle_dir = jdbc_maven_drivers_dir(plugins_root).join(&bundle_id);
     let temp_dir = bundle_dir.with_extension("tmp");
     if temp_dir.exists() {
@@ -1250,7 +1256,8 @@ fn maven_bundle_id(coordinate: &str) -> String {
 }
 
 fn is_safe_bundle_id(bundle_id: &str) -> bool {
-    !bundle_id.is_empty() && bundle_id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    !matches!(bundle_id, "" | "." | "..")
+        && bundle_id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
 }
 
 fn file_sha256(path: &Path) -> Result<String, String> {
@@ -1318,7 +1325,7 @@ mod tests {
     use crate::plugins::PluginRuntimeEnv;
     use std::io::Write;
 
-    fn test_jdbc_plugin_zip() -> Vec<u8> {
+    pub(super) fn test_jdbc_plugin_zip() -> Vec<u8> {
         let cursor = std::io::Cursor::new(Vec::new());
         let mut zip = zip::ZipWriter::new(cursor);
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -1515,6 +1522,15 @@ mod tests {
         {
             let resolved = resolved_with(vec![resolved_artifact(coordinate.0, coordinate.1, "8.0.33")]);
             assert_eq!(oracle_orai18n_companion(&resolved), None, "{}", coordinate.1);
+        }
+    }
+
+    #[test]
+    fn bundle_deletion_rejects_special_path_components() {
+        let root = tempfile::tempdir().unwrap();
+        for id in ["", ".", ".."] {
+            assert!(delete_jdbc_maven_bundle(root.path(), id).unwrap_err().contains("Invalid JDBC Maven bundle id"));
+            assert!(delete_jdbc_local_bundle(root.path(), id).unwrap_err().contains("Invalid JDBC local bundle id"));
         }
     }
 

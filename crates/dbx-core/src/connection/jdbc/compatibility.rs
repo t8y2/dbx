@@ -143,30 +143,16 @@ fn require_plugin(plugins_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A process/file lock also covers desktop and web processes sharing a data dir.
-/// Call only from the blocking pool (like the existing synchronous installers).
-pub(super) fn lock_bundle(plugins_root: &Path, bundle_id: &str) -> Result<std::fs::File, String> {
-    if !is_safe_bundle_id(bundle_id) || matches!(bundle_id, "." | "..") {
-        return Err("Invalid JDBC Maven bundle id".into());
-    }
-    let dir = plugins_root.join("jdbc").join("bundle-locks");
-    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(format!("{bundle_id}.lock")))
-        .map_err(|err| err.to_string())?;
-    fs2::FileExt::lock_exclusive(&file).map_err(|err| format!("Failed to lock JDBC bundle: {err}"))?;
-    Ok(file)
-}
-
 pub async fn install_jdbc_compatibility_runtime(plugins_root: &Path, id: &str) -> Result<Vec<JdbcDriverInfo>, String> {
     let runtime = runtime_for_id(CATALOG, id)?;
     let root = plugins_root.to_path_buf();
     let check_root = root.clone();
-    tokio::task::spawn_blocking(move || require_plugin(&check_root)).await.map_err(|err| err.to_string())??;
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock_plugin_store(&check_root)?;
+        require_plugin(&check_root)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     // TempDir owns cleanup even if the request future is cancelled during download.
     let temp = tempfile::Builder::new().prefix("dbx-jdbc-compat-").tempdir().map_err(|err| err.to_string())?;
     let package = temp.path().join("runtime.zip");
@@ -219,7 +205,10 @@ pub async fn install_jdbc_compatibility_runtime_from_file(
 }
 
 fn install_package(plugins_root: &Path, path: &Path, runtime: &Runtime) -> Result<Vec<JdbcDriverInfo>, String> {
-    require_plugin(plugins_root)?;
+    {
+        let _lock = lock_plugin_store(plugins_root)?;
+        require_plugin(plugins_root)?;
+    }
     // Copy into a private snapshot so a caller modifying the input during extraction
     // cannot replace bytes after the approved digest has been checked.
     let mut source = std::fs::File::open(path).map_err(|err| format!("Failed to open compatibility package: {err}"))?;
@@ -256,7 +245,7 @@ fn install_package(plugins_root: &Path, path: &Path, runtime: &Runtime) -> Resul
     validate_archive(&mut archive, runtime)?;
     let id = maven_bundle_id(&runtime.coordinate);
     let expected = OfflineJdbcBundle { id: id.clone(), coordinate: runtime.coordinate.clone() };
-    let _lock = lock_bundle(plugins_root, &id)?;
+    let _lock = lock_plugin_store(plugins_root)?;
     require_plugin(plugins_root)?;
     let maven_dir = jdbc_maven_drivers_dir(plugins_root);
     std::fs::create_dir_all(&maven_dir).map_err(|err| err.to_string())?;
@@ -413,7 +402,9 @@ fn commit_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::{PluginPackageInstaller, PluginTrustStore};
     use std::io::Write;
+    use std::time::Duration;
 
     fn plugin(root: &Path) {
         let dir = root.join("jdbc");
@@ -784,18 +775,62 @@ mod tests {
         assert!(install_package(&root, &package, &runtime).unwrap_err().contains("Unsafe"));
     }
 
-    #[test]
-    fn compatibility_bundle_lock_serializes_mutations() {
+    #[tokio::test]
+    async fn plugin_replacement_and_compatibility_bundle_delete_share_mutation_lock() {
         let temp = tempfile::tempdir().unwrap();
-        let first = lock_bundle(temp.path(), "bundle").unwrap();
-        let second = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(temp.path().join("jdbc/bundle-locks/bundle.lock"))
+        let root = temp.path().join("plugins");
+        plugin(&root);
+        let (package, runtime) = fixture(temp.path(), |_| {}, None, false);
+        install_package(&root, &package, &runtime).unwrap();
+        let unrelated = jdbc_drivers_dir(&root).join("other.jar");
+        std::fs::write(&unrelated, b"other driver").unwrap();
+        let replacement_path = temp.path().join("plugin.zip");
+        std::fs::write(&replacement_path, super::super::tests::test_jdbc_plugin_zip()).unwrap();
+        let replacement_path = replacement_path.to_str().unwrap();
+
+        let lock = lock_plugin_store(&root).unwrap();
+        let replacement = install_jdbc_plugin_from_file(&root, replacement_path);
+        tokio::pin!(replacement);
+        let bundle_id = maven_bundle_id(&runtime.coordinate);
+        let deletion_root = root.clone();
+        let mut deletion = tokio::task::spawn_blocking(move || delete_jdbc_maven_bundle(&deletion_root, &bundle_id));
+
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut replacement).await.is_err(), "plugin replacement bypassed the lock");
+        assert!(tokio::time::timeout(wait, &mut deletion).await.is_err(), "bundle deletion bypassed the lock");
+        assert_eq!(list_jdbc_maven_bundles(&root).unwrap().len(), 1);
+        drop(lock);
+
+        let (status, remaining) =
+            tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(replacement, deletion) })
+                .await
+                .expect("JDBC mutations did not finish after the lock was released");
+        assert_eq!(status.unwrap().version.as_deref(), Some("0.1.30"));
+        assert_eq!(remaining.unwrap().unwrap().len(), 1);
+        assert!(list_jdbc_maven_bundles(&root).unwrap().is_empty());
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"other driver");
+        assert!(root.join(".install.lock").is_file());
+    }
+
+    #[tokio::test]
+    async fn generic_plugin_uninstall_observes_jdbc_mutation_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("plugins");
+        plugin(&root);
+        let lock = lock_plugin_store(&root).unwrap();
+        let installer = PluginPackageInstaller::with_trust_store(root.clone(), "1.0.0", PluginTrustStore::default());
+        let mut uninstall = tokio::task::spawn_blocking(move || installer.uninstall("jdbc"));
+
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut uninstall).await.is_err());
+        assert!(root.join("jdbc/manifest.json").exists());
+        drop(lock);
+
+        tokio::time::timeout(Duration::from_secs(15), uninstall)
+            .await
+            .expect("plugin uninstall did not finish after the lock was released")
+            .unwrap()
             .unwrap();
-        assert!(fs2::FileExt::try_lock_exclusive(&second).is_err());
-        drop(first);
-        fs2::FileExt::try_lock_exclusive(&second).unwrap();
-        assert!(lock_bundle(temp.path(), "..").is_err());
+        assert!(!root.join("jdbc").exists());
+        assert!(root.join(".install.lock").is_file());
     }
 }

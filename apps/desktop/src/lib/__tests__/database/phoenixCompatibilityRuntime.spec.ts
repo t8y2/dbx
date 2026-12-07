@@ -3,13 +3,14 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PHOENIX_COMPATIBILITY_ARTIFACT_NAMES, PHOENIX_COMPATIBILITY_COORDINATE, PHOENIX_COMPATIBILITY_MANAGED_DRIVER, PHOENIX_COMPATIBILITY_RUNTIME_ID, PHOENIX_COMPATIBILITY_VERSION } from "@/lib/database/phoenixCompatibilityRuntime";
 import { PHOENIX_JDBC_PRODUCT_PROFILE, PHOENIX_DIRECT_MAVEN_COORDINATE, PHOENIX_DIRECT_LOGGING_MAVEN_COORDINATE, PHOENIX_QUERY_SERVER_MAVEN_COORDINATE } from "@/lib/database/phoenixConnection";
-import { ensureRegisteredJdbcProductRuntimeDrivers } from "@/lib/database/jdbcProductProfiles";
+import { ensureRegisteredJdbcProductRuntimeDrivers, isRegisteredJdbcProductRuntimeInstallError } from "@/lib/database/jdbcProductProfiles";
 import { jdbcProductConfiguredRuntime, jdbcProductManagedRuntimePaths, jdbcProductRuntimeOptions, selectJdbcProductRuntimePaths } from "@/lib/database/jdbcProductProfile";
 import { installManagedJdbcDriver, importManagedJdbcCompatibilityRuntime, managedJdbcPluginReady, managedJdbcDriverRow, uninstallManagedJdbcDriver } from "@/lib/database/managedJdbcDriver";
-import type { ConnectionConfig, JdbcMavenBundleInfo } from "@/types/database";
+import type { ConnectionConfig, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
 
 const profile = PHOENIX_JDBC_PRODUCT_PROFILE;
 const plugin = { installed: true, compatible: true, capabilities: ["jdbc.external-classpath-isolation-v1"] };
+const legacyPlugin = { installed: true, compatible: true };
 function bundle(coordinate: string, names: readonly string[]): JdbcMavenBundleInfo {
   const id = coordinate.replace(/[^A-Za-z0-9.-]/g, "_");
   const path = `/plugins/jdbc/drivers/maven/${id}`;
@@ -20,8 +21,8 @@ const modern = () => [bundle(PHOENIX_DIRECT_MAVEN_COORDINATE, ["phoenix-client-e
 function config(paths: string[] = []): ConnectionConfig {
   return { id: "test", name: "Phoenix", db_type: "jdbc", driver_profile: "phoenix", connection_string: "jdbc:phoenix:cluster:2181:/custom", jdbc_driver_class: "org.apache.phoenix.jdbc.PhoenixDriver", jdbc_driver_paths: paths, username: "tester" } as ConnectionConfig;
 }
-function runtimeApi(bundles: JdbcMavenBundleInfo[]) {
-  return { jdbcPluginStatus: vi.fn(async () => plugin), listJdbcMavenBundles: vi.fn(async () => bundles) };
+function runtimeApi(bundles: JdbcMavenBundleInfo[], pluginStatus: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> = plugin) {
+  return { jdbcPluginStatus: vi.fn(async () => pluginStatus), listJdbcMavenBundles: vi.fn(async () => bundles) };
 }
 
 describe("Phoenix compatibility runtime", () => {
@@ -65,19 +66,19 @@ describe("Phoenix compatibility runtime", () => {
     expect(jdbcProductRuntimeOptions(profile, "direct").map((runtime) => runtime.id)).toEqual(["", PHOENIX_COMPATIBILITY_RUNTIME_ID]);
     expect(jdbcProductRuntimeOptions(profile, "query-server").map((runtime) => runtime.id)).toEqual([""]);
     const modernBundles = modern();
-    const result = await ensureRegisteredJdbcProductRuntimeDrivers(config(), runtimeApi([...modernBundles, compat()]));
+    const result = await ensureRegisteredJdbcProductRuntimeDrivers(config(), runtimeApi([...modernBundles, compat()], legacyPlugin));
     expect(result?.paths).toEqual(modernBundles.flatMap((entry) => entry.artifacts.map((artifact) => artifact.path)));
     expect(result?.runtimeSelectionId).toBe("phoenix:direct");
     const pqs = bundle(PHOENIX_QUERY_SERVER_MAVEN_COORDINATE, ["phoenix-queryserver-client-6.0.0.jar"]);
     const thin = { ...config(), connection_string: "jdbc:phoenix:thin:url=http://cluster:8765", jdbc_driver_class: "org.apache.phoenix.queryserver.client.Driver" };
-    const thinResult = await ensureRegisteredJdbcProductRuntimeDrivers(thin, runtimeApi([pqs, compat()]));
+    const thinResult = await ensureRegisteredJdbcProductRuntimeDrivers(thin, runtimeApi([pqs, compat()], legacyPlugin));
     expect(thinResult?.paths).toEqual([pqs.artifacts[0].path]);
   });
 
   it("does not migrate an existing manual old driver just because compatibility is installed", async () => {
     const paths = ["/manual/phoenix-5.0.0-HBase-2.0-client.jar", "/manual/zookeeper-3.4.10.jar", "/conf/hbase-site.xml", "/conf"];
     const original = config(paths);
-    const result = await ensureRegisteredJdbcProductRuntimeDrivers(original, runtimeApi([...modern(), compat()]));
+    const result = await ensureRegisteredJdbcProductRuntimeDrivers(original, runtimeApi([...modern(), compat()], legacyPlugin));
     expect(result?.paths).toEqual(paths);
     expect(result?.runtimeSelectionId).toBeUndefined();
     expect(original.connection_string).toBe("jdbc:phoenix:cluster:2181:/custom");
@@ -103,6 +104,22 @@ describe("Phoenix compatibility runtime", () => {
         selected.map((path) => path.replaceAll("/", "\\")),
       ).id,
     ).toBe(PHOENIX_COMPATIBILITY_RUNTIME_ID);
+  });
+
+  it.each([legacyPlugin, { ...legacyPlugin, capabilities: [] }, { ...legacyPlugin, capabilities: ["jdbc.external-classpath-isolation-v2"] }])("blocks a saved compatibility connection if the installed plugin lacks its capability", async (status) => {
+    const installed = compat();
+    const paths = installed.artifacts.map((artifact) => artifact.path);
+    const connection = config(paths);
+    const api = runtimeApi([...modern(), installed], status);
+    const attempt = ensureRegisteredJdbcProductRuntimeDrivers(connection, api);
+    await expect(attempt).rejects.toMatchObject({
+      kind: "plugin-update-required",
+      managedDriverId: PHOENIX_COMPATIBILITY_RUNTIME_ID,
+      message: expect.stringContaining("Driver Manager"),
+    });
+    await attempt.catch((error: Error) => expect(isRegisteredJdbcProductRuntimeInstallError(connection, error.message)).toBe(true));
+    expect(api.listJdbcMavenBundles).not.toHaveBeenCalled();
+    expect(connection.jdbc_driver_paths).toEqual(paths);
   });
 
   it("does not fall back to modern when a selected compatibility bundle is missing or partial", async () => {

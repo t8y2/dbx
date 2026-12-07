@@ -16,7 +16,9 @@ import tr from "@/i18n/locales/tr";
 import th from "@/i18n/locales/th";
 import zhCN from "@/i18n/locales/zh-CN";
 import zhTW from "@/i18n/locales/zh-TW";
+import { withEnglishFallback } from "@/i18n/locales/fallback";
 import { PHOENIX_DRIVER_NOT_INSTALLED_ERROR, PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR } from "@/lib/database/phoenixConnection";
+import { JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED } from "@/lib/database/jdbcProductProfile";
 
 const LOCALES = {
   az,
@@ -330,6 +332,19 @@ describe("backend error translation", () => {
   test("unknown backend messages are passed through untouched", () => {
     const t = translatorFor("zh-CN");
     expect(translateBackendError(t, "some driver specific failure")).toBe("some driver specific failure");
+  });
+
+  test("localizes the compatibility plugin update message and falls back when the translation is absent", () => {
+    const key = "connection.jdbcCompatibilityPluginUpdateRequired";
+    for (const locale of ["zh-CN", "zh-TW"] as const) {
+      const t = translatorFor(locale);
+      const translated = translateBackendError(t, JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED);
+      expect(translated).toBe(t(key));
+      expect(translated).not.toBe(JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED);
+    }
+    const messages = withEnglishFallback({});
+    const translateWithFallback: BackendErrorTranslate = (messageKey) => String(lookup(messages, messageKey) ?? messageKey);
+    expect(translateBackendError(translateWithFallback, JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED)).toBe(translatorFor("en")(key));
   });
 
   test("hides internal Agent error data from user-facing messages", () => {

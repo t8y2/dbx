@@ -152,26 +152,34 @@ pub async fn import_jdbc_drivers(
     State(state): State<Arc<WebState>>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
-    let root = state.app.plugins.root_dir();
-    let upload_dir = root.join("jdbc").join("upload_tmp").join(uuid::Uuid::new_v4().simple().to_string());
-    std::fs::create_dir_all(&upload_dir).map_err(|e| AppError::internal(e.to_string()))?;
+    // Keep uploads out of plugins/jdbc, which a plugin update may replace.
+    let upload_dir = tempfile::Builder::new()
+        .prefix("dbx-jdbc-driver-upload-")
+        .tempdir()
+        .map_err(|err| AppError::internal(err.to_string()))?;
 
     let mut imported = Vec::new();
     while let Ok(Some(field)) = multipart.next_field().await {
         let file_name = safe_upload_file_name(field.file_name(), "driver.jar", ".jar")?;
         let data = field.bytes().await.map_err(|e| AppError::internal(e.to_string()))?;
-        let target = jdbc::unique_target_path(&upload_dir, &file_name);
-        std::fs::write(&target, &data).map_err(|e| AppError::internal(e.to_string()))?;
+        let target = jdbc::unique_target_path(upload_dir.path(), &file_name);
+        tokio::fs::write(&target, &data).await.map_err(|err| AppError::internal(err.to_string()))?;
         imported.push(target);
     }
     if imported.is_empty() {
-        let _ = std::fs::remove_dir_all(&upload_dir);
         return Err(AppError::bad_request("No file uploaded"));
     }
     let paths = imported.iter().map(|path| path.to_string_lossy().to_string()).collect::<Vec<_>>();
-    let result = jdbc::import_jdbc_drivers(root, &paths).map(Json).map_err(AppError::internal);
-    let _ = std::fs::remove_dir_all(&upload_dir);
-    result
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let drivers = tokio::task::spawn_blocking(move || {
+        let result = jdbc::import_jdbc_drivers(&root, &paths);
+        drop(upload_dir);
+        result
+    })
+    .await
+    .map_err(|err| AppError::internal(err.to_string()))?
+    .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 pub async fn delete_jdbc_driver(
@@ -207,8 +215,12 @@ pub async fn delete_jdbc_local_bundle(
     State(state): State<Arc<WebState>>,
     Path(bundle_id): Path<String>,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
-    let root = state.app.plugins.root_dir();
-    Ok(Json(jdbc::delete_jdbc_local_bundle(root, &bundle_id).map_err(AppError::internal)?))
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let drivers = tokio::task::spawn_blocking(move || jdbc::delete_jdbc_local_bundle(&root, &bundle_id))
+        .await
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 // ---- JDBC Plugin ----
@@ -232,22 +244,27 @@ pub async fn install_jdbc_plugin_local(
     State(state): State<Arc<WebState>>,
     mut multipart: Multipart,
 ) -> Result<Json<JdbcPluginStatus>, AppError> {
-    let root = state.app.plugins.root_dir();
-    let temp_dir = root.join("jdbc").with_extension("upload_tmp");
-    std::fs::create_dir_all(&temp_dir).map_err(|e| AppError::internal(e.to_string()))?;
-
-    if let Ok(Some(field)) = multipart.next_field().await {
-        let file_name = safe_upload_file_name(field.file_name(), "plugin.zip", ".zip")?;
-        let data = field.bytes().await.map_err(|e| AppError::internal(e.to_string()))?;
-        let tmp_path = temp_dir.join(&file_name);
-        std::fs::write(&tmp_path, &data).map_err(|e| AppError::internal(e.to_string()))?;
-        let result =
-            jdbc::install_jdbc_plugin_from_file(root, &tmp_path.to_string_lossy()).await.map_err(AppError::internal)?;
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        return Ok(Json(result));
-    }
-
-    Err(AppError::bad_request("No file uploaded"))
+    let Some(field) = multipart.next_field().await.map_err(|err| AppError::bad_request(err.to_string()))? else {
+        return Err(AppError::bad_request("No file uploaded"));
+    };
+    let file_name = safe_upload_file_name(field.file_name(), "plugin.zip", ".zip")?;
+    let data = field.bytes().await.map_err(|err| AppError::internal(err.to_string()))?;
+    let temp_dir = tempfile::Builder::new()
+        .prefix("dbx-jdbc-plugin-upload-")
+        .tempdir()
+        .map_err(|err| AppError::internal(err.to_string()))?;
+    let path = temp_dir.path().join(file_name);
+    tokio::fs::write(&path, &data).await.map_err(|err| AppError::internal(err.to_string()))?;
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let status = tokio::spawn(async move {
+        let result = jdbc::install_jdbc_plugin_from_file(&root, &path.to_string_lossy()).await;
+        drop(temp_dir);
+        result
+    })
+    .await
+    .map_err(|err| AppError::internal(err.to_string()))?
+    .map_err(AppError::internal)?;
+    Ok(Json(status))
 }
 
 pub async fn uninstall_jdbc_plugin(State(state): State<Arc<WebState>>) -> Result<Json<JdbcPluginStatus>, AppError> {

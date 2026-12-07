@@ -1174,7 +1174,15 @@ pub async fn load_connections(
     Query(query): Query<LoadConnectionsQuery>,
 ) -> Result<Json<Vec<ConnectionResponse>>, AppError> {
     if let Some(visible) = query.legacy_sidebar_show_user_admin {
-        state.app.storage.migrate_sidebar_user_admin_visibility(visible).await?;
+        if let Err(error) = state.app.storage.migrate_sidebar_user_admin_visibility(visible).await {
+            if dbx_core::storage::is_sqlite_corruption_error(&error) {
+                log::warn!(
+                    "Skipping sidebar user-admin visibility migration because local app_state is corrupted: {error}"
+                );
+            } else {
+                return Err(AppError::from(error));
+            }
+        }
     }
     for _ in 0..3 {
         let allowed = {
@@ -2869,6 +2877,37 @@ done
         .unwrap();
         assert_eq!(state.app.storage.load_connections().await.unwrap()[0].show_user_admin, Some(true));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn load_connections_isolates_corrupted_app_state_during_visibility_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        let config = sqlite_config("isolated-web-conn", &dir.path().join("target.db").to_string_lossy());
+        storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        storage.save_editor_settings(&serde_json::json!({ "fontSize": 14 })).await.unwrap();
+        drop(storage);
+
+        dbx_core::persistence::test_storage::corrupt_table_root_page(&db_path, "app_state");
+        let _holder = dbx_core::persistence::test_storage::open_external_wal_holder(&db_path);
+
+        let reopened = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        assert!(dbx_core::storage::is_sqlite_corruption_error(
+            &reopened.migrate_sidebar_user_admin_visibility(false).await.unwrap_err()
+        ));
+        let app = Arc::new(AppState::new_with_plugin_dir(reopened, dir.path().join("plugins")));
+        let state = Arc::new(WebState::for_tests(app, dir.path().to_path_buf()));
+
+        let Json(loaded) = load_connections(
+            State(state),
+            HeaderMap::new(),
+            Query(super::LoadConnectionsQuery { legacy_sidebar_show_user_admin: Some(false) }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].config.id, "isolated-web-conn");
     }
 
     #[tokio::test]

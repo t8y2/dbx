@@ -281,6 +281,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tauri_load_connections_isolates_corrupted_app_state_during_visibility_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "isolated-desktop-conn",
+            "name": "Desktop Saved DB",
+            "db_type": "mysql",
+            "host": "127.0.0.1",
+            "port": 3306,
+            "username": "root",
+            "password": "desktop-password",
+            "save_password": true
+        }))
+        .unwrap();
+        storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        storage.save_editor_settings(&serde_json::json!({ "fontSize": 14 })).await.unwrap();
+        drop(storage);
+
+        dbx_core::persistence::test_storage::corrupt_table_root_page(&db_path, "app_state");
+        // Hold another WAL connection open so on-disk recovery defers and
+        // `load_connections` directly exercises runtime fault isolation.
+        let _holder = dbx_core::persistence::test_storage::open_external_wal_holder(&db_path);
+
+        let reopened = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+        assert!(
+            dbx_core::storage::is_sqlite_corruption_error(
+                &reopened.migrate_sidebar_user_admin_visibility(false).await.unwrap_err()
+            ),
+            "expected app_state migration itself to report SQLite corruption"
+        );
+        let state = Arc::new(AppState::new_with_plugin_dir(reopened, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let loaded = super::load_connections(app.state::<Arc<AppState>>(), Some(false)).await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].config.id, "isolated-desktop-conn");
+        assert_eq!(loaded[0].config.name, "Desktop Saved DB");
+    }
+
+    #[tokio::test]
     async fn transport_desktop_proxy_rejects_foreign_pending_debug_before_changing_configs() {
         use dbx_core::query::pl_debug::{pl_debug_bootstrap_core, pl_debug_start_core, PlDebugAccess, PlDebugStart};
         let dir = tempfile::tempdir().unwrap();
@@ -1492,7 +1536,15 @@ pub async fn load_connections(
     legacy_sidebar_show_user_admin: Option<bool>,
 ) -> Result<Vec<ConnectionResponse>, String> {
     if let Some(visible) = legacy_sidebar_show_user_admin {
-        state.storage.migrate_sidebar_user_admin_visibility(visible).await?;
+        if let Err(error) = state.storage.migrate_sidebar_user_admin_visibility(visible).await {
+            if dbx_core::storage::is_sqlite_corruption_error(&error) {
+                log::warn!(
+                    "Skipping sidebar user-admin visibility migration because local app_state is corrupted: {error}"
+                );
+            } else {
+                return Err(error);
+            }
+        }
     }
     load_connection_responses(state.inner()).await
 }

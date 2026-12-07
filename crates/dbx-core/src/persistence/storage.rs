@@ -3,6 +3,8 @@ pub use dbx_drivers::runtime_config::{
     DUCKDB_WORKER_MAX_PROCESSES_MIN,
 };
 
+mod corruption_recovery;
+pub use corruption_recovery::is_sqlite_corruption_error;
 mod type_execution_receipts;
 pub use type_execution_receipts::{TypeExecutionBinding, TypeRecoveryContext};
 
@@ -293,6 +295,10 @@ pub struct Storage {
     migration_failure: Arc<Mutex<Option<MigrationFailure>>>,
     desktop_credential_recovery: bool,
     credential_reset_confirmation: Arc<Mutex<Option<credential_reset::Confirmation>>>,
+    /// Salvaged `app_state` entries kept in memory only when startup detected
+    /// corruption in `app_state` but another live process held `dbx.db` open,
+    /// deferring the on-disk rebuild until restart.
+    app_state_fallback: Arc<Mutex<Option<HashMap<String, String>>>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1599,10 +1605,7 @@ impl Storage {
         Ok(storage)
     }
 
-    /// Open the database schema without touching legacy plaintext data. The
-    /// desktop and web applications use this entry point so the migration
-    /// wizard can inspect and execute the upgrade visibly.
-    pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
+    async fn open_unmigrated_raw(db_path: &Path) -> Result<(Self, Result<(), String>), String> {
         let path = db_path.to_path_buf();
         let db_path = db_path.to_string_lossy().to_string();
         let db = connect_path_create_if_missing(&db_path).await?;
@@ -1616,6 +1619,7 @@ impl Storage {
             migration_failure: Arc::new(Mutex::new(None)),
             desktop_credential_recovery: false,
             credential_reset_confirmation: Arc::new(Mutex::new(None)),
+            app_state_fallback: Arc::new(Mutex::new(None)),
         };
         // Best-effort: switching journal mode is itself a lock-sensitive
         // operation, so a transient failure here (e.g. another process
@@ -1629,8 +1633,117 @@ impl Storage {
         // Second pass: the journal sidecars only appear once something has
         // written to the database, and this runs on the failure path too.
         restrict_db_file_permissions(&storage.path);
-        schema?;
-        Ok(storage)
+        Ok((storage, schema))
+    }
+
+    /// Open the database schema without touching legacy plaintext data. The
+    /// desktop and web applications use this entry point so the migration
+    /// wizard can inspect and execute the upgrade visibly.
+    pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
+        let (storage, schema) = Self::open_unmigrated_raw(db_path).await?;
+        if corruption_recovery::is_memory_db_path(&storage.path) {
+            schema?;
+            return Ok(storage);
+        }
+
+        let candidate_tables: Option<&'static [&'static str]> = match &schema {
+            Ok(()) => {
+                // Targeted single-table check on `app_state` stays sub-millisecond
+                // for healthy databases while catching overflow-chain or B-tree
+                // corruption before startup reads fail (`#16277`).
+                let damaged = storage
+                    .with_conn(|conn| {
+                        Ok(corruption_recovery::detect_recoverable_table_corruption(
+                            conn,
+                            &[corruption_recovery::APP_STATE_TABLE],
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
+                if damaged.is_empty() {
+                    return Ok(storage);
+                }
+                Some(&[corruption_recovery::APP_STATE_TABLE])
+            }
+            Err(error) if is_sqlite_corruption_error(error) => {
+                let damaged = storage
+                    .with_conn(|conn| {
+                        Ok(corruption_recovery::detect_recoverable_table_corruption(
+                            conn,
+                            corruption_recovery::RECOVERABLE_NON_CRITICAL_TABLES,
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
+                if damaged.is_empty() {
+                    return Err(error.clone());
+                }
+                Some(corruption_recovery::RECOVERABLE_NON_CRITICAL_TABLES)
+            }
+            Err(error) => return Err(error.clone()),
+        };
+
+        let Some(candidate_tables) = candidate_tables else {
+            return Ok(storage);
+        };
+
+        let path_for_recovery = storage.path.clone();
+        // Release this process's handle before probing exclusive ownership and
+        // swapping the rebuilt database into place.
+        drop(storage);
+
+        let outcome = tokio::task::spawn_blocking(move || {
+            corruption_recovery::recover_corrupted_non_critical_tables(&path_for_recovery, candidate_tables)
+        })
+        .await
+        .map_err(|e| format!("SQLite recovery task failed: {e}"))?;
+
+        match outcome {
+            corruption_recovery::StorageRecoveryOutcome::Recovered(report) => {
+                log::info!(
+                    "Reopening recovered SQLite storage {} (backup={}, damaged_tables={:?}, salvaged_app_state_keys={}, dropped_app_state_keys={})",
+                    db_path.display(),
+                    report.backup_path.display(),
+                    report.damaged_tables,
+                    report.salvaged_app_state_keys.len(),
+                    report.dropped_app_state_keys.len(),
+                );
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                Ok(reopened)
+            }
+            corruption_recovery::StorageRecoveryOutcome::AlreadyHealthy => {
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                Ok(reopened)
+            }
+            corruption_recovery::StorageRecoveryOutcome::DeferredBusy { salvaged_app_state } => {
+                schema?;
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                *reopened.app_state_fallback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(salvaged_app_state);
+                Ok(reopened)
+            }
+            corruption_recovery::StorageRecoveryOutcome::Aborted { reason, backup_path } => {
+                let backup_note = backup_path
+                    .as_ref()
+                    .map(|path| format!("; backup preserved at {}", path.display()))
+                    .unwrap_or_default();
+                if let Err(error) = schema {
+                    return Err(format!("{error} (automatic recovery aborted: {reason}{backup_note})"));
+                }
+                warn!(
+                    "Continuing with original SQLite storage {} after recovery aborted: {}{}",
+                    db_path.display(),
+                    reason,
+                    backup_note
+                );
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                Ok(reopened)
+            }
+        }
     }
 
     pub fn with_secret_key_policy(mut self, policy: SecretKeyPolicy) -> Self {
@@ -3307,7 +3420,6 @@ fn remove_sqlite_db_files(db_path: &Path) -> Result<(), String> {
 /// Master journals (`<database>-mjXXXXXXXX`) are only written for a
 /// transaction spanning several attached databases, which the storage handle
 /// never performs.
-#[cfg(unix)]
 fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
     let sidecar = |suffix: &str| {
         let mut name = db_path.as_os_str().to_os_string();
@@ -6213,15 +6325,31 @@ impl Storage {
         .await
     }
 
+    fn salvaged_app_state_value(&self, key: &str) -> Option<String> {
+        self.app_state_fallback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|entries| entries.get(key).cloned())
+    }
+
     async fn load_app_state_value(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
-        let key = key.to_string();
-        let json: Option<String> = self
+        let query_key = key.to_string();
+        let result: Result<Option<String>, String> = self
             .with_conn(move |conn| {
-                conn.query_row("SELECT value_json FROM app_state WHERE key = ?1", [key], |row| row.get(0))
+                conn.query_row("SELECT value_json FROM app_state WHERE key = ?1", [query_key], |row| row.get(0))
                     .optional()
                     .map_err(|e| e.to_string())
             })
-            .await?;
+            .await;
+        let json = match result {
+            Ok(json) => json,
+            Err(error) if is_sqlite_corruption_error(&error) => {
+                warn!("Isolating corrupted app_state entry '{}' after SQLite corruption error: {}", key, error);
+                self.salvaged_app_state_value(key)
+            }
+            Err(error) => return Err(error),
+        };
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
     }
 

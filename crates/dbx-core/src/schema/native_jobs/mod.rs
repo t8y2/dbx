@@ -220,6 +220,12 @@ pub(super) async fn execute_catalog_query_in_session(
                 .await
                 .map_err(|error| NativeJobCatalogFailure::from_agent(dialect, error))
         }
+        PoolKind::Postgres(pool) if dialect == NativeJobCatalogDialect::Gaussdb => {
+            let result = crate::db::postgres::execute_query_with_max_rows(pool, &query.sql, Some(query.limit + 1))
+                .await
+                .map_err(|_| NativeJobCatalogFailure::Query(None))?;
+            serde_json::to_value(result).map_err(|_| NativeJobCatalogFailure::InvalidResponse)
+        }
         PoolKind::ExternalDriver { config, session, .. } => {
             let mut params = serde_json::json!({ "connection": config.as_ref(), "database": database, "sql": query.sql,
                 "maxRows": query.limit + 1, "fetchSize": native_job_fetch_size(query.limit), "deferLobs": false, "nativeDiagnostics": true });

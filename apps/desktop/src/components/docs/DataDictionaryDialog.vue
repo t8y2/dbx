@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { emptyAnnotations } from "@/docs/annotationEdits";
 import type { SchemaSnapshot, SnapshotWarning, TableKind } from "@/docs/types";
 import * as api from "@/lib/backend/api";
@@ -446,6 +447,11 @@ function setFontSize(size: "small" | "medium" | "large"): void {
   layout.value = { ...layout.value, headingSize: Math.round(16 * scale), bodySize: Math.round(9 * scale) };
 }
 
+const fontSize = computed({
+  get: (): "small" | "medium" | "large" => (layout.value.bodySize < 9 ? "small" : layout.value.bodySize > 9 ? "large" : "medium"),
+  set: setFontSize,
+});
+
 watch(
   open,
   (isOpen) => {
@@ -589,25 +595,34 @@ onBeforeUnmount(() => {
               ><input v-model="layout.includeIndexesAndForeignKeys" type="checkbox"
             /></label>
             <Label>{{ t("dataDictionary.paper") }}</Label>
-            <select v-model="layout.paper" class="rounded border bg-transparent px-2 py-1 text-sm">
-              <option value="A4">A4</option>
-              <option value="A3">A3</option>
-              <option value="Letter">Letter</option>
-              <option value="Legal">Legal</option>
-            </select>
+            <Select v-model="layout.paper">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.paper')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="A4">A4</SelectItem>
+                <SelectItem value="A3">A3</SelectItem>
+                <SelectItem value="Letter">Letter</SelectItem>
+                <SelectItem value="Legal">Legal</SelectItem>
+              </SelectContent>
+            </Select>
             <Label>{{ t("dataDictionary.orientation") }}</Label>
-            <select v-model="layout.orientation" class="rounded border bg-transparent px-2 py-1 text-sm">
-              <option value="portrait">{{ t("dataDictionary.portrait") }}</option>
-              <option value="landscape">{{ t("dataDictionary.landscape") }}</option>
-            </select>
+            <Select v-model="layout.orientation">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.orientation')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="portrait">{{ t("dataDictionary.portrait") }}</SelectItem>
+                <SelectItem value="landscape">{{ t("dataDictionary.landscape") }}</SelectItem>
+              </SelectContent>
+            </Select>
             <Label>{{ t("dataDictionary.margin") }}</Label>
             <Input v-model.number="layout.marginCm" type="number" min="0.5" max="4" step="0.1" />
             <Label>{{ t("dataDictionary.fontSize") }}</Label>
-            <select class="rounded border bg-transparent px-2 py-1 text-sm" @change="setFontSize(($event.target as HTMLSelectElement).value as 'small' | 'medium' | 'large')">
-              <option value="medium">{{ t("dataDictionary.fontMedium") }}</option>
-              <option value="small">{{ t("dataDictionary.fontSmall") }}</option>
-              <option value="large">{{ t("dataDictionary.fontLarge") }}</option>
-            </select>
+            <Select v-model="fontSize">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.fontSize')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="medium">{{ t("dataDictionary.fontMedium") }}</SelectItem>
+                <SelectItem value="small">{{ t("dataDictionary.fontSmall") }}</SelectItem>
+                <SelectItem value="large">{{ t("dataDictionary.fontLarge") }}</SelectItem>
+              </SelectContent>
+            </Select>
             <Button type="button" variant="outline" @click="refreshPreview()">{{ t("dataDictionary.preview") }}</Button>
           </div>
           <iframe v-if="previewUrl" :src="previewUrl" class="h-full min-h-80 w-full rounded border" :title="t('dataDictionary.preview')" />
@@ -617,9 +632,12 @@ onBeforeUnmount(() => {
         <div v-else class="flex max-w-xl flex-col gap-3">
           <label class="grid gap-1 text-sm">
             {{ t("grid.exportFormat") }}
-            <select v-model="outputFormat" class="w-fit rounded border bg-transparent px-2 py-1 text-sm" @change="outputPath = withDictionaryFileFormat(outputPath, outputFormat)">
-              <option v-for="(format, extension) in DICTIONARY_EXPORT_FORMATS" :key="extension" :value="extension">{{ format.label }}</option>
-            </select>
+            <Select v-model="outputFormat" @update:model-value="outputPath = withDictionaryFileFormat(outputPath, outputFormat)">
+              <SelectTrigger :aria-label="t('grid.exportFormat')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="(format, extension) in DICTIONARY_EXPORT_FORMATS" :key="extension" :value="extension">{{ format.label }}</SelectItem>
+              </SelectContent>
+            </Select>
           </label>
           <Label>{{ t("dataDictionary.exportToFile") }}</Label>
           <div class="flex gap-2">

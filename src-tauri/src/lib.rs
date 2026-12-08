@@ -195,6 +195,27 @@ pub(crate) fn apply_debug_log_level(debug_logging_enabled: bool) {
     log::set_max_level(if debug_logging_enabled { log::LevelFilter::Debug } else { log::LevelFilter::Off });
 }
 
+/// Third-party crates whose `debug!` output costs far more than it explains.
+///
+/// `sqlparser` emits one debug line per parsed expression (`parsing expr`,
+/// `prefix: {expr:?}`, `next precedence`, `infix`). A 30 MB MySQL dump holds
+/// hundreds of thousands of values, so with 调试日志 enabled the parser turns an
+/// import that parses in ~2 s into one that spends minutes formatting and
+/// writing hundreds of MB of log lines — issue #15047 measured 762 rows/s and
+/// ~2M log lines for a file that parses in 558 ms once this logging is gone.
+const SILENCED_DEBUG_LOG_TARGETS: &[&str] = &["sqlparser"];
+
+fn is_silenced_debug_log_target(target: &str, level: log::Level) -> bool {
+    // Only `debug!`/`trace!` spam is dropped; a warning or error from the parser still helps
+    // diagnose a failed statement.
+    if level < log::Level::Debug {
+        return false;
+    }
+    SILENCED_DEBUG_LOG_TARGETS
+        .iter()
+        .any(|prefix| target.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+}
+
 fn should_hide_window_on_close(target_os: &str) -> bool {
     matches!(target_os, "macos" | "windows")
 }
@@ -260,10 +281,27 @@ fn linux_desktop_supports_floating_frame(current_desktop: Option<&std::ffi::OsSt
         .unwrap_or(false)
 }
 
+/// WebKitGTK reads `WEBKIT_DISABLE_DMABUF_RENDERER` and treats any value other than `0` as a
+/// request to use the shared-memory renderer instead of the DMABuf one. The variable can come
+/// from the user, from a packager (the FlatPark Flatpak wrapper exports it unconditionally) or
+/// from [`apply_linux_webkit_rendering_workarounds`] (NVIDIA, Nouveau, software-only GPUs,
+/// AppImage).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_webkit_dmabuf_renderer_disabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value != "0")
+}
+
 /// `DBX_LINUX_FLOATING_FRAME=1|0` overrides the saved preference; otherwise the frame is only used on
 /// GNOME running as a native Wayland client. GNOME on X11 ("GNOME on Xorg") keeps the opaque
 /// window: there the transparent WebKitGTK window stays see-through and only repaints the regions
 /// that get damaged (e.g. under the mouse).
+///
+/// The same see-through, partially repainted window appears on native Wayland whenever WebKitGTK
+/// runs without its DMABuf renderer: the shared-memory path only pushes damaged regions of a
+/// transparent window to the compositor, so the UI flickers and collapses to a strip (FlatPark
+/// Flatpak forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1`, NVIDIA/Nouveau/AppImage workarounds). Like a
+/// missing compositor, that is a rendering constraint rather than a preference, so it wins over
+/// the `DBX_LINUX_FLOATING_FRAME=1` override as well.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn should_enable_linux_floating_frame(
     compositing: bool,
@@ -271,8 +309,9 @@ fn should_enable_linux_floating_frame(
     override_value: Option<&std::ffi::OsStr>,
     current_desktop: Option<&std::ffi::OsStr>,
     enabled: bool,
+    dmabuf_renderer_disabled: bool,
 ) -> bool {
-    if !compositing {
+    if !compositing || dmabuf_renderer_disabled {
         return false;
     }
     match override_value.and_then(|value| value.to_str()) {
@@ -297,16 +336,26 @@ fn create_linux_main_window(app: &tauri::App, floating_frame_enabled: bool) -> t
     );
     let override_value = std::env::var_os("DBX_LINUX_FLOATING_FRAME");
     let current_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
+    // `apply_linux_webkit_rendering_workarounds` has already run, so this reflects both the
+    // inherited environment and the driver-specific workarounds the app applied itself.
+    let dmabuf_renderer_disabled =
+        linux_webkit_dmabuf_renderer_disabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
     let floating_frame = should_enable_linux_floating_frame(
         compositing,
         native_wayland,
         override_value.as_deref(),
         current_desktop.as_deref(),
         floating_frame_enabled,
+        dmabuf_renderer_disabled,
     );
-    log::info!(
-        "[WINDOW] Linux main window compositing={compositing}; native_wayland={native_wayland}; floating_frame={floating_frame}"
+    // The log plugin is registered after the main window exists, so `log::info!` would be
+    // dropped here. Print like the other `[STARTUP]` lines and keep it in the startup probe so
+    // `flatpak run`/terminal output and the recovery report both show how the window was built.
+    let window_summary = format!(
+        "compositing={compositing}; native_wayland={native_wayland}; dmabuf_renderer_disabled={dmabuf_renderer_disabled}; floating_frame={floating_frame}"
     );
+    eprintln!("[WINDOW] Linux main window {window_summary}");
+    append_startup_probe(format!("linux main window {window_summary}"));
     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.transparent(floating_frame);
     if floating_frame {
         // Read by index.html before first paint to draw the rounded, shadowed frame.
@@ -1373,16 +1422,17 @@ pub(crate) fn cleanup_before_updater_forced_exit(app_handle: &tauri::AppHandle) 
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::{
-        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label,
+        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label, is_silenced_debug_log_target,
         linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only,
         linux_drm_render_devices_from_paths, linux_nvidia_driver_from_state, linux_pci_id_from_sysfs_value,
-        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_environment_override,
-        linux_webkit_rendering_workarounds, native_window_decorations_override, run_shutdown_on_dedicated_thread,
-        should_confirm_app_exit_request, should_enable_linux_floating_frame, should_enable_single_instance,
-        should_fallback_to_native_quit, should_hide_window_before_exit, should_hide_window_on_close,
-        should_route_linux_close_through_tray, should_setup_desktop_tray, should_show_main_window_after_setup,
-        should_show_main_window_before_setup_tasks, startup_data_dir_mode, tray_menu_labels_for_locale,
-        uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver, WindowOwnershipState,
+        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_dmabuf_renderer_disabled,
+        linux_webkit_environment_override, linux_webkit_rendering_workarounds, native_window_decorations_override,
+        run_shutdown_on_dedicated_thread, should_confirm_app_exit_request, should_enable_linux_floating_frame,
+        should_enable_single_instance, should_fallback_to_native_quit, should_hide_window_before_exit,
+        should_hide_window_on_close, should_route_linux_close_through_tray, should_setup_desktop_tray,
+        should_show_main_window_after_setup, should_show_main_window_before_setup_tasks, startup_data_dir_mode,
+        tray_menu_labels_for_locale, uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver,
+        WindowOwnershipState,
     };
     use crate::data_dir::DataDirMode;
     use std::ffi::OsStr;
@@ -1454,22 +1504,25 @@ mod tests {
     #[test]
     fn linux_floating_frame_is_enabled_by_default_on_gnome_wayland_only() {
         for desktop in ["GNOME", "ubuntu:GNOME", "gnome", "GNOME-Classic:GNOME"] {
-            assert!(should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true), "{desktop}");
-        }
-        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
             assert!(
-                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true),
+                should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
-        assert!(!should_enable_linux_floating_frame(true, true, None, None, true));
+        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
+            assert!(
+                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
+                "{desktop}"
+            );
+        }
+        assert!(!should_enable_linux_floating_frame(true, true, None, None, true, false));
     }
 
     #[test]
     fn linux_floating_frame_is_disabled_by_default_on_gnome_x11() {
         for desktop in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME"] {
             assert!(
-                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true),
+                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
@@ -1478,19 +1531,28 @@ mod tests {
             false,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
     }
 
     #[test]
     fn linux_floating_frame_override_wins_over_desktop() {
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), Some(OsStr::new("KDE")), true));
+        assert!(should_enable_linux_floating_frame(
+            true,
+            true,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            false
+        ));
         assert!(!should_enable_linux_floating_frame(
             true,
             true,
             Some(OsStr::new("0")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
         for value in ["", "true", "auto", "01"] {
             assert!(should_enable_linux_floating_frame(
@@ -1498,14 +1560,16 @@ mod tests {
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("GNOME")),
-                true
+                true,
+                false
             ));
             assert!(!should_enable_linux_floating_frame(
                 true,
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("KDE")),
-                true
+                true,
+                false
             ));
         }
     }
@@ -1517,20 +1581,50 @@ mod tests {
             true,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
-        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true));
+        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true, false));
     }
 
     #[test]
     fn linux_floating_frame_setting_can_disable_gnome_default() {
         let desktop = Some(OsStr::new("GNOME"));
-        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false));
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true));
-        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true));
-        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false, false));
+        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false, false));
+    }
+
+    #[test]
+    fn linux_floating_frame_is_disabled_without_the_webkit_dmabuf_renderer() {
+        let desktop = Some(OsStr::new("GNOME"));
+        // GNOME Wayland default: the FlatPark wrapper or the NVIDIA/AppImage workarounds disable
+        // DMABuf, after which the transparent window only repaints damaged regions.
+        assert!(should_enable_linux_floating_frame(true, true, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, true, true));
+        // Like a missing compositor, the rendering constraint wins over the explicit override.
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, true, true));
+        assert!(!should_enable_linux_floating_frame(
+            true,
+            false,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn linux_webkit_dmabuf_renderer_disabled_mirrors_webkit_env_parsing() {
+        // WebKitGTK disables the DMABuf renderer for any value other than "0".
+        assert!(!linux_webkit_dmabuf_renderer_disabled(None));
+        assert!(!linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new("0"))));
+        for value in ["1", "true", "", "yes", "00"] {
+            assert!(linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new(value))), "{value:?}");
+        }
     }
 
     #[test]
@@ -2014,6 +2108,28 @@ mod tests {
         assert!(!linux_drm_driver_is_software_only(Some("i915")));
         assert!(!linux_drm_driver_is_software_only(Some("nouveau")));
     }
+
+    #[test]
+    fn silences_sqlparser_debug_spam_only() {
+        use log::Level::{Debug, Error, Info, Trace, Warn};
+
+        // `sqlparser` logs one debug line per parsed expression, which is what turned
+        // issue #15047 imports into minutes of log I/O.
+        assert!(is_silenced_debug_log_target("sqlparser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::parser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::dialect", Trace));
+
+        // Real problems from the parser must still reach the log file.
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Info));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Warn));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Error));
+
+        // DBX's own import diagnostics stay at debug level, and prefix matching must not
+        // swallow unrelated crates whose names merely start with the same letters.
+        assert!(!is_silenced_debug_log_target("dbx_core::data::table_import", Debug));
+        assert!(!is_silenced_debug_log_target("sqlparser_extras::parser", Debug));
+        assert!(!is_silenced_debug_log_target("tauri::app", Debug));
+    }
 }
 
 fn route_external_commands(
@@ -2355,6 +2471,10 @@ pub fn run() {
                         ));
                     })
                     .level(log::LevelFilter::Debug)
+                    // Keeps 调试日志 useful for DBX itself: a parser that logs one line per
+                    // value turns any sizeable import into minutes of log formatting instead of
+                    // parsing. See `is_silenced_debug_log_target`.
+                    .filter(|metadata| !is_silenced_debug_log_target(metadata.target(), metadata.level()))
                     .build(),
             )?;
             apply_debug_log_level(desktop_settings.debug_logging_enabled);
@@ -2408,6 +2528,7 @@ pub fn run() {
             } else {
                 AppState::new_with_plugin_dir_and_app_version(storage, plugin_dir, env!("CARGO_PKG_VERSION"))
             };
+            state.set_desktop_process_identity_authentication_enabled(true);
             dbx_core::db::sqlite_worker::enable_sqlite_ssh_runtime(env!("CARGO_PKG_VERSION"));
             state.set_duckdb_worker_process_isolation_enabled(desktop_settings.duckdb_worker_process_isolation);
             state.set_duckdb_worker_max_processes(desktop_settings.duckdb_worker_max_processes);
@@ -3035,6 +3156,9 @@ pub fn run() {
             commands::redis_cmd::redis_scan_keys_batch,
             commands::redis_cmd::redis_key_metadata_batch,
             commands::redis_cmd::redis_scan_values,
+            commands::redis_cmd::redis_start_value_scan,
+            commands::redis_cmd::redis_next_value_scan,
+            commands::redis_cmd::redis_cancel_value_scan,
             commands::redis_cmd::redis_get_value,
             commands::redis_cmd::redis_get_raw_value,
             commands::redis_cmd::redis_get_ttl,

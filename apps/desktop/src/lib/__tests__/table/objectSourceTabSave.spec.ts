@@ -148,6 +148,26 @@ describe("App object source tab Save handler", () => {
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
   });
 
+  it("does not attach compiler locations to source edited after the save started", async () => {
+    const draft = openDraft("EditedBeforeInvalidReadback");
+    const newer = draft.sql.replace("RETURN 2", "RETURN 3");
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      draft.queryStore.updateSql(draft.tab.id, newer);
+      const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      result.readback!.state = "invalid";
+      result.readback!.compilerMessages = [{ attribute: "ERROR", line: 3, position: 12, text: "missing identifier" }];
+      return result;
+    });
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    expect(draft.tab.sql).toBe(newer);
+    expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
+  });
+
   it("preserves backend object-message errors", async () => {
     const draft = openDraft("BackendMessage");
     vi.mocked(api.buildExecutableObjectSourceStatements).mockRejectedValueOnce({ message: "Source validation failed" });

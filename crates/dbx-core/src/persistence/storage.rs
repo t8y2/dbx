@@ -69,6 +69,15 @@ static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
+const MAX_SAVED_SQL_EDITOR_POSITIONS: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum SavedSqlEditorPositionsUpdate {
+    Initialize { positions: Vec<serde_json::Value> },
+    Save { position: serde_json::Value },
+    Remove { saved_sql_id: String },
+}
 const APP_STATE_TRANSFER_TASK_LIBRARY_KEY: &str = "transfer_task_library";
 /// Beta build version the app was told is the promoted stable release. Kept in
 /// app_state (not renderer localStorage) because the native About panel is
@@ -406,6 +415,11 @@ pub struct MigrationPreflight {
     /// signature failures apart.
     #[serde(default)]
     pub error_detail: Option<String>,
+    /// Stage inside the migration that produced the persisted failure code.
+    /// A fixed stage name only, never error text or configuration values, so
+    /// it can join the redacted diagnostic export.
+    #[serde(default)]
+    pub failed_stage: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -2125,6 +2139,13 @@ impl Storage {
         } else {
             stored.state.clone()
         };
+        let failed_stage = if state == MigrationState::Failed {
+            serde_json::from_str::<serde_json::Value>(&stored.counts_json)
+                .ok()
+                .and_then(|counts| counts.get("failedStage").and_then(serde_json::Value::as_str).map(str::to_string))
+        } else {
+            None
+        };
         let needs_migration = matches!(state, MigrationState::Failed | MigrationState::Running)
             || (has_legacy_data && !matches!(state, MigrationState::Succeeded | MigrationState::NotRequired));
         let key_recovery_required =
@@ -2194,6 +2215,7 @@ impl Storage {
             error_message,
             error_code,
             error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
+            failed_stage,
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -2270,6 +2292,7 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
+        let mut stage = "preflight";
         let result = async {
             let preflight = self.inspect_data_migration().await?;
             if preflight.is_ready() {
@@ -2287,6 +2310,7 @@ impl Storage {
             if !preflight.key_provider_available && !preflight.key_creation_allowed {
                 return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
             }
+            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -2295,15 +2319,22 @@ impl Storage {
                 Some(&migration_counts_json(&preflight)),
             )
             .await?;
+            stage = "backup";
             backup_path = Some(self.create_migration_backup().await.map_err(|_| "BACKUP_FAILED".to_string())?);
             let backup_path = backup_path.as_deref().unwrap();
             self.set_migration_state(MigrationState::Running, Some(backup_path), None, None, None).await?;
             data_started = true;
+            stage = "secret-codec";
             let codec = self.secret_codec(preflight.key_creation_allowed)?;
+            stage = "database-legacy-migrations";
             self.run_database_legacy_migrations(&codec).await?;
+            stage = "legacy-json-import";
             self.migrate_from_json_staged(self.data_dir()).await?;
+            stage = "verify";
             let verified = self.verify_migration().await?;
+            stage = "finalize-legacy-json";
             let renamed = self.finalize_legacy_json_files().await?;
+            stage = "mark-succeeded";
             self.set_migration_state(
                 MigrationState::Succeeded,
                 Some(backup_path),
@@ -2321,6 +2352,7 @@ impl Storage {
                         );
                     }
                     counts["legacyBakFiles"] = serde_json::Value::Object(files);
+                    counts["failedStage"] = serde_json::Value::Null;
                     counts.to_string()
                 }),
             )
@@ -2342,6 +2374,9 @@ impl Storage {
             Err(error) => {
                 self.invalidate_secret_codec();
                 let mut code = migration_error_code(&error).to_string();
+                // The status record only keeps a sanitized message, so the raw
+                // failure must reach the log or it cannot be diagnosed later.
+                log::error!("secret-store migration failed at stage '{stage}' (code {code}): {error}");
                 if data_started {
                     if let Some(path) = backup_path.as_deref() {
                         if self.restore_database_backup(path).await.is_err() {
@@ -2349,8 +2384,15 @@ impl Storage {
                         }
                     }
                 }
+                let stage_counts = serde_json::json!({ "failedStage": stage }).to_string();
                 if self
-                    .set_migration_state(MigrationState::Failed, backup_path.as_deref(), Some(&code), Some(&code), None)
+                    .set_migration_state(
+                        MigrationState::Failed,
+                        backup_path.as_deref(),
+                        Some(&code),
+                        Some(&code),
+                        Some(&stage_counts),
+                    )
                     .await
                     .is_err()
                 {
@@ -6249,8 +6291,58 @@ impl Storage {
             .filter(|value| !value.is_empty()))
     }
 
-    pub async fn save_saved_sql_editor_positions(&self, positions: &serde_json::Value) -> Result<(), String> {
-        self.save_app_state_value(APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY, positions).await
+    pub async fn save_saved_sql_editor_positions(&self, update: SavedSqlEditorPositionsUpdate) -> Result<(), String> {
+        self.with_conn(move |conn| {
+            // Take the write lock before reading the latest state. An earlier
+            // snapshot from another window must never replace this array.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT value_json FROM app_state WHERE key = ?1",
+                    [APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let mut positions = stored
+                .map(|json| serde_json::from_str::<serde_json::Value>(&json))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .and_then(|value| match value {
+                    serde_json::Value::Array(positions) => Some(positions),
+                    _ => None,
+                });
+            match update {
+                SavedSqlEditorPositionsUpdate::Initialize { positions: initial } => {
+                    if positions.is_some() {
+                        return Ok(());
+                    }
+                    positions = Some(initial);
+                }
+                SavedSqlEditorPositionsUpdate::Save { position } => {
+                    let id = position["savedSqlId"].as_str().ok_or("Missing saved SQL file ID")?;
+                    let positions = positions.get_or_insert_with(Vec::new);
+                    positions.retain(|item| item["savedSqlId"].as_str() != Some(id));
+                    positions.insert(0, position);
+                }
+                SavedSqlEditorPositionsUpdate::Remove { saved_sql_id } => {
+                    positions
+                        .get_or_insert_with(Vec::new)
+                        .retain(|item| item["savedSqlId"].as_str() != Some(saved_sql_id.as_str()));
+                }
+            }
+            let mut positions = positions.unwrap_or_default();
+            positions.sort_by_key(|item| std::cmp::Reverse(item["updatedAt"].as_u64().unwrap_or(0)));
+            positions.truncate(MAX_SAVED_SQL_EDITOR_POSITIONS);
+            let json = serde_json::to_string(&positions).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)",
+                params![APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY, json],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn load_saved_sql_editor_positions(&self) -> Result<Option<serde_json::Value>, String> {
@@ -11526,6 +11618,7 @@ mod tests {
         let record = storage.load_migration_state().await.unwrap();
         assert_eq!(record.state, super::MigrationState::Failed);
         assert!(std::path::Path::new(record.backup_path.as_ref().unwrap()).join("dbx.db").is_file());
+        assert_eq!(storage.inspect_data_migration().await.unwrap().failed_stage.as_deref(), Some("legacy-json-import"));
         storage
             .with_conn(|conn| {
                 let row: (String, Option<String>) = conn
@@ -11552,7 +11645,9 @@ mod tests {
         assert_eq!(reopened.get_secret("legacy", "password").await.unwrap().as_deref(), Some("old-secret"));
         assert!(!legacy_path.exists());
         assert!(directory.path().join("connections.json.bak").exists());
-        assert!(reopened.inspect_data_migration().await.unwrap().is_ready());
+        let status = reopened.inspect_data_migration().await.unwrap();
+        assert!(status.is_ready());
+        assert_eq!(status.failed_stage, None);
     }
 
     #[tokio::test]
@@ -16074,7 +16169,9 @@ mod tests {
             .await
             .unwrap();
         storage
-            .save_saved_sql_editor_positions(&serde_json::json!([{ "savedSqlId": "file-1", "updatedAt": 1 }]))
+            .save_saved_sql_editor_positions(super::SavedSqlEditorPositionsUpdate::Save {
+                position: serde_json::json!({ "savedSqlId": "file-1", "updatedAt": 1 }),
+            })
             .await
             .unwrap();
         let transfer_task_library = serde_json::json!({ "version": 1, "folders": [], "tasks": [] });
@@ -16229,6 +16326,35 @@ mod tests {
         drop(storage);
         let reopened = crate::persistence::test_storage::open(&path).await.unwrap();
         assert_eq!(reopened.load_open_tabs_state().await.unwrap(), Some(state));
+    }
+
+    #[tokio::test]
+    async fn saved_sql_editor_positions_keep_updates_from_independent_windows() {
+        use super::SavedSqlEditorPositionsUpdate::{Initialize, Remove, Save};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let first = crate::persistence::test_storage::open(&path).await.unwrap();
+        let second = crate::persistence::test_storage::open(&path).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), None);
+        assert_eq!(second.load_saved_sql_editor_positions().await.unwrap(), None);
+        let legacy = json!({"savedSqlId": "legacy", "updatedAt": 1});
+        first.save_saved_sql_editor_positions(Initialize { positions: vec![legacy.clone()] }).await.unwrap();
+
+        let a = json!({"savedSqlId": "a", "updatedAt": 2, "folds": {"documentFingerprint": "a", "ranges": [{"from": 6, "to": 9}]}});
+        let b = json!({"savedSqlId": "b", "updatedAt": 3, "selection": {"anchor": 4, "head": 4}});
+        let (saved_a, saved_b) = tokio::join!(
+            first.save_saved_sql_editor_positions(Save { position: a.clone() }),
+            second.save_saved_sql_editor_positions(Save { position: b.clone() })
+        );
+        saved_a.unwrap();
+        saved_b.unwrap();
+        second.save_saved_sql_editor_positions(Initialize { positions: vec![] }).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), Some(json!([b, a, legacy])));
+
+        second.save_saved_sql_editor_positions(Remove { saved_sql_id: "b".to_owned() }).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), Some(json!([a, legacy])));
     }
 
     // Selection JSON written before per-db-type prompt template defaults existed

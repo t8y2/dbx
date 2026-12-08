@@ -5207,6 +5207,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "Открыть группу в новом окне",
     moveTabGroupToAnotherWindow: "Переместить группу в другое окно",
     consolidateWorkspaceWindows: "Объединить все дополнительные окна",
+    renameWorkspaceWindow: "Переименовать окно: {name}",
+    workspaceWindowName: "Имя окна",
     mainWindow: "Главное окно",
     detachedWindow: "Окно {number}",
     setTabSuffix: "Задать суффикс вкладки",

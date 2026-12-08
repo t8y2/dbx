@@ -5477,6 +5477,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "在新窗口中打开分组",
     moveTabGroupToAnotherWindow: "将分组移动至另一窗口",
     consolidateWorkspaceWindows: "合并所有副窗口",
+    renameWorkspaceWindow: "重命名窗口：{name}",
+    workspaceWindowName: "窗口名称",
     mainWindow: "主窗口",
     detachedWindow: "窗口 {number}",
     splitRight: "拆分并右移",

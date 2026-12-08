@@ -5557,6 +5557,8 @@ export default {
     openTabGroupInNewWindow: "Open Group in New Window",
     moveTabGroupToAnotherWindow: "Move Group to Another Window",
     consolidateWorkspaceWindows: "Merge All Secondary Windows",
+    renameWorkspaceWindow: "Rename window: {name}",
+    workspaceWindowName: "Window name",
     mainWindow: "Main Window",
     detachedWindow: "Window {number}",
     splitRight: "Split Right",

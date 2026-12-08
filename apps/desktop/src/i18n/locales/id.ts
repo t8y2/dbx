@@ -4230,6 +4230,8 @@ export default withEnglishFallback({
     noDatabasesFound: "Tidak ada database yang ditemukan",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Ubah nama jendela: {name}",
+    workspaceWindowName: "Nama jendela",
     openConnection: "Buka Koneksi",
     closeConnection: "Tutup Koneksi",
     closeSelectedConnections: "Tutup {count} Koneksi Terpilih",

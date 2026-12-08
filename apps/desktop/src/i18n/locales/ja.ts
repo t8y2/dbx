@@ -5433,6 +5433,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "新しいウィンドウでグループを開く",
     moveTabGroupToAnotherWindow: "グループを別のウィンドウに移動",
     consolidateWorkspaceWindows: "すべての副ウィンドウを統合",
+    renameWorkspaceWindow: "ウィンドウ名を変更：{name}",
+    workspaceWindowName: "ウィンドウ名",
     mainWindow: "メインウィンドウ",
     detachedWindow: "ウィンドウ {number}",
     splitRight: "右に分割",

@@ -5269,6 +5269,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "Abrir grupo en una nueva ventana",
     moveTabGroupToAnotherWindow: "Mover grupo a otra ventana",
     consolidateWorkspaceWindows: "Combinar todas las ventanas secundarias",
+    renameWorkspaceWindow: "Cambiar nombre de la ventana: {name}",
+    workspaceWindowName: "Nombre de la ventana",
     mainWindow: "Ventana principal",
     detachedWindow: "Ventana {number}",
     splitRight: "Dividir a la derecha",

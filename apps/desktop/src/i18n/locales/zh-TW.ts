@@ -5067,6 +5067,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "在新視窗中開啟群組",
     moveTabGroupToAnotherWindow: "將群組移至另一視窗",
     consolidateWorkspaceWindows: "合併所有副視窗",
+    renameWorkspaceWindow: "重新命名視窗：{name}",
+    workspaceWindowName: "視窗名稱",
     mainWindow: "主視窗",
     detachedWindow: "視窗 {number}",
     splitRight: "拆分並右移",

@@ -4282,6 +4282,8 @@ export default withEnglishFallback({
     noDatabasesFound: "Nie znaleziono baz danych",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Zmień nazwę okna: {name}",
+    workspaceWindowName: "Nazwa okna",
     openConnection: "Otwórz połączenie",
     closeConnection: "Zamknij połączenie",
     closeSelectedConnections: "Zamknij zaznaczone połączenia ({count})",

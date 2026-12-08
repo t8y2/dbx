@@ -3917,6 +3917,8 @@ export default withEnglishFallback({
     noDatabasesFound: "Verilənlər bazası tapılmadı",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Pəncərənin adını dəyiş: {name}",
+    workspaceWindowName: "Pəncərənin adı",
     openConnection: "Əlaqəni aç",
     closeConnection: "Əlaqəni bağla",
     closeSelectedConnections: "Seçilmiş {count} əlaqəni bağla",

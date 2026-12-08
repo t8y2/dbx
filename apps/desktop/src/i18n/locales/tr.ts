@@ -3892,6 +3892,8 @@ export default withEnglishFallback({
     noDatabasesFound: "Veritabanı bulunamadı",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Pencereyi yeniden adlandır: {name}",
+    workspaceWindowName: "Pencere adı",
     openConnection: "Bağlantıyı Aç",
     closeConnection: "Bağlantıyı Kapat",
     closeSelectedConnections: "Seçili {count} Bağlantıyı Kapat",

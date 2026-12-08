@@ -14370,6 +14370,44 @@ mod tests {
         assert_eq!(storage.load_connections().await.unwrap(), vec![target]);
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn load_connection_mqtt_saved_topics_returns_persisted_array_including_empty() {
+        let path = temp_db_path("mqtt-load-saved-topics");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut mqtt = mq_connection("mqtt-target", "");
+        mqtt.db_type = DatabaseType::Mqtt;
+        mqtt.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut non_mqtt = mq_connection("non-mqtt", "secret");
+        non_mqtt.external_config = Some(serde_json::json!({
+            "savedTopics": [{ "topic": "ignored/topic" }],
+        }));
+        storage.save_connections(&[mqtt.clone(), non_mqtt.clone()]).await.unwrap();
+
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&non_mqtt.id).await.unwrap(), None);
+        assert_eq!(storage.load_connection_mqtt_saved_topics("missing").await.unwrap(), None);
+
+        let saved_topics = serde_json::json!([{
+            "topic": "factory/+/temp",
+            "alias": "温度",
+            "qos": "atleastonce",
+            "noLocal": true,
+            "enabled": true,
+        }]);
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, saved_topics.clone()).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(saved_topics));
+
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, serde_json::json!([])).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+
+        let _ = std::fs::remove_file(path);
+    }
     #[tokio::test]
     async fn save_connection_driver_profile_updates_only_the_target_metadata() {
         let path = temp_db_path("connection-driver-profile");

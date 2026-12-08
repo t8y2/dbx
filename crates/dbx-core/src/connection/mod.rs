@@ -10141,6 +10141,89 @@ mod tests {
     }
 
     #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+    }
+
+    #[test]
     fn connection_configs_pool_equivalent_detects_saved_password_change() {
         let mut a = mysql_config(None);
         a.save_password = true;

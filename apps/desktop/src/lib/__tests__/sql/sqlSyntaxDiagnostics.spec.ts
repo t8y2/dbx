@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { appendUniqueSqlSemanticDiagnostics, buildSqlParserErrorDiagnostic, sqlSyntaxDiagnosticToSemantic, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
 import type { SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
+import { lineColumnToOffset } from "@/lib/sql/sqlDiagnostics";
 import type { SqlSyntaxDiagnostic } from "@/types/database";
 
 const diagnostic: SqlSyntaxDiagnostic = {
@@ -18,12 +19,24 @@ describe("structured SQL syntax diagnostics", () => {
     expect(sqlTextSpanToOffsetRange("SELECT active AND", mapped.span)).toEqual({ from: 7, to: 10 });
   });
 
-  it("converts parser Unicode columns to editor UTF-16 offsets", () => {
-    const sql = "SELECT '😀' FROM rules WHERE id = AND id = 1";
-    const mapped = sqlSyntaxDiagnosticToSemantic({ message: "Expected: an expression, found: AND", severity: "error", span: { start_line: 1, start_column: 34, end_line: 1, end_column: 36 } }, sql);
-    const range = sqlTextSpanToOffsetRange(sql, mapped.span);
-    expect(range).not.toBeNull();
-    expect(sql.slice(range!.from, range!.to)).toBe("AND");
+  it("converts parser Unicode columns to the editor's UTF-16 columns", () => {
+    // The parser counts one column per Unicode scalar, the editor one per UTF-16
+    // unit, so every preceding emoji on the same line shifts the editor column by
+    // one. Read the mapped span with the editor's own conversion and the
+    // decoration has to cover exactly `AND`.
+    for (const [emojiCount, parserColumn] of [
+      [1, 34],
+      [2, 35],
+    ] as const) {
+      const sql = `SELECT '${"😀".repeat(emojiCount)}' FROM rules WHERE id = AND id = 1`;
+      const mapped = sqlSyntaxDiagnosticToSemantic({ message: "Expected: an expression, found: AND", severity: "error", span: { start_line: 1, start_column: parserColumn, end_line: 1, end_column: parserColumn + 2 } }, sql);
+      expect(mapped.span).toEqual({ start_line: 1, start_column: parserColumn + emojiCount, end_line: 1, end_column: parserColumn + emojiCount + 2 });
+      const from = lineColumnToOffset(sql, { line: mapped.span.start_line - 1, column: mapped.span.start_column - 1 });
+      const to = lineColumnToOffset(sql, { line: mapped.span.end_line - 1, column: mapped.span.end_column });
+      expect(from).not.toBeNull();
+      expect(to).not.toBeNull();
+      expect(sql.slice(from!, to!)).toBe("AND");
+    }
   });
 
   it("keeps EOF visible where the legacy fallback produces no range", () => {

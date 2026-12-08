@@ -544,6 +544,14 @@ function codePointColumn(line: string, units: number): number {
   }
   return column;
 }
+/**
+ * Semantic diagnostics carry the editor's coordinate system, where a column is
+ * a UTF-16 code unit inside the line, not the parser's Unicode scalar column.
+ * Everything that reads `SqlSemanticDiagnostic.span` (`lineColumnToOffset`,
+ * `sqlTextSpanToDocRange`) assumes UTF-16 units, so parser spans are converted
+ * once here. `sqlTextSpanToOffsetRange` is the opposite helper: it only serves
+ * spans that are still in parser coordinates (analysis results, parser errors).
+ */
 function syntaxSpanToUtf16(sql: string, span: SqlTextSpan): SqlTextSpan {
   const start = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.start_line, span.start_column));
   const end = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.end_line, span.end_column));

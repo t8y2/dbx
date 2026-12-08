@@ -32,6 +32,8 @@ export interface SettingsSearchDefinition {
   titleKey?: string;
   title?: string;
   descriptionKey?: string;
+  webTitleKey?: string;
+  webDescriptionKey?: string;
   /** Static localized aliases only; never user-supplied configuration values. */
   keywordKeys?: readonly string[];
   /** Literal static product/field names, never configuration values. */
@@ -913,7 +915,15 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "sync-sync-remember-web-dav-password", category: "sync", titleKey: "settings.syncRememberWebDavPassword", descriptionKey: "settings.syncRememberWebDavPasswordDescription", targetId: "sync-webdav", route: { syncMethodTab: "webdav" } },
   { id: "sync-sync-auto-upload", category: "sync", titleKey: "settings.syncAutoUpload", descriptionKey: "settings.syncAutoUploadDescription", targetId: "sync-webdav", route: { syncMethodTab: "webdav" }, keywordKeys: ["settings.syncAutoUploadMinutes"] },
   { id: "sync-sync-git-lab-instance", category: "sync", titleKey: "settings.syncGitLabInstance", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, keywordKeys: ["settings.syncGitLabHttpWarning"] },
-  { id: "sync-sync-snippet-remember-token", category: "sync", titleKey: "settings.syncSnippetRememberToken", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, keywordKeys: ["settings.syncSnippetTokenDescription"] },
+  {
+    id: "sync-sync-snippet-remember-token",
+    category: "sync",
+    titleKey: "settings.syncSnippetRememberToken",
+    webTitleKey: "settings.syncSnippetRememberTokenWeb",
+    targetId: "sync-snippet",
+    route: { syncMethodTab: "snippet" },
+    keywordKeys: ["settings.syncSnippetRememberTokenWeb", "settings.syncSnippetTokenDescription"],
+  },
   {
     id: "sync-sync-snippet-passphrase",
     category: "sync",
@@ -923,7 +933,17 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     route: { syncMethodTab: "snippet" },
     keywordKeys: ["settings.syncSnippetRememberPassphraseDescription"],
   },
-  { id: "sync-sync-snippet-remember-passphrase", category: "sync", titleKey: "settings.syncSnippetRememberPassphrase", descriptionKey: "settings.syncSnippetRememberPassphraseDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
+  {
+    id: "sync-sync-snippet-remember-passphrase",
+    category: "sync",
+    titleKey: "settings.syncSnippetRememberPassphrase",
+    webTitleKey: "settings.syncSnippetRememberPassphraseWeb",
+    descriptionKey: "settings.syncSnippetRememberPassphraseDescription",
+    webDescriptionKey: "settings.syncSnippetRememberPassphraseDescriptionWeb",
+    targetId: "sync-snippet",
+    route: { syncMethodTab: "snippet" },
+    keywordKeys: ["settings.syncSnippetRememberPassphraseWeb"],
+  },
   { id: "sync-sync-snippet-auto-upload", category: "sync", titleKey: "settings.syncSnippetAutoUpload", descriptionKey: "settings.syncSnippetAutoUploadDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncAutoUploadMinutes"] },
   { id: "sync-sync-snippet-auto-upload-interval", category: "sync", titleKey: "settings.syncSnippetAutoUploadInterval", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncAutoUploadMinutes"] },
   { id: "sync-sync-snippet-include-secrets", category: "sync", titleKey: "settings.syncSnippetIncludeSecrets", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
@@ -1055,17 +1075,21 @@ export function resolveSettingsSearchEntries(definitions: readonly SettingsSearc
 
   return definitions
     .filter((definition) => context.visibleCategories.has(definition.category) && (definition.visible?.(context) ?? true))
-    .map((definition) => ({
-      id: definition.id,
-      category: definition.category,
-      title: definition.titleKey ? translate(definition.titleKey) : (definition.title ?? ""),
-      description: definition.descriptionKey ? translate(definition.descriptionKey) : "",
-      keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
-      categoryLabel: categoryLabels[definition.category],
-      targetId: definition.targetId ?? definition.category,
-      shortcutId: definition.shortcutId,
-      route: definition.route,
-    }))
+    .map((definition) => {
+      const titleKey = (context.isWeb ? definition.webTitleKey : undefined) ?? definition.titleKey;
+      const descriptionKey = (context.isWeb ? definition.webDescriptionKey : undefined) ?? definition.descriptionKey;
+      return {
+        id: definition.id,
+        category: definition.category,
+        title: titleKey ? translate(titleKey) : (definition.title ?? ""),
+        description: descriptionKey ? translate(descriptionKey) : "",
+        keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
+        categoryLabel: categoryLabels[definition.category],
+        targetId: definition.targetId ?? definition.category,
+        shortcutId: definition.shortcutId,
+        route: definition.route,
+      };
+    })
     .sort((left, right) => (categoryOrder.get(left.category) ?? Number.MAX_SAFE_INTEGER) - (categoryOrder.get(right.category) ?? Number.MAX_SAFE_INTEGER));
 }
 

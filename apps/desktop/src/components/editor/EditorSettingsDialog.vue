@@ -6014,11 +6014,6 @@ const snippetLastUploadDisplay = computed(() => {
 const legacySnippetId = ref("");
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
-const snippetCredentialLabels = computed(() => ({
-  rememberToken: t(isWeb ? "settings.syncSnippetRememberTokenWeb" : "settings.syncSnippetRememberToken"),
-  rememberPassphrase: t(isWeb ? "settings.syncSnippetRememberPassphraseWeb" : "settings.syncSnippetRememberPassphrase"),
-  rememberPassphraseDescription: t(isWeb ? "settings.syncSnippetRememberPassphraseDescriptionWeb" : "settings.syncSnippetRememberPassphraseDescription"),
-}));
 
 watch(syncMethodTab, (value) => writeSyncMethod(value), { immediate: true });
 
@@ -12986,7 +12981,7 @@ LIMIT 100;</pre>
                       </div>
                       <label class="flex items-center gap-2 text-xs text-muted-foreground">
                         <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ snippetCredentialLabels.rememberToken }}</span>
+                        <span>{{ isWeb ? t("settings.syncSnippetRememberTokenWeb") : t("settings.syncSnippetRememberToken") }}</span>
                       </label>
                       <p class="text-xs text-muted-foreground">
                         {{ t("settings.syncSnippetTokenDescription") }}
@@ -12998,7 +12993,7 @@ LIMIT 100;</pre>
                       <div class="flex items-center justify-between gap-3">
                         <label class="flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ snippetCredentialLabels.rememberPassphrase }}</span>
+                          <span>{{ isWeb ? t("settings.syncSnippetRememberPassphraseWeb") : t("settings.syncSnippetRememberPassphrase") }}</span>
                         </label>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
@@ -13009,7 +13004,7 @@ LIMIT 100;</pre>
                         {{ t("settings.syncSnippetPassphraseDescription") }}
                       </p>
                       <p class="text-xs text-muted-foreground">
-                        {{ snippetCredentialLabels.rememberPassphraseDescription }}
+                        {{ isWeb ? t("settings.syncSnippetRememberPassphraseDescriptionWeb") : t("settings.syncSnippetRememberPassphraseDescription") }}
                       </p>
                     </div>
                     <div v-if="!isWeb" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">

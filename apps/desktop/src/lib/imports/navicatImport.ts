@@ -374,10 +374,37 @@ async function parseConnection(node: ParsedNode): Promise<ConnectionConfig | nul
   return { ...config, id: uuid() };
 }
 
+// Navicat 17 can write identical retry attributes more than once on a MongoDB
+// connection. Repair those attributes only and let the XML parser validate the result.
+function repairMongoRetryAttributes(content: string): string {
+  const markup = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<Connection(?=[\s/>])((?:"[^"]*"|'[^']*'|[^<>"'])*)>/g;
+  return content.replace(markup, (tag: string, attributes: string | undefined) => {
+    if (attributes === undefined) return tag;
+    const attribute = /\s+([^\s=/"'<>]+)\s*=\s*("[^"]*"|'[^']*')/g;
+    const matches = Array.from(attributes.matchAll(attribute));
+    if (!matches.some((match) => match[1] === "ConnType" && match[2].slice(1, -1).toUpperCase() === "MONGODB")) return tag;
+
+    const retryValues = new Map<string, string>();
+    const repaired = attributes.replace(attribute, (original: string, name: string, quotedValue: string) => {
+      if (name !== "RetryReads" && name !== "RetryWrites") return original;
+      const value = quotedValue.slice(1, -1);
+      if (retryValues.has(name)) return retryValues.get(name) === value ? "" : original;
+      retryValues.set(name, value);
+      return original;
+    });
+    return `<Connection${repaired}>`;
+  });
+}
+
 export async function parseNavicatConnections(content: string): Promise<ConnectionConfig[]> {
-  const doc = new DOMParser().parseFromString(content, "application/xml");
-  const parserError = doc.querySelector("parsererror");
-  if (parserError) throw new Error("Invalid Navicat connection file");
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(content, "application/xml");
+  if (doc.querySelector("parsererror")) {
+    const repaired = repairMongoRetryAttributes(content);
+    if (repaired === content) throw new Error("Invalid Navicat connection file");
+    doc = parser.parseFromString(repaired, "application/xml");
+    if (doc.querySelector("parsererror")) throw new Error("Invalid Navicat connection file");
+  }
 
   const seen = new Set<string>();
   const configs: ConnectionConfig[] = [];

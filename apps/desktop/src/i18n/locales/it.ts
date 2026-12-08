@@ -5004,6 +5004,8 @@ export default withEnglishFallback({
     editResend: "Invia di nuovo",
     editCancel: "Annulla",
     testErrorServer: "Il server ha restituito un codice di stato di errore (per lo più 5xx), solitamente proveniente da un gateway o proxy self-hosted: verifica che il gateway inoltri correttamente le richieste, che non restituisca una pagina di errore e che il servizio backend sia disponibile.",
+    sqlCommentGenerating: "Generazione SQL dai commenti…",
+    sqlCommentEmpty: "Nessun SQL generato dai commenti.",
   },
   contextMenu: {
     customizeCellMenu: "Personalizza menu delle celle…",

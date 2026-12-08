@@ -4957,6 +4957,8 @@ export default withEnglishFallback({
     searchDatabases: "데이터베이스 검색…",
     noDatabasesFound: "데이터베이스를 찾을 수 없습니다",
     testErrorServer: "서버가 오류 상태 코드(대부분 5xx)를 반환했습니다. 일반적으로 자체 구축한 게이트웨이나 프록시에서 발생하며——게이트웨이가 정상적으로 전달하는지, 오류 페이지를 반환하는지, 백엔드 서비스가 사용 가능한지 확인하세요.",
+    sqlCommentGenerating: "주석에 따라 SQL을 생성하는 중…",
+    sqlCommentEmpty: "주석에서 SQL이 생성되지 않았습니다.",
   },
   contextMenu: {
     customizeCellMenu: "셀 메뉴 사용자 지정…",

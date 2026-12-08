@@ -5174,6 +5174,8 @@ export default withEnglishFallback({
     editResend: "Reenviar",
     editCancel: "Cancelar",
     testErrorServer: "O servidor retornou um código de status de erro (geralmente 5xx), normalmente proveniente de um gateway ou proxy próprio — verifique se o gateway está encaminhando corretamente, se retornou uma página de erro e se o serviço de backend está disponível.",
+    sqlCommentGenerating: "Gerando SQL com base no comentário…",
+    sqlCommentEmpty: "O comentário não gerou SQL.",
   },
   contextMenu: {
     customizeCellMenu: "Personalizar menu de células…",

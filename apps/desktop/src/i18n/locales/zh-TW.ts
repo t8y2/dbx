@@ -4983,6 +4983,8 @@ export default withEnglishFallback({
     searchDatabases: "搜尋資料庫…",
     noDatabasesFound: "未找到資料庫",
     testErrorServer: "伺服器端傳回了錯誤狀態碼（多為 5xx），通常來自自建閘道或代理——請檢查閘道是否正常轉發、是否傳回了錯誤頁面，以及後端服務是否可用。",
+    sqlCommentGenerating: "正在根據註解產生 SQL…",
+    sqlCommentEmpty: "註解未產生 SQL。",
   },
   contextMenu: {
     splitTab: "分割",

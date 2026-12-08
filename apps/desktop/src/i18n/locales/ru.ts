@@ -5116,6 +5116,8 @@ export default withEnglishFallback({
     searchDatabases: "Поиск баз данных…",
     noDatabasesFound: "Базы данных не найдены",
     testErrorServer: "Сервер вернул код состояния ошибки (чаще всего 5xx), обычно от собственного шлюза или прокси — проверьте, корректно ли шлюз пересылает запросы, не возвращает ли он страницу ошибки и доступен ли бэкенд-сервис.",
+    sqlCommentGenerating: "Генерация SQL на основе комментариев…",
+    sqlCommentEmpty: "Комментарий не сгенерировал SQL.",
   },
   contextMenu: {
     customizeCellMenu: "Настроить меню ячеек…",

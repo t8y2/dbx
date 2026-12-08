@@ -21,3 +21,16 @@ export function normalizeCsvNullMode(value: unknown): CsvNullMode {
 export function csvNullLiteralForMode(mode: CsvNullMode): string {
   return mode === CSV_NULL_MODE_EMPTY ? "" : DEFAULT_CSV_NULL_LITERAL;
 }
+
+/**
+ * 查询结果导出时 NULL 的写法：一律写空字段。
+ *
+ * `\N` 字面量存在的原因是「整表导出再导入」必须区分 NULL 与空字符串
+ * （见 `csvNullLiteralForMode`）；查询结果导出不参与这条往返，写 `\N`
+ * 只会让只想看数据的用户看到 MySQL dump 的约定，和 Navicat 等工具对不上
+ * （#16284）。整表 / 表数据导出仍按 `csvNullMode` 设置走
+ * `csvNullLiteralForMode`。
+ */
+export function queryResultCsvNullLiteral(): string {
+  return "";
+}

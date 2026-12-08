@@ -2878,7 +2878,6 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::SqlServer,
             use_agent_cursor: false,
-            streaming_cursor: false,
             file_path: file_path.to_string_lossy().to_string(),
             format: "sql".to_string(),
             include_sql_sheet: false,
@@ -2974,7 +2973,6 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::Postgres,
             use_agent_cursor: false,
-            streaming_cursor: false,
             file_path: file_path.to_string_lossy().to_string(),
             format: "sql".to_string(),
             include_sql_sheet: false,
@@ -3153,7 +3151,6 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::Postgres,
             use_agent_cursor: false,
-            streaming_cursor: false,
             file_path: "out.csv".to_string(),
             format: format.to_string(),
             insert_mode: SqlInsertMode::default(),
@@ -3917,7 +3914,6 @@ mod tests {
                 .to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", Some(1000), None)
         };
 
@@ -3937,7 +3933,6 @@ mod tests {
             query_base_sql: "SELECT TOP 100 * FROM users".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", None, None)
         };
 
@@ -3957,7 +3952,6 @@ mod tests {
             query_base_sql: "SELECT TOP 10 PERCENT * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&percent_no_limit, 100));
@@ -3968,7 +3962,6 @@ mod tests {
             query_base_sql: "SELECT TOP (2) WITH TIES * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&ties_no_limit, 100));
@@ -3990,7 +3983,6 @@ mod tests {
             query_base_sql: "SELECT TOP (100 + 1) * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&req, 100));
@@ -4009,7 +4001,6 @@ mod tests {
             query_base_sql: "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.id".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", Some(1000), None)
         };
 
@@ -4024,7 +4015,6 @@ mod tests {
             query_base_sql: "SELECT TOP 1000 * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
-            streaming_cursor: false,
             ..request("csv", None, None)
         };
 

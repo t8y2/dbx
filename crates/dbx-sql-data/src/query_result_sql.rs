@@ -4,7 +4,10 @@ use std::ops::ControlFlow;
 use serde::{Deserialize, Serialize};
 
 use crate::models::connection::DatabaseType;
-use crate::sql::{find_statement_at_cursor, find_statement_at_cursor_for_database};
+use crate::sql::{
+    find_statement_at_cursor, find_statement_at_cursor_for_database, split_sql_batches,
+    split_sql_statements_for_database,
+};
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
     quote_table_data_identifier, quote_table_identifier, PaginationContext, TablePaginationStrategy,
@@ -168,14 +171,19 @@ pub fn build_query_pagination_execution_plan(
     // COUNT(*) execution. SQL Server's TOP is covered separately from the
     // standard LIMIT/OFFSET dialects (MySQL, Postgres, etc.) since they use
     // different clause syntax.
+    let sql_server_query_base = (options.database_type == Some(DatabaseType::SqlServer))
+        .then(|| split_sql_server_variable_preamble(&options.query_base_sql).map(|(_, query)| query))
+        .flatten();
+    let effective_query_base_sql = sql_server_query_base.as_deref().unwrap_or(&options.query_base_sql);
+
     let exact_query_row_bound = match pagination_strategy(options.database_type, PaginationContext::UserQuery) {
         TablePaginationStrategy::SqlServerTop => {
             // TOP bounds input rows, while FOR JSON/XML emit chunked output
             // rows — a TOP bound would misreport the result total.
-            if has_top_level_for_output_clause(&options.query_base_sql) {
+            if has_top_level_for_output_clause(effective_query_base_sql) {
                 None
             } else {
-                top_level_top_row_count(&options.query_base_sql)
+                top_level_top_row_count(effective_query_base_sql)
             }
         }
         TablePaginationStrategy::LimitOffset => top_level_limit_row_count(&options.query_base_sql),
@@ -216,7 +224,7 @@ pub fn build_query_pagination_execution_plan(
     let server_comment = options.server_comment.as_deref();
 
     let sql_server_cte =
-        options.database_type == Some(DatabaseType::SqlServer) && starts_with_cte(&options.query_base_sql);
+        options.database_type == Some(DatabaseType::SqlServer) && starts_with_cte(effective_query_base_sql);
     if !sql_server_cte {
         let counted = build_count_query_sql_with_server_info(
             CountQuerySqlOptions { original_sql: options.query_base_sql.clone(), database_type: options.database_type },
@@ -391,7 +399,9 @@ fn build_paginated_query_sql_with_server_info(
     server_version: Option<&str>,
     server_comment: Option<&str>,
 ) -> QuerySqlBuildResult {
-    let Ok(statement) = single_selectable_statement(&options.original_sql, options.database_type) else {
+    let Ok((sql_server_preamble, statement)) =
+        single_selectable_statement_with_sqlserver_preamble(&options.original_sql, options.database_type)
+    else {
         return err(single_statement_error_reason(&options.original_sql));
     };
     if unsupported_pagination_type(options.database_type) {
@@ -416,9 +426,14 @@ fn build_paginated_query_sql_with_server_info(
     }
 
     match pagination_strategy(options.database_type, PaginationContext::UserQuery) {
-        TablePaginationStrategy::SqlServerTop => add_sql_server_offset_fetch(&statement, safe_limit, safe_offset)
-            .map(ok)
-            .unwrap_or_else(|| err("unsupported")),
+        TablePaginationStrategy::SqlServerTop => add_sql_server_offset_fetch_with_preamble(
+            &statement,
+            sql_server_preamble.as_deref(),
+            safe_limit,
+            safe_offset,
+        )
+        .map(ok)
+        .unwrap_or_else(|| err("unsupported")),
         TablePaginationStrategy::QuestDbLimit => ok(add_questdb_limit(&statement, safe_limit, safe_offset)),
         TablePaginationStrategy::InformixFirst => ok(add_informix_first_limit(&statement, safe_limit, safe_offset)),
         TablePaginationStrategy::FirebirdRows => ok(add_firebird_rows_limit(&statement, safe_limit, safe_offset)),
@@ -478,7 +493,9 @@ fn build_count_query_sql_with_server_info(
     server_version: Option<&str>,
     server_comment: Option<&str>,
 ) -> QuerySqlBuildResult {
-    let Ok(statement) = single_selectable_statement(&options.original_sql, options.database_type) else {
+    let Ok((sql_server_preamble, statement)) =
+        single_selectable_statement_with_sqlserver_preamble(&options.original_sql, options.database_type)
+    else {
         return err(single_statement_error_reason(&options.original_sql));
     };
     if unsupported_pagination_type(options.database_type) {
@@ -508,7 +525,9 @@ fn build_count_query_sql_with_server_info(
     }
     if options.database_type == Some(DatabaseType::SqlServer) {
         return sql_server_count_sql(&statement)
-            .map(|sql| ok(format!("{execution_hint}{sql}")))
+            .map(|sql| {
+                ok(prepend_sql_server_preamble(sql_server_preamble.as_deref(), &format!("{execution_hint}{sql}")))
+            })
             .unwrap_or_else(|| err("unsupported"));
     }
     if matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb)) {
@@ -738,24 +757,32 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         return err("empty");
     }
 
-    let mut statement = find_query_result_statement_at_cursor(base_sql, 0, options.database_type)
-        .trim()
-        .trim_end_matches(';')
-        .trim()
-        .to_string();
-    if statement.is_empty() {
-        return err("empty");
-    }
-    let normalized_base_len = base_sql.trim_end_matches(';').trim().len();
-    if statement.len() != normalized_base_len {
-        if !matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb)) {
-            return err("multi");
+    let sql_server_preamble_split = (options.database_type == Some(DatabaseType::SqlServer))
+        .then(|| split_sql_server_variable_preamble(base_sql))
+        .flatten();
+    let (sql_server_preamble, statement) = if let Some((preamble, query)) = sql_server_preamble_split {
+        (Some(preamble), query)
+    } else {
+        let mut extracted = find_query_result_statement_at_cursor(base_sql, 0, options.database_type)
+            .trim()
+            .trim_end_matches(';')
+            .trim()
+            .to_string();
+        if extracted.is_empty() {
+            return err("empty");
         }
-        statement = restore_leading_execution_hint(base_sql, &statement, options.database_type);
-        if statement.len() != normalized_base_len {
-            return err("multi");
+        let normalized_base_len = base_sql.trim_end_matches(';').trim().len();
+        if extracted.len() != normalized_base_len {
+            if !matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb)) {
+                return err("multi");
+            }
+            extracted = restore_leading_execution_hint(base_sql, &extracted, options.database_type);
+            if extracted.len() != normalized_base_len {
+                return err("multi");
+            }
         }
-    }
+        (None, extracted)
+    };
     let (execution_hint, statement) =
         if matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb)) {
             split_leading_execution_hint(&statement, options.database_type)
@@ -845,17 +872,20 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
             return err("unsupported");
         }
         if !has_row_limit {
-            return ok(format!(
-                "{execution_hint}{}",
-                append_sql_suffix(
-                    statement[..order_by_index.unwrap_or(statement.len())].trim_end(),
-                    &format!(
-                        "ORDER BY {} {}{};",
-                        options.column_index + 1,
-                        options.direction.as_sql(),
-                        tie_breaker_indexes.iter().map(|index| format!(", {} ASC", index + 1)).collect::<String>()
-                    ),
-                )
+            return ok(prepend_sql_server_preamble(
+                sql_server_preamble.as_deref(),
+                &format!(
+                    "{execution_hint}{}",
+                    append_sql_suffix(
+                        statement[..order_by_index.unwrap_or(statement.len())].trim_end(),
+                        &format!(
+                            "ORDER BY {} {}{};",
+                            options.column_index + 1,
+                            options.direction.as_sql(),
+                            tie_breaker_indexes.iter().map(|index| format!(", {} ASC", index + 1)).collect::<String>()
+                        ),
+                    )
+                ),
             ));
         }
         // A row-limited CTE on a wrapper-capable engine: fall through to the
@@ -961,14 +991,20 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
             .map(|alias| quote_table_data_identifier(options.database_type, alias, options.identifier_quote.as_deref()))
             .collect::<Vec<_>>()
             .join(", ");
-        ok(format!(
-            "{execution_hint}SELECT * FROM ({wrapped_statement}) t({alias_list}) ORDER BY {sort_reference} {}{tie_breaker_order};",
-            options.direction.as_sql()
+        ok(prepend_sql_server_preamble(
+            sql_server_preamble.as_deref(),
+            &format!(
+                "{execution_hint}SELECT * FROM ({wrapped_statement}) t({alias_list}) ORDER BY {sort_reference} {}{tie_breaker_order};",
+                options.direction.as_sql()
+            ),
         ))
     } else {
-        ok(format!(
-            "{execution_hint}SELECT * FROM ({wrapped_statement}) t ORDER BY {sort_reference} {}{tie_breaker_order};",
-            options.direction.as_sql()
+        ok(prepend_sql_server_preamble(
+            sql_server_preamble.as_deref(),
+            &format!(
+                "{execution_hint}SELECT * FROM ({wrapped_statement}) t ORDER BY {sort_reference} {}{tie_breaker_order};",
+                options.direction.as_sql()
+            ),
         ))
     }
 }
@@ -1057,6 +1093,461 @@ fn kingbase_server_pagination_is_stable(sql: &str) -> bool {
         .unwrap_or(false);
 
     has_order_by || dedup_projection_count_without_order_by(sql).is_some()
+}
+
+fn single_selectable_statement_with_sqlserver_preamble(
+    original_sql: &str,
+    database_type: Option<DatabaseType>,
+) -> Result<(Option<String>, String), ()> {
+    if database_type == Some(DatabaseType::SqlServer) {
+        if let Some((preamble, query)) = split_sql_server_variable_preamble(original_sql) {
+            return Ok((Some(preamble), query));
+        }
+    }
+    single_selectable_statement(original_sql, database_type).map(|statement| (None, statement))
+}
+
+fn prepend_sql_server_preamble(preamble: Option<&str>, sql: &str) -> String {
+    match preamble.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(preamble) => {
+            if preamble.ends_with(';') {
+                format!("{preamble}\n{sql}")
+            } else {
+                format!("{preamble};\n{sql}")
+            }
+        }
+        None => sql.to_string(),
+    }
+}
+
+/// Splits a single `GO`-free SQL Server script into its leading T-SQL variable
+/// declarations/assignments (`DECLARE @...`, `SET @... = ...`, `SELECT @... = ...`)
+/// and trailing single selectable query (`SELECT` / `WITH ... SELECT`).
+///
+/// The returned preamble is normalized with trailing semicolons on each statement
+/// so prepending it outside a derived table, `TOP`, `ROW_NUMBER()`, `COUNT(*)`,
+/// or `WITH` CTE always produces valid T-SQL without leaking variables inside a
+/// subquery scope.
+pub fn split_sql_server_variable_preamble(sql: &str) -> Option<(String, String)> {
+    let batches = split_sql_batches(sql);
+    if batches.len() != 1 {
+        return None;
+    }
+    let statements = split_sql_server_batch_statements_for_preamble(&batches[0]);
+    if statements.len() < 2 {
+        return None;
+    }
+
+    let (query_raw, preamble_raw) = statements.split_last()?;
+    if !preamble_raw.iter().all(|stmt| is_sql_server_variable_preamble_statement(stmt)) {
+        return None;
+    }
+
+    let query =
+        strip_leading_statement_comments(query_raw.trim().trim_end_matches(';').trim()).trim_start_matches(';').trim();
+    if query.is_empty() || !is_sql_server_selectable_query(query) {
+        return None;
+    }
+
+    let preamble = preamble_raw
+        .iter()
+        .map(|stmt| stmt.trim().trim_end_matches(';').trim_end())
+        .filter(|stmt| !stmt.is_empty())
+        .map(|stmt| format!("{stmt};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if preamble.is_empty() {
+        return None;
+    }
+
+    Some((preamble, query.to_string()))
+}
+
+fn split_sql_server_batch_statements_for_preamble(batch: &str) -> Vec<String> {
+    let semicolon_statements = split_sql_statements_for_database(batch, DatabaseType::SqlServer);
+    if semicolon_statements.len() >= 2 {
+        return semicolon_statements;
+    }
+    let Some(single) = semicolon_statements.first() else {
+        return Vec::new();
+    };
+    split_tsql_soft_line_statements(single)
+}
+
+fn split_tsql_soft_line_statements(sql: &str) -> Vec<String> {
+    const SOFT_STARTERS: &[&str] = &[
+        "DECLARE", "SET", "SELECT", "WITH", "USE", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "IF",
+        "WHILE", "BEGIN", "PRINT", "CREATE", "ALTER", "DROP",
+    ];
+
+    let bytes = sql.as_bytes();
+    let mut boundaries: Vec<(usize, String)> = Vec::new();
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    let mut at_line_start = true;
+    let mut last_top_level_keyword = String::new();
+
+    while index < sql.len() {
+        let ch = next_char(sql, index);
+        if ch == '\n' || ch == '\r' {
+            at_line_start = true;
+            index += ch.len_utf8();
+            continue;
+        }
+        if ch.is_whitespace() {
+            index += ch.len_utf8();
+            continue;
+        }
+        if sql[index..].starts_with("--") {
+            index += 2;
+            while index < sql.len() && next_char(sql, index) != '\n' {
+                index += next_char(sql, index).len_utf8();
+            }
+            continue;
+        }
+        if sql[index..].starts_with("/*") {
+            index = skip_tsql_block_comment(sql, index);
+            continue;
+        }
+        if ch == '\'' {
+            at_line_start = false;
+            index = skip_tsql_single_quoted(sql, index);
+            continue;
+        }
+        if ch == '"' {
+            at_line_start = false;
+            index = skip_sql_quoted(sql, index, '"');
+            continue;
+        }
+        if ch == '[' {
+            at_line_start = false;
+            index = skip_sql_bracket_identifier(sql, index);
+            continue;
+        }
+        if ch == '(' {
+            at_line_start = false;
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if ch == ')' {
+            at_line_start = false;
+            depth = depth.saturating_sub(1);
+            index += 1;
+            continue;
+        }
+        if depth == 0 && (bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            let start = index;
+            index += 1;
+            while index < sql.len() && is_sql_token_part(next_char(sql, index)) {
+                index += next_char(sql, index).len_utf8();
+            }
+            let word = sql[start..index].to_ascii_uppercase();
+            if at_line_start && SOFT_STARTERS.contains(&word.as_str()) {
+                let current_starter = boundaries.last().map(|(_, kw)| kw.as_str());
+                let is_with_select = current_starter == Some("WITH") && word == "SELECT";
+                let is_update_set = current_starter == Some("UPDATE") && word == "SET";
+                let is_set_op_select = word == "SELECT"
+                    && matches!(last_top_level_keyword.as_str(), "UNION" | "ALL" | "INTERSECT" | "EXCEPT");
+                if !is_with_select && !is_update_set && !is_set_op_select {
+                    boundaries.push((start, word.clone()));
+                }
+            }
+            last_top_level_keyword = word;
+            at_line_start = false;
+            continue;
+        }
+        at_line_start = false;
+        index += ch.len_utf8();
+    }
+
+    if boundaries.len() <= 1 {
+        let trimmed = sql.trim();
+        return if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_string()] };
+    }
+
+    let mut statements = Vec::with_capacity(boundaries.len());
+    for (idx, (start, _)) in boundaries.iter().enumerate() {
+        let end = boundaries.get(idx + 1).map_or(sql.len(), |(next_start, _)| *next_start);
+        let segment = sql[*start..end].trim();
+        if !segment.is_empty() {
+            statements.push(segment.to_string());
+        }
+    }
+    statements
+}
+
+fn skip_tsql_single_quoted(sql: &str, start: usize) -> usize {
+    let mut index = start + 1;
+    while index < sql.len() {
+        if sql.as_bytes()[index] == b'\'' {
+            if sql.as_bytes().get(index + 1) == Some(&b'\'') {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += next_char(sql, index).len_utf8();
+    }
+    sql.len()
+}
+
+fn skip_tsql_block_comment(sql: &str, start: usize) -> usize {
+    let mut index = start + 2;
+    let mut depth = 1usize;
+    while index < sql.len() && depth > 0 {
+        if sql[index..].starts_with("/*") {
+            depth += 1;
+            index += 2;
+            continue;
+        }
+        if sql[index..].starts_with("*/") {
+            depth -= 1;
+            index += 2;
+            continue;
+        }
+        index += next_char(sql, index).len_utf8();
+    }
+    index
+}
+
+fn skip_tsql_trivia(sql: &str, mut index: usize) -> usize {
+    loop {
+        index = skip_sql_whitespace(sql, index);
+        if index >= sql.len() {
+            return sql.len();
+        }
+        if sql[index..].starts_with("--") {
+            index += 2;
+            while index < sql.len() && next_char(sql, index) != '\n' {
+                index += next_char(sql, index).len_utf8();
+            }
+            continue;
+        }
+        if sql[index..].starts_with("/*") {
+            index = skip_tsql_block_comment(sql, index);
+            continue;
+        }
+        return index;
+    }
+}
+
+fn skip_tsql_leading_semicolons_and_trivia(sql: &str, mut index: usize) -> usize {
+    loop {
+        index = skip_tsql_trivia(sql, index);
+        if sql.as_bytes().get(index) == Some(&b';') {
+            index += 1;
+            continue;
+        }
+        return index;
+    }
+}
+
+fn read_tsql_word_at(sql: &str, start: usize) -> Option<(String, usize)> {
+    let ch = next_char_at(sql, start)?;
+    if !(ch.is_ascii_alphabetic() || ch == '_') {
+        return None;
+    }
+    let mut end = start + ch.len_utf8();
+    while end < sql.len() {
+        let next = next_char(sql, end);
+        if is_sql_token_part(next) {
+            end += next.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some((sql[start..end].to_ascii_uppercase(), end))
+}
+
+fn read_tsql_local_variable_at(sql: &str, start: usize) -> Option<usize> {
+    if sql.as_bytes().get(start) != Some(&b'@') {
+        return None;
+    }
+    let first = next_char_at(sql, start + 1)?;
+    if first == '@' || !(first.is_alphabetic() || matches!(first, '_' | '#')) {
+        return None;
+    }
+    let mut end = start + 1 + first.len_utf8();
+    while end < sql.len() {
+        let next = next_char(sql, end);
+        if next.is_alphanumeric() || matches!(next, '_' | '@' | '$' | '#') {
+            end += next.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some(end)
+}
+
+fn read_tsql_assignment_operator_at(sql: &str, start: usize) -> Option<usize> {
+    let rest = sql.get(start..)?;
+    if rest.starts_with('=') {
+        return (!rest.starts_with("==")).then_some(start + 1);
+    }
+    if matches!(rest.as_bytes().first(), Some(b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'^' | b'|'))
+        && rest.as_bytes().get(1) == Some(&b'=')
+    {
+        return Some(start + 2);
+    }
+    None
+}
+
+fn is_sql_server_variable_preamble_statement(statement: &str) -> bool {
+    let start = skip_tsql_leading_semicolons_and_trivia(statement, 0);
+    let Some((first, first_end)) = read_tsql_word_at(statement, start) else {
+        return false;
+    };
+
+    match first.as_str() {
+        "DECLARE" => {
+            let after_declare = skip_tsql_trivia(statement, first_end);
+            let Some(var_end) = read_tsql_local_variable_at(statement, after_declare) else {
+                return false;
+            };
+            let mut type_start = skip_tsql_trivia(statement, var_end);
+            if let Some((word, word_end)) = read_tsql_word_at(statement, type_start) {
+                if word == "AS" {
+                    type_start = skip_tsql_trivia(statement, word_end);
+                }
+            }
+            if let Some((type_word, _)) = read_tsql_word_at(statement, type_start) {
+                if type_word == "TABLE" {
+                    return false;
+                }
+            }
+            true
+        }
+        "SET" => {
+            let after_set = skip_tsql_trivia(statement, first_end);
+            let Some(var_end) = read_tsql_local_variable_at(statement, after_set) else {
+                return false;
+            };
+            let after_var = skip_tsql_trivia(statement, var_end);
+            read_tsql_assignment_operator_at(statement, after_var).is_some()
+        }
+        "SELECT" => is_sql_server_variable_assignment_select(statement, first_end),
+        _ => false,
+    }
+}
+
+fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) -> bool {
+    if has_top_level_select_into(sql) {
+        return false;
+    }
+    let mut cursor = skip_tsql_trivia(sql, after_select_pos);
+    if let Some((word, word_end)) = read_tsql_word_at(sql, cursor) {
+        if word == "TOP" {
+            cursor = skip_sqlserver_top_clause(sql, word_end);
+        }
+    }
+
+    let mut item_count = 0usize;
+    loop {
+        cursor = skip_tsql_trivia(sql, cursor);
+        if cursor >= sql.len() || sql.as_bytes()[cursor] == b';' {
+            break;
+        }
+        let Some(var_end) = read_tsql_local_variable_at(sql, cursor) else {
+            return false;
+        };
+        let after_var = skip_tsql_trivia(sql, var_end);
+        let Some(after_op) = read_tsql_assignment_operator_at(sql, after_var) else {
+            return false;
+        };
+        item_count += 1;
+
+        let mut index = after_op;
+        let mut depth = 0usize;
+        let mut found_comma = false;
+        while index < sql.len() {
+            let ch = next_char(sql, index);
+            if sql[index..].starts_with("--") {
+                index += 2;
+                while index < sql.len() && next_char(sql, index) != '\n' {
+                    index += next_char(sql, index).len_utf8();
+                }
+                continue;
+            }
+            if sql[index..].starts_with("/*") {
+                index = skip_tsql_block_comment(sql, index);
+                continue;
+            }
+            if ch == '\'' {
+                index = skip_tsql_single_quoted(sql, index);
+                continue;
+            }
+            if ch == '"' {
+                index = skip_sql_quoted(sql, index, '"');
+                continue;
+            }
+            if ch == '[' {
+                index = skip_sql_bracket_identifier(sql, index);
+                continue;
+            }
+            if ch == '(' {
+                depth += 1;
+                index += 1;
+                continue;
+            }
+            if ch == ')' {
+                depth = depth.saturating_sub(1);
+                index += 1;
+                continue;
+            }
+            if depth == 0 && ch == ';' {
+                cursor = index;
+                break;
+            }
+            if depth == 0 && ch == ',' {
+                cursor = index + 1;
+                found_comma = true;
+                break;
+            }
+            if depth == 0 && (ch.is_ascii_alphabetic() || ch == '_') {
+                if let Some((word, word_end)) = read_tsql_word_at(sql, index) {
+                    if matches!(
+                        word.as_str(),
+                        "FROM"
+                            | "WHERE"
+                            | "GROUP"
+                            | "HAVING"
+                            | "ORDER"
+                            | "OPTION"
+                            | "FOR"
+                            | "UNION"
+                            | "INTERSECT"
+                            | "EXCEPT"
+                            | "INTO"
+                    ) {
+                        return item_count > 0;
+                    }
+                    index = word_end;
+                    continue;
+                }
+            }
+            index += ch.len_utf8();
+        }
+        if !found_comma {
+            return item_count > 0;
+        }
+    }
+
+    item_count > 0
+}
+
+fn is_sql_server_selectable_query(statement: &str) -> bool {
+    let start = skip_tsql_leading_semicolons_and_trivia(statement, 0);
+    let Some((first, first_end)) = read_tsql_word_at(statement, start) else {
+        return false;
+    };
+    match first.as_str() {
+        "SELECT" => {
+            !is_sql_server_variable_assignment_select(statement, first_end) && !has_top_level_select_into(statement)
+        }
+        "WITH" => cte_main_statement_is_select(statement) && !has_top_level_select_into(statement),
+        _ => false,
+    }
 }
 
 fn single_selectable_statement(original_sql: &str, database_type: Option<DatabaseType>) -> Result<String, ()> {
@@ -1171,7 +1662,12 @@ fn has_top_level_select_into(sql: &str) -> bool {
     false
 }
 
-fn add_sql_server_offset_fetch(statement: &str, limit: usize, offset: usize) -> Option<String> {
+fn add_sql_server_offset_fetch_with_preamble(
+    statement: &str,
+    preamble: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Option<String> {
     // FOR JSON/XML produces an unnamed result value and cannot be projected
     // from a derived table used by DBX pagination. 词法扫描在 `#` 临时表、
     // 反斜杠字符串后会漏检顶层 FOR JSON/XML，AST 检测补位。
@@ -1182,13 +1678,16 @@ fn add_sql_server_offset_fetch(statement: &str, limit: usize, offset: usize) -> 
     // 词法检测与 AST 检测任一命中即视为已有分页：词法扫描器在 # 临时表、
     // 反斜杠字符串等场景会漏检，AST 检测负责把这些情况补上。
     if has_top_level_offset_fetch_next(statement) || sql_server_ast_has_offset_or_fetch(statement) {
-        return (offset == 0).then(|| statement.to_string());
+        return (offset == 0).then(|| prepend_sql_server_preamble(preamble, statement));
     }
     if has_top_level_select_top(statement) {
         return if sql_server_derived_table_projection_safe(statement) {
-            Some(add_sql_server_existing_top_pagination(statement, limit, offset))
+            Some(prepend_sql_server_preamble(
+                preamble,
+                &add_sql_server_existing_top_pagination(statement, limit, offset),
+            ))
         } else {
-            (offset > 0).then(|| add_sql_server_rowcount_pagination(statement, limit, offset))
+            (offset > 0).then(|| add_sql_server_rowcount_pagination_with_preamble(statement, preamble, limit, offset))
         };
     }
 
@@ -1197,23 +1696,23 @@ fn add_sql_server_offset_fetch(statement: &str, limit: usize, offset: usize) -> 
     // whole statement instead. 词法扫描在 `#` 临时表、反斜杠字符串后会漏检
     // set 操作符，AST 检测补位。
     if has_top_level_set_operator(statement) || sql_server_ast_has_set_operator(statement) {
-        return Some(add_sql_server_rowcount_pagination(statement, limit, offset));
+        return Some(add_sql_server_rowcount_pagination_with_preamble(statement, preamble, limit, offset));
     }
 
     let order_by_index = find_top_level_trailing_order_by(statement);
     if order_by_index.is_none() && has_top_level_select_distinct(statement) {
-        return (offset == 0).then(|| inject_sql_server_top(statement, limit));
+        return (offset == 0).then(|| prepend_sql_server_preamble(preamble, &inject_sql_server_top(statement, limit)));
     }
 
     if offset == 0 {
-        return Some(inject_sql_server_top(statement, limit));
+        return Some(prepend_sql_server_preamble(preamble, &inject_sql_server_top(statement, limit)));
     }
 
     // 词法扫描对 `#` 临时表、反斜杠字符串等会漏掉结尾 ORDER BY；此时 ROW_NUMBER
     // 包装会把 ORDER BY 留在派生表里并被 SQL Server 拒绝，也不应按 (SELECT NULL)
     // 排序。退回 ROWCOUNT 封顶执行，保留原语句和用户排序。
     if order_by_index.is_none() && sql_server_ast_has_order_by(statement) {
-        return Some(add_sql_server_rowcount_pagination(statement, limit, offset));
+        return Some(add_sql_server_rowcount_pagination_with_preamble(statement, preamble, limit, offset));
     }
 
     // The inner query may end with a line comment after removing ORDER BY.
@@ -1223,15 +1722,18 @@ fn add_sql_server_offset_fetch(statement: &str, limit: usize, offset: usize) -> 
         .map(|index| statement_for_sql_suffix(statement[..index].trim_end()))
         .unwrap_or_else(|| statement_for_sql_suffix(statement));
     if !sql_server_row_number_pagination_safe(statement) {
-        return Some(add_sql_server_rowcount_pagination(statement, limit, offset));
+        return Some(add_sql_server_rowcount_pagination_with_preamble(statement, preamble, limit, offset));
     }
 
     let row_number_order = order_by_index
         .map(|index| statement_for_sql_suffix(statement[index..].trim()))
         .unwrap_or_else(|| "ORDER BY (SELECT NULL)".to_string());
     let end = offset + limit;
-    Some(format!(
-        "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER ({row_number_order}) AS [__dbx_row_num] FROM ({statement_without_order}) dbx_page_source) dbx_page WHERE [__dbx_row_num] > {offset} AND [__dbx_row_num] <= {end} ORDER BY [__dbx_row_num];"
+    Some(prepend_sql_server_preamble(
+        preamble,
+        &format!(
+            "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER ({row_number_order}) AS [__dbx_row_num] FROM ({statement_without_order}) dbx_page_source) dbx_page WHERE [__dbx_row_num] > {offset} AND [__dbx_row_num] <= {end} ORDER BY [__dbx_row_num];"
+        ),
     ))
 }
 
@@ -1279,20 +1781,41 @@ fn sql_server_row_number_pagination_safe(statement: &str) -> bool {
 const SQLSERVER_RESULT_OFFSET_PREFIX: &str = "/*__dbx_result_offset=";
 const SQLSERVER_RESULT_OFFSET_SUFFIX: &str = "__*/";
 
-fn add_sql_server_rowcount_pagination(statement: &str, limit: usize, offset: usize) -> String {
+fn add_sql_server_rowcount_pagination_with_preamble(
+    statement: &str,
+    preamble: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> String {
     let row_count = offset.saturating_add(limit);
     let escaped_statement = statement.replace('\'', "''");
     // Keep duplicate result-column names intact while bounding the server response
     // on every SQL Server version supported by DBX. The dynamic batch scopes
     // SET ROWCOUNT to this execution instead of leaking it into the tab session.
+    // Because sp_executesql runs in an isolated variable scope, any DECLARE/SET
+    // preamble must execute inside the dynamic batch before SET ROWCOUNT.
+    let batch_body = match preamble.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(preamble) => {
+            let escaped_preamble = preamble.replace('\'', "''");
+            if escaped_preamble.ends_with(';') {
+                format!("{escaped_preamble}\nSET ROWCOUNT {row_count}; {escaped_statement}")
+            } else {
+                format!("{escaped_preamble};\nSET ROWCOUNT {row_count}; {escaped_statement}")
+            }
+        }
+        None => format!("SET ROWCOUNT {row_count}; {escaped_statement}"),
+    };
     format!(
-        "EXEC sys.sp_executesql N'SET ROWCOUNT {row_count}; {escaped_statement}'; {SQLSERVER_RESULT_OFFSET_PREFIX}{offset}{SQLSERVER_RESULT_OFFSET_SUFFIX}"
+        "EXEC sys.sp_executesql N'{batch_body}'; {SQLSERVER_RESULT_OFFSET_PREFIX}{offset}{SQLSERVER_RESULT_OFFSET_SUFFIX}"
     )
 }
 
 pub fn sqlserver_result_offset(sql: &str) -> usize {
     let sql = sql.trim_end();
-    if !sql.starts_with("EXEC sys.sp_executesql N'SET ROWCOUNT ") || !sql.ends_with(SQLSERVER_RESULT_OFFSET_SUFFIX) {
+    if !sql.starts_with("EXEC sys.sp_executesql N'")
+        || !sql.contains("SET ROWCOUNT ")
+        || !sql.ends_with(SQLSERVER_RESULT_OFFSET_SUFFIX)
+    {
         return 0;
     }
     let Some(marker_index) = sql.rfind(SQLSERVER_RESULT_OFFSET_PREFIX) else {

@@ -278,6 +278,236 @@ async fn duplicate_connection_preserves_secrets_ssh_and_sidebar_group() {
 }
 
 #[tokio::test]
+async fn update_connection_updates_jdbc_by_id_and_batch_refreshes_by_host_without_leaking_passwords() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let initial_policy = dbx_core::storage::McpGlobalPolicy {
+        read_only: false,
+        allow_dangerous_sql: false,
+        allowed_connection_ids: Some(vec![
+            "jdbc-oracle".to_string(),
+            "mysql-primary".to_string(),
+            "pg-primary".to_string(),
+        ]),
+        ..Default::default()
+    };
+    storage.save_mcp_global_policy(&initial_policy).await.expect("enable MCP write policy with scope");
+
+    let jdbc: ConnectionConfig = serde_json::from_value(json!({
+        "id": "jdbc-oracle",
+        "name": "Oracle Prod JDBC",
+        "note": "preserve jdbc metadata",
+        "db_type": "jdbc",
+        "driver_profile": "jdbc",
+        "host": "",
+        "port": 0,
+        "username": "ora_old",
+        "password": "ora-old-password",
+        "database": "ORCL",
+        "default_schema": "APP",
+        "connection_string": "jdbc:oracle:thin:@//10.10.0.5:1521/ORCLPDB1",
+        "jdbc_driver_class": "oracle.jdbc.OracleDriver",
+        "jdbc_driver_paths": ["/drivers/ojdbc11.jar"],
+        "save_password": true,
+        "ssl": true,
+        "transport_layers": [{
+            "type": "ssh",
+            "id": "bastion",
+            "name": "Bastion",
+            "enabled": true,
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "ops",
+            "password": "ssh-keep-password",
+            "key_path": "/keys/ops",
+            "key_passphrase": "ssh-keep-passphrase",
+            "auth_method": "key+password"
+        }]
+    }))
+    .expect("jdbc connection");
+    let mysql: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-primary",
+        "name": "MySQL Shared Host",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "my_old",
+        "password": "my-old-password",
+        "database": "shop",
+        "save_password": true
+    }))
+    .expect("mysql connection");
+    let pg: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-primary",
+        "name": "Postgres Shared Host",
+        "db_type": "postgres",
+        "host": "10.10.0.5",
+        "port": 5432,
+        "username": "pg_old",
+        "password": "pg-old-password",
+        "database": "analytics",
+        "save_password": true
+    }))
+    .expect("postgres connection");
+    let out_of_scope: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-restricted",
+        "name": "MySQL Out Of Scope",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "restricted_user",
+        "password": "restricted-secret-must-stay",
+        "database": "finance",
+        "save_password": true
+    }))
+    .expect("out-of-scope connection");
+    storage.save_connections(&[jdbc.clone(), mysql.clone(), pg.clone(), out_of_scope.clone()]).await.unwrap();
+
+    let sidebar = json!({
+        "groups": [{ "id": "prod", "name": "Production", "collapsed": false }],
+        "order": [{
+            "type": "group",
+            "id": "prod",
+            "children": [
+                { "type": "connection", "id": "jdbc-oracle" },
+                { "type": "connection", "id": "mysql-primary" }
+            ]
+        }, { "type": "connection", "id": "pg-primary" }, { "type": "connection", "id": "mysql-restricted" }]
+    });
+    storage.save_sidebar_layout(&sidebar).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Update JDBC connection by connection_id.
+    let jdbc_new_secret = "ora-rotated-secret-42";
+    let single_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "jdbc-oracle",
+                    "username": "ora_rotated",
+                    "password": jdbc_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("single update call");
+    assert_ne!(single_result.is_error, Some(true), "unexpected error: {:?}", single_result.content);
+    let single_text = &single_result.content[0].as_text().expect("text result").text;
+    assert!(single_text.contains("Oracle Prod JDBC"));
+    assert!(single_text.contains("ora_rotated"));
+    assert!(!single_text.contains(jdbc_new_secret), "raw password must never appear in tool text");
+    let single_structured = single_result.structured_content.as_ref().expect("structured result");
+    assert_eq!(single_structured["updated_count"], 1);
+    assert_eq!(single_structured["updated"][0]["id"], "jdbc-oracle");
+    assert_eq!(single_structured["updated"][0]["host"], "10.10.0.5");
+    assert_eq!(single_structured["updated"][0]["port"], 1521);
+    assert!(!single_structured.to_string().contains(jdbc_new_secret));
+
+    // 2) Batch update by host + optional port + optional database_type.
+    let mysql_new_secret = "mysql-rotated-secret-99";
+    let batch_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "port": 3306,
+                    "database_type": "mysql",
+                    "username": "my_rotated",
+                    "password": mysql_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("batch update call");
+    assert_ne!(batch_result.is_error, Some(true), "unexpected error: {:?}", batch_result.content);
+    let batch_text = &batch_result.content[0].as_text().expect("text result").text;
+    assert!(batch_text.contains("mysql-primary"));
+    assert!(!batch_text.contains("mysql-restricted"));
+    assert!(!batch_text.contains(mysql_new_secret), "raw password must never appear in batch output");
+    let batch_structured = batch_result.structured_content.as_ref().expect("structured batch result");
+    assert_eq!(batch_structured["updated_count"], 1);
+    assert_eq!(batch_structured["updated"][0]["id"], "mysql-primary");
+    assert!(!batch_structured.to_string().contains(mysql_new_secret));
+
+    // 3) Out-of-scope connection_id is blocked with CONNECTION_OUT_OF_SCOPE.
+    let out_of_scope_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "mysql-restricted",
+                    "password": "must-not-apply"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("out-of-scope update call");
+    assert_eq!(out_of_scope_res.is_error, Some(true));
+    assert!(out_of_scope_res.content[0].as_text().unwrap().text.contains("CONNECTION_OUT_OF_SCOPE"));
+
+    // 4) Switching to read-only policy immediately blocks updates.
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..initial_policy.clone() })
+        .await
+        .unwrap();
+    let ro_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "password": "must-not-apply-ro"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("read-only update call");
+    assert_eq!(ro_res.is_error, Some(true));
+    assert!(ro_res.content[0].as_text().unwrap().text.contains("MCP_READ_ONLY"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // Verify persisted state on reopened storage.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+
+    let mut expected_jdbc = jdbc.clone();
+    expected_jdbc.username = "ora_rotated".to_string();
+    expected_jdbc.password = jdbc_new_secret.to_string();
+    assert_eq!(by_id("jdbc-oracle"), &expected_jdbc);
+
+    assert_eq!(by_id("mysql-primary").username, "my_rotated");
+    assert_eq!(by_id("mysql-primary").password, mysql_new_secret);
+    assert_eq!(by_id("pg-primary").username, "pg_old");
+    assert_eq!(by_id("pg-primary").password, "pg-old-password");
+    assert_eq!(by_id("mysql-restricted").username, "restricted_user");
+    assert_eq!(by_id("mysql-restricted").password, "restricted-secret-must-stay");
+    assert_eq!(reopened.load_sidebar_layout().await.unwrap(), Some(sidebar));
+}
+
+#[tokio::test]
 async fn local_backend_picks_up_connections_added_after_startup_without_reload() {
     // Regression for issue #5428: after an agent connects to MCP, a connection created in the DBX
     // desktop UI is not reflected in the MCP server's AppState.configs in-memory cache, so the

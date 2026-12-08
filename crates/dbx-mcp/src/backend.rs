@@ -3473,6 +3473,19 @@ mod unavailable_backend_tests {
         assert_eq!(backend.load_connections().await.unwrap_err(), REASON);
         assert_eq!(backend.remove_connection_for_mcp("any").await.unwrap_err(), REASON);
         assert_eq!(backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap_err(), REASON);
+        assert_eq!(
+            backend
+                .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                    target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                        connection_id: "source".to_string(),
+                    },
+                    username: Some("next".to_string()),
+                    password: None,
+                })
+                .await
+                .unwrap_err(),
+            REASON
+        );
         assert_eq!(backend.add_connection_for_mcp(sample_connection()).await.unwrap_err(), REASON);
     }
 
@@ -3776,6 +3789,81 @@ mod tests {
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].id, "copy");
         assert_eq!(connections[0].password, "test-password");
+    }
+
+    #[tokio::test]
+    async fn web_backend_update_connection_credentials_posts_and_clears_connected_cache() {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured_for_route = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/auth/check",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "authenticated": true, "required": false, "setup_required": false }))
+                }),
+            )
+            .route(
+                "/api/connection/mcp/update",
+                axum::routing::post(move |axum::Json(payload): axum::Json<Value>| {
+                    let captured = captured_for_route.clone();
+                    async move {
+                        captured.lock().await.push(payload);
+                        axum::Json(json!({
+                            "updated": [{
+                                "id": "conn-1",
+                                "name": "Primary",
+                                "dbType": "mysql",
+                                "host": "10.0.0.12",
+                                "port": 3306,
+                                "database": "app",
+                                "username": "rotator",
+                                "usernameUpdated": true,
+                                "passwordUpdated": true
+                            }],
+                            "skipped": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.connected.lock().await.insert("conn-1".to_string(), mutation_test_connection());
+        backend.connected.lock().await.insert("conn-2".to_string(), mutation_test_connection());
+
+        let result = backend
+            .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(3306),
+                    db_type: Some(DatabaseType::Mysql),
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-remote-secret".to_string()),
+            })
+            .await
+            .expect("web backend update succeeds");
+
+        assert_eq!(result.updated.len(), 1);
+        assert_eq!(result.updated[0].id, "conn-1");
+        assert_eq!(result.updated[0].username, "rotator");
+        let connected = backend.connected.lock().await;
+        assert!(!connected.contains_key("conn-1"), "updated connection must be evicted from connected cache");
+        assert!(connected.contains_key("conn-2"), "unrelated connected connection stays cached");
+        drop(connected);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["mode"], "host");
+        assert_eq!(sent[0]["target"]["host"], "10.0.0.12");
+        assert_eq!(sent[0]["target"]["port"], 3306);
+        assert_eq!(sent[0]["target"]["dbType"], "mysql");
+        assert_eq!(sent[0]["username"], "rotator");
+        assert_eq!(sent[0]["password"], "rotated-remote-secret");
+
+        server.abort();
     }
 
     #[tokio::test]

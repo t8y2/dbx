@@ -697,3 +697,448 @@ impl Storage {
         Ok(McpCredentialUpdateAttempt::Applied(McpCredentialUpdateOutcome { result, updated_configs }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpVisibilityMode};
+
+    async fn open_test_storage() -> (tempfile::TempDir, Storage) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::persistence::test_storage::open(&dir.path().join("dbx.db"))
+            .await
+            .expect("open isolated test storage");
+        (dir, storage)
+    }
+
+    fn sample_connection(value: serde_json::Value) -> ConnectionConfig {
+        serde_json::from_value(value).expect("valid connection config fixture")
+    }
+
+    #[tokio::test]
+    async fn update_connection_credentials_by_id_preserves_jdbc_tunnels_sidebar_and_policy() {
+        let (_dir, storage) = open_test_storage().await;
+        let policy = McpGlobalPolicy {
+            read_only: false,
+            allow_dangerous_sql: false,
+            allowed_connection_ids: None,
+            ..Default::default()
+        };
+        storage.save_mcp_global_policy(&policy).await.unwrap();
+
+        let jdbc = sample_connection(serde_json::json!({
+            "id": "jdbc-prod",
+            "name": "Oracle Prod JDBC",
+            "note": "keep note",
+            "db_type": "jdbc",
+            "driver_profile": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "old_user",
+            "password": "old-jdbc-password",
+            "database": "ORCL",
+            "default_schema": "APP",
+            "url_params": "oracle.net.CONNECT_TIMEOUT=5000",
+            "connection_string": "jdbc:oracle:thin:@//10.20.30.40:1521/ORCLPDB1",
+            "jdbc_driver_class": "oracle.jdbc.OracleDriver",
+            "jdbc_driver_paths": ["/opt/drivers/ojdbc11.jar", "/opt/drivers/orai18n.jar"],
+            "init_script": "ALTER SESSION SET NLS_DATE_FORMAT='YYYY-MM-DD'",
+            "save_password": true,
+            "ssl": true,
+            "transport_layers": [{
+                "type": "ssh",
+                "id": "bastion",
+                "name": "Prod Bastion",
+                "enabled": true,
+                "host": "bastion.internal",
+                "port": 22,
+                "user": "ops",
+                "password": "ssh-secret-value",
+                "key_path": "/keys/ops",
+                "key_passphrase": "ssh-key-passphrase",
+                "auth_method": "key+password"
+            }]
+        }));
+        let sidebar = serde_json::json!({
+            "groups": [{ "id": "grp-prod", "name": "Production", "collapsed": false }],
+            "order": [{
+                "type": "group",
+                "id": "grp-prod",
+                "children": [{ "type": "connection", "id": "jdbc-prod" }]
+            }],
+            "preservedMeta": true
+        });
+        storage.save_connections(std::slice::from_ref(&jdbc)).await.unwrap();
+        storage.save_sidebar_layout(&sidebar).await.unwrap();
+
+        // 1) Password-only update preserves username and all metadata/secrets.
+        let outcome = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "jdbc-prod".to_string() },
+                username: None,
+                password: Some("rotated-password-v1".to_string()),
+            })
+            .await
+            .expect("password-only update succeeds");
+        assert_eq!(outcome.result.updated.len(), 1);
+        assert_eq!(outcome.result.updated[0].id, "jdbc-prod");
+        assert_eq!(outcome.result.updated[0].name, "Oracle Prod JDBC");
+        assert_eq!(outcome.result.updated[0].host, "10.20.30.40");
+        assert_eq!(outcome.result.updated[0].port, 1521);
+        assert_eq!(outcome.result.updated[0].username, "old_user");
+        assert!(!outcome.result.updated[0].username_updated);
+        assert!(outcome.result.updated[0].password_updated);
+
+        // 2) Username-only update preserves the rotated password and JDBC metadata.
+        let outcome = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "jdbc-prod".to_string() },
+                username: Some("rotated_user".to_string()),
+                password: None,
+            })
+            .await
+            .expect("username-only update succeeds");
+        assert_eq!(outcome.result.updated[0].username, "rotated_user");
+        assert!(outcome.result.updated[0].username_updated);
+        assert!(!outcome.result.updated[0].password_updated);
+
+        // Verify raw config_json does NOT leak plaintext password or connection_string.
+        let raw_config_json: String = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM connections WHERE id = 'jdbc-prod'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw_config_json.contains("rotated-password-v1"));
+        assert!(!raw_config_json.contains("jdbc:oracle:thin"));
+
+        // Reopen storage and verify every single preserved field & encrypted secret.
+        let reloaded = storage.load_connections().await.unwrap();
+        assert_eq!(reloaded.len(), 1);
+        let mut expected = jdbc.clone();
+        expected.username = "rotated_user".to_string();
+        expected.password = "rotated-password-v1".to_string();
+        assert_eq!(reloaded[0], expected);
+        assert_eq!(storage.load_sidebar_layout().await.unwrap(), Some(sidebar));
+        assert_eq!(storage.load_mcp_global_policy().await.unwrap().policy(), policy);
+    }
+
+    #[tokio::test]
+    async fn batch_update_by_host_respects_port_db_type_jdbc_url_scope_and_save_password() {
+        let (_dir, storage) = open_test_storage().await;
+        let mysql_in = sample_connection(serde_json::json!({
+            "id": "mysql-in",
+            "name": "MySQL Primary",
+            "db_type": "mysql",
+            "host": "db.prod.internal",
+            "port": 3306,
+            "username": "old",
+            "password": "old-mysql-password",
+            "database": "orders",
+            "save_password": true
+        }));
+        let pg_in = sample_connection(serde_json::json!({
+            "id": "pg-in",
+            "name": "Postgres Primary",
+            "db_type": "postgres",
+            "host": "db.prod.internal",
+            "port": 5432,
+            "username": "old",
+            "password": "old-pg-password",
+            "database": "analytics",
+            "save_password": true
+        }));
+        let jdbc_in = sample_connection(serde_json::json!({
+            "id": "jdbc-in",
+            "name": "JDBC MySQL Replica",
+            "db_type": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "old",
+            "password": "old-jdbc-password",
+            "connection_string": "jdbc:mysql://DB.PROD.INTERNAL:3306/orders?useSSL=true",
+            "jdbc_driver_class": "com.mysql.cj.jdbc.Driver",
+            "jdbc_driver_paths": ["/drivers/mysql-connector.jar"],
+            "save_password": true
+        }));
+        let nosave_in = sample_connection(serde_json::json!({
+            "id": "nosave-in",
+            "name": "MySQL Ephemeral",
+            "db_type": "mysql",
+            "host": "db.prod.internal",
+            "port": 3306,
+            "username": "old_nosave",
+            "password": "",
+            "save_password": false
+        }));
+        let mysql_out_of_scope = sample_connection(serde_json::json!({
+            "id": "mysql-out",
+            "name": "MySQL Restricted",
+            "db_type": "mysql",
+            "host": "db.prod.internal",
+            "port": 3306,
+            "username": "restricted_user",
+            "password": "restricted-secret-keep",
+            "save_password": true
+        }));
+        let other_host = sample_connection(serde_json::json!({
+            "id": "other-host",
+            "name": "MySQL Staging",
+            "db_type": "mysql",
+            "host": "db.staging.internal",
+            "port": 3306,
+            "username": "stage_user",
+            "password": "stage-password",
+            "save_password": true
+        }));
+
+        storage.save_connections(&[mysql_in, pg_in, jdbc_in, nosave_in, mysql_out_of_scope, other_host]).await.unwrap();
+        storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                read_only: false,
+                allowed_connection_ids: Some(vec![
+                    "mysql-in".to_string(),
+                    "pg-in".to_string(),
+                    "jdbc-in".to_string(),
+                    "nosave-in".to_string(),
+                    "other-host".to_string(),
+                ]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Batch update host + port=3306 (matches mysql-in and jdbc-in, skips nosave-in, ignores out-of-scope and pg-in).
+        let outcome = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "DB.PROD.INTERNAL".to_string(),
+                    port: Some(3306),
+                    db_type: None,
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-3306-secret".to_string()),
+            })
+            .await
+            .expect("batch host update succeeds");
+
+        let updated_ids: Vec<&str> = outcome.result.updated.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(updated_ids, vec!["mysql-in", "jdbc-in"]);
+        assert_eq!(outcome.result.skipped.len(), 1);
+        assert_eq!(outcome.result.skipped[0].id, "nosave-in");
+        assert!(outcome.result.skipped[0].reason.contains("save_password"));
+        // Out-of-scope connection must NEVER appear in updated or skipped.
+        assert!(!outcome.result.updated.iter().any(|item| item.id == "mysql-out"));
+        assert!(!outcome.result.skipped.iter().any(|item| item.id == "mysql-out"));
+
+        // Second batch update: host + db_type=postgres (no port filter).
+        let pg_outcome = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "db.prod.internal".to_string(),
+                    port: None,
+                    db_type: Some(DatabaseType::Postgres),
+                },
+                username: None,
+                password: Some("rotated-pg-secret".to_string()),
+            })
+            .await
+            .expect("postgres batch update succeeds");
+        assert_eq!(pg_outcome.result.updated.len(), 1);
+        assert_eq!(pg_outcome.result.updated[0].id, "pg-in");
+
+        let loaded = storage.load_connections().await.unwrap();
+        let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(by_id("mysql-in").username, "rotator");
+        assert_eq!(by_id("mysql-in").password, "rotated-3306-secret");
+        assert_eq!(by_id("jdbc-in").username, "rotator");
+        assert_eq!(by_id("jdbc-in").password, "rotated-3306-secret");
+        assert_eq!(
+            by_id("jdbc-in").connection_string.as_deref(),
+            Some("jdbc:mysql://DB.PROD.INTERNAL:3306/orders?useSSL=true")
+        );
+        assert_eq!(by_id("jdbc-in").jdbc_driver_paths, vec!["/drivers/mysql-connector.jar"]);
+        assert_eq!(by_id("pg-in").username, "old");
+        assert_eq!(by_id("pg-in").password, "rotated-pg-secret");
+        assert_eq!(by_id("nosave-in").username, "old_nosave");
+        assert_eq!(by_id("nosave-in").password, "");
+        assert_eq!(by_id("mysql-out").username, "restricted_user");
+        assert_eq!(by_id("mysql-out").password, "restricted-secret-keep");
+        assert_eq!(by_id("other-host").username, "stage_user");
+        assert_eq!(by_id("other-host").password, "stage-password");
+    }
+
+    #[tokio::test]
+    async fn update_connection_credentials_enforces_policy_scope_v2_hidden_and_debug_redaction() {
+        let (_dir, storage) = open_test_storage().await;
+        let visible = sample_connection(serde_json::json!({
+            "id": "conn-visible",
+            "name": "Visible",
+            "db_type": "postgres",
+            "host": "shared.internal",
+            "port": 5432,
+            "username": "u1",
+            "password": "p1",
+            "save_password": true
+        }));
+        let hidden = sample_connection(serde_json::json!({
+            "id": "conn-hidden",
+            "name": "Hidden",
+            "db_type": "postgres",
+            "host": "shared.internal",
+            "port": 5432,
+            "username": "u2",
+            "password": "p2",
+            "save_password": true
+        }));
+        let nosave = sample_connection(serde_json::json!({
+            "id": "conn-nosave",
+            "name": "NoSave",
+            "db_type": "postgres",
+            "host": "nosave.internal",
+            "port": 5432,
+            "username": "u3",
+            "password": "",
+            "save_password": false
+        }));
+        storage.save_connections(&[visible, hidden, nosave]).await.unwrap();
+
+        let update = McpConnectionCredentialUpdate {
+            target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-visible".to_string() },
+            username: Some("u1-next".to_string()),
+            password: Some("super-secret-do-not-log".to_string()),
+        };
+        let debug_text = format!("{update:?}");
+        assert!(debug_text.contains("[REDACTED]"));
+        assert!(!debug_text.contains("super-secret-do-not-log"));
+
+        // Read-only policy rejects update.
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: true, ..Default::default() }).await.unwrap();
+        let err = storage.update_connection_credentials_for_mcp(update.clone()).await.unwrap_err();
+        assert!(err.starts_with("MCP_READ_ONLY:"), "{err}");
+
+        // Tool allowlist without dbx_update_connection rejects update.
+        storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                read_only: false,
+                allowed_tool_names: Some(vec!["dbx_list_connections".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let err = storage.update_connection_credentials_for_mcp(update.clone()).await.unwrap_err();
+        assert!(err.starts_with("TOOL_OUT_OF_SCOPE:"), "{err}");
+
+        // v2 policy with visibility=All and explicit hidden connection blocks single-ID and skips in host batch.
+        let mut v2 = McpAccessPolicy {
+            default_access: McpAccessLevel::Write,
+            visibility: McpVisibilityMode::All,
+            ..Default::default()
+        };
+        v2.rules.insert(
+            McpRuleTarget::Connection { id: "conn-hidden".to_string() },
+            McpAccessRule { visible: Some(false), ..Default::default() },
+        );
+        storage.save_mcp_access_policy(&v2).await.unwrap();
+
+        let hidden_err = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-hidden".to_string() },
+                username: None,
+                password: Some("attempt".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(hidden_err.starts_with("CONNECTION_OUT_OF_SCOPE:"), "{hidden_err}");
+
+        let batch = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "shared.internal".to_string(),
+                    port: None,
+                    db_type: None,
+                },
+                username: None,
+                password: Some("batch-secret".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(batch.result.updated.len(), 1);
+        assert_eq!(batch.result.updated[0].id, "conn-visible");
+
+        // Single-ID password update on save_password=false connection is rejected; username-only succeeds.
+        let nosave_err = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-nosave".to_string() },
+                username: Some("u3-next".to_string()),
+                password: Some("cannot-save".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(nosave_err.starts_with("PASSWORD_SAVE_DISABLED:"), "{nosave_err}");
+
+        storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-nosave".to_string() },
+                username: Some("u3-next".to_string()),
+                password: None,
+            })
+            .await
+            .unwrap();
+
+        let loaded = storage.load_connections().await.unwrap();
+        assert_eq!(loaded.iter().find(|c| c.id == "conn-hidden").unwrap().password, "p2");
+        assert_eq!(loaded.iter().find(|c| c.id == "conn-visible").unwrap().password, "batch-secret");
+        assert_eq!(loaded.iter().find(|c| c.id == "conn-nosave").unwrap().username, "u3-next");
+        assert_eq!(loaded.iter().find(|c| c.id == "conn-nosave").unwrap().password, "");
+    }
+
+    #[tokio::test]
+    async fn update_connection_credentials_syncs_nacos_external_auth_and_preserves_other_fields() {
+        let (_dir, storage) = open_test_storage().await;
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        let nacos = sample_connection(serde_json::json!({
+            "id": "nacos-1",
+            "name": "Nacos Prod",
+            "db_type": "nacos",
+            "host": "nacos.internal",
+            "port": 8848,
+            "username": "nacos",
+            "password": "old-nacos-password",
+            "save_password": true,
+            "external_config": {
+                "implementation": "nacos",
+                "versionMode": "v2",
+                "serverAddr": "http://nacos.internal:8848",
+                "contextPath": "/nacos",
+                "namespace": "prod",
+                "auth": {
+                    "kind": "usernamePassword",
+                    "username": "nacos",
+                    "password": "old-nacos-password"
+                }
+            }
+        }));
+        storage.save_connections(&[nacos]).await.unwrap();
+
+        let outcome = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "nacos-1".to_string() },
+                username: Some("nacos-rot".to_string()),
+                password: Some("new-nacos-secret".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.result.updated[0].username, "nacos-rot");
+
+        let reloaded = storage.load_connections().await.unwrap();
+        let saved = &reloaded[0];
+        assert_eq!(saved.username, "nacos-rot");
+        assert_eq!(saved.password, "new-nacos-secret");
+        let auth = saved.external_config.as_ref().unwrap()["auth"].as_object().unwrap();
+        assert_eq!(auth["username"], "nacos-rot");
+        assert_eq!(auth["password"], "new-nacos-secret");
+        assert_eq!(saved.external_config.as_ref().unwrap()["contextPath"], "/nacos");
+    }
+}

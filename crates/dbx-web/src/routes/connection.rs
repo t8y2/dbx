@@ -1515,10 +1515,10 @@ mod tests {
     use super::{
         apply_mongo_legacy_driver_profile, connect_db, connection_final_proxy_port, disconnect_db, load_connections,
         mark_mongo_legacy_driver, mcp_add_connection, mcp_duplicate_connection, mcp_remove_connection,
-        run_temporary_connection_test, save_connection_database_info, save_connections, sync_connection_configs,
-        test_connection, test_connection_with_info, ConnectRequest, DisconnectRequest, McpAddConnectionRequest,
-        McpDuplicateConnectionRequest, McpRemoveConnectionRequest, SaveConnectionDatabaseInfoRequest,
-        SaveConnectionsRequest,
+        mcp_update_connection, run_temporary_connection_test, save_connection_database_info, save_connections,
+        sync_connection_configs, test_connection, test_connection_with_info, ConnectRequest, DisconnectRequest,
+        McpAddConnectionRequest, McpDuplicateConnectionRequest, McpRemoveConnectionRequest,
+        SaveConnectionDatabaseInfoRequest, SaveConnectionsRequest,
     };
     use crate::state::WebState;
     use axum::extract::{Query, State};
@@ -2549,6 +2549,165 @@ done
         .await
         .unwrap_err();
         assert!(read_only_error.message.starts_with("MCP_READ_ONLY:"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mcp_update_connection_updates_single_and_batch_invalidates_pool_and_redacts_secrets() {
+        let (state, dir) = test_web_state().await;
+        let mut pg_primary: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-primary",
+            "name": "PG Primary",
+            "db_type": "postgres",
+            "host": "10.0.0.12",
+            "port": 5432,
+            "username": "old_pg",
+            "password": "old-pg-password",
+            "database": "app",
+            "save_password": true
+        }))
+        .unwrap();
+        let jdbc_same_host: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "jdbc-same-host",
+            "name": "JDBC Same Host",
+            "db_type": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "old_jdbc",
+            "password": "old-jdbc-password",
+            "connection_string": "jdbc:postgresql://10.0.0.12:5432/app",
+            "jdbc_driver_class": "org.postgresql.Driver",
+            "jdbc_driver_paths": ["/drivers/postgresql.jar"],
+            "save_password": true
+        }))
+        .unwrap();
+        let out_of_scope: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-restricted",
+            "name": "PG Restricted",
+            "db_type": "postgres",
+            "host": "10.0.0.12",
+            "port": 5432,
+            "username": "keep_user",
+            "password": "keep-password",
+            "save_password": true
+        }))
+        .unwrap();
+        let mut concurrent = sqlite_config("concurrent", &dir.join("before.db").to_string_lossy());
+        state
+            .app
+            .storage
+            .save_connections(&[pg_primary.clone(), jdbc_same_host.clone(), out_of_scope.clone(), concurrent.clone()])
+            .await
+            .unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                read_only: false,
+                allowed_connection_ids: Some(vec![
+                    pg_primary.id.clone(),
+                    jdbc_same_host.id.clone(),
+                    concurrent.id.clone(),
+                ]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Populate runtime configs, a cached pool handle, and a session credential for pg-primary.
+        state.app.configs.write().await.insert(pg_primary.id.clone(), pg_primary.clone());
+        state
+            .app
+            .update_connection_pools(|connections| {
+                connections.insert(pg_primary.id.clone(), PoolKind::MessageQueue);
+            })
+            .await;
+        let _ = state.app.session_credentials.set("", &pg_primary.id, "ephemeral-secret");
+
+        // Simulate a concurrent edit to an unrelated connection before MCP updates credentials.
+        concurrent.host = dir.join("after.db").to_string_lossy().into_owned();
+        state.app.storage.save_connections(std::slice::from_ref(&concurrent)).await.unwrap();
+
+        // Batch update by host + port=5432.
+        let batch_secret = "rotated-web-secret-98765";
+        let Json(batch_result) = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(5432),
+                    db_type: None,
+                },
+                username: Some("rotated_user".to_string()),
+                password: Some(batch_secret.to_string()),
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+
+        let response_json = serde_json::to_string(&batch_result).unwrap();
+        assert!(!response_json.contains(batch_secret), "HTTP response must never echo raw password");
+        let updated_ids: Vec<&str> = batch_result.updated.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(updated_ids, vec!["pg-primary", "jdbc-same-host"]);
+
+        // Pool and session credentials were invalidated, runtime configs were refreshed.
+        assert!(state.app.pool_handle(&pg_primary.id).await.is_none());
+        assert!(state.app.session_credentials.get("", &pg_primary.id).is_none());
+        assert_eq!(state.app.configs.read().await[&pg_primary.id].username, "rotated_user");
+        assert_eq!(state.app.configs.read().await[&pg_primary.id].password, batch_secret);
+
+        // Concurrent unrelated edit, JDBC metadata, and out-of-scope connection were preserved.
+        let persisted = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(persisted.iter().find(|c| c.id == concurrent.id).unwrap().host, concurrent.host);
+        let saved_jdbc = persisted.iter().find(|c| c.id == jdbc_same_host.id).unwrap();
+        assert_eq!(saved_jdbc.username, "rotated_user");
+        assert_eq!(saved_jdbc.password, batch_secret);
+        assert_eq!(saved_jdbc.connection_string.as_deref(), Some("jdbc:postgresql://10.0.0.12:5432/app"));
+        assert_eq!(saved_jdbc.jdbc_driver_paths, vec!["/drivers/postgresql.jar"]);
+        let saved_restricted = persisted.iter().find(|c| c.id == out_of_scope.id).unwrap();
+        assert_eq!(saved_restricted.username, "keep_user");
+        assert_eq!(saved_restricted.password, "keep-password");
+
+        // Single-ID update on out-of-scope connection fails in transaction.
+        let scope_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: out_of_scope.id.clone(),
+                },
+                username: None,
+                password: Some("blocked".to_string()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(scope_err.message.starts_with("CONNECTION_OUT_OF_SCOPE:"), "{}", scope_err.message);
+
+        // Read-only policy rechecked inside transaction blocks updates.
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy { read_only: true, ..Default::default() })
+            .await
+            .unwrap();
+        pg_primary.username = "rotated_user".to_string();
+        let ro_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: pg_primary.id.clone(),
+                },
+                username: Some("should-fail".to_string()),
+                password: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(ro_err.message.starts_with("MCP_READ_ONLY:"), "{}", ro_err.message);
 
         let _ = std::fs::remove_dir_all(dir);
     }

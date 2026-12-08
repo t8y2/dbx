@@ -11977,9 +11977,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 53);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 51);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -11997,6 +11997,7 @@ mod tests {
         assert!(names.contains(&"dbx_commit_transaction"));
         assert!(names.contains(&"dbx_rollback_transaction"));
         assert!(names.contains(&"dbx_add_connection"));
+        assert!(names.contains(&"dbx_update_connection"));
         assert!(names.contains(&"dbx_duplicate_connection"));
         assert!(names.contains(&"dbx_remove_connection"));
         assert!(names.contains(&"dbx_execute_redis_command"));
@@ -12091,6 +12092,7 @@ mod tests {
         let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<HashSet<_>>();
         assert!(names.contains("dbx_list_connections"));
         assert!(names.contains("dbx_add_connection"));
+        assert!(names.contains("dbx_update_connection"));
         assert!(!names.contains("dbx_list_databases"));
         assert!(!names.contains("dbx_execute_query"));
         assert!(!names.contains("dbx_nacos_list_configs"));
@@ -12105,7 +12107,8 @@ mod tests {
         for name in ["dbx_list_databases", "dbx_list_tables", "dbx_execute_query", "dbx_nacos_list_configs"] {
             assert!(!names.contains(name), "{name} requires a visible connection");
         }
-        for name in ["dbx_list_connections", "dbx_add_connection", "dbx_duplicate_connection"] {
+        for name in ["dbx_list_connections", "dbx_add_connection", "dbx_update_connection", "dbx_duplicate_connection"]
+        {
             assert!(names.contains(name), "{name} is connection-less");
         }
         assert!(!names.contains("dbx_remove_connection"), "full-level removal needs a full global grant");
@@ -12125,6 +12128,7 @@ mod tests {
             server.policy_filtered_tools().await.into_iter().map(|tool| tool.name.to_string()).collect::<HashSet<_>>();
         assert!(!names.contains("dbx_list_connections"), "read-level discovery needs a global grant");
         assert!(!names.contains("dbx_add_connection"), "write-level management needs a global grant");
+        assert!(!names.contains("dbx_update_connection"), "write-level management needs a global grant");
 
         let result = server.list_connections(Parameters(ListConnectionsRequest {})).await;
         assert!(result_text(&result).contains("MCP_READ_ONLY"), "{}", result_text(&result));
@@ -12434,6 +12438,10 @@ mod tests {
             ("dbx_open_table", &["database", "schema"]),
             ("dbx_execute_and_show", &["database"]),
             ("dbx_add_connection", &["port", "database", "driver_profile"]),
+            (
+                "dbx_update_connection",
+                &["connection_id", "connection_name", "host", "port", "database_type", "username", "password"],
+            ),
             ("dbx_remove_connection", &["connection_id", "connection_name"]),
             ("dbx_nacos_register_instance", &["metadata"]),
             ("dbx_execute_redis_command", &["db"]),
@@ -12598,6 +12606,7 @@ mod tests {
         #[cfg(not(feature = "mq-admin"))]
         assert_eq!(names.len(), 42);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
+        assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
         assert!(!names.iter().any(|name| name == "dbx_remove_connection"));
         assert!(!names.iter().any(|name| name == "dbx_open_table"));
@@ -12655,7 +12664,141 @@ mod tests {
 
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
+        assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_execute_and_show"));
+    }
+
+    #[tokio::test]
+    async fn update_connection_validates_inputs_enforces_policy_and_never_echoes_passwords() {
+        let mut pg = connection("pg-1", "PG Primary", "postgres", "app");
+        pg.host = "10.0.0.12".to_string();
+        pg.port = 5432;
+        pg.username = "old_user".to_string();
+        let mut mysql = connection("mysql-1", "MySQL Primary", "mysql", "orders");
+        mysql.host = "10.0.0.12".to_string();
+        mysql.port = 3306;
+        mysql.username = "old_mysql".to_string();
+
+        let server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend {
+                policy: McpGlobalPolicy { read_only: false, ..Default::default() },
+                connections: vec![pg.clone(), mysql.clone()],
+                ..Default::default()
+            }),
+            McpScope::default(),
+            false,
+        );
+
+        // Missing credentials rejected.
+        let err = server
+            .update_connection(Parameters(UpdateConnectionRequest {
+                connection_id: Some("pg-1".to_string()),
+                connection_name: None,
+                host: None,
+                port: None,
+                database_type: None,
+                username: None,
+                password: None,
+            }))
+            .await;
+        assert_eq!(err.is_error, Some(true));
+        assert!(result_text(&err).contains("INVALID_ARGUMENTS"));
+
+        // Mixing connection_id and host rejected.
+        let err = server
+            .update_connection(Parameters(UpdateConnectionRequest {
+                connection_id: Some("pg-1".to_string()),
+                connection_name: None,
+                host: Some("10.0.0.12".to_string()),
+                port: None,
+                database_type: None,
+                username: Some("u".to_string()),
+                password: None,
+            }))
+            .await;
+        assert_eq!(err.is_error, Some(true));
+        assert!(result_text(&err).contains("INVALID_ARGUMENTS"));
+
+        // port/database_type without host rejected.
+        let err = server
+            .update_connection(Parameters(UpdateConnectionRequest {
+                connection_id: Some("pg-1".to_string()),
+                connection_name: None,
+                host: None,
+                port: Some(5432),
+                database_type: None,
+                username: Some("u".to_string()),
+                password: None,
+            }))
+            .await;
+        assert_eq!(err.is_error, Some(true));
+        assert!(result_text(&err).contains("INVALID_ARGUMENTS"));
+
+        // Debug representation of UpdateConnectionRequest redacts raw password.
+        let req = UpdateConnectionRequest {
+            connection_id: None,
+            connection_name: None,
+            host: Some("10.0.0.12".to_string()),
+            port: Some(5432),
+            database_type: Some("postgres".to_string()),
+            username: Some("rotator".to_string()),
+            password: Some("ultra-secret-password-999".to_string()),
+        };
+        let debug_repr = format!("{req:?}");
+        assert!(debug_repr.contains("[REDACTED]"));
+        assert!(!debug_repr.contains("ultra-secret-password-999"));
+
+        // Batch update returns structured summary without raw password.
+        let result = server.update_connection(Parameters(req)).await;
+        assert_ne!(result.is_error, Some(true), "unexpected error: {}", result_text(&result));
+        let text_out = result_text(&result);
+        assert!(text_out.contains("pg-1"));
+        assert!(!text_out.contains("mysql-1"));
+        assert!(!text_out.contains("ultra-secret-password-999"));
+        let structured = result.structured_content.as_ref().expect("structured summary");
+        assert_eq!(structured["mode"], "host");
+        assert_eq!(structured["updated_count"], 1);
+        assert_eq!(structured["updated"][0]["id"], "pg-1");
+        assert_eq!(structured["updated"][0]["username"], "rotator");
+        assert_eq!(structured["updated"][0]["username_updated"], true);
+        assert_eq!(structured["updated"][0]["password_updated"], true);
+        assert!(!structured.to_string().contains("ultra-secret-password-999"));
+
+        // db_type serde alias is accepted for batch mode.
+        let aliased: UpdateConnectionRequest = serde_json::from_value(json!({
+            "host": "10.0.0.12",
+            "db_type": "mysql",
+            "password": "mysql-secret-value"
+        }))
+        .expect("db_type alias deserializes");
+        let aliased_result = server.update_connection(Parameters(aliased)).await;
+        assert_ne!(aliased_result.is_error, Some(true));
+        assert_eq!(aliased_result.structured_content.as_ref().unwrap()["updated"][0]["id"], "mysql-1");
+        assert!(!result_text(&aliased_result).contains("mysql-secret-value"));
+
+        // Read-only policy rejects update.
+        let ro_server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend {
+                policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+                connections: vec![pg],
+                ..Default::default()
+            }),
+            McpScope::default(),
+            false,
+        );
+        let ro_result = ro_server
+            .update_connection(Parameters(UpdateConnectionRequest {
+                connection_id: Some("pg-1".to_string()),
+                connection_name: None,
+                host: None,
+                port: None,
+                database_type: None,
+                username: Some("blocked".to_string()),
+                password: None,
+            }))
+            .await;
+        assert_eq!(ro_result.is_error, Some(true));
+        assert!(result_text(&ro_result).contains("MCP_READ_ONLY"));
     }
 
     #[test]

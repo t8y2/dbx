@@ -15350,7 +15350,8 @@ export default withEnglishFallback({
     searchPlaceholder: "Rechercher des partitions…",
   },
   cosmosdb: {
-    jsonReplaceHint: "L’enregistrement JSON remplace le document dans son intégralité ; si le document a été modifié par quelqu’un d’autre après son chargement (_etag différent), l’enregistrement échoue. La modification de id ou de la clé de partition crée un nouveau document et supprime l’ancien ; _id et les champs système sont ignorés.",
+    jsonReplaceHint:
+      "L’enregistrement JSON remplace le document dans son intégralité ; si le document a été modifié par quelqu’un d’autre après son chargement (_etag différent), l’enregistrement échoue. La modification de id ou de la clé de partition crée un nouveau document et supprime l’ancien ; _id et les champs système sont ignorés.",
     pageCursorUnavailable: "Le jeton de continuation Azure Cosmos DB n’est pas disponible ; rechargez à partir de la première page.",
   },
 });

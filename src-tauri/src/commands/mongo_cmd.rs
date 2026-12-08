@@ -515,7 +515,6 @@ pub async fn mongo_insert_document(
     collection: String,
     doc_json: String,
     routing: Option<String>,
-    mongo_write_source: Option<String>,
 ) -> Result<String, String> {
     crate::commands::document_cmd::document_insert_document(
         state,
@@ -525,7 +524,6 @@ pub async fn mongo_insert_document(
         doc_json,
         routing,
         None,
-        mongo_write_source,
     )
     .await
 }
@@ -556,7 +554,6 @@ pub async fn mongo_update_document(
     id: String,
     doc_json: String,
     routing: Option<String>,
-    mongo_write_source: Option<String>,
 ) -> Result<u64, String> {
     crate::commands::document_cmd::document_update_document(
         state,
@@ -566,7 +563,6 @@ pub async fn mongo_update_document(
         id,
         doc_json,
         routing,
-        mongo_write_source,
     )
     .await
 }
@@ -680,7 +676,6 @@ pub async fn mongo_delete_document(
     collection: String,
     id: String,
     routing: Option<String>,
-    mongo_write_source: Option<String>,
 ) -> Result<u64, String> {
     crate::commands::document_cmd::document_delete_document(
         state,
@@ -690,7 +685,6 @@ pub async fn mongo_delete_document(
         dbx_core::document_ops::DocumentDeleteId::Text(id),
         routing,
         None,
-        mongo_write_source,
     )
     .await
 }

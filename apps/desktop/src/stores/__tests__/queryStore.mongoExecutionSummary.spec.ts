@@ -1,12 +1,10 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
-import { captureMongoWriteLocation, mongoQueryWriteDocument } from "@/lib/mongo/mongoQueryResultEditing";
 
 const mocks = vi.hoisted(() => ({
   ensureConnected: vi.fn(),
   getConnectionConfig: vi.fn(),
-  connectionStateRevision: vi.fn(),
   mongoFindDocuments: vi.fn(),
   mongoExplainFind: vi.fn(),
   cancelQuery: vi.fn(),
@@ -28,7 +26,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: mocks.ensureConnected,
     getConfig: mocks.getConnectionConfig,
-    connectionStateRevision: mocks.connectionStateRevision,
     recordConnectionLostError: vi.fn(),
   }),
 }));
@@ -55,7 +52,6 @@ describe("queryStore MongoDB execution summary", () => {
     installLocalStorage();
     setActivePinia(createPinia());
     mocks.ensureConnected.mockResolvedValue(undefined);
-    mocks.connectionStateRevision.mockReturnValue(1);
     mocks.getConnectionConfig.mockReturnValue({
       id: "mongo-1",
       name: "MongoDB",
@@ -63,31 +59,6 @@ describe("queryStore MongoDB execution summary", () => {
       database: "app",
     });
     mocks.mongoParseShellCommand.mockImplementation(async (source: string) => splitMongoCommandRanges(source)[0]!.command);
-  });
-
-  it("keeps BSON result write authority bound to the connection that issued the read", async () => {
-    const document = { _id: { $oid: "507f1f77bcf86cd799439011" } };
-    let reply!: (value: { documents: unknown[]; extended_documents: unknown[]; mongo_write_source: string; total: number }) => void;
-    mocks.mongoFindDocuments.mockReturnValueOnce(
-      new Promise((resolve) => {
-        reply = resolve;
-      }),
-    );
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const store = useQueryStore();
-    const tabId = store.createTab("mongo-1", "app", "Query");
-    const provider = { getConfig: mocks.getConnectionConfig, connectionStateRevision: mocks.connectionStateRevision };
-    const targetAtRead = captureMongoWriteLocation(provider, "mongo-1", "app", "users");
-    const pending = store.executeTabSql(tabId, "db.users.find()");
-    await vi.waitFor(() => expect(mocks.mongoFindDocuments).toHaveBeenCalledOnce());
-    mocks.getConnectionConfig.mockReturnValue({ ...mocks.getConnectionConfig(), host: "mongo-b" });
-    mocks.connectionStateRevision.mockReturnValue(2);
-    reply({ documents: [{ _id: "507f1f77bcf86cd799439011" }], extended_documents: [document], mongo_write_source: "source-a", total: 1 });
-    await pending;
-
-    const rawDocument = store.tabs[0].result?.mongo_copy_documents?.[0];
-    expect(mongoQueryWriteDocument(rawDocument, targetAtRead)).toEqual(document);
-    expect(mongoQueryWriteDocument(rawDocument, captureMongoWriteLocation(provider, "mongo-1", "app", "users"))).toBeUndefined();
   });
 
   it("marks a successful find command as success with the returned row count, instead of leaving it stuck at 'skipped'", async () => {

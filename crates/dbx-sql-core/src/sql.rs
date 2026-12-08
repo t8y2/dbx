@@ -66,6 +66,9 @@ pub struct SqlFileRequest {
     /// Reuse a held manual transaction instead of committing through ordinary query execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn_session_id: Option<String>,
+    /// Disable autocommit on the native MySQL import session until its final COMMIT.
+    #[serde(default)]
+    pub mysql_disable_autocommit: bool,
     #[serde(default)]
     pub selected_tables: Option<Vec<dbx_types::sql_file::SqlFileTable>>,
     #[serde(default)]
@@ -3620,44 +3623,6 @@ pub fn starts_with_executable_sql_keyword_sequence(sql: &str, keywords: &[&str])
 
 pub fn starts_with_executable_sql_keyword_for_database(sql: &str, keywords: &[&str], db_type: DatabaseType) -> bool {
     starts_with_executable_sql_keyword_with_options(sql, keywords, SqlParsingOptions::for_database_type(db_type))
-}
-
-pub fn mysql_statement_may_change_default_database(sql: &str) -> bool {
-    let options = SqlParsingOptions::for_database_type(DatabaseType::Mysql);
-    let Some((keyword, next)) = next_executable_sql_token_with_options(sql, 0, options) else {
-        return false;
-    };
-    // An EXECUTE can use a different database without naming it in this SQL.
-    keyword.eq_ignore_ascii_case("USE")
-        || keyword.eq_ignore_ascii_case("EXECUTE")
-        || (keyword.eq_ignore_ascii_case("DROP")
-            && next_executable_sql_token_with_options(sql, next, options).is_some_and(|(object, _)| {
-                object.eq_ignore_ascii_case("DATABASE") || object.eq_ignore_ascii_case("SCHEMA")
-            }))
-}
-
-pub fn mysql_statement_may_create_session_dependency(sql: &str) -> bool {
-    let options = SqlParsingOptions::for_database_type(DatabaseType::Mysql);
-    let next_word = |offset: usize| {
-        let remaining = sql[offset..].trim_start();
-        let offset = if remaining.starts_with("*/") { sql.len() - remaining.len() + 2 } else { offset };
-        next_executable_sql_token_with_options(sql, offset, options)
-    };
-    let Some((keyword, next)) = next_word(0) else {
-        return false;
-    };
-    if ["PREPARE", "EXECUTE", "CALL"].iter().any(|candidate| keyword.eq_ignore_ascii_case(candidate)) {
-        return true;
-    }
-    keyword.eq_ignore_ascii_case("CREATE")
-        && next_word(next).is_some_and(|(modifier, next)| {
-            modifier.eq_ignore_ascii_case("TEMPORARY")
-                || (modifier.eq_ignore_ascii_case("OR")
-                    && next_word(next).is_some_and(|(replace, next)| {
-                        replace.eq_ignore_ascii_case("REPLACE")
-                            && next_word(next).is_some_and(|(next, _)| next.eq_ignore_ascii_case("TEMPORARY"))
-                    }))
-        })
 }
 
 pub fn starts_with_duckdb_result_sql_keyword(sql: &str) -> bool {

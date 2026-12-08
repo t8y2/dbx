@@ -419,7 +419,23 @@ function parseMongoExistingFieldInputValue(raw: Exclude<MongoInputValue, null>, 
   }
   const typedNumber = mongoTypedNumberInputValue(raw, mongoDocumentNumericValueType(originalValue));
   if (typedNumber !== undefined) return typedNumber;
-  return parseMongoDocumentInputValue(raw);
+  if (typeof raw === "string" && originalValue && typeof originalValue === "object" && !Array.isArray(originalValue)) {
+    const object = originalValue as Record<string, unknown>;
+    if (Object.keys(object).length === 1) {
+      if (typeof object.$oid === "string" && MONGO_OBJECT_ID_PATTERN.test(raw.trim())) return { $oid: raw.trim() };
+      if ("$date" in object) {
+        const date = normalizeMongoDateInput(raw);
+        if (date) return { $date: date };
+      }
+    }
+  }
+  const parsed = parseMongoDocumentInputValue(raw);
+  // Replacing a whole structured cell must not silently save malformed JSON
+  // as BSON text. An explicitly quoted JSON string still permits a type change.
+  if (originalValue && typeof originalValue === "object" && !mongoDocumentNumericValueType(originalValue) && typeof raw === "string" && parsed === raw) {
+    throw new Error("Invalid MongoDB value. Enter valid JSON or a BSON literal; quote a string value explicitly.");
+  }
+  return parsed;
 }
 
 const MONGO_DECIMAL_INPUT_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -737,18 +753,8 @@ function joinMongoShellLiteralItems(items: string[], pretty: boolean, depth: num
 
 export function serializeMongoDocumentId(value: unknown): string {
   if (typeof value === "string") return `__dbx_mongo_string_id__${JSON.stringify(value)}`;
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return JSON.stringify(Number.isSafeInteger(value) ? { $numberLong: String(value) } : { $numberDouble: String(value) });
-  }
   if (isMongoExtendedJsonId(value)) return JSON.stringify(value);
-  const numberType = mongoDocumentNumericValueType(value);
-  if (numberType === "double") return JSON.stringify(value);
-  if (numberType === "int32") return JSON.stringify({ $numberLong: (value as { $numberInt: string }).$numberInt });
-  throw new Error("Cannot write a MongoDB document with this _id type.");
-}
-
-export function requireMongoSingleDeleteReceipt(deletedCount: unknown): void {
-  if (deletedCount !== 1) throw new Error("MongoDB did not confirm deleting exactly one document. Refresh before retrying.");
+  return String(value);
 }
 
 function hasReorderedMongoIdKeys(value: unknown): boolean {
@@ -770,7 +776,7 @@ export function serializeMongoDeleteId(value: unknown, canonicalId: unknown): Mo
     return { bsonDocument: canonicalId };
   }
   if (isEmbeddedMongoId(value)) throw new Error("Cannot delete a MongoDB document without its canonical BSON ID.");
-  return serializeMongoDocumentId(canonicalId === undefined ? value : canonicalId);
+  return serializeMongoDocumentId(value);
 }
 
 export function formatMongoDeleteIdCondition(value: unknown, deleteId?: MongoDeleteId): string {

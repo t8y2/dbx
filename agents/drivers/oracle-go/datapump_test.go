@@ -31,10 +31,7 @@ type datapumpTestDriver struct {
 	exportRoles            int
 	importRoles            int
 
-	failStage            string // "open" | "stop"
-	statusErr            error
-	statusWaiting        chan struct{}
-	stopWaiting          chan struct{}
+	failStage            string // "open" | "status" | "stop"
 	jobStateRow          string // 非空时 USER_DATAPUMP_JOBS 返回该状态行；空 = 无行（完成自清理）
 	stopSeen, detachSeen bool
 	opens                int
@@ -52,12 +49,8 @@ type datapumpTestConn struct{ d *datapumpTestDriver }
 func (*datapumpTestConn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("context APIs required")
 }
-func (c *datapumpTestConn) Close() error {
-	c.d.record("close")
-	return nil
-}
-
-func (c *datapumpTestConn) Begin() (driver.Tx, error)              { return nil, errors.New("transactions unused") }
+func (c *datapumpTestConn) Close() error                       { return nil }
+func (c *datapumpTestConn) Begin() (driver.Tx, error)          { return nil, errors.New("transactions unused") }
 func (*datapumpTestConn) CheckNamedValue(*driver.NamedValue) error { return nil }
 
 func (d *datapumpTestDriver) record(event string) {
@@ -95,7 +88,7 @@ func datapumpFillOut(args []driver.NamedValue, name string, value any) {
 	}
 }
 
-func (c *datapumpTestConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+func (c *datapumpTestConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	switch {
 	case strings.Contains(query, "DBMS_DATAPUMP.OPEN"):
 		c.d.record("open")
@@ -104,14 +97,6 @@ func (c *datapumpTestConn) ExecContext(ctx context.Context, query string, args [
 		}
 		datapumpFillOut(args, "handle", float64(101))
 	case strings.Contains(query, "GET_STATUS"):
-		if c.d.statusWaiting != nil {
-			close(c.d.statusWaiting)
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		if c.d.statusErr != nil {
-			return nil, c.d.statusErr
-		}
 		c.d.mu.Lock()
 		var status datapumpStatusValues
 		if len(c.d.statusSeq) > 0 {
@@ -126,19 +111,12 @@ func (c *datapumpTestConn) ExecContext(ctx context.Context, query string, args [
 		datapumpFillOut(args, "phase", status.PhaseCode)
 		datapumpFillOut(args, "error_count", status.ErrorCount)
 		datapumpFillOut(args, "error_text", status.ErrorText)
+		if c.d.failStage == "status" {
+			// 带真实 ORA 码：oracleVendorCode 只认 network.OracleError。
+			return nil, &network.OracleError{ErrCode: 31626}
+		}
 	case strings.Contains(query, "STOP_JOB"):
 		c.d.record("stop")
-		if _, ok := ctx.Deadline(); !ok {
-			return nil, errors.New("STOP_JOB requires a deadline")
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if c.d.stopWaiting != nil {
-			close(c.d.stopWaiting)
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
 		if c.d.failStage == "stop" {
 			return nil, errors.New("ORA-31627: job is not executing")
 		}
@@ -180,7 +158,7 @@ func (c *datapumpTestConn) QueryContext(_ context.Context, query string, _ []dri
 		return one(c.d.dirPath), nil
 	case strings.Contains(query, "USER_TAB_PRIVS"):
 		return one(int64(c.d.privCount)), nil
-	case strings.Contains(query, "SESSION_ROLES"):
+	case strings.Contains(query, "USER_ROLE_PRIVS"):
 		count := c.d.exportRoles
 		if strings.Contains(query, "IMP_FULL_DATABASE") {
 			count = c.d.importRoles
@@ -302,7 +280,7 @@ func TestDatapumpPreflightFailures(t *testing.T) {
 				r.Schemas = []string{"SCOTT"}
 			},
 			wantReason: "datapump_preflight_cross_schema_denied",
-			wantIn:     map[string]string{"role": "DATAPUMP_EXP_FULL_DATABASE", "user": "ALICE"},
+			wantIn:     map[string]string{"role": "EXP_FULL_DATABASE", "user": "ALICE"},
 		},
 	}
 	for _, tt := range tests {
@@ -396,11 +374,11 @@ func TestDatapumpCompletedWithErrorsFails(t *testing.T) {
 	s, d := datapumpTestServer(t)
 	datapumpFastPoll(t)
 	d.statusSeq = []datapumpStatusValues{{
-		JobState:   "EXECUTING",
-		Percent:    50,
+		JobState:   "COMPLETED WITH ERRORS",
+		Percent:    100,
 		ErrorCount: 2,
 		ErrorText:  "ORA-31693: table data object failed to load\n",
-	}, {JobState: "COMPLETED", Percent: 100}}
+	}}
 
 	s.startDatapump(datapumpValidRequest("op-1"))
 	final := datapumpWaitState(t, s, "op-1", "failed")
@@ -434,25 +412,11 @@ func TestDatapumpStopCancelsRunningJob(t *testing.T) {
 	}
 }
 
-func TestDatapumpStopFailureDoesNotReportCancellation(t *testing.T) {
-	s, d := datapumpTestServer(t)
-	datapumpFastPoll(t)
-	d.failStage = "stop"
-	s.startDatapump(datapumpValidRequest("op-1"))
-
-	result := s.stopDatapump("op-1")
-	if result.State != "failed" || result.Reason != "datapump_stop_unconfirmed" {
-		t.Fatalf("failed STOP_JOB must leave cancellation unconfirmed: %+v", result)
-	}
-}
-
 func TestDatapumpLeaseExpiryStopsJob(t *testing.T) {
 	s, d := datapumpTestServer(t)
 	prevTimeout, prevLease, prevWait := datapumpStatusTimeoutSec, datapumpLeaseDuration, datapumpStopWait
 	datapumpStatusTimeoutSec, datapumpLeaseDuration, datapumpStopWait = 0, 50*time.Millisecond, 2*time.Second
-	t.Cleanup(func() {
-		datapumpStatusTimeoutSec, datapumpLeaseDuration, datapumpStopWait = prevTimeout, prevLease, prevWait
-	})
+	t.Cleanup(func() { datapumpStatusTimeoutSec, datapumpLeaseDuration, datapumpStopWait = prevTimeout, prevLease, prevWait })
 
 	s.startDatapump(datapumpValidRequest("op-1"))
 	// 不发 status RPC：租约必须过期且循环必须自动停止任务.
@@ -495,119 +459,30 @@ func TestDatapumpStartIdempotencyAndConcurrent(t *testing.T) {
 	if other.State != "running" {
 		t.Errorf("second concurrent job must succeed (multi-task): %+v", other)
 	}
-	stopped := s.stopDatapump("op-1")
-	if stopped.State != "cancelled" {
-		t.Fatalf("first task could not be stopped: %+v", stopped)
-	}
-	s.releaseDatapump("op-1")
-	if firstStatus := s.datapumpStatusResultFor("op-1"); firstStatus.Reason != "datapump_session_unavailable" {
-		t.Errorf("finished task was not released: %+v", firstStatus)
-	}
-	if otherStatus := s.datapumpStatusResultFor("op-2"); otherStatus.State != "running" {
-		t.Errorf("releasing the first task changed its peer: %+v", otherStatus)
-	}
 }
 
-func TestDatapumpMissingHandleDoesNotProveCleanCompletion(t *testing.T) {
+func TestDatapumpCleanCompletionAfterHandleInvalidation(t *testing.T) {
 	s, d := datapumpTestServer(t)
 	datapumpFastPoll(t)
-	d.statusErr = &network.OracleError{ErrCode: 31626}
-	d.failStage = "stop"
+	// 第一轮正常执行，第二轮 GET_STATUS 抛 ORA-31626（任务完成、句柄失效），
+	// 任务表已无该行 → 引擎应判定为成功而不是 job_lost。
+	d.failStage = "status"
 	s.startDatapump(datapumpValidRequest("op-1"))
-	final := datapumpWaitState(t, s, "op-1", "failed")
-	if final.Reason != "datapump_job_lost" {
-		t.Errorf("missing handle must report an unknown outcome: %+v", final)
+	final := datapumpWaitState(t, s, "op-1", "succeeded")
+	if final.Reason != "" {
+		t.Errorf("clean completion must not carry a failure reason: %+v", final)
 	}
 }
 
 func TestDatapumpHandleInvalidationWithResidualJobRow(t *testing.T) {
 	s, d := datapumpTestServer(t)
 	datapumpFastPoll(t)
-	d.statusErr = &network.OracleError{ErrCode: 31626}
-	d.failStage = "stop"
+	d.failStage = "status"
 	d.jobStateRow = "NOT RUNNING" // 任务行还在 = 非正常完成
 	s.startDatapump(datapumpValidRequest("op-1"))
 	final := datapumpWaitState(t, s, "op-1", "failed")
 	if final.Reason != "datapump_job_lost" {
 		t.Errorf("residual job row must stay job_lost, got %+v", final)
-	}
-}
-
-func TestDatapumpStopsAfterStatusErrorBeforePublishingFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name, stopFailure, wantReason, wantEventSuffix string
-	}{
-		{"stop succeeds", "", "datapump_status_failed", ",stop"},
-		{"stop fails", "stop", "datapump_stop_unconfirmed", ",stop,close"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, d := datapumpTestServer(t)
-			datapumpFastPoll(t)
-			d.statusErr = &network.OracleError{ErrCode: 1013}
-			d.failStage = tc.stopFailure
-			s.startDatapump(datapumpValidRequest("op-1"))
-			final := datapumpWaitState(t, s, "op-1", "failed")
-			if final.Reason != tc.wantReason || final.VendorCode == nil || *final.VendorCode != 1013 {
-				t.Fatalf("expected the status error and cleanup outcome, got %+v", final)
-			}
-			if events := d.eventString(); !strings.HasSuffix(events, tc.wantEventSuffix) || strings.Count(events, "stop") != 1 {
-				t.Fatalf("unexpected cleanup events %q", events)
-			}
-		})
-	}
-}
-
-func TestDatapumpCancelledPollCanStillStopJob(t *testing.T) {
-	s, d := datapumpTestServer(t)
-	datapumpFastPoll(t)
-	d.statusWaiting = make(chan struct{})
-	s.startDatapump(datapumpValidRequest("op-1"))
-	select {
-	case <-d.statusWaiting:
-	case <-time.After(3 * time.Second):
-		t.Fatal("status poll never started")
-	}
-	s.datapumps["op-1"].pollCancel()
-	final := datapumpWaitState(t, s, "op-1", "failed")
-	if final.Reason != "datapump_status_failed" || !strings.HasSuffix(d.eventString(), ",stop") {
-		t.Fatalf("expected a stop attempt after poll cancellation, got %+v and %q", final, d.eventString())
-	}
-}
-
-func TestDatapumpStatusErrorBoundsStopAttempt(t *testing.T) {
-	s, d := datapumpTestServer(t)
-	datapumpFastPoll(t)
-	d.statusErr = errors.New("GET_STATUS failed")
-	d.stopWaiting = make(chan struct{})
-	s.startDatapump(datapumpValidRequest("op-1"))
-	select {
-	case <-d.stopWaiting:
-	case <-time.After(3 * time.Second):
-		t.Fatal("stop attempt never started")
-	}
-	if status := s.datapumpStatusResultFor("op-1"); status.State != "running" {
-		t.Fatalf("published terminal state during cleanup: %+v", status)
-	}
-	final := datapumpWaitState(t, s, "op-1", "failed")
-	if final.Reason != "datapump_stop_unconfirmed" || !strings.HasSuffix(d.eventString(), ",stop,close") {
-		t.Fatalf("expected unconfirmed stop and physical close, got %+v and %q", final, d.eventString())
-	}
-}
-
-func TestDatapumpReleaseKeepsOtherJobs(t *testing.T) {
-	for _, state := range []string{"succeeded", "failed"} {
-		other := &datapumpEntry{state: "running", request: datapumpStartRequest{OperationID: "B"}}
-		s := &server{datapumps: map[string]*datapumpEntry{
-			"A": {state: state, request: datapumpStartRequest{OperationID: "A"}},
-			"B": other,
-		}}
-		s.releaseDatapump("A")
-		if _, found := s.datapumps["A"]; found {
-			t.Fatalf("finished job A was not released after %s", state)
-		}
-		if status := s.datapumpStatusResultFor("B"); status.State != "running" || other.stopRequested {
-			t.Fatalf("releasing job A after %s affected B: %+v", state, status)
-		}
 	}
 }
 

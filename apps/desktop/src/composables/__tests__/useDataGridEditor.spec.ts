@@ -1552,7 +1552,6 @@ describe("useDataGridEditor saveChanges reload", () => {
       currentPage?: Ref<number>;
       prepareFullReload?: () => void;
       customSaveHandler?: CustomSaveHandler;
-      quickEntry?: boolean;
       confirmSaveRequest?: (request: import("@/composables/useDataGridEditor").DataGridSaveConfirmationRequest) => Promise<boolean>;
       manualTransactionSessionId?: string;
       ensureManualTransactionSession?: () => Promise<string>;
@@ -1595,7 +1594,6 @@ describe("useDataGridEditor saveChanges reload", () => {
       joinedWriteTargets: computed(() => options.joinedWriteTargets),
       onExecuteSql: computed(() => options.onExecuteSql),
       customSaveHandler: computed(() => options.customSaveHandler),
-      dataGridQuickEntryEnabled: computed(() => options.quickEntry === true),
       confirmSaveRequest: computed(() => options.confirmSaveRequest),
       manualTransactionSessionId: computed(() => options.manualTransactionSessionId),
       ensureManualTransactionSession: computed(() => ensureManualTransactionSession.value),
@@ -1611,8 +1609,6 @@ describe("useDataGridEditor saveChanges reload", () => {
       currentPage,
       cacheKey: computed(() => undefined),
       getRowItem: (rowId) => {
-        const existing = options.quickEntry ? result.value.rows[rowId] : undefined;
-        if (existing) return { id: rowId, sourceIndex: rowId, data: existing, isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "normal" };
         const newIndex = -rowId - 1;
         const data = rowId < 0 ? editor.newRows.value[newIndex] : undefined;
         return data ? { id: rowId, newIndex, data, isNew: true, isDeleted: false, isDirtyCol: [false, false], status: "new" } : undefined;
@@ -2481,35 +2477,6 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(emit).not.toHaveBeenCalledWith("reload", expect.anything());
   });
 
-  it("keeps queued drafts without auto-resending a failed prepared MongoDB save", async () => {
-    let fail!: (error: Error) => void;
-    const run = vi.fn(
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          fail = reject;
-        }),
-    );
-    const prepare = vi.fn(() => ({ statements: ["reviewed changes"], save: run, stillCurrent: () => true }));
-    const { editor } = createSaveTestEditor({
-      customSaveHandler: { save: vi.fn(), prepare },
-      databaseType: "mongodb",
-      quickEntry: true,
-    });
-    editor.applyCellValue(0, 1, "first staged change");
-    const saving = editor.saveChanges();
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-    editor.applyCellValue(1, 1, "queued change");
-    await editor.saveChanges({ autoSave: true });
-    fail(new Error("MongoDB confirmed 1 of 2 changes. The reply for the second change was lost."));
-    await saving;
-
-    expect(run).toHaveBeenCalledOnce();
-    expect(editor.manualSaveRequired.value).toBe(true);
-    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("first staged change");
-    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("queued change");
-    expect(editor.saveError.value).toContain("confirmed 1 of 2");
-  });
-
   it("previews and confirms a guarded custom delete before execution, then reloads", async () => {
     const customSave = vi.fn().mockResolvedValue(undefined);
     const preview = vi.fn().mockResolvedValue(["DELETE FROM guarded WHERE exact_identity"]);
@@ -2754,5 +2721,112 @@ describe("useDataGridEditor pending-row cancel and cell revert", () => {
     editor.undoPendingChange();
     expect(editor.newRows.value).toHaveLength(2);
     expect(editor.newRowMeta.value[0]?.untouched).toBe(true);
+  });
+
+  it("reverts a single dirty cell while keeping other edited cells pending and exits transaction when all edits are reverted", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "alice", "Lovelace"],
+        ["Grace", "bob", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "alice-edited");
+    editor.applyCellValue(1, 1, "bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(2);
+    expect(editor.transactionActive.value).toBe(true);
+    onCellValueChanged.mockClear();
+
+    expect(editor.restoreCellValue(0, 1)).toBe(true);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(editor.transactionActive.value).toBe(true);
+    expect(onCellValueChanged).toHaveBeenCalledWith(0, 1);
+
+    expect(editor.restoreCellValue(1, 1)).toBe(true);
+    expect(editor.dirtyRows.value.size).toBe(0);
+    expect(editor.pendingChangeCount.value).toBe(0);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.transactionActive.value).toBe(false);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.transactionActive.value).toBe(true);
+  });
+
+  it("reverts multiple selected cells in one atomic undoable batch and blocks revert while saving", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "original-1", "Lovelace"],
+        ["Grace", "original-2", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(0, 2, "edited-2");
+    editor.applyCellValue(1, 1, "edited-3");
+    onCellValueChanged.mockClear();
+
+    editor.isSaving.value = true;
+    expect(editor.restoreCellValues([{ rowId: 0, col: 1 }])).toBe(0);
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    editor.isSaving.value = false;
+
+    const reverted = editor.restoreCellValues([
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 2 },
+      { rowId: 1, col: 0 },
+    ]);
+    expect(reverted).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-3");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(onCellValueChanged.mock.calls).toEqual([
+      [0, 1],
+      [0, 2],
+    ]);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    expect(editor.dirtyRows.value.get(0)?.get(2)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+  });
+
+  it("reverts all dirty cells in targeted rows without disturbing other rows", () => {
+    const editor = createEditor(undefined, true, undefined, undefined, [
+      ["Ada", "original-1", "Lovelace"],
+      ["Grace", "original-2", "Hopper"],
+    ]);
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 0, "Ada-new");
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(1, 1, "edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+
+    expect(editor.restoreRowChanges([0])).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.restoreRowChanges([0])).toBe(0);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(0)).toBe("Ada-new");
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
   });
 });

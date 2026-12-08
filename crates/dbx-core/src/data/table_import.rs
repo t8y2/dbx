@@ -90,29 +90,6 @@ pub fn table_import_client_session_id(import_id: &str) -> String {
     task_client_session_id("table-import", import_id)
 }
 
-pub fn table_import_task_key(import_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut key = Sha256::new();
-    if let Some(owner) = crate::session_credentials::current_credential_owner() {
-        key.update(owner.len().to_le_bytes());
-        key.update(owner);
-    } else {
-        key.update(0usize.to_le_bytes());
-    }
-    key.update(import_id);
-    format!("{:x}", key.finalize())
-}
-
-pub fn claim_table_import(state: &AppState, task_key: String) -> Result<crate::query_cancel::RegisteredQuery, String> {
-    state.table_import_tasks.claim_task(task_key).ok_or_else(|| {
-        "This table import has already been submitted. Check its progress before starting another.".into()
-    })
-}
-
-pub fn cancel_table_import(state: &AppState, import_id: &str) -> bool {
-    state.table_import_tasks.cancel(&table_import_task_key(import_id))
-}
-
 /// Execution id registered with `RunningQueries` for the whole duration of an import.
 ///
 /// Background pool maintenance (the keepalive probe, connection health refresh, idle
@@ -5686,6 +5663,10 @@ pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String
     let full_table = qualified_table(table, schema, db_type, None);
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). The import truncate always runs as
+        // its own statement, so the "must be the first statement in a transaction" rule holds.
+        DatabaseType::Db2 => format!("TRUNCATE TABLE {full_table} IMMEDIATE"),
         _ => format!("TRUNCATE TABLE {full_table}"),
     }
 }
@@ -6197,194 +6178,6 @@ async fn execute_import_statement(
     *db_write_ms += started_at.elapsed().as_millis();
     *statement_count += 1;
     result
-}
-
-#[derive(Debug)]
-enum ImportRowWriteFailure {
-    NotExecuted(String),
-    RolledBack(String),
-    Unknown(String),
-}
-
-impl ImportRowWriteFailure {
-    fn after_rollback(error: String, rollback: Result<(), String>) -> Self {
-        match rollback {
-            Ok(()) => Self::RolledBack(error),
-            Err(rollback) => Self::Unknown(format!("{error}\nCould not confirm rollback: {rollback}")),
-        }
-    }
-}
-
-async fn execute_import_row(
-    state: &AppState,
-    pool_key: &str,
-    sql: &str,
-    db_write_ms: &mut u128,
-    statement_count: &mut usize,
-) -> Result<u64, ImportRowWriteFailure> {
-    let started_at = Instant::now();
-    let result = Box::pin(execute_import_row_once(state, pool_key, sql)).await;
-    *db_write_ms += started_at.elapsed().as_millis();
-    *statement_count += 1;
-    result
-}
-
-async fn execute_import_row_once(state: &AppState, pool_key: &str, sql: &str) -> Result<u64, ImportRowWriteFailure> {
-    use ImportRowWriteFailure::{NotExecuted, Unknown};
-
-    crate::query::check_read_only_for_connection(state, pool_key, sql).await.map_err(NotExecuted)?;
-    let Some(pool) = state.pool_handle(pool_key).await else {
-        return Err(NotExecuted("Connection not found for row import.".into()));
-    };
-    let budget = crate::query::configured_operation_budget_for_pool_key(state, pool_key).await;
-    match pool {
-        PoolKind::Sqlite(pool) => {
-            let result = execute_sqlite_import_row(pool, sql);
-            match budget.query_timeout {
-                Some(timeout) => tokio::time::timeout(timeout, result)
-                    .await
-                    .map_err(|error| Unknown(format!("Could not confirm the SQLite row result: {error}")))?,
-                None => result.await,
-            }
-        }
-        PoolKind::Postgres(pool) => {
-            let mut client = crate::db::postgres::checkout_postgres_client(&pool, None, budget.checkout_timeout)
-                .await
-                .map_err(NotExecuted)?;
-            let sql = crate::db::postgres::encode_postgres_sql(&client, sql).map_err(NotExecuted)?;
-            let transaction = tokio::time::timeout(budget.recycle_timeout, client.transaction())
-                .await
-                .map_err(|error| NotExecuted(format!("Could not begin the row transaction: {error}")))?
-                .map_err(|error| NotExecuted(crate::db::postgres::pg_error_to_string_plain(error)))?;
-            let result = crate::query::wait_for_result_opt(None, budget.query_timeout, async {
-                transaction.execute(&sql, &[]).await.map_err(crate::db::postgres::pg_error_to_string_plain)
-            })
-            .await;
-            let affected = match result {
-                Ok(affected) => affected,
-                Err(error) => {
-                    let rollback = match tokio::time::timeout(budget.cleanup_timeout, transaction.rollback()).await {
-                        Ok(result) => result.map_err(crate::db::postgres::pg_error_to_string_plain),
-                        Err(error) => Err(error.to_string()),
-                    };
-                    if rollback.is_err() {
-                        drop(deadpool_postgres::Object::take(client));
-                    }
-                    return Err(ImportRowWriteFailure::after_rollback(error, rollback));
-                }
-            };
-            let commit = match tokio::time::timeout(budget.cleanup_timeout, transaction.commit()).await {
-                Ok(result) => result.map_err(crate::db::postgres::pg_error_to_string_plain),
-                Err(error) => Err(error.to_string()),
-            };
-            if let Err(error) = commit {
-                drop(deadpool_postgres::Object::take(client));
-                return Err(Unknown(format!("Could not confirm commit: {error}")));
-            }
-            Ok(affected)
-        }
-        PoolKind::SqlServer(client) => {
-            let mut client = client.lock().await;
-            let begin = crate::query::wait_for_query_opt(
-                None,
-                Some(budget.recycle_timeout),
-                crate::db::sqlserver::execute_query_with_max_rows(&mut client, "BEGIN TRANSACTION", None),
-            )
-            .await;
-            if let Err(error) = begin {
-                drop(client);
-                state.remove_pool_by_key(pool_key).await;
-                return Err(NotExecuted(error));
-            }
-            let result = crate::query::wait_for_query_opt(
-                None,
-                budget.query_timeout,
-                crate::db::sqlserver::execute_query_with_max_rows(&mut client, sql, None),
-            )
-            .await;
-            if let Err(error) = result {
-                let rollback = crate::query::wait_for_query_opt(
-                    None,
-                    Some(budget.cleanup_timeout),
-                    crate::db::sqlserver::execute_query_with_max_rows(&mut client, "ROLLBACK TRANSACTION", None),
-                )
-                .await
-                .map(|_| ());
-                drop(client);
-                if rollback.is_err() {
-                    state.remove_pool_by_key(pool_key).await;
-                }
-                return Err(ImportRowWriteFailure::after_rollback(error, rollback));
-            }
-            let commit = crate::query::wait_for_query_opt(
-                None,
-                Some(budget.cleanup_timeout),
-                crate::db::sqlserver::execute_query_with_max_rows(&mut client, "COMMIT TRANSACTION", None),
-            )
-            .await;
-            drop(client);
-            if let Err(error) = commit {
-                state.remove_pool_by_key(pool_key).await;
-                return Err(Unknown(format!("Could not confirm commit: {error}")));
-            }
-            Ok(result.expect("row write succeeded before commit").affected_rows)
-        }
-        _ => execute_on_pool(state, pool_key, sql).await.map(|result| result.affected_rows).map_err(Unknown),
-    }
-}
-
-async fn execute_sqlite_import_row(
-    pool: crate::db::sqlite::SqliteHandle,
-    sql: &str,
-) -> Result<u64, ImportRowWriteFailure> {
-    use ImportRowWriteFailure::{NotExecuted, Unknown};
-
-    let sql = sql.to_string();
-    if let Some(worker) = pool.worker() {
-        return tokio::spawn(async move {
-            let mut session = worker.session().await;
-            session.query("BEGIN", None).await.map_err(NotExecuted)?;
-            let result = match session.query(&sql, None).await {
-                Ok(result) => result,
-                Err(error) => {
-                    let rollback = session.query("ROLLBACK", None).await.map(|_| ());
-                    return Err(ImportRowWriteFailure::after_rollback(error, rollback));
-                }
-            };
-            if let Err(error) = session.query("COMMIT", None).await {
-                let rollback = session.query("ROLLBACK", None).await.map(|_| ());
-                return Err(ImportRowWriteFailure::after_rollback(format!("COMMIT failed: {error}"), rollback));
-            }
-            Ok(result.affected_rows)
-        })
-        .await
-        .map_err(|error| Unknown(error.to_string()))?;
-    }
-    tokio::task::spawn_blocking(move || {
-        pool.with_connection(|conn| {
-            Ok((|| {
-                conn.execute_batch("BEGIN").map_err(|error| NotExecuted(error.to_string()))?;
-                if let Err(error) = conn.execute_batch(&sql) {
-                    let rollback = if conn.is_autocommit() {
-                        // No COMMIT was sent. SQLite can also roll the transaction back itself.
-                        Ok(())
-                    } else {
-                        conn.execute_batch("ROLLBACK").map_err(|error| error.to_string())
-                    };
-                    return Err(ImportRowWriteFailure::after_rollback(error.to_string(), rollback));
-                }
-                let affected = conn.changes();
-                if let Err(error) = conn.execute_batch("COMMIT") {
-                    let rollback = conn.execute_batch("ROLLBACK").map_err(|error| error.to_string());
-                    return Err(ImportRowWriteFailure::after_rollback(format!("COMMIT failed: {error}"), rollback));
-                }
-                Ok(affected)
-            })())
-        })
-        .map_err(NotExecuted)?
-    })
-    .await
-    .map_err(|error| Unknown(error.to_string()))?
 }
 
 fn postgres_copy_text_value(value: &serde_json::Value) -> Result<String, String> {
@@ -7052,38 +6845,6 @@ async fn execute_import_rows_batch(
         statement_count,
     )
     .await?;
-    if continue_on_error {
-        // Preserve row-level error handling without replaying a failed batch.
-        let result = import_rows_individually(
-            state,
-            pool_key,
-            import_id,
-            is_cancelled,
-            rows,
-            plan,
-            columns,
-            mappings,
-            target_column_types,
-            table,
-            schema,
-            db_type,
-            kingbase_oracle_mode,
-            identifier_quote,
-            conflict_policy,
-            primary_key_columns,
-            date_time_format,
-            hard_sql_bytes,
-            start_row_offset,
-            failures,
-            db_write_ms,
-            statement_count,
-        )
-        .await;
-        return result.map(|count| rows_imported.saturating_add(count)).map_err(|mut error| {
-            error.rows_imported = rows_imported.saturating_add(error.rows_imported);
-            error
-        });
-    }
     let batches = build_import_execution_batches(
         rows,
         plan,
@@ -7102,84 +6863,142 @@ async fn execute_import_rows_batch(
         start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-    if let Some(transaction) = sqlite_append_transaction.as_mut() {
+    if !continue_on_error {
+        if let Some(transaction) = sqlite_append_transaction.as_mut() {
+            for batch in batches {
+                ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+                if transaction.should_flush_before(&batch) {
+                    rows_imported = flush_sqlite_append_transaction(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        connection_id,
+                        database,
+                        schema,
+                        transaction,
+                        rows_imported,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?;
+                }
+                transaction.push(batch);
+                if transaction.is_ready() {
+                    rows_imported = flush_sqlite_append_transaction(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        connection_id,
+                        database,
+                        schema,
+                        transaction,
+                        rows_imported,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?;
+                }
+            }
+            return Ok(rows_imported);
+        }
+        if execution_policy.transactional {
+            ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+            let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
+            if execution_policy.include_truncate {
+                statements.push(truncate_sql(table, schema, db_type));
+            }
+            statements.extend(batches.into_iter().map(|batch| batch.sql));
+            let result = execute_import_transaction(
+                state,
+                pool_key,
+                connection_id,
+                database,
+                schema,
+                &statements,
+                db_write_ms,
+                statement_count,
+            )
+            .await
+            .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+            return Ok(rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                rows.len(),
+                result.affected_rows,
+            )));
+        }
         for batch in batches {
             ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-            if transaction.should_flush_before(&batch) {
-                rows_imported = flush_sqlite_append_transaction(
-                    state,
-                    pool_key,
-                    import_id,
-                    is_cancelled,
-                    connection_id,
-                    database,
-                    schema,
-                    transaction,
-                    rows_imported,
-                    db_write_ms,
-                    statement_count,
-                )
-                .await?;
-            }
-            transaction.push(batch);
-            if transaction.is_ready() {
-                rows_imported = flush_sqlite_append_transaction(
-                    state,
-                    pool_key,
-                    import_id,
-                    is_cancelled,
-                    connection_id,
-                    database,
-                    schema,
-                    transaction,
-                    rows_imported,
-                    db_write_ms,
-                    statement_count,
-                )
-                .await?;
-            }
+            let result = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count)
+                .await
+                .map_err(|error| ImportRowsBatchError::with_rows_imported(rows_imported, error))?;
+            rows_imported = rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                batch.row_count,
+                result.affected_rows,
+            ));
         }
         return Ok(rows_imported);
     }
-    if execution_policy.transactional {
-        ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
-        if execution_policy.include_truncate {
-            statements.push(truncate_sql(table, schema, db_type));
-        }
-        statements.extend(batches.into_iter().map(|batch| batch.sql));
-        let result = execute_import_transaction(
-            state,
-            pool_key,
-            connection_id,
-            database,
-            schema,
-            &statements,
-            db_write_ms,
-            statement_count,
-        )
-        .await
-        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-        return Ok(rows_imported.saturating_add(completed_import_rows(
-            conflict_policy,
-            rows.len(),
-            result.affected_rows,
-        )));
-    }
+    // Continue-on-error runs one statement per batch and retries a failed batch
+    // row by row. It deliberately avoids the chunk-wide transaction above: a
+    // rollback there would also undo batches that already succeeded, and
+    // replaying those rows would insert them twice.
+    let mut batch_start = 0usize;
     for batch in batches {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let result = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count)
-            .await
-            .map_err(|error| ImportRowsBatchError::with_rows_imported(rows_imported, error))?;
-        rows_imported =
-            rows_imported.saturating_add(completed_import_rows(conflict_policy, batch.row_count, result.affected_rows));
+        let batch_end = (batch_start + batch.row_count).min(rows.len());
+        let result = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count).await;
+        match result {
+            Ok(result) => {
+                rows_imported = rows_imported.saturating_add(completed_import_rows(
+                    conflict_policy,
+                    batch.row_count,
+                    result.affected_rows,
+                ));
+            }
+            Err(_) => {
+                // Keep the batch error private: each retried row gets the
+                // backend's own per-row message, which is what the user needs.
+                rows_imported = rows_imported.saturating_add(
+                    import_failed_batch_rows(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        &rows[batch_start..batch_end],
+                        plan,
+                        columns,
+                        mappings,
+                        target_column_types,
+                        table,
+                        schema,
+                        db_type,
+                        kingbase_oracle_mode,
+                        identifier_quote,
+                        conflict_policy,
+                        primary_key_columns,
+                        date_time_format,
+                        hard_sql_bytes,
+                        start_row_offset + batch_start,
+                        failures,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?,
+                );
+            }
+        }
+        batch_start = batch_end;
     }
     Ok(rows_imported)
 }
 
-/// Writes each row once and records row-level errors the server returned.
+/// Retries the rows of a failed batch one statement at a time, recording each
+/// row that still fails instead of aborting the import.
 #[allow(clippy::too_many_arguments)]
-async fn import_rows_individually(
+async fn import_failed_batch_rows(
     state: &AppState,
     pool_key: &str,
     import_id: &str,
@@ -7232,29 +7051,17 @@ async fn import_rows_individually(
             }
         };
         for batch in row_batches {
-            match execute_import_row(state, pool_key, &batch.sql, db_write_ms, statement_count).await {
-                Ok(affected_rows) => {
+            match execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count).await {
+                Ok(result) => {
                     rows_imported = rows_imported.saturating_add(completed_import_rows(
                         conflict_policy,
                         batch.row_count,
-                        affected_rows,
+                        result.affected_rows,
                     ));
                 }
-                Err(ImportRowWriteFailure::RolledBack(error)) => {
+                Err(error) => {
                     failures.record(source_row, error);
                     break;
-                }
-                Err(ImportRowWriteFailure::NotExecuted(error)) => {
-                    return Err(ImportRowsBatchError::with_rows_imported(
-                        rows_imported,
-                        format!("{error}\nRow {source_row} was not executed. The import stopped."),
-                    ));
-                }
-                Err(ImportRowWriteFailure::Unknown(error)) => {
-                    return Err(ImportRowsBatchError::with_rows_imported(
-                        rows_imported,
-                        format!("{error}\nThe outcome for row {source_row} is unknown. The import stopped."),
-                    ));
                 }
             }
         }
@@ -8260,7 +8067,7 @@ where
     // keepalive probe cannot check out a connection on time. Without this registration the
     // probe treats that healthy-but-busy pool as dead, invalidates it, and the next chunk
     // fails with "Connection not found for transaction".
-    let import_execution_id = table_import_execution_id(&uuid::Uuid::new_v4().to_string());
+    let import_execution_id = table_import_execution_id(&request.import_id);
     let _import_activity = state.running_queries.register(import_execution_id.clone());
     state.running_queries.set_pool_key(&import_execution_id, pool_key);
     state.touch_pool_activity(pool_key).await;
@@ -8417,17 +8224,6 @@ where
         };
         // The table must be created before streaming rows so existing import batching
         // can reuse the same INSERT path and database-specific value escaping.
-        if is_cancelled(&request.import_id).await {
-            progress_callback(import_progress(
-                &request.import_id,
-                TableImportStatus::Cancelled,
-                0,
-                total_rows,
-                started_at,
-                None,
-            ));
-            return Err("Import cancelled".into());
-        }
         if let Err(error) =
             execute_import_statement(state, pool_key, &plan.sql, &mut db_write_ms, &mut statement_count).await
         {
@@ -12958,74 +12754,6 @@ second</t></si>
     }
 
     #[tokio::test]
-    async fn cancelling_during_source_validation_never_creates_the_target_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
-        let state = AppState::new(storage);
-        let connection_id = "create-cancelled";
-        let database_path = dir.path().join("target.db");
-        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
-        state
-            .update_connection_pools(|pools| pools.insert(connection_id.into(), PoolKind::Sqlite(sqlite.clone())))
-            .await;
-        let config = serde_json::from_value(serde_json::json!({
-            "id": connection_id, "name": "Import create cancellation", "db_type": "sqlite",
-            "host": database_path, "port": 0, "username": "", "password": ""
-        }))
-        .unwrap();
-        state.configs.write().await.insert(connection_id.into(), config);
-        let csv = dir.path().join("items.csv");
-        std::fs::write(&csv, "id\n1\n").unwrap();
-        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
-            "importId": "cancelled", "connectionId": connection_id, "database": "", "schema": "",
-            "table": "items", "filePath": csv, "mode": "append", "createTable": true, "batchSize": 1,
-            "parseOptions": { "hasHeader": true },
-            "mappings": [{ "sourceColumn": "id", "targetColumn": "id" }]
-        }))
-        .unwrap();
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let mut status = TableImportStatus::Running;
-        let error = import_table_file_core(
-            &state,
-            &request,
-            &DatabaseType::Sqlite,
-            connection_id,
-            |_| Box::pin(std::future::ready(cancellation.is_cancelled())),
-            |progress| {
-                status = progress.status;
-                if progress.phase == TableImportPhase::DetectingEncoding {
-                    cancellation.cancel();
-                }
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(status, TableImportStatus::Cancelled);
-        assert_eq!(error, "Import cancelled");
-        assert!(crate::db::sqlite::execute_query(&sqlite, "SELECT name FROM sqlite_master WHERE name = 'items'")
-            .await
-            .unwrap()
-            .rows
-            .is_empty());
-
-        let summary = import_table_file_core(
-            &state,
-            &request,
-            &DatabaseType::Sqlite,
-            connection_id,
-            |_| Box::pin(async { false }),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(summary.rows_imported, 1);
-        assert_eq!(
-            crate::db::sqlite::execute_query(&sqlite, "SELECT CAST(id AS INTEGER) FROM items").await.unwrap().rows,
-            vec![vec![serde_json::json!(1)]]
-        );
-    }
-
-    #[tokio::test]
     async fn cancelling_xlsx_after_validation_prevents_non_transactional_truncate() {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
@@ -15174,6 +14902,16 @@ second</t></si>
     }
 
     #[test]
+    fn import_truncate_uses_db2_immediate_and_keeps_other_engines_unchanged() {
+        assert_eq!(
+            truncate_sql("WORKFLOW_MATCH_LIST", "DB2INST1", &DatabaseType::Db2),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE"
+        );
+        assert_eq!(truncate_sql("events", "public", &DatabaseType::Postgres), "TRUNCATE TABLE \"public\".\"events\"");
+        assert_eq!(truncate_sql("events", "main", &DatabaseType::Sqlite), "DELETE FROM \"main\".\"events\"");
+    }
+
+    #[test]
     fn sqlserver_bulk_identity_truncate_turns_identity_insert_off_before_commit() {
         let plan = SqlServerBulkImportPlan {
             target_table: "[dbo].[events]".to_string(),
@@ -16053,64 +15791,8 @@ second</t></si>
         );
     }
 
-    #[test]
-    fn row_import_requires_an_acknowledged_rollback_even_on_a_constraint_error() {
-        let error = "2627: Violation of UNIQUE KEY constraint";
-        assert!(matches!(ImportRowWriteFailure::after_rollback(error.into(), Ok(())),
-            ImportRowWriteFailure::RolledBack(message) if message == error));
-        assert!(
-            matches!(ImportRowWriteFailure::after_rollback(error.into(), Err("gateway response ended without a result".into())),
-            ImportRowWriteFailure::Unknown(message) if message.contains(error) && message.contains("Could not confirm rollback"))
-        );
-    }
-
     #[tokio::test]
     async fn sqlite_continue_on_error_skips_failed_rows_and_reports_them() {
-        sqlite_continue_on_error_receipt(false).await;
-    }
-
-    #[tokio::test]
-    async fn sqlite_row_import_uses_confirmed_rollback_after_a_deferred_constraint_in_both_modes() {
-        const SCHEMA: &str = concat!(
-            "PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); INSERT INTO parent VALUES (1); ",
-            "CREATE TABLE items (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) ",
-            "DEFERRABLE INITIALLY DEFERRED);"
-        );
-        let local = crate::db::sqlite::connect_path(":memory:").await.unwrap();
-        local.with_connection(|conn| conn.execute_batch(SCHEMA).map_err(|error| error.to_string())).unwrap();
-
-        let remote = Arc::new(std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
-        remote.lock().unwrap().execute_batch(SCHEMA).unwrap();
-        let (client, worker) = tokio::io::duplex(64 * 1024);
-        let worker = tokio::spawn(crate::query::fake_sqlite_ssh_worker(worker, Arc::clone(&remote)));
-        let worker_pool = crate::db::sqlite::SqliteHandle::from_worker(Arc::new(
-            crate::db::sqlite_worker::SqliteWorkerClient::from_test_stream(client),
-        ));
-
-        for pool in [local.clone(), worker_pool] {
-            assert_eq!(execute_sqlite_import_row(pool.clone(), "INSERT INTO items VALUES (1, 1)").await.unwrap(), 1);
-            let failure =
-                execute_sqlite_import_row(pool.clone(), "INSERT INTO items VALUES (2, 99)").await.unwrap_err();
-            assert!(matches!(failure, ImportRowWriteFailure::RolledBack(message)
-                if message.contains("COMMIT failed") && message.contains("FOREIGN KEY constraint failed")));
-            assert_eq!(execute_sqlite_import_row(pool, "INSERT INTO items VALUES (3, 1)").await.unwrap(), 1);
-        }
-        let local_rows =
-            crate::db::sqlite::execute_query(&local, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
-        assert_eq!(local_rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(3)]]);
-        let remote = remote.lock().unwrap();
-        let mut statement = remote.prepare("SELECT id FROM items ORDER BY id").unwrap();
-        let ids = statement.query_map([], |row| row.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(ids, vec![1, 3]);
-        worker.abort();
-    }
-
-    #[tokio::test]
-    async fn sqlite_continue_on_error_rolls_back_partial_insert_after_trigger_failure() {
-        sqlite_continue_on_error_receipt(true).await;
-    }
-
-    async fn sqlite_continue_on_error_receipt(trigger_failure: bool) {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
@@ -16121,19 +15803,6 @@ second</t></si>
         crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
             .await
             .unwrap();
-        if trigger_failure {
-            // This constraint error occurs after SQLite has changed the imported row.
-            crate::db::sqlite::execute_query(
-                &sqlite,
-                concat!(
-                    "CREATE TABLE audit (id INTEGER UNIQUE); INSERT INTO audit VALUES (2); ",
-                    "CREATE TRIGGER fail_after_insert AFTER INSERT ON items WHEN NEW.id = 2 ",
-                    "BEGIN INSERT OR FAIL INTO audit VALUES (NEW.id); END"
-                ),
-            )
-            .await
-            .unwrap();
-        }
         state
             .update_connection_pools(|connections| {
                 connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
@@ -16152,9 +15821,8 @@ second</t></si>
         .unwrap();
         state.configs.write().await.insert(connection_id.to_string(), config);
         let data_path = dir.path().join("rows.csv");
-        let source =
-            if trigger_failure { "id,name\n1,Ada\n2,Bob\n3,Later\n" } else { "id,name\n1,Ada\n1,Duplicate\n2,Bob\n" };
-        std::fs::write(&data_path, source).unwrap();
+        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
+        std::fs::write(&data_path, b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n").unwrap();
         let request = TableImportRequest {
             import_id: "sqlite-continue-on-error".to_string(),
             connection_id: connection_id.to_string(),
@@ -16185,7 +15853,7 @@ second</t></si>
             continue_on_error: true,
         };
 
-        let result = import_table_file_core(
+        let summary = import_table_file_core(
             &state,
             &request,
             &DatabaseType::Sqlite,
@@ -16193,8 +15861,8 @@ second</t></si>
             |_| Box::pin(async { false }),
             |_| {},
         )
-        .await;
-        let summary = result.unwrap();
+        .await
+        .unwrap();
 
         assert_eq!(summary.rows_imported, 2);
         assert_eq!(summary.rows_failed, 1);
@@ -16209,9 +15877,7 @@ second</t></si>
             summary.failures[0].error
         );
         let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
-        let last_id = if trigger_failure { 3 } else { 2 };
-        assert!(state.pool_handle(&pool_key).await.is_some());
-        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(last_id)]]);
+        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]);
     }
 
     #[tokio::test]

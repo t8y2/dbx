@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::connection::{AppState, ClientSessionPoolCleanupGuard, PoolKind};
 use crate::db;
-use crate::db::agent_driver::AgentErrorCategory;
 use crate::models::connection::DatabaseType;
 
 pub const DEFAULT_SQL_FILE_UPLOAD_MAX_MB: u32 = 200;
@@ -21,9 +20,9 @@ pub fn clamp_sql_file_upload_max_mb(value: u32) -> u32 {
     value.clamp(1, MAX_SQL_FILE_UPLOAD_MAX_MB)
 }
 use crate::query::{
-    execute_in_manual_transaction, execute_sql_statement_with_options, execute_sql_statement_with_options_typed,
-    keep_manual_transaction_alive, pool_error_action, query_execution_error_action, rollback_manual_transaction,
-    wait_for_query_opt, DbOperationBudget, PoolErrorAction, QueryExecutionError, QueryExecutionOptions,
+    execute_in_manual_transaction, execute_sql_statement_with_options, keep_manual_transaction_alive,
+    pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
+    PoolErrorAction, QueryExecutionOptions,
 };
 use crate::sql::{
     optimize_sql_file_import_statements, optimize_sql_file_import_statements_with_max_insert_batch_statements,
@@ -98,17 +97,6 @@ struct StatementErrorDecision {
     progress: Vec<SqlFileProgress>,
     failure_count: usize,
     result: Result<bool, String>,
-}
-
-struct SqlFileStatementError {
-    detail: String,
-    session_usable: bool,
-}
-
-impl SqlFileStatementError {
-    fn stop(detail: impl Into<String>) -> Self {
-        Self { detail: detail.into(), session_usable: false }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +262,9 @@ struct MySqlSqlFileExecutor {
     dialect: db::mysql::MySqlQueryDialect,
     budget: DbOperationBudget,
     conn: Option<mysql_async::Conn>,
+    constraints_disabled: bool,
+    disable_autocommit: bool,
+    session_interrupted: bool,
 }
 
 impl MySqlSqlFileExecutor {
@@ -282,6 +273,18 @@ impl MySqlSqlFileExecutor {
         request: &SqlFileRequest,
         import_target: Option<&SqlFileImportTarget>,
     ) -> Result<Option<Self>, String> {
+        if request.mysql_disable_autocommit
+            && !import_target.is_some_and(|target| {
+                target.db_type == DatabaseType::Mysql
+                    && target
+                        .driver_profile
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(|profile| profile.is_empty() || profile.eq_ignore_ascii_case("mysql"))
+            })
+        {
+            return Err("Disabling SQL file autocommit requires a native MySQL connection".into());
+        }
         if request.txn_session_id.is_some() {
             return Ok(None);
         }
@@ -301,6 +304,9 @@ impl MySqlSqlFileExecutor {
         let (db_type, driver_profile, bare) = {
             let pool_handle = state.pool_handle(&pool_key).await;
             let Some(PoolKind::Mysql(_, mode)) = pool_handle.as_ref() else {
+                if request.mysql_disable_autocommit {
+                    return Err("Disabling SQL file autocommit requires a native MySQL connection".into());
+                }
                 return Ok(None);
             };
             (Some(target.db_type), target.driver_profile.as_deref(), *mode == crate::connection::MysqlMode::Bare)
@@ -323,6 +329,9 @@ impl MySqlSqlFileExecutor {
             ),
             budget,
             conn: None,
+            constraints_disabled: false,
+            disable_autocommit: request.mysql_disable_autocommit,
+            session_interrupted: false,
         }))
     }
 
@@ -347,7 +356,8 @@ impl MySqlSqlFileExecutor {
             })
         };
 
-        let result = self.execute_statement_inner(state, sql, &child_token, &execution_id).await;
+        let result =
+            self.execute_statement_inner(state, sql, &child_token, &execution_id, request.continue_on_error).await;
 
         cancel_task.abort();
         result
@@ -359,40 +369,141 @@ impl MySqlSqlFileExecutor {
         sql: &str,
         child_token: &CancellationToken,
         execution_id: &str,
+        continue_on_error: bool,
     ) -> Result<QueryResult, String> {
-        self.ensure_conn(state, child_token).await?;
-        state.running_queries.set_pool_key(execution_id, self.pool_key.clone());
-        state.touch_pool_activity(&self.pool_key).await;
-        let _activity_touch = state.pool_activity_touch(&self.pool_key);
+        // Mirror `execute_sql_statement_with_options`: on a transient
+        // connection error the pool is reconnected and the statement is
+        // retried once instead of failing the whole import. The pinned
+        // connection is re-acquired from the fresh pool by `ensure_conn` on
+        // each attempt, so `USE`/session state is re-established via the
+        // tracked `self.database` before the retry runs.
+        for attempt in 0..2 {
+            self.ensure_conn(state, child_token).await?;
+            state.running_queries.set_pool_key(execution_id, self.pool_key.clone());
+            state.touch_pool_activity(&self.pool_key).await;
+            let _activity_touch = state.pool_activity_touch(&self.pool_key);
 
-        let conn = self.conn.as_mut().ok_or("MySQL SQL file executor is missing a connection".to_string())?;
-        let connection_id = conn.id();
-        let kill_opts = conn.opts().clone();
-        let kill_timeout = self.budget.checkout_timeout;
-        state.running_queries.register_interrupt(execution_id, move || {
-            let kill_opts = kill_opts.clone();
-            tokio::spawn(async move {
-                if let Err(error) = db::mysql::kill_query_with_opts(kill_opts, connection_id, kill_timeout).await {
-                    log::warn!("Failed to cancel MySQL SQL file import query {connection_id}: {error}");
-                }
+            let conn = self.conn.as_mut().ok_or("MySQL SQL file executor is missing a connection".to_string())?;
+            let connection_id = conn.id();
+            let kill_opts = conn.opts().clone();
+            let kill_timeout = self.budget.checkout_timeout;
+            state.running_queries.register_interrupt(execution_id, move || {
+                let kill_opts = kill_opts.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = db::mysql::kill_query_with_opts(kill_opts, connection_id, kill_timeout).await {
+                        log::warn!("Failed to cancel MySQL SQL file import query {connection_id}: {error}");
+                    }
+                });
             });
-        });
 
-        let result = wait_for_query_opt(
-            Some(child_token.clone()),
-            self.budget.query_timeout,
-            db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
-        )
-        .await;
+            let before = (self.disable_autocommit && continue_on_error)
+                .then(|| db::mysql::session_status_from_last_ok(conn))
+                .flatten();
+            let result = wait_for_query_opt(
+                Some(child_token.clone()),
+                self.budget.query_timeout,
+                db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
+            )
+            .await;
 
-        match result {
-            Err(error) if pool_error_action(self.db_type, &error) != PoolErrorAction::Keep => {
-                self.conn.take();
-                state.remove_pool_by_key(&self.pool_key).await;
-                Err(format!("{error}\nThe statement outcome is unknown. The import stopped after losing its session."))
+            if result.is_ok() {
+                // Reconnects should reopen the most recent `USE` target rather than
+                // the request's initial database value.
+                if let Some(database) = mysql_use_database_target(sql) {
+                    self.database = database;
+                }
+                return result;
             }
-            result => result,
+
+            let error = result.as_ref().unwrap_err();
+            let action = pool_error_action(self.db_type, error);
+            if self.disable_autocommit {
+                // Reconnecting would lose the transaction. Continue only after a server
+                // error when the same session still holds any transaction it had before.
+                self.session_interrupted =
+                    if continue_on_error && action == PoolErrorAction::Keep && error.starts_with("Server error:") {
+                        match wait_for_result_opt(Some(child_token.clone()), self.budget.query_timeout, async {
+                            db::mysql::ping_session_status_on_conn(conn).await.map_err(|error| format!("{error:?}"))
+                        })
+                        .await
+                        {
+                            Ok(after) => before.is_none_or(|before| {
+                                before.autocommit != after.autocommit
+                                    || (before.in_transaction && !after.in_transaction)
+                            }),
+                            Err(_) => true,
+                        }
+                    } else {
+                        true
+                    };
+                return result;
+            }
+            match action {
+                PoolErrorAction::Keep => return result,
+                PoolErrorAction::Discard => {
+                    self.conn.take();
+                    state.remove_pool_by_key(&self.pool_key).await;
+                    return result;
+                }
+                PoolErrorAction::ReconnectAndRetry => {
+                    self.conn.take();
+                    if attempt == 0 && !child_token.is_cancelled() {
+                        let database = self.database.trim();
+                        let database = (!database.is_empty()).then_some(database);
+                        self.pool_key = state.reconnect_pool_for_session(&self.connection_id, database, None).await?;
+                        // A fresh session restores the server default FOREIGN_KEY_CHECKS = 1;
+                        // re-issue the bypass so the remaining parts match the caller's toggle.
+                        if self.constraints_disabled {
+                            self.set_foreign_key_checks(state, child_token, false).await?;
+                        }
+                        continue;
+                    }
+                    // Cancelled, or the retry itself failed with another
+                    // reconnectable error: refresh the pool so the next
+                    // statement starts from a clean connection, then surface
+                    // the original error.
+                    if !child_token.is_cancelled() {
+                        let database = self.database.trim();
+                        let database = (!database.is_empty()).then_some(database);
+                        let _ = state.reconnect_pool_for_session(&self.connection_id, database, None).await;
+                    }
+                    return result;
+                }
+            }
         }
+        unreachable!("MySQL SQL file executor retry loop runs at most twice")
+    }
+
+    async fn start_import_transaction(&mut self, state: &AppState, token: &CancellationToken) -> Result<(), String> {
+        self.ensure_conn(state, token).await?;
+        let conn = self.conn.as_mut().expect("ensure_conn succeeded");
+        // Also reset on pool return if the import future is dropped.
+        conn.reset_connection(true);
+        wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+            conn.query_drop("SET SESSION autocommit = 0").await.map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    async fn finish_import_transaction(&mut self, commit: bool) -> Result<(), String> {
+        let Some(mut conn) = self.conn.take() else {
+            return Ok(());
+        };
+        let result = if commit {
+            // Once sent, wait for COMMIT rather than guessing its outcome if the
+            // client races it with cancellation.
+            wait_for_result_opt(None, self.budget.query_timeout, async {
+                conn.query_drop("COMMIT").await.map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| format!("MySQL could not confirm the final SQL file commit: {error}"))
+        } else {
+            Ok(())
+        };
+        // Closing rolls back any outstanding transaction and keeps session settings
+        // (including autocommit and FOREIGN_KEY_CHECKS) out of the connection pool.
+        let _ = tokio::time::timeout(self.budget.cleanup_timeout, conn.disconnect()).await;
+        result
     }
 
     async fn set_foreign_key_checks(
@@ -606,6 +717,9 @@ async fn with_sql_file_transaction<T>(
     token: &CancellationToken,
     execution: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
+    if request.mysql_disable_autocommit && request.txn_session_id.is_some() {
+        return Err("Disabling SQL file autocommit cannot be combined with a manual transaction".into());
+    }
     let Some(session_id) = request.txn_session_id.as_deref() else {
         return execution.await;
     };
@@ -755,7 +869,7 @@ async fn execute_sql_file_content_inner(
         import_target.as_ref().map(|target| target.db_type),
         import_target.as_ref().and_then(|target| target.driver_profile.as_deref()),
         request.txn_session_id.is_some(),
-        request.continue_on_error.then_some(1),
+        None,
     );
     // MySQL-family imports need one pinned connection so `USE` and session
     // state survive across the whole file.
@@ -775,6 +889,7 @@ async fn execute_sql_file_content_inner(
         set_relational_constraints_enabled(state, request, kind, &token, false).await?;
     }
     let mut progress = SqlFileExecutionProgress::new();
+    start_mysql_import_transaction(mysql_executor.as_mut(), state, request, &token, started_at, &mut emit).await?;
     let import_result = execute_planned_statements_with_progress(
         state,
         request,
@@ -808,9 +923,8 @@ async fn execute_sql_file_content_inner(
             );
         }
     }
-    import_result?;
-    emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
-    Ok(())
+    finish_sql_file_import(mysql_executor.as_mut(), request, &token, started_at, &progress, import_result, &mut emit)
+        .await
 }
 
 pub async fn execute_sql_file_path(
@@ -1016,7 +1130,7 @@ async fn execute_sql_file_paths_inner(
         Ok(filter) => filter,
         Err(error) => {
             if token.is_cancelled() {
-                emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
+                emit_sql_file_terminal_progress(request, true, started_at, &progress, &mut emit);
                 return Ok(());
             }
             emit(sql_file_execution_error_progress(&request.execution_id, started_at, &progress, error.clone()));
@@ -1040,6 +1154,7 @@ async fn execute_sql_file_paths_inner(
             emit(sql_file_execution_error_progress(&request.execution_id, started_at, &progress, error.clone()));
             return Err(error);
         }
+        executor.constraints_disabled = true;
     }
     let bypass_kind = import_target.as_ref().and_then(relational_constraint_bypass_kind);
     let non_mysql_bypass = request.skip_relational_constraints
@@ -1055,6 +1170,7 @@ async fn execute_sql_file_paths_inner(
             return Err(error);
         }
     }
+    start_mysql_import_transaction(mysql_executor.as_mut(), state, request, &token, started_at, &mut emit).await?;
     let file_count = file_paths.len();
     let mut prev_statement_index = 0usize;
     let mut prev_success_count = 0usize;
@@ -1136,7 +1252,6 @@ async fn execute_sql_file_paths_inner(
                     break;
                 };
                 if token.is_cancelled() {
-                    emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
                     return Ok(());
                 }
                 emit(sql_file_progress(
@@ -1278,19 +1393,17 @@ async fn execute_sql_file_paths_inner(
             if file_index + 1 < file_count && request.part_cooldown_ms > 0 {
                 tokio::select! {
                     _ = token.cancelled() => {
-                        emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
                         return Ok(());
                     }
                     _ = tokio::time::sleep(Duration::from_millis(request.part_cooldown_ms)) => {}
                 }
             }
         }
-        emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
         Ok(())
     }
     .await;
-    if constraints_disabled {
-        if let Some(executor) = mysql_executor.as_mut().filter(|executor| executor.conn.is_some()) {
+    if constraints_disabled && !request.mysql_disable_autocommit {
+        if let Some(executor) = mysql_executor.as_mut() {
             let _ = executor.set_foreign_key_checks(state, &token, true).await;
         }
     }
@@ -1312,7 +1425,51 @@ async fn execute_sql_file_paths_inner(
             );
         }
     }
-    import_result
+    finish_sql_file_import(mysql_executor.as_mut(), request, &token, started_at, &progress, import_result, &mut emit)
+        .await
+}
+
+async fn start_mysql_import_transaction(
+    executor: Option<&mut MySqlSqlFileExecutor>,
+    state: &AppState,
+    request: &SqlFileRequest,
+    token: &CancellationToken,
+    started_at: Instant,
+    emit: &mut impl FnMut(SqlFileProgress),
+) -> Result<(), String> {
+    let Some(executor) = executor.filter(|executor| executor.disable_autocommit) else {
+        return Ok(());
+    };
+    if let Err(error) = executor.start_import_transaction(state, token).await {
+        let _ = executor.finish_import_transaction(false).await;
+        emit(sql_file_error_progress(&request.execution_id, started_at, error.clone()));
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn finish_sql_file_import(
+    executor: Option<&mut MySqlSqlFileExecutor>,
+    request: &SqlFileRequest,
+    token: &CancellationToken,
+    started_at: Instant,
+    progress: &SqlFileExecutionProgress,
+    result: Result<(), String>,
+    emit: &mut impl FnMut(SqlFileProgress),
+) -> Result<(), String> {
+    let mut cancelled = token.is_cancelled();
+    if let Some(executor) = executor.filter(|executor| executor.disable_autocommit) {
+        let commit = result.is_ok() && !cancelled;
+        if let Err(error) = executor.finish_import_transaction(commit).await {
+            emit(sql_file_execution_error_progress(&request.execution_id, started_at, progress, error.clone()));
+            return Err(error);
+        }
+    } else {
+        cancelled = token.is_cancelled();
+    }
+    result?;
+    emit_sql_file_terminal_progress(request, cancelled, started_at, progress, emit);
+    Ok(())
 }
 
 pub async fn inspect_sql_file_tables(file_path: &Path) -> Result<Vec<SqlFileTable>, String> {
@@ -2287,7 +2444,7 @@ async fn execute_sql_file_statement_batch(
         import_target.map(|target| target.db_type),
         import_target.and_then(|target| target.driver_profile.as_deref()),
         request.txn_session_id.is_some(),
-        request.continue_on_error.then_some(1).or(max_insert_batch_statements),
+        max_insert_batch_statements,
     );
     execute_planned_statements_with_progress(
         state,
@@ -2305,14 +2462,14 @@ async fn execute_sql_file_statement_batch(
 
 fn emit_sql_file_terminal_progress(
     request: &SqlFileRequest,
-    token: &CancellationToken,
+    cancelled: bool,
     started_at: Instant,
     progress: &SqlFileExecutionProgress,
     emit: &mut impl FnMut(SqlFileProgress),
 ) {
     emit(sql_file_progress(
         &request.execution_id,
-        if token.is_cancelled() { SqlFileStatus::Cancelled } else { SqlFileStatus::Done },
+        if cancelled { SqlFileStatus::Cancelled } else { SqlFileStatus::Done },
         progress.statement_index,
         progress.success_count,
         progress.failure_count,
@@ -2380,7 +2537,9 @@ fn plan_sql_file_statements(
             max_insert_batch_statements,
         );
     }
-    // Preserve each statement and its error boundary in a manual transaction.
+    // Preserve each statement and its error boundary. The normal import path
+    // may merge INSERTs and retry them individually, which is not valid after
+    // a failed manual transaction has been rolled back.
     statements
         .iter()
         .flat_map(|statement| {
@@ -2813,7 +2972,7 @@ async fn execute_statement_with_progress(
     success_count: &mut usize,
     failure_count: &mut usize,
     affected_rows: &mut u64,
-    mysql_executor: Option<&mut MySqlSqlFileExecutor>,
+    mut mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     session_id: Option<&str>,
     emit: &mut impl FnMut(SqlFileProgress),
 ) -> Result<bool, String> {
@@ -2876,16 +3035,19 @@ async fn execute_statement_with_progress(
         None,
     ));
 
-    let result = execute_sql_file_statement_with_executor(
-        state,
-        request,
-        &statement.sql,
-        token,
-        statement_index,
-        mysql_executor,
-        session_id,
-    )
-    .await;
+    let result = {
+        let mysql_executor = mysql_executor.as_deref_mut();
+        execute_sql_file_statement_with_executor(
+            state,
+            request,
+            &statement.sql,
+            token,
+            statement_index,
+            mysql_executor,
+            session_id,
+        )
+        .await
+    };
 
     match result {
         Ok(result) => {
@@ -2904,16 +3066,35 @@ async fn execute_statement_with_progress(
             ));
             Ok(false)
         }
-        Err(failure) => {
+        Err(error) => {
             let continue_on_error =
-                continue_on_error && statement.source_statement_count == 1 && failure.session_usable;
-            let error = failure.detail;
-            let error = if statement.source_statement_count > 1 {
-                let first_statement = statement_index + 1 - statement.source_statement_count;
-                format!("{error}\nStatements {first_statement} to {statement_index} were submitted as one batch.")
-            } else {
-                error
-            };
+                continue_on_error && !mysql_executor.as_ref().is_some_and(|executor| executor.session_interrupted);
+            if statement.source_statement_count > 1 && !token.is_cancelled() {
+                // A merged batch is an optimization, never a contract: replay the
+                // source statements one by one. Log it because the replay is
+                // orders of magnitude slower and would otherwise be invisible.
+                log::warn!(
+                    "[sql_file_import] merged statement ({} source statements, {} bytes) failed, replaying individually: {error}",
+                    statement.source_statement_count,
+                    statement.sql.len()
+                );
+                return execute_merged_statement_fallback_with_progress(
+                    state,
+                    request,
+                    token,
+                    started_at,
+                    statement_index + 1 - statement.source_statement_count,
+                    statement,
+                    continue_on_error,
+                    success_count,
+                    failure_count,
+                    affected_rows,
+                    mysql_executor,
+                    session_id,
+                    emit,
+                )
+                .await;
+            }
 
             let decision = statement_error_decision(
                 &request.execution_id,
@@ -2938,6 +3119,107 @@ async fn execute_statement_with_progress(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn execute_merged_statement_fallback_with_progress(
+    state: &AppState,
+    request: &SqlFileRequest,
+    token: &CancellationToken,
+    started_at: Instant,
+    first_statement_index: usize,
+    statement: &SqlFileImportStatement,
+    continue_on_error: bool,
+    success_count: &mut usize,
+    failure_count: &mut usize,
+    affected_rows: &mut u64,
+    mut mysql_executor: Option<&mut MySqlSqlFileExecutor>,
+    session_id: Option<&str>,
+    emit: &mut impl FnMut(SqlFileProgress),
+) -> Result<bool, String> {
+    for (offset, source_sql) in statement.source_sqls.iter().enumerate() {
+        let statement_index = first_statement_index + offset;
+        if token.is_cancelled() {
+            emit(sql_file_progress(
+                &request.execution_id,
+                SqlFileStatus::Cancelled,
+                statement_index,
+                *success_count,
+                *failure_count,
+                *affected_rows,
+                started_at,
+                &statement_summary(source_sql),
+                None,
+            ));
+            return Ok(true);
+        }
+
+        let summary = statement_summary(source_sql);
+        emit(sql_file_progress(
+            &request.execution_id,
+            SqlFileStatus::Running,
+            statement_index,
+            *success_count,
+            *failure_count,
+            *affected_rows,
+            started_at,
+            &summary,
+            None,
+        ));
+
+        match execute_sql_file_statement_with_executor(
+            state,
+            request,
+            source_sql,
+            token,
+            statement_index,
+            mysql_executor.as_deref_mut(),
+            session_id,
+        )
+        .await
+        {
+            Ok(result) => {
+                *success_count += 1;
+                *affected_rows += result.affected_rows;
+                emit(sql_file_progress(
+                    &request.execution_id,
+                    SqlFileStatus::StatementDone,
+                    statement_index,
+                    *success_count,
+                    *failure_count,
+                    *affected_rows,
+                    started_at,
+                    &summary,
+                    None,
+                ));
+            }
+            Err(error) => {
+                let decision = statement_error_decision(
+                    &request.execution_id,
+                    token,
+                    continue_on_error,
+                    started_at,
+                    statement_index,
+                    *success_count,
+                    *failure_count,
+                    *affected_rows,
+                    &summary,
+                    source_sql,
+                    error,
+                );
+
+                *failure_count = decision.failure_count;
+                for progress in decision.progress {
+                    emit(progress);
+                }
+                if decision.result? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    Ok(false)
+}
+
 async fn execute_sql_file_statement_with_executor(
     state: &AppState,
     request: &SqlFileRequest,
@@ -2946,12 +3228,9 @@ async fn execute_sql_file_statement_with_executor(
     statement_index: usize,
     mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     pinned_session_id: Option<&str>,
-) -> Result<QueryResult, SqlFileStatementError> {
+) -> Result<QueryResult, String> {
     if let Some(mysql_executor) = mysql_executor {
-        mysql_executor
-            .execute_statement(state, request, sql, token, statement_index)
-            .await
-            .map_err(|detail| SqlFileStatementError { detail, session_usable: mysql_executor.conn.is_some() })
+        mysql_executor.execute_statement(state, request, sql, token, statement_index).await
     } else {
         execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id).await
     }
@@ -2964,16 +3243,14 @@ async fn execute_sql_file_statement(
     token: &CancellationToken,
     statement_index: usize,
     pinned_session_id: Option<&str>,
-) -> Result<QueryResult, SqlFileStatementError> {
+) -> Result<QueryResult, String> {
     if let Some(session_id) = request.txn_session_id.as_deref() {
-        let schema = sql_file_transaction_schema(state, request).await.map_err(SqlFileStatementError::stop)?;
+        let schema = sql_file_transaction_schema(state, request).await?;
         let mut results =
             execute_in_manual_transaction(state, session_id, sql, &request.database, schema.as_deref(), Some(1))
-                .await
-                .map_err(SqlFileStatementError::stop)?
+                .await?
                 .into_iter();
-        let mut result =
-            results.next().ok_or_else(|| SqlFileStatementError::stop("SQL file statement returned no result"))?;
+        let mut result = results.next().ok_or("SQL file statement returned no result")?;
         for next in results {
             result.affected_rows += next.affected_rows;
             result.execution_time_ms += next.execution_time_ms;
@@ -2993,14 +3270,11 @@ async fn execute_sql_file_statement(
         })
     };
 
-    let (db_type, timeout_secs) = {
+    let timeout_secs = {
         let configs = state.configs.read().await;
-        configs
-            .get(&request.connection_id)
-            .map(|config| (Some(config.db_type), Some(config.effective_query_timeout_secs())))
-            .unwrap_or_default()
+        configs.get(&request.connection_id).map(|config| config.effective_query_timeout_secs())
     };
-    let result = execute_sql_statement_with_options_typed(
+    let result = execute_sql_statement_with_options(
         state,
         &request.connection_id,
         &request.database,
@@ -3017,14 +3291,7 @@ async fn execute_sql_file_statement(
     .await;
 
     cancel_task.abort();
-    result.map_err(|error| {
-        let session_usable = match &error {
-            QueryExecutionError::Canceled { .. } | QueryExecutionError::Timeout(_) => false,
-            QueryExecutionError::Agent(error) if error.category() == Some(AgentErrorCategory::Connection) => false,
-            _ => query_execution_error_action(db_type, &error) == PoolErrorAction::Keep,
-        };
-        SqlFileStatementError { detail: error.into_legacy_string(), session_usable }
-    })
+    result
 }
 
 fn sql_file_statement_execution_id(parent_execution_id: &str, statement_index: usize) -> String {
@@ -3177,6 +3444,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         // Non-MySQL auto-commit files must keep BEGIN/COMMIT on one connection.
@@ -3206,6 +3474,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         let mut events = Vec::new();
@@ -3563,6 +3832,7 @@ mod tests {
                 skip_relational_constraints: false,
                 failure_log_enabled: true,
                 resolve_includes: false,
+                mysql_disable_autocommit: false,
                 encoding: Default::default(),
             };
             let token = CancellationToken::new();
@@ -4233,6 +4503,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         let mut progress = Vec::new();

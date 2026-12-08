@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reactive } from "vue";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
-import { captureRowIdLocatorScope, markRowIdLocatorUnsupported, resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { markRowIdLocatorUnsupported, resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import type { DataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
-import { useConnectionStore } from "@/stores/connectionStore";
 import type { QueryTab, TreeNode } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
@@ -37,7 +36,6 @@ vi.mock("@/stores/connectionStore", () => ({
     warmConnection: mocks.warmConnection,
     connectionIdentifierQuote: () => undefined,
     metadataGenerationFor: () => mocks.metadataGeneration,
-    connectionStateRevision: () => mocks.metadataGeneration,
   }),
 }));
 
@@ -336,7 +334,7 @@ describe("useSidebarDataOpenRuntime", () => {
     mocks.executeTabSql.mockImplementationOnce(async (tabId: string, sql: string) => {
       const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
       tab.lastExecutedSql = sql;
-      tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+      tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
       tab.resultViewGeneration = "failed-locator";
       tab.isExecuting = false;
       tab.executionId = undefined;
@@ -364,7 +362,7 @@ describe("useSidebarDataOpenRuntime", () => {
     expect(tab.sql).toBe("SELECT 'newer'");
     expect(tab.result?.columns).toEqual(["newer"]);
     expect(mocks.executeTabSql).toHaveBeenCalledTimes(1);
-    expect(rowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), "connection-1"))).toBe(false);
+    expect(rowIdLocatorUnsupported("connection-1")).toBe(false);
   });
 
   it("does not start a row-id fallback when the failed execution was superseded before publishing", async () => {
@@ -400,7 +398,7 @@ describe("useSidebarDataOpenRuntime", () => {
     expect(mocks.buildTableSelectSql).toHaveBeenCalledTimes(1);
     expect(mocks.executeTabSql).toHaveBeenCalledTimes(1);
     expect(tab.sql).toBe("SELECT 'newer'");
-    expect(rowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), "connection-1"))).toBe(false);
+    expect(rowIdLocatorUnsupported("connection-1")).toBe(false);
   });
 
   it("still lands preparation failures while the flow owns the tab", async () => {
@@ -473,7 +471,7 @@ describe("useSidebarDataOpenRuntime", () => {
           new Promise<boolean>((resolve) => {
             releaseLocatorFailure = () => {
               const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
-              tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+              tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
               tab.resultViewGeneration = "failed-locator";
               tab.isExecuting = false;
               tab.executionId = undefined;
@@ -492,7 +490,7 @@ describe("useSidebarDataOpenRuntime", () => {
 
     const open = useSidebarDataOpenRuntime().openData(tableNode);
     await vi.waitFor(() => expect(mocks.executeTabSql).toHaveBeenCalledTimes(1));
-    markRowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), "connection-1"));
+    markRowIdLocatorUnsupported("connection-1");
     releaseLocatorFailure();
     await open;
 
@@ -511,7 +509,7 @@ describe("useSidebarDataOpenRuntime", () => {
     mocks.executeTabSql
       .mockImplementationOnce(async (tabId: string) => {
         const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
-        tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+        tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
         tab.resultViewGeneration = "failed-locator";
         tab.isExecuting = false;
         tab.executionId = undefined;

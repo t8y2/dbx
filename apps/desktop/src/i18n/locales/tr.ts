@@ -1,4 +1,4 @@
-import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuTr as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/tr";
@@ -8635,9 +8635,6 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Sınırsız",
     queryExportKeysetOptimizationEnabled: "Keyset iyileştirmesini dene",
     queryExportKeysetOptimizationEnabledDescription: "Yalnızca güvenle tanınan tek tablolu sorgular için geçerlidir; karmaşık sorgular otomatik olarak geri döner.",
-    tableExportStreamingEnabled: "Akış ile dışa aktarma (deneysel)",
-    tableExportStreamingEnabledDescription:
-      "Sorguyu yalnızca bir kez çalıştırır ve sayfalanmış SQL’i yeniden çalıştırmak yerine satırları sunucu tarafı imleçten akış halinde iletir; bu, büyük dışa aktarmalar için daha hızlıdır. Şu anda yalnızca HighGo için geçerlidir; sorun yaşarsanız önceki yönteme dönmek için bunu kapatın.",
     preferredExportPath: "Tercih edilen dışa aktarma yolu",
     preferredExportPathDescription: "Veri dışa aktarmaları için varsayılan dizin. Boş bırakıldığında son kullanılan dışa aktarma yolu kullanılır.",
     preferredExportPathPlaceholder: "Ayarlanmadı (son dışa aktarma yolunu kullan)",

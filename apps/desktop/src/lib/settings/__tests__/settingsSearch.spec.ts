@@ -482,7 +482,6 @@ describe("settings search", () => {
       { titleKey: "settings.exportRowLimitEnabled", category: "data", targetId: "data" },
       { titleKey: "settings.exportRowLimit", category: "data", targetId: "data" },
       { titleKey: "settings.queryExportKeysetOptimizationEnabled", category: "data", targetId: "data" },
-      { titleKey: "settings.tableExportStreamingEnabled", category: "data", targetId: "data" },
       { titleKey: "ai.defaultAiMode", category: "ai", targetId: "ai" },
       { titleKey: "ai.defaultAutoRouting", category: "ai", targetId: "ai" },
       { titleKey: "ai.includeQueryResult", category: "ai", targetId: "ai" },

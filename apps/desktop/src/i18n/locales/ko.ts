@@ -1,4 +1,4 @@
-import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { withEnglishFallback } from "./fallback";
@@ -11328,8 +11328,6 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "마지막 편집 위치로 이동",
     shortcutToggleLineCommentAndAdvance: "줄 주석 전환 및 다음 줄로 이동",
     mcpToolQuery: "읽기 전용 SQL 쿼리 실행",
-    tableExportStreamingEnabled: "스트리밍 내보내기(실험적)",
-    tableExportStreamingEnabledDescription: "결과 집합을 내보낼 때 쿼리를 한 번만 실행하고 서버 측 커서에서 데이터를 배치로 가져와 페이지별로 SQL을 반복 실행하지 않으므로 대용량 데이터에서 더 빠릅니다. 현재 HighGo에만 적용됩니다. 문제가 발생하면 이 스위치를 끄고 기존 방식을 사용하십시오.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

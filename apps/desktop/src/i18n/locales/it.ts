@@ -1,4 +1,4 @@
-import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuIt as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogIt as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { withEnglishFallback } from "./fallback";
@@ -11218,9 +11218,6 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Vai all'ultima posizione di modifica",
     shortcutToggleLineCommentAndAdvance: "Attiva/disattiva commento riga e passa alla riga successiva",
     mcpToolQuery: "Esegui query SQL di sola lettura",
-    tableExportStreamingEnabled: "Esportazione in streaming (sperimentale)",
-    tableExportStreamingEnabledDescription:
-      "Quando si esporta un set di risultati, viene eseguita una sola query e i dati vengono recuperati in batch tramite un cursore lato server, evitando l'esecuzione ripetuta di SQL per pagina; più veloce con grandi volumi di dati. Attualmente è efficace solo per HighGo; in caso di problemi, è possibile disattivare questa opzione per ripristinare il metodo precedente.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

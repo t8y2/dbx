@@ -1,4 +1,4 @@
-import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
+﻿import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
 import docs from "./docs/fr";
@@ -10790,9 +10790,6 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Illimité",
     queryExportKeysetOptimizationEnabled: "Essayer l’optimisation par keyset",
     queryExportKeysetOptimizationEnabledDescription: "S’applique uniquement aux requêtes sur une seule table reconnues de façon sûre ; les requêtes complexes reviennent automatiquement au comportement standard.",
-    tableExportStreamingEnabled: "Export en streaming (expérimental)",
-    tableExportStreamingEnabledDescription:
-      "Exécute la requête une seule fois et diffuse les lignes depuis un curseur côté serveur au lieu de réexécuter le SQL paginé, ce qui est plus rapide pour les exports volumineux. S’applique actuellement uniquement à HighGo ; en cas de problème, désactivez cette option pour revenir à la méthode précédente.",
     preferredExportPath: "Chemin d’export préféré",
     preferredExportPathDescription: "Répertoire par défaut pour les exports de données. Si vide, le dernier chemin d’export utilisé est employé.",
     preferredExportPathPlaceholder: "Non défini (utiliser le dernier chemin d’export)",

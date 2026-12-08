@@ -1,4 +1,4 @@
-import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuAz as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/az";
@@ -8710,9 +8710,6 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Məhdudiyyətsiz",
     queryExportKeysetOptimizationEnabled: "Açar dəsti optimallaşdırmasını sına",
     queryExportKeysetOptimizationEnabledDescription: "Yalnız etibarlı şəkildə tanınan tək cədvəlli sorğulara tətbiq edilir; mürəkkəb sorğular avtomatik olaraq adi üsula qayıdır.",
-    tableExportStreamingEnabled: "Axın ilə eksport (eksperimental)",
-    tableExportStreamingEnabledDescription:
-      "Sorğunu yalnız bir dəfə icra edir və səhifələnmiş SQL-i təkrar-təkrar icra etmək əvəzinə sətirləri server tərəfli kursorla axın şəklində ötürür; bu, böyük eksportlar üçün daha sürətlidir. Hazırda yalnız HighGo üçün tətbiq olunur; problem yaransanız, əvvəlki üsula qayıtmaq üçün bunu söndürün.",
     preferredExportPath: "Üstünlük verilən ixrac yolu",
     preferredExportPathDescription: "Məlumatların ixracı üçün standart qovluq. Boş olduqda son istifadə edilmiş ixrac yolu istifadə olunur.",
     preferredExportPathPlaceholder: "Təyin edilməyib (son ixrac yolunu istifadə edin)",

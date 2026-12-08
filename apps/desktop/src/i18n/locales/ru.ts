@@ -1,4 +1,4 @@
-import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { withEnglishFallback } from "./fallback";
@@ -12823,9 +12823,6 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Перейти к последнему месту редактирования",
     shortcutToggleLineCommentAndAdvance: "Переключить комментарий строки и перейти к следующей строке",
     mcpToolQuery: "Выполнить SQL-запрос только для чтения",
-    tableExportStreamingEnabled: "Потоковый экспорт (экспериментально)",
-    tableExportStreamingEnabledDescription:
-      "При экспорте результирующего набора запрос выполняется только один раз, а данные извлекаются пакетами через серверный курсор, что позволяет избежать повторного выполнения SQL для каждой страницы и ускоряет работу с большими объёмами данных. В настоящее время работает только для HighGo; при возникновении ошибок можно отключить этот переключатель и вернуться к прежнему способу.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

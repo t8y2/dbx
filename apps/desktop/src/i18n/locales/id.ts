@@ -1,4 +1,4 @@
-import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuId as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/id";
@@ -9535,9 +9535,6 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Tanpa Batas",
     queryExportKeysetOptimizationEnabled: "Coba optimasi keyset",
     queryExportKeysetOptimizationEnabledDescription: "Hanya berlaku untuk kueri tabel tunggal yang dapat dikenali dengan aman; kueri yang kompleks otomatis kembali ke cara biasa.",
-    tableExportStreamingEnabled: "Ekspor streaming (eksperimental)",
-    tableExportStreamingEnabledDescription:
-      "Menjalankan kueri sekali dan mengalirkan baris dari kursor sisi server alih-alih menjalankan ulang SQL berhalaman, sehingga lebih cepat untuk ekspor berukuran besar. Saat ini hanya berlaku untuk HighGo; jika mengalami masalah, matikan opsi ini untuk kembali ke metode sebelumnya.",
     preferredExportPath: "Jalur ekspor pilihan",
     preferredExportPathDescription: "Direktori default untuk ekspor data. Jika kosong, jalur ekspor terakhir yang digunakan akan dipakai.",
     preferredExportPathPlaceholder: "Belum diatur (gunakan jalur ekspor terakhir)",

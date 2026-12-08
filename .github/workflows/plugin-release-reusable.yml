@@ -42,12 +42,12 @@ on:
         type: string
       sdk-ref:
         description: DBX tag or commit used only when installing the plugin CLI from source
-        default: plugin-cli-v0.1.10
+        default: plugin-cli-v0.1.11
         required: false
         type: string
       plugin-cli-version:
         description: Published @dbx-app/plugin-cli version used to package the plugin
-        default: "0.1.10"
+        default: "0.1.11"
         required: false
         type: string
       install-plugin-cli:
@@ -244,6 +244,24 @@ jobs:
             targets.add(artifact.target);
             return artifact;
           }).sort((left, right) => left.target.localeCompare(right.target));
+
+          // Optional provenance written by newer CLIs: every target must come from one commit,
+          // and a build from a dirty working tree is called out because its bytes match no commit.
+          const revisions = new Set();
+          for (const artifact of artifacts) {
+            const source = artifact.source;
+            if (source === undefined) continue;
+            if (!source || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(source.revision || "") || typeof source.dirty !== "boolean") {
+              throw new Error(`Invalid source metadata in the ${artifact.target} candidate`);
+            }
+            if (source.dirty) {
+              console.log(`::warning file=release-candidates.json::${artifact.target} was built from a git working tree with uncommitted changes (revision ${source.revision}); the published bytes may not match any commit`);
+            }
+            revisions.add(source.revision);
+          }
+          if (revisions.size > 1) {
+            throw new Error(`Candidate targets were built from different source revisions: ${[...revisions].join(", ")}`);
+          }
 
           fs.writeFileSync("release-assets/release-candidates.json", `${JSON.stringify({ plugin: pluginIdentity, artifacts }, null, 2)}\n`);
           NODE

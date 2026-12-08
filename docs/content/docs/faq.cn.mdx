@@ -54,7 +54,9 @@ description: DBX 常见问题：连接数据保存在哪里、如何备份、如
 DBX_LINUX_FLOATING_FRAME=1 dbx
 ```
 
-若在 GNOME Wayland 上出现闪烁、内容消失或必须缩放窗口才能重绘，请完全退出 DBX（包括托盘），并使用 `DBX_LINUX_FLOATING_FRAME=0 dbx` 重新启动以强制使用不透明窗口。没有窗口合成时始终不启用浮动边框。AppImage 用户请将 `dbx` 替换为实际的 AppImage 文件路径。
+若在 GNOME Wayland 上出现闪烁、内容消失或必须缩放窗口才能重绘，请完全退出 DBX（包括托盘），并使用 `DBX_LINUX_FLOATING_FRAME=0 dbx` 重新启动以强制使用不透明窗口。没有窗口合成时始终不启用浮动边框；当 WebKitGTK 未使用 DMABuf 渲染器时（`WEBKIT_DISABLE_DMABUF_RENDERER` 被设为 `0` 以外的任意值，无论来自用户、FlatPark Flatpak 等打包封装脚本，还是 DBX 自身针对 NVIDIA、Nouveau、虚拟 GPU 和 AppImage 的兼容处理）也不会启用：在该渲染路径下透明窗口只会重绘受损区域，导致界面闪烁或只剩一条窄带。AppImage 用户请将 `dbx` 替换为实际的 AppImage 文件路径。Flatpak 用户请改用 `flatpak override --user --env=DBX_LINUX_FLOATING_FRAME=0 com.dbxio.dbx`。
+
+DBX 启动时会在终端输出窗口的创建方式：`[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`。反馈问题时请附上这一行。
 
 如果默认的不透明窗口仍有问题，请在反馈中提供 DBX 版本、安装方式、KDE/Plasma 版本、Wayland/X11 会话类型、显卡及驱动信息，以及系统 WebKitGTK 版本。
 

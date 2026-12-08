@@ -38,6 +38,8 @@ type fakeDriverState struct {
 	execStatements []string
 	execConnIDs    []int
 	execErrors     map[string]error
+	queryErrors    []error
+	queryCount     int
 }
 
 type fakeDriver struct{}
@@ -139,6 +141,12 @@ func (connection fakeConn) QueryContext(ctx context.Context, _ string, args []dr
 	state.queryArgs = len(args)
 	state.queryCtx = ctx
 	state.queryConnID = connection.id
+	state.queryCount++
+	if len(state.queryErrors) > 0 {
+		err := state.queryErrors[0]
+		state.queryErrors = state.queryErrors[1:]
+		return nil, err
+	}
 	return &fakeRows{count: state.rowCount}, nil
 }
 
@@ -5979,5 +5987,42 @@ func TestExecuteProcedureSurfacesErrorAfterFirstResultSet(t *testing.T) {
 		t.Fatal("expected executeQueryPage to surface the close error, got nil")
 	} else if !strings.Contains(err.Error(), "raise_exception") {
 		t.Fatalf("expected close error to propagate, got: %v", err)
+	}
+}
+
+func TestIsGokbProtocolDesync(t *testing.T) {
+	if !isGokbProtocolDesync(errors.New("kb: unexpected message 'C' in simple query execution")) {
+		t.Fatal("expected a gokb protocol desync error")
+	}
+	if !isGokbProtocolDesync(driver.ErrBadConn) {
+		t.Fatal("expected driver.ErrBadConn to count as a desync")
+	}
+	if isGokbProtocolDesync(errors.New(`kb: relation "x" does not exist`)) {
+		t.Fatal("a SQL error must not be treated as a protocol desync")
+	}
+	if isGokbProtocolDesync(nil) {
+		t.Fatal("nil must not be treated as a protocol desync")
+	}
+}
+
+func TestExecuteQueryRetriesOnceAfterGokbProtocolDesync(t *testing.T) {
+	db, state := openFakeDB(t, 1)
+	state.mu.Lock()
+	state.queryErrors = []error{errors.New("kb: unexpected message 'C' in simple query execution")}
+	state.mu.Unlock()
+	srv := newServer()
+	srv.db = db
+	result, err := srv.executeQuery(queryOptions{SQL: "SELECT 1", MaxRows: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected one row, got %d", len(result.Rows))
+	}
+	state.mu.Lock()
+	count := state.queryCount
+	state.mu.Unlock()
+	if count != 2 {
+		t.Fatalf("expected one retry (2 queries), got %d", count)
 	}
 }

@@ -4,6 +4,7 @@ import {
   copyNameForTreeNode,
   isDirectNavigationTreeNode,
   isRepeatableNavigationTreeNode,
+  normalizeSidebarTableDoubleClickAction,
   objectBrowserFilterForGroupNode,
   objectSourceKindForTreeNode,
   objectSourceTargetForTreeNode,
@@ -12,6 +13,8 @@ import {
   shouldBrowseObjectsOnDatabaseActivation,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -308,5 +311,30 @@ describe("treeNodeClick", () => {
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "table", connectionId: "c1" }, "postgres", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "nacos-namespace" }, "nacos", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "connection" }, undefined, true)).toBe(false);
+  });
+
+  it("normalizes the sidebar table double-click action and its legacy boolean", () => {
+    expect(normalizeSidebarTableDoubleClickAction("default")).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("new-tab")).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction("structure")).toBe("structure");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, true)).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, false)).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("structure", true)).toBe("structure");
+    for (const invalid of ["open", "", 0, 1, null, {}]) {
+      expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
+    }
+  });
+
+  it("maps sidebar table double-click preferences to pointer click and double-click policies", () => {
+    expect(sidebarTablePointerClickPolicy("default")).toBe("default");
+    expect(sidebarTablePointerClickPolicy("new-tab")).toBe("locate-only");
+    expect(sidebarTablePointerClickPolicy("structure")).toBe("locate-only");
+
+    expect(sidebarTablePointerDoubleClickPolicy("default", true)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("default", false)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", true)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", false)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", true)).toBe("open-structure");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", false)).toBe("open-data-reuse");
   });
 });

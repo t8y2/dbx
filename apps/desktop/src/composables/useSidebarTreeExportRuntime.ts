@@ -13,6 +13,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
@@ -21,7 +22,7 @@ import { sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import {
   isLoadingStructurePreview,
   showStructureDocCopyDialog,
@@ -36,6 +37,7 @@ import {
 } from "@/components/sidebar/sidebarTreeDialogState";
 import type { CsvQuoteMode } from "@/lib/export/csvQuoteMode";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
+import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
 import type { SqlInsertDialect } from "@/lib/export/sqlInsertMode";
 import { uuid } from "@/lib/common/utils";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
@@ -43,15 +45,14 @@ import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabase
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
+import { buildTableStructureCopyText, type TableStructureCopyFormat, type TableStructureCopyTarget } from "@/lib/table/tableStructureCopy";
 
-type StructureCopyFormat = "tsv" | "markdown";
+type TableExportSource = Pick<TreeNode, "id" | "label" | "schema" | "catalog" | "tableType"> & { connectionId: string; database: string };
 
-interface SidebarTreeExportRuntimeOptions {
-  activeNode: ShallowRef<TreeNode>;
+type SidebarTreeExportRuntimeOptions = {
   connectionStore: ReturnType<typeof useConnectionStore>;
   settingsStore: ReturnType<typeof useSettingsStore>;
-  acceptedSelectionIds: () => readonly string[] | null;
-}
+} & ({ activeNode: ShallowRef<TreeNode>; acceptedSelectionIds: () => readonly string[] | null } | { selectedTables: () => TableExportSource[] });
 
 interface SidebarTableExportTarget {
   nodeId: string;
@@ -90,21 +91,24 @@ function tableExportTargetCacheKey(target: Pick<SidebarTableExportTarget, "nodeI
  * their schema and fall back to numeric suffixes for remaining collisions.
  */
 function applyTableExportFileBaseNames(targets: readonly SidebarTableExportTarget[]): void {
+  if (targets.length < 2) return;
   const tableNameCounts = new Map<string, number>();
   for (const target of targets) tableNameCounts.set(target.tableName, (tableNameCounts.get(target.tableName) ?? 0) + 1);
 
   const usedNames = new Set<string>();
   for (const target of targets) {
-    const base = (tableNameCounts.get(target.tableName) ?? 0) > 1 && target.schema ? `${target.schema}.${target.tableName}` : target.tableName;
+    const qualified = (tableNameCounts.get(target.tableName) ?? 0) > 1 && target.schema ? `${target.schema}.${target.tableName}` : target.tableName;
+    const base = sanitizeExportBaseName(qualified) || "table";
     let name = base;
     let suffix = 2;
-    while (usedNames.has(name)) name = `${base}-${suffix++}`;
-    usedNames.add(name);
+    while (usedNames.has(name.normalize().toLowerCase())) name = `${base}-${suffix++}`;
+    usedNames.add(name.normalize().toLowerCase());
     target.fileNameBase = name;
   }
 }
 
 interface ExportTableDataOptions {
+  bigintAsText?: boolean;
   columnInfos?: ColumnInfo[];
   headerMode?: XlsxHeaderMode;
   autoFilter?: boolean;
@@ -130,7 +134,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   const { toast } = useToast();
   const tracker = useExportTracker();
   const { addTask: addExportTask, updateTableExportTask } = tracker;
-  const { activeNode, connectionStore, settingsStore } = options;
+  const { connectionStore, settingsStore } = options;
 
   async function saveFileContent(content: string, defaultFileName: string, filterName: string, filterExt: string) {
     if (isTauriRuntime()) {
@@ -160,11 +164,13 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   }
 
   function structureExportTargets(): Array<TreeNode & { connectionId: string; database: string }> {
-    return sidebarStructureExportTargets(activeNode.value, connectionStore.treeNodes, options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds);
+    if (!("activeNode" in options)) return [];
+    return sidebarStructureExportTargets(options.activeNode.value, connectionStore.treeNodes, options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds);
   }
 
-  function tableDataExportTargets(): Array<TreeNode & { connectionId: string; database: string }> {
-    return sidebarTableDataExportTargets(activeNode.value, connectionStore.treeNodes, options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds);
+  function tableDataExportTargets(): TableExportSource[] {
+    if ("selectedTables" in options) return options.selectedTables();
+    return sidebarTableDataExportTargets(options.activeNode.value, connectionStore.treeNodes, options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds);
   }
 
   let structureSource: Array<{ ddl: string; databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection> }> = [];
@@ -176,27 +182,29 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     structureTargets = [];
     isLoadingStructurePreview.value = false;
   }
-  watch(
-    showStructurePreviewDialog,
-    (visible) => {
-      if (!visible) invalidateStructureRequest();
-    },
-    { flush: "sync" },
-  );
-  if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
   function renderStructurePreview() {
     structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyDdlTextPreferences(ddl, databaseType, settingsStore.editorSettings)));
   }
-  watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql], () => {
-    if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
-  });
+  if ("activeNode" in options) {
+    watch(
+      showStructurePreviewDialog,
+      (visible) => {
+        if (!visible) invalidateStructureRequest();
+      },
+      { flush: "sync" },
+    );
+    if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
+    watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql], () => {
+      if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
+    });
 
-  watch(
-    () => settingsStore.editorSettings.separateDdlIndexes,
-    () => {
-      if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
-    },
-  );
+    watch(
+      () => settingsStore.editorSettings.separateDdlIndexes,
+      () => {
+        if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
+      },
+    );
+  }
 
   async function exportStructure() {
     await loadStructurePreview(structureExportTargets());
@@ -252,63 +260,28 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     return target.schema ? `${target.schema}.${target.label}` : target.label;
   }
 
-  function columnDocValue(value: unknown): string {
-    return value === null || value === undefined ? "" : String(value);
-  }
-
-  function tsvCell(value: unknown): string {
-    return columnDocValue(value).replace(/\t/g, " ").replace(/\r?\n/g, " ").trim();
-  }
-
-  function markdownCell(value: unknown): string {
-    return columnDocValue(value).replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>").trim();
-  }
-
-  function columnDocHeaders(includeTable: boolean): string[] {
-    const headers = [t("contextMenu.structureDocColumn"), t("contextMenu.structureDocType"), t("contextMenu.structureDocPrimaryKey"), t("contextMenu.structureDocNullable"), t("contextMenu.structureDocDefault"), t("contextMenu.structureDocComment")];
-    return includeTable ? [t("contextMenu.structureDocTable"), ...headers] : headers;
-  }
-
-  function columnDocCells(target: TreeNode & { connectionId: string }, column: ColumnInfo, includeTable: boolean): unknown[] {
-    const config = connectionStore.getConfig(target.connectionId);
-    const isGaussdbM = effectiveDatabaseTypeForConnection(config) === "gaussdb" && config?.driver_profile?.toLowerCase() === "gaussdb-m";
-    const sourceDataType = column.data_type;
-    const dataType = isGaussdbM && sourceDataType ? gaussdbMTypeDisplayName(sourceDataType) : sourceDataType;
-    const cells = [column.name, dataType, column.is_primary_key ? t("contextMenu.structureDocYes") : t("contextMenu.structureDocNo"), column.is_nullable ? t("contextMenu.structureDocYes") : t("contextMenu.structureDocNo"), column.column_default, column.comment];
-    return includeTable ? [structureTargetName(target), ...cells] : cells;
-  }
-
   async function tableColumnsForStructureCopy(target: TreeNode & { connectionId: string; database: string }): Promise<ColumnInfo[]> {
     await connectionStore.ensureConnected(target.connectionId);
     return api.getColumns(target.connectionId, target.database, target.schema || target.database, target.label);
   }
 
-  async function buildStructureCopyText(format: StructureCopyFormat): Promise<string> {
+  async function buildStructureCopyText(format: TableStructureCopyFormat): Promise<string> {
     const targets = structureExportTargets();
-    if (!targets.length) return "";
-    const includeTable = targets.length > 1;
-    const headers = columnDocHeaders(includeTable);
-
-    if (format === "tsv") {
-      const lines = [headers.map(tsvCell).join("\t")];
-      for (const target of targets) {
-        const columns = await tableColumnsForStructureCopy(target);
-        for (const column of columns) lines.push(columnDocCells(target, column, includeTable).map(tsvCell).join("\t"));
-      }
-      return `${lines.join("\n")}\n`;
-    }
-
-    const tables: string[] = [];
-    const markdownHeaders = columnDocHeaders(false);
+    const copyTargets: TableStructureCopyTarget[] = [];
     for (const target of targets) {
-      const columns = await tableColumnsForStructureCopy(target);
-      const tableLines = [`### ${markdownCell(structureTargetName(target))}`, "", `| ${markdownHeaders.map(markdownCell).join(" | ")} |`, `| ${markdownHeaders.map(() => "---").join(" | ")} |`, ...columns.map((column) => `| ${columnDocCells(target, column, false).map(markdownCell).join(" | ")} |`)];
-      tables.push(tableLines.join("\n"));
+      const config = connectionStore.getConfig(target.connectionId);
+      const databaseType = effectiveDatabaseTypeForConnection(config);
+      const isGaussdbM = databaseType === "gaussdb" && config?.driver_profile?.toLowerCase() === "gaussdb-m";
+      copyTargets.push({
+        name: structureTargetName(target),
+        columns: await tableColumnsForStructureCopy(target),
+        columnType: (column) => (isGaussdbM && column.data_type ? gaussdbMTypeDisplayName(column.data_type) : displayColumnDataType(databaseType, column.data_type)),
+      });
     }
-    return `${tables.join("\n\n")}\n`;
+    return buildTableStructureCopyText(format, copyTargets, t);
   }
 
-  async function copyStructureAs(format: StructureCopyFormat) {
+  async function copyStructureAs(format: TableStructureCopyFormat) {
     let text = "";
     try {
       text = await buildStructureCopyText(format);
@@ -372,6 +345,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (format === "json") return "JSON";
     if (format === "ndjson") return "NDJSON";
     if (format === "bson" || format === "bson.gz") return "MongoDB BSON dump";
+    if (format === "js") return "MongoDB JavaScript (mongosh)";
     if (format === "xlsx") return "Excel";
     return "SQL";
   }
@@ -508,8 +482,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     });
   }
 
-  function tableExportTargetFromNode(node: TreeNode): SidebarTableExportTarget | null {
-    if (!node.connectionId || !node.database) return null;
+  function tableExportTargetFromNode(node: TableExportSource): SidebarTableExportTarget | null {
     const connectionId = node.connectionId;
     const database = node.database;
     const config = connectionStore.getConfig(connectionId);
@@ -551,7 +524,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   }
 
   async function exportTableData(target: SidebarTableExportTarget, format: "csv" | "xlsx" | "sql", exportOptions: ExportTableDataOptions = {}) {
-    const { columnInfos, headerMode = "name", autoFilter = true, outputDirectory, suppressDoneToast = false, insertDialect = "source", operation } = exportOptions;
+    const { columnInfos, headerMode = "name", autoFilter = true, bigintAsText, outputDirectory, suppressDoneToast = false, insertDialect = "source", operation } = exportOptions;
     const { connectionId, database } = target;
 
     let task: ExportTask | null = null;
@@ -586,7 +559,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         } else {
           const comments = result.columns.map((name) => exportColumnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
-          await read(() => api.exportQueryResultXlsx(outputPath, target.tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, target.dateTimeFormat, xlsxHeaderUsesCommentRows(headerMode)));
+          await read(() =>
+            api.exportQueryResultXlsx(outputPath, target.tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, target.dateTimeFormat, xlsxHeaderUsesCommentRows(headerMode), ...xlsxBigintAsTextArgument(bigintAsText)),
+          );
         }
         currentTask.status = "Done";
         currentTask.rowsExported = result.rows.length;
@@ -628,8 +603,11 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         csvQuoteMode: target.csvQuoteMode,
         nullLiteral: target.nullLiteral,
         columns: queryColumns,
+        columnTypes: format === "xlsx" && target.databaseType === "postgres" ? exportColumnInfos?.map((column) => (column.data_type.trim().toLowerCase() === "bytea" ? column.data_type : undefined)) : undefined,
         columnComments,
+        ...(format === "xlsx" && bigintAsText && exportColumnInfos && { columnTypes: exportColumnInfos.map((column) => column.data_type) }),
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+        ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         primaryKeys,
         primaryKeyMode: target.primaryKeyMode,
@@ -811,8 +789,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportQueuedMongoCollection(outputFormat: "csv" | "ndjson" | "bson" | "bsonGzip") {
-    const node = activeNode.value;
+  async function exportQueuedMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
+    if (!("activeNode" in options)) return;
+    const node = options.activeNode.value;
     if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;
     const connectionId = node.connectionId;
     const database = node.database;
@@ -890,9 +869,10 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportMongoCollection(outputFormat: "csv" | "ndjson" | "bson" | "bsonGzip") {
+  async function exportMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
+    if (!("activeNode" in options)) return;
     if (isTauriRuntime()) return exportQueuedMongoCollection(outputFormat);
-    const node = activeNode.value;
+    const node = options.activeNode.value;
     if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;
     const format: api.MongoExportFormat = outputFormat === "bsonGzip" ? "bson" : outputFormat;
     const fileExtension = outputFormat === "bsonGzip" ? "bson.gz" : outputFormat;
@@ -998,7 +978,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const outputDirectory = await resolveMultiTableExportDirectory(targets.length);
     if (outputDirectory === null) return;
 
-    if (mode) return submitTableExports(targets, "xlsx", outputDirectory, mode, (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter }));
+    if (mode) return submitTableExports(targets, "xlsx", outputDirectory, mode, (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter, bigintAsText: xlsxOptions.bigintAsText }));
 
     let exported = 0;
     for (const target of targets) {
@@ -1007,6 +987,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
           columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)),
           headerMode: xlsxOptions.headerMode,
           autoFilter: xlsxOptions.autoFilter,
+          bigintAsText: xlsxOptions.bigintAsText,
           outputDirectory,
           suppressDoneToast: targets.length > 1,
         })

@@ -45,10 +45,13 @@ function mountMenu(layout: "full" | "grouped" = "full") {
     copyCurrentStatementFromContextMenu: vi.fn(),
     emitContextObjectAction: vi.fn(),
     openCodeSnapshot: vi.fn(),
+    openClipboardCompare: vi.fn(),
     sendSelectionToAi: vi.fn(),
     toggleFoldFromContextMenu: vi.fn(),
     foldAllFromContextMenu: vi.fn(),
     unfoldAllFromContextMenu: vi.fn(),
+    undoFromContextMenu: vi.fn(),
+    redoFromContextMenu: vi.fn(),
   } satisfies QueryEditorContextMenuActions;
   const onClose = vi.fn();
   let synchronize = () => {};
@@ -319,6 +322,40 @@ describe("QueryEditor extracted context menu", () => {
     await open();
     button(label).click();
     expect(actions[action]).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Compare with Clipboard only while the editor has content, even when read-only", async () => {
+    const { state, actions, open } = mountMenu();
+    state.readOnly = true;
+    await open();
+    expect(button("editor.contextMenu.compareWithClipboard").disabled).toBe(true);
+
+    await open(() => {
+      state.hasContent = true;
+    });
+    expect(button("editor.contextMenu.compareWithClipboard").disabled).toBe(false);
+    button("editor.contextMenu.compareWithClipboard").click();
+    expect(actions.openClipboardCompare).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["full", "grouped"] as const)("offers Undo and Redo only while there is something to step through (%s menu)", async (layout) => {
+    const { state, actions, open } = mountMenu(layout);
+    await open();
+    expect(button("settings.shortcutUndo").disabled).toBe(true);
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+
+    await open(() => {
+      state.canUndo = true;
+    });
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+    button("settings.shortcutUndo").click();
+    expect(actions.undoFromContextMenu).toHaveBeenCalledTimes(1);
+
+    await open(() => {
+      state.canRedo = true;
+    });
+    button("settings.shortcutRedo").click();
+    expect(actions.redoFromContextMenu).toHaveBeenCalledTimes(1);
   });
 
   it("enables explain plan only when executable SQL exists and explain is permitted", async () => {

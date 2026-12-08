@@ -113,6 +113,7 @@ function mountBar(
           contextMenu: {
             splitTab: "Split",
             batchCloseTabs: "Close multiple tabs",
+            customizeTabMenu: "Customize Tab Menu…",
             copyTabName: "Copy tab name",
             splitRight: "Split right",
             splitDown: "Split down",
@@ -126,6 +127,8 @@ function mountBar(
             closeOtherTabs: "Close other tabs",
             closeLeftTabs: "Close left tabs",
             closeRightTabs: "Close right tabs",
+            closeTabsAbove: "Close tabs above",
+            closeTabsBelow: "Close tabs below",
             closeAllTabs: "Close all tabs",
             saveAllTabs: "Save all tabs",
             pinTab: "Pin",
@@ -189,6 +192,39 @@ describe("EditorGroupTabBar behavior", () => {
     vi.restoreAllMocks();
     pinia = createPinia();
     setActivePinia(pinia);
+  });
+
+  it.each([{ deltaY: 80 }, { deltaY: 80, shiftKey: true }, { deltaX: 80 }])("scrolls only the overflowing fixed row with %o", async (wheel) => {
+    const store = useQueryStore();
+    useSettingsStore().editorSettings.tabGroupRows = "single";
+    const pinned = store.createTab("pg-1", "app", "Pinned");
+    const regular = store.createTab("pg-1", "app", "Regular");
+    store.togglePinnedTab(pinned);
+    const { app, host } = mountBar(store.groups[0].id, [pinned, regular], regular, pinia);
+    try {
+      await settle();
+      const fixedRow = tabPill(host, pinned).closest<HTMLElement>(".tab-section--horizontal")!;
+      const regularRow = tabPill(host, regular).closest<HTMLElement>(".tab-section--horizontal")!;
+      expect(fixedRow).not.toBe(regularRow);
+      for (const row of [fixedRow, regularRow]) {
+        Object.defineProperties(row, { clientWidth: { value: 120 }, scrollWidth: { value: 360, configurable: true } });
+        row.scrollLeft = 0;
+      }
+      const event = new WheelEvent("wheel", { ...wheel, bubbles: true, cancelable: true });
+      tabPill(host, pinned).dispatchEvent(event);
+      expect(fixedRow.scrollLeft).toBe(80);
+      expect(regularRow.scrollLeft).toBe(0);
+      expect(event.defaultPrevented).toBe(true);
+      regularRow.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true }));
+      expect(regularRow.scrollLeft).toBe(0);
+      fixedRow.scrollLeft = 0;
+      Object.defineProperty(fixedRow, "scrollWidth", { value: 120, configurable: true });
+      fixedRow.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true }));
+      expect(fixedRow.scrollLeft).toBe(0);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 
   it.each(["pointerup", "pointercancel", "blur", "unmount"])("blocks content selection from pointerdown until %s", async (ending) => {
@@ -284,6 +320,151 @@ describe("EditorGroupTabBar behavior", () => {
     expect(newQueryButton?.classList.contains("right-7")).toBe(true);
     expect(actionControls).not.toBeNull();
     expect(overflowControl?.classList.contains("right-0")).toBe(true);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query slot out of flow before any overflow is measured", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "scroll";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // happy-dom cannot report overflow, so this is the "fits" branch. The button
+    // must already occupy its reserved slot: letting it enter/leave flow changed
+    // the measured strip width by 16px, which flipped showOverflowControl every
+    // frame and made the icon flicker at a nearly full row (#16019).
+    const actionControls = host.querySelector<HTMLElement>(".has-tab-action-controls");
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    expect(actionControls, "the action slot must be reserved for as long as the button exists").not.toBeNull();
+    expect(button.classList.contains("absolute"), "the button must stay an overlay, never in flow").toBe(true);
+    expect(button.classList.contains("right-7")).toBe(true);
+    expect(button.classList.contains("mx-0.5")).toBe(false);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the pinned row's overflow gutter independent of the overflow state", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "scroll";
+    settings.editorSettings.tabPlacement = "top";
+    const pinnedId = store.createTab("pg-1", "app", "Pinned", "query");
+    const regularId = store.createTab("pg-1", "app", "Regular", "query");
+    store.tabs.find((tab) => tab.id === pinnedId)!.pinned = true;
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [pinnedId, regularId], regularId, pinia, undefined, undefined, actions);
+    await settle();
+
+    // The first row shares its right edge with the action controls. Its
+    // reservation changes the row's measured width, so it must not follow
+    // showOverflowControl (#16019).
+    const frames = Array.from(host.querySelectorAll<HTMLElement>(".tab-section-frame"));
+    expect(frames).toHaveLength(2);
+    expect(frames[0]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(true);
+    expect(frames[1]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query button in flow in wrap layout", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Wrap layout has no overflow arrow, so nothing needs a reserved overlay
+    // slot; the button keeps trailing the multi-row strip in flow.
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    expect(button.classList.contains("absolute")).toBe(false);
+    expect(button.classList.contains("mx-0.5")).toBe(true);
+    expect(host.querySelector(".has-tab-action-controls")).toBeNull();
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("keeps the new query and tab-list controls in separate slots in two-row wrap", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const id = store.createTab("pg-1", "app", "users", "data", "public");
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    actions.newQuery = vi.fn();
+    const { app, host } = mountBar(store.groups[0].id, [id], id, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Two-row mode keeps the tab-list arrow visible even with wrap enabled, so
+    // the button must stay in the reserved overlay slot at right-7 instead of
+    // flowing to the right edge under the arrow at right-0.
+    const button = host.querySelector<HTMLButtonElement>("[data-new-query-tab]")!;
+    const overflowControl = host.querySelector<HTMLElement>(".tab-overflow-control");
+    expect(button.classList.contains("absolute")).toBe(true);
+    expect(button.classList.contains("right-7")).toBe(true);
+    expect(button.classList.contains("mx-0.5")).toBe(false);
+    expect(host.querySelector(".has-tab-action-controls")).not.toBeNull();
+    expect(overflowControl).not.toBeNull();
+
+    // Each control keeps its own slot: the arrow lives at right-0, the button
+    // at right-7, so the arrow's overlay cannot swallow the new-query click.
+    expect(overflowControl!.classList.contains("right-0")).toBe(true);
+    button.click();
+    expect(actions.newQuery).toHaveBeenCalledExactlyOnceWith(store.groups[0].id);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it("does not reserve the overflow gutter on pinned rows in wrap layout", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const pinnedId = store.createTab("pg-1", "app", "Pinned", "query");
+    const regularId = store.createTab("pg-1", "app", "Regular", "query");
+    store.tabs.find((tab) => tab.id === pinnedId)!.pinned = true;
+    const actions = createNoopEditorToolbarActions();
+    actions.canNewQuery = ref(true);
+    const { app, host } = mountBar(store.groups[0].id, [pinnedId, regularId], regularId, pinia, undefined, undefined, actions);
+    await settle();
+
+    // Wrap mode renders neither the arrow nor the overlay button, so the 35px
+    // gutter would only steal width from the row.
+    const frames = Array.from(host.querySelectorAll<HTMLElement>(".tab-section-frame"));
+    expect(frames).toHaveLength(2);
+    expect(frames[0]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
+    expect(frames[1]!.classList.contains("tab-section-frame--with-overflow-control")).toBe(false);
 
     app.unmount();
     host.remove();
@@ -641,7 +822,7 @@ describe("EditorGroupTabBar behavior", () => {
     const { app, host } = mountBar(store.groups[0].id, [id], id, pinia);
     await settle();
     const items = (tabPill(host, id).closest(".ctx-menu-stub") as any).__ctxMenuItems.filter((item: any) => item.visible !== false);
-    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate"]);
+    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate", "", "Customize Tab Menu…"]);
     expect(items.find((item: any) => item.label === "Split").children.map((item: any) => item.label)).toEqual(["Split right", "Split down"]);
     expect(
       items
@@ -937,6 +1118,22 @@ describe("EditorGroupTabBar behavior", () => {
     host.remove();
   });
 
+  it.each(["left", "right"] as const)("uses above/below wording for batch close with the tab strip on the %s (#16111)", async (placement) => {
+    const store = useQueryStore();
+    useSettingsStore().editorSettings.tabPlacement = placement;
+    const firstId = store.createTab("pg-1", "app", "Query 1", "query");
+    const secondId = store.createTab("pg-1", "app", "Query 2", "query");
+    const { app, host } = mountBar(store.groups[0].id, [firstId, secondId], firstId, pinia);
+    await settle();
+
+    const items = (tabPill(host, secondId).closest(".ctx-menu-stub") as any).__ctxMenuItems;
+    const batchClose = items.find((item: any) => item.label === "Close multiple tabs");
+    expect(batchClose.children.filter((item: any) => item.visible !== false).map((item: any) => item.label)).toEqual(["Close other tabs", "Close tabs above", "Close tabs below", "Close all tabs"]);
+
+    app.unmount();
+    host.remove();
+  });
+
   it("shows locate current file menu item for saved sql tab and emits locate-sql-library-file", async () => {
     const store = useQueryStore();
     const queryTabId = store.createTab("pg-1", "app", "Query 1", "query");
@@ -955,7 +1152,7 @@ describe("EditorGroupTabBar behavior", () => {
     };
 
     const regularLocateItem = rawMenuFor(queryTabId).find((item) => item.label === "Locate current file");
-    expect(regularLocateItem?.visible).toBe(false);
+    expect(regularLocateItem).toBeUndefined();
 
     const savedSqlLocateItem = rawMenuFor(savedSqlTabId).find((item) => item.label === "Locate current file");
     expect(savedSqlLocateItem?.visible).toBe(true);
@@ -1020,6 +1217,76 @@ describe("active tab reveal scrolling (issue #12010)", () => {
     } finally {
       scrollIntoView.mockRestore();
       host.remove();
+    }
+  });
+
+  // Opening a plugin tab swaps the workspace to its content-suppressed branch,
+  // which mounts a new tab bar whose tab is already active. No activeTabId
+  // change follows, so the bar must reveal the active tab on mount (#14416).
+  it("reveals the active plugin tab on mount and when the same workbench is reopened", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "none";
+    const tabIds = Array.from({ length: 8 }, (_, index) => store.createTab("pg-1", "app", `Query ${index}`, "query"));
+    const activeTabId = store.openPluginWorkbench("com.example.toolbox", "toolbox");
+    tabIds.push(activeTabId);
+
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const requestAnimationFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    let mounted: Mounted | undefined;
+    try {
+      mounted = mountBar(store.groups[0]!.id, tabIds, activeTabId, pinia);
+      await settle();
+
+      const revealed = scrollIntoView.mock.contexts.map((element) => (element as HTMLElement).getAttribute("data-active-tab"));
+      expect(revealed).toContain("true");
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
+
+      scrollIntoView.mockClear();
+      expect(store.openPluginWorkbench("com.example.toolbox", "toolbox")).toBe(activeTabId);
+      await settle();
+
+      expect(scrollIntoView.mock.contexts).toContain(tabPill(mounted.host, activeTabId));
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
+    } finally {
+      mounted?.app.unmount();
+      mounted?.host.remove();
+      requestAnimationFrame.mockRestore();
+      scrollIntoView.mockRestore();
+    }
+  });
+
+  it("reveals an already-active special page in the two-row rail on mount", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    const tabId = store.createTab("pg-1", "app", "Query", "query");
+    const specialPageTabs = { settingsOpen: false, settingsActive: false, driverStoreOpen: false, driverStoreActive: false, pluginCenterOpen: true, pluginCenterActive: true, driverUpdateCount: 0 };
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    let mounted: Mounted | undefined;
+    try {
+      mounted = mountBar(store.groups[0]!.id, [tabId], null, pinia, undefined, specialPageTabs);
+      await settle();
+      const activePage = mounted.host.querySelector('[data-active-tab="true"][aria-label="Plugin Center"]');
+      expect(activePage).not.toBeNull();
+      expect(scrollIntoView.mock.contexts).toContain(activePage);
+    } finally {
+      mounted?.app.unmount();
+      mounted?.host.remove();
+      animation.mockRestore();
+      scrollIntoView.mockRestore();
     }
   });
 });

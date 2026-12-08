@@ -7,6 +7,7 @@ import type { ConnectionConfig, TreeNode } from "@/types/database";
 const badges = {
   mysql: { asset: "mysql", color: "#28d43b" },
   redis: { asset: "redis", color: "#983d48" },
+  valkey: { asset: "valkey", color: "#123678" },
   oracle: { asset: "oracle", color: "#ff003b" },
   sqlserver: { asset: "sqlserver", color: "#ffa600" },
   postgres: { asset: "postgres", color: "#3d6087" },

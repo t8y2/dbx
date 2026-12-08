@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import type { CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -51,16 +52,15 @@ import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import * as api from "@/lib/backend/api";
-import { externalSqlFileOpenErrorMessage } from "@/lib/sql/sqlFileOpen";
+import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { useSavedSqlStore, type SavedSqlFileSortMode, type SavedSqlFolderSortMode } from "@/stores/savedSqlStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { externalSqlEditorMaxBytes } from "@/lib/sql/sqlFileOpen";
 import { saveSqlFileOpenMode, useSqlFileOpenMode, type SqlFileOpenMode } from "@/lib/sqlFile/sqlFileInteraction";
 import { focusSidebarRenameInput } from "@/lib/sidebar/sidebarRenameFocus";
 import { savedSqlFolderBranchFileCount } from "@/lib/savedSql/savedSqlFolderCounts";
-import { collectSavedSqlDirectoryImportFiles } from "@/lib/savedSql/savedSqlDirectoryImport";
+import { collectBrowserSavedSqlDirectoryImportFiles, collectSavedSqlDirectoryImportFiles } from "@/lib/savedSql/savedSqlDirectoryImport";
 import { savedSqlBatchErrorMessage, savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { getSavedSqlDisplayMode, getSavedSqlExpandedConnectionIds, getSavedSqlExpandedFolderIds, saveSavedSqlDisplayMode, saveSavedSqlExpandedConnectionIds, saveSavedSqlExpandedFolderIds, type SavedSqlDisplayMode } from "@/lib/savedSql/savedSqlUiState";
@@ -68,7 +68,7 @@ import { ensureSqlExtension, extractCandidateDatabaseFromName, nextAvailableSqlN
 import { savedSqlImportTarget } from "@/lib/savedSql/savedSqlImportTarget";
 import { buildSavedSqlTreeRows, savedSqlFolderBranchMatches, type SavedSqlTreeRow, type SavedSqlTreeSortMode } from "@/lib/savedSql/savedSqlTreeRows";
 import { savedSqlExecutionTargetFromTab, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
-import { uniqueSavedSqlExportFileName, exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
+import { downloadSavedSqlArchive, uniqueSavedSqlExportFileName, exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { orderedListRangeAnchorIndex, orderedListSelectionIntent } from "@/lib/selection/orderedListSelection";
 import { resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { catalogDatabaseOptionsKey, normalizedQueryTabCatalog, queryCatalogSelectorVisible, useDatabaseOptions } from "@/composables/useDatabaseOptions";
@@ -101,6 +101,8 @@ type DropPosition = "before" | "after" | "inside";
 
 const activeConnectionIds = computed(() => new Set(connectionStore.connections.map((c) => c.id)));
 const searchInput = ref<InstanceType<typeof SqlPanelSearch> | null>(null);
+const directoryInput = ref<HTMLInputElement | null>(null);
+let browserImportFolder: SavedSqlFolder | undefined;
 const searchInputPending = ref(false);
 const searchQuery = ref("");
 
@@ -187,7 +189,17 @@ function folderPath(folder: SavedSqlFolder) {
 }
 
 function sanitizeFileSystemSegment(name: string) {
-  return name.replace(/[<>:"/\\|?*\p{Cc}]/gu, "_").trim() || "untitled";
+  const segment = name.replace(/[<>:"/\\|?*\p{Cc}]/gu, "_").trim();
+  return segment && segment !== "." && segment !== ".." ? segment : "untitled";
+}
+
+function uniqueExportDirectoryName(name: string, takenNames: Set<string>) {
+  const base = sanitizeFileSystemSegment(name);
+  let path = base;
+  let index = 2;
+  while (takenNames.has(path.toLowerCase())) path = `${base} (${index++})`;
+  takenNames.add(path.toLowerCase());
+  return path;
 }
 
 function uniqueImportedName(name: string, takenNames: Set<string>) {
@@ -213,17 +225,53 @@ async function exportSingleFile(file: SavedSqlFile) {
   }
 }
 
-async function exportFolderContents(folder?: SavedSqlFolder) {
-  if (!isTauriRuntime()) {
-    toast(t("sqlLibrary.desktopOnly"), 4000);
-    return;
+async function writeSqlLibraryFolder(folder: SavedSqlFolder | undefined, path: string[], writeDirectory: (path: string[]) => Promise<void>, writeFile: (path: string[], content: string) => Promise<void>) {
+  await writeDirectory(path);
+  const exportedNames = new Set<string>();
+  for (const child of savedSqlStore.allFolders.filter((item) => (folder ? item.parentFolderId === folder.id : !item.parentFolderId))) {
+    const name = uniqueExportDirectoryName(child.name, exportedNames);
+    await writeSqlLibraryFolder(child, [...path, name], writeDirectory, writeFile);
   }
+  const files = folder ? savedSqlStore.filesInFolder(folder.id) : savedSqlStore.filesWithoutFolder();
+  if (!files.length) return;
+  const fileDirectory = [...path];
+  if (!folder) {
+    fileDirectory.push(uniqueExportDirectoryName(t("sqlLibrary.unfiled"), exportedNames));
+    await writeDirectory(fileDirectory);
+    exportedNames.clear();
+  }
+  for (const file of files) {
+    const loadedFile = await savedSqlStore.ensureFileContent(file.id);
+    if (!loadedFile) continue;
+    const fileName = uniqueSavedSqlExportFileName(loadedFile.name, exportedNames);
+    await writeFile([...fileDirectory, fileName], loadedFile.sql);
+  }
+}
 
+async function exportFolderContents(folder?: SavedSqlFolder) {
   try {
+    const rootDirName = sanitizeFileSystemSegment(folder?.name || t("savedSql.rootFolder"));
+    if (!isTauriRuntime()) {
+      const encoder = new TextEncoder();
+      const entries: Record<string, Uint8Array> = Object.create(null);
+      await writeSqlLibraryFolder(
+        folder,
+        [rootDirName],
+        async (path) => {
+          entries[`${path.join("/")}/`] = new Uint8Array();
+        },
+        async (path, content) => {
+          entries[path.join("/")] = encoder.encode(content);
+        },
+      );
+      await downloadSavedSqlArchive(entries, `${rootDirName}.zip`);
+      toast(t("sqlLibrary.exported"), 2000);
+      return;
+    }
+
     const { open } = await import("@tauri-apps/plugin-dialog");
     const { mkdir, writeTextFile } = await import("@tauri-apps/plugin-fs");
     const { join } = await import("@tauri-apps/api/path");
-
     const targetDir = await open({
       directory: true,
       multiple: false,
@@ -232,48 +280,12 @@ async function exportFolderContents(folder?: SavedSqlFolder) {
     });
     if (!targetDir || Array.isArray(targetDir)) return;
 
-    const rootDirName = sanitizeFileSystemSegment(folder?.name || t("savedSql.rootFolder"));
-    const rootDir = await join(targetDir, rootDirName);
-    await mkdir(rootDir, { recursive: true });
-
-    const writeFolder = async (libraryFolder: SavedSqlFolder, dir: string): Promise<void> => {
-      for (const child of savedSqlStore.allFolders.filter((item) => item.parentFolderId === libraryFolder.id)) {
-        const childDir = await join(dir, sanitizeFileSystemSegment(child.name));
-        await mkdir(childDir, { recursive: true });
-        await writeFolder(child, childDir);
-      }
-      const exportedNames = new Set<string>();
-      for (const file of savedSqlStore.filesInFolder(libraryFolder.id)) {
-        const loadedFile = await savedSqlStore.ensureFileContent(file.id);
-        if (!loadedFile) continue;
-        const filePath = await join(dir, uniqueSavedSqlExportFileName(file.name, exportedNames));
-        await writeTextFile(filePath, loadedFile.sql);
-      }
-    };
-
-    if (folder) {
-      await writeFolder(folder, rootDir);
-    } else {
-      for (const libraryFolder of savedSqlStore.allFolders.filter((item) => !item.parentFolderId)) {
-        const folderDir = await join(rootDir, sanitizeFileSystemSegment(libraryFolder.name));
-        await mkdir(folderDir, { recursive: true });
-        await writeFolder(libraryFolder, folderDir);
-      }
-
-      const unfiled = savedSqlStore.filesWithoutFolder();
-      if (unfiled.length > 0) {
-        const unfiledDir = await join(rootDir, sanitizeFileSystemSegment(t("sqlLibrary.unfiled")));
-        await mkdir(unfiledDir, { recursive: true });
-        const exportedNames = new Set<string>();
-        for (const file of unfiled) {
-          const loadedFile = await savedSqlStore.ensureFileContent(file.id);
-          if (!loadedFile) continue;
-          const filePath = await join(unfiledDir, uniqueSavedSqlExportFileName(file.name, exportedNames));
-          await writeTextFile(filePath, loadedFile.sql);
-        }
-      }
-    }
-
+    await writeSqlLibraryFolder(
+      folder,
+      [rootDirName],
+      async (path) => mkdir(await join(targetDir, ...path), { recursive: true }),
+      async (path, content) => writeTextFile(await join(targetDir, ...path), content),
+    );
     toast(t("sqlLibrary.exported"), 2000);
   } catch (e: any) {
     toast(t("sqlLibrary.exportFailed", { message: e?.message || String(e) }), 5000);
@@ -303,23 +315,28 @@ async function resolveImportedFolder(connectionId: string, rootFolderId: string 
   return parentFolderId;
 }
 
-async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder) {
-  if (!isTauriRuntime()) {
-    toast(t("sqlLibrary.desktopOnly"), 4000);
+async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder, browserFiles?: File[]) {
+  if (!isTauriRuntime() && !browserFiles) {
+    browserImportFolder = targetFolder;
+    directoryInput.value?.click();
     return;
   }
 
   try {
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      recursive: true,
-      title: t("sqlLibrary.importDirectory"),
-    });
-    if (!selected || Array.isArray(selected)) return;
-
-    const importFiles = await collectSqlFilesRecursively(selected);
+    let importFiles;
+    if (browserFiles) {
+      importFiles = collectBrowserSavedSqlDirectoryImportFiles(browserFiles);
+    } else {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        recursive: true,
+        title: t("sqlLibrary.importDirectory"),
+      });
+      if (!selected || Array.isArray(selected)) return;
+      importFiles = await collectSqlFilesRecursively(selected);
+    }
     if (importFiles.length === 0) {
       toast(t("sqlLibrary.importNone"), 3000);
       return;
@@ -335,8 +352,10 @@ async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder) {
     const config = folderConnectionId ? connectionStore.getConfig(folderConnectionId) : undefined;
     const defaultDb = config ? targetDefaultDatabase(config) || config.database : "";
     const fallbackDb = folderFallbackDb || activeTabDb || defaultDb || "";
+    const maxBytes = externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb);
 
     for (const file of importFiles) {
+      const content = file.browserFile ? await readBrowserSqlFile(file.browserFile, maxBytes) : await api.readExternalSqlFile(file.path, maxBytes);
       const sourceTarget = resolveExternalSqlFileTarget(file.path, (connectionId) => !!connectionStore.getConfig(connectionId), unassociatedExternalSqlFileTarget());
       const candidateDb = extractCandidateDatabaseFromName(file.name) || (file.folderNames.length > 0 ? extractCandidateDatabaseFromName(file.folderNames[file.folderNames.length - 1]) : undefined);
       const effectiveFallbackDb = candidateDb || fallbackDb;
@@ -349,8 +368,6 @@ async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder) {
         takenNames = new Set(filesInTargetFolder.filter((savedFile) => savedSqlDatabaseScopeKey(savedFile) === savedSqlDatabaseScopeKey(importTarget)).map((savedFile) => savedFile.name));
         takenNamesByScope.set(nameScopeKey, takenNames);
       }
-      const path = file.path;
-      const content = await api.readExternalSqlFile(path, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
       const displayName = uniqueImportedName(file.name, takenNames);
       await savedSqlStore.saveFile({
         connectionId: importTarget.connectionId,
@@ -367,6 +384,15 @@ async function importDirectoryIntoLibrary(targetFolder?: SavedSqlFolder) {
     const message = e?.code === "SAVED_SQL_NAME_CONFLICT" ? savedSqlErrorMessage(e, t) : externalSqlFileOpenErrorMessage(e, (key, params) => t(key, params));
     toast(t("sqlLibrary.importFailed", { message }), 5000);
   }
+}
+
+function importBrowserDirectory(event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  input.value = "";
+  const targetFolder = browserImportFolder;
+  browserImportFolder = undefined;
+  if (files.length) void importDirectoryIntoLibrary(targetFolder, files);
 }
 
 async function chooseSyncDirectory() {
@@ -1136,6 +1162,7 @@ async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode,
   if (suppressNextRowClick.value) return;
   const loadedFile = await savedSqlStore.ensureFileContent(file.id);
   if (!loadedFile) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(loadedFile, { targetMode, reveal });
   const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? loadedFile.connectionId;
   if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
@@ -1794,6 +1821,7 @@ defineExpose({
 
 <template>
   <div class="h-full flex flex-col overflow-hidden border-l bg-background select-none">
+    <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
       <span class="text-[13px] font-medium">{{ t("sqlLibrary.title") }}</span>
       <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">

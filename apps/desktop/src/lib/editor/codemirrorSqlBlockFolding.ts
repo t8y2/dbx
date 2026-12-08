@@ -3,6 +3,8 @@ import type { EditorState } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
+import { supportsSqlRegionFolding } from "./sqlRegionDialectPolicy";
 
 // `@lezer/common` is only a transitive dependency here (see sqlSyntaxTreeWindow.ts's comment on
 // the same pattern), so derive the node types structurally instead of importing them.
@@ -177,9 +179,13 @@ function queryScopeEnd(state: EditorState, scope: SyntaxNode): number {
   return end;
 }
 
+type QueryKeyword = "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UNION";
+
+const QUERY_START_KEYWORDS = new Set<QueryKeyword>(["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"]);
+
 interface QueryScopeTokens {
   scope: SyntaxNode;
-  tokens: Array<{ from: number; keyword: "SELECT" | "UNION" }>;
+  tokens: Array<{ from: number; keyword: QueryKeyword }>;
   hasUnion: boolean;
 }
 
@@ -211,8 +217,8 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
         addMultilineFoldRange(state, ranges, node.from, queryScopeEnd(state, node.node));
       }
       if (node.name !== "Keyword") return;
-      const keyword = state.sliceDoc(node.from, node.to).toUpperCase();
-      if (keyword !== "SELECT" && keyword !== "UNION") return;
+      const keyword = state.sliceDoc(node.from, node.to).toUpperCase() as QueryKeyword;
+      if (!QUERY_START_KEYWORDS.has(keyword) && keyword !== "UNION") return;
       const scope = queryParent(node.node);
       if (!scope) return;
       const key = queryScopeKey(scope);
@@ -224,10 +230,24 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
   });
 
   for (const { scope, tokens, hasUnion } of scopes.values()) {
-    if (!hasUnion) continue;
-    const branchRanges = collectUnionBranchFoldRanges(tokens, queryScopeEnd(state, scope));
-    for (const range of branchRanges) {
-      addMultilineFoldRange(state, ranges, range.from, range.to);
+    const scopeEnd = queryScopeEnd(state, scope);
+    if (hasUnion) {
+      const branchTokens = tokens.filter((token): token is { from: number; keyword: "SELECT" | "UNION" } => token.keyword === "SELECT" || token.keyword === "UNION");
+      const branchRanges = collectUnionBranchFoldRanges(branchTokens, scopeEnd);
+      for (const range of branchRanges) {
+        addMultilineFoldRange(state, ranges, range.from, range.to);
+      }
+      continue;
+    }
+
+    // A top-level query statement is a foldable region in DataGrip-style editors.
+    // Nested queries already belong to a parenthesized scope, whose surrounding
+    // parentheses provide the fold marker. Use the first query keyword in a
+    // statement so INSERT ... SELECT and MERGE-like clauses do not create
+    // duplicate ranges for their inner query keywords.
+    if (scope.name === "Statement") {
+      const queryStart = tokens.find((token) => QUERY_START_KEYWORDS.has(token.keyword));
+      if (queryStart) addMultilineFoldRange(state, ranges, queryStart.from, scopeEnd);
     }
   }
 }
@@ -291,6 +311,9 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
+    if (supportsSqlRegionFolding(databaseType)) {
+      for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);
+    }
   }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
   nextCacheByDatabaseType.set(cacheKey, byOpenerLine);
@@ -330,7 +353,7 @@ export const sqlBeginEndMatching = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-/** Creates folding for REST requests, procedural blocks, query parentheses, and UNION branches. */
+/** Creates folding for REST requests, SQL regions, procedural blocks, query regions, parentheses, and UNION branches. */
 export function createSqlBlockFoldService(databaseType?: DatabaseType | (() => DatabaseType | undefined), cachedRange?: (state: EditorState, lineStart: number) => FoldRange | null | undefined) {
   return foldService.of((state, lineStart) => {
     const cached = cachedRange?.(state, lineStart);

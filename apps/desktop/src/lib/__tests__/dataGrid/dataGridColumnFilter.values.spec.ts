@@ -13,8 +13,8 @@ describe("data grid filter candidate value serialization", () => {
   });
 
   it("round-trips commas, newlines, quotes, and the literal string null in lists", () => {
-    const raw = formatFilterRawValues(["north,east", "line 1\nline 2", "O'Brien", "null"]);
-    expect(parseFilterValues(raw)).toEqual(["north,east", "line 1\nline 2", "O'Brien", "null"]);
+    const values = ["north,east", "line 1\nline 2", "O'Brien", "null", " Alice ", "'quoted'", ""];
+    expect(parseFilterValues(formatFilterRawValues(values))).toEqual(values);
   });
 
   it("keeps exact decimal filter literals as text for lossless SQL generation", () => {

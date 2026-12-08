@@ -54,20 +54,37 @@ const PULSAR_DEFAULT_CAPABILITIES: MqCapabilities = {
 export function resolveMqSystemKindFromConnection(config: ConnectionConfig | undefined): MqSystemKind | undefined {
   if (!config || config.db_type !== "mq") return undefined;
   const external = config.external_config as Partial<MqAdminConfig> | undefined;
-  if (external?.systemKind === "kafka" || external?.systemKind === "rocketmq" || external?.systemKind === "rabbitmq" || external?.systemKind === "pulsar") {
+  if (isFlatMqSystemKind(external?.systemKind) || external?.systemKind === "pulsar") {
     return external.systemKind;
   }
-  if (config.driver_profile === "kafka" || config.driver_profile === "rocketmq" || config.driver_profile === "rabbitmq" || config.driver_profile === "pulsar") {
+  if (isFlatMqSystemKind(config.driver_profile) || config.driver_profile === "pulsar") {
     return config.driver_profile;
   }
   return "pulsar";
 }
 
-export function isFlatMqSystemKind(kind: MqSystemKind | undefined): boolean {
-  return kind === "kafka" || kind === "rocketmq" || kind === "rabbitmq";
+export function isFlatMqSystemKind(kind: string | undefined): kind is Exclude<MqSystemKind, "pulsar"> {
+  return kind === "kafka" || kind === "rocketmq" || kind === "rabbitmq" || kind === "activemq";
 }
 
 export function defaultMqCapabilitiesForSystemKind(kind: MqSystemKind | undefined, config?: ConnectionConfig): MqCapabilities {
+  if (kind === "activemq") {
+    return {
+      ...FLAT_MQ_BASE_CAPABILITIES,
+      supportsListTopics: true,
+      supportsTopicStats: true,
+      supportsCreateTopic: false,
+      supportsDeleteTopic: false,
+      supportsBrokerAdmin: false,
+      supportsProducerListing: false,
+      supportsPartitionedTopics: false,
+      supportsSubscriptions: false,
+      supportsResetCursor: false,
+      supportsClearBacklog: false,
+      supportsPermissions: false,
+      supportsSendMessage: false,
+    };
+  }
   if (kind === "kafka") {
     return {
       ...FLAT_MQ_BASE_CAPABILITIES,
@@ -183,6 +200,9 @@ export type MqTab = "tenants" | "namespaces" | "topics" | "subscriptions" | "con
 
 export function resolveAvailableMqTabs(options: { systemKind?: MqSystemKind; capabilities: MqCapabilities }): MqTab[] {
   const { systemKind, capabilities } = options;
+  if (systemKind === "activemq") {
+    return capabilities.supportsPeekMessages ? ["topics", "messages"] : ["topics"];
+  }
   if (systemKind === "rocketmq") {
     const tabs: MqTab[] = [];
     if (capabilities.supportsBrokerAdmin !== false) tabs.push("broker");
@@ -245,6 +265,9 @@ export function resolveInitialMqTab(options: { initialTab?: MqTab; initialTenant
  */
 export function resolveTopicSelectedTab(options: { systemKind?: MqSystemKind; capabilities: MqCapabilities }): MqTab {
   const { systemKind, capabilities } = options;
+  if (systemKind === "activemq") {
+    return capabilities.supportsPeekMessages ? "messages" : "topics";
+  }
   if (systemKind === "rocketmq") {
     return capabilities.supportsSubscriptions ? "subscriptions" : "topics";
   }

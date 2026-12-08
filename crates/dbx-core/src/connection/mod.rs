@@ -5723,7 +5723,7 @@ impl AppState {
         let mut normalized = config.clone();
         connection_secrets::normalize_rocketmq_credentials(&mut normalized);
         let mut mqc = crate::mq::config::MqAdminConfig::from_connection(&normalized)?;
-        if !config.save_password && mqc.system_kind == crate::mq::types::MqSystemKind::RocketMq {
+        if !config.save_password && connection_secrets::uses_mq_session_password(config) {
             let owner = crate::session_credentials::current_credential_owner().unwrap_or_default();
             if let crate::mq::auth::MqAuth::Basic { password, .. } = &mut mqc.auth {
                 *password = self.session_credentials.get(&owner, connection_id).unwrap_or_default();
@@ -9084,9 +9084,9 @@ fn session_scoped_pool_key_for(
     session_scoped_pool_key(base_pool_key, client_session_id)
 }
 
-fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
+fn normalize_mq_runtime_credentials(config: &mut ConnectionConfig) {
     connection_secrets::normalize_rocketmq_credentials(config);
-    if !config.save_password && connection_secrets::is_rocketmq_connection(config) {
+    if !config.save_password && connection_secrets::uses_mq_session_password(config) {
         if let Some(auth) = config.external_config.as_mut().and_then(|external| external.get_mut("auth")) {
             if auth.get("kind").and_then(serde_json::Value::as_str) == Some("basic") {
                 auth["password"] = serde_json::json!("");
@@ -9105,8 +9105,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     }
     let mut a = a.clone();
     let mut b = b.clone();
-    normalize_rocketmq_runtime_credentials(&mut a);
-    normalize_rocketmq_runtime_credentials(&mut b);
+    normalize_mq_runtime_credentials(&mut a);
+    normalize_mq_runtime_credentials(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9139,7 +9139,7 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
 /// belongs to.
 pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
     fn normalize(mut config: ConnectionConfig) -> ConnectionConfig {
-        normalize_rocketmq_runtime_credentials(&mut config);
+        normalize_mq_runtime_credentials(&mut config);
         config.name.clear();
         config.note.clear();
         config.driver_label = None;

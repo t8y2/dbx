@@ -1566,6 +1566,7 @@ export default withEnglishFallback({
     connectCancelled: "Bağlantı iptal edildi",
     sshTotpCancelled: "Tek kullanımlık kod girişi iptal edildi",
     sshLocalPortBindFailed: "{port} yerel portu kullanımda veya kullanılamıyor ({error}). Onu kullanan programı kapatın veya başka bir yerel port seçin.",
+    mqActiveMqJolokiaUrl: "Jolokia adresi",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",
@@ -10079,6 +10080,8 @@ export default withEnglishFallback({
     rabbitmqPublishRate: "Yayınla",
     rabbitmqDeliverRate: "Teslim/Alma",
     rabbitmqAckRate: "Ack",
+    searchQueues: "Kuyrukları ara",
+    noQueues: "Henüz kuyruk yok",
   },
   mqExchanges: {
     searchPlaceholder: "Değiş tokuşlarda ara",
@@ -10402,6 +10405,9 @@ export default withEnglishFallback({
     resendMessage: "Yeniden gönder",
     payloadCopied: "Kopyalandı",
     dlqConsumerGroupPlaceholder: "Tüketici grubu (isteğe bağlı)",
+    selectQueueToBrowse: "Mesajları önizlemek için bir kuyruk seçin",
+    browseQueueMessages: "Mesajları önizle",
+    peekQueueHint: "Önizlemeden sonra mesajlar kuyrukta kalır.",
   },
   mqMonitoring: {
     title: "İzleme",

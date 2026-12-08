@@ -1,5 +1,6 @@
 import type { ConnectionConfig, PluginFormField, PluginFormFieldValue } from "@/types/database";
 import type { MqttConnectionConfig } from "@/types/mqtt";
+import type { MqAdminConfig } from "@/types/mq";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { pluginFieldIsRequired } from "@/lib/plugins/pluginFieldConditions";
 import { sqlServerUsesWindowsAuthentication } from "@/lib/connection/sqlServerAuthentication";
@@ -40,7 +41,27 @@ export function connectionNeedsPasswordPrompt(config: ConnectionConfig): boolean
     // Certificate auth carries any optional broker credentials in external_config.auth.
     if (mqttConfig?.auth?.kind === "certificate") return false;
   }
-  return config.save_password === false && (!config.password || isSavedCredential(config.password)) && !connectionUsesPasswordlessAuthentication(config);
+  const activeMq = activeMqConfig(config);
+  if (activeMq && activeMq.auth?.kind !== "basic") return false;
+  const password = activeMq ? activeMq.auth?.password : config.password;
+  return config.save_password === false && (!password || isSavedCredential(password)) && !connectionUsesPasswordlessAuthentication(config);
+}
+
+function activeMqConfig(config: ConnectionConfig): Partial<MqAdminConfig> | undefined {
+  if (config.db_type !== "mq") return undefined;
+  const external = config.external_config as Partial<MqAdminConfig> | undefined;
+  return external?.systemKind === "activemq" ? external : undefined;
+}
+
+export function activeMqBasicPassword(config: ConnectionConfig): string | undefined {
+  const auth = activeMqConfig(config)?.auth;
+  return auth?.kind === "basic" ? auth.password : undefined;
+}
+
+export function withConnectionPassword(config: ConnectionConfig, password: string): ConnectionConfig {
+  const activeMq = activeMqConfig(config);
+  if (activeMq?.auth?.kind !== "basic") return { ...config, password };
+  return { ...config, password: "", external_config: { ...activeMq, auth: { ...activeMq.auth, password } } };
 }
 
 /**

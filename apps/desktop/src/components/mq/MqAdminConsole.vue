@@ -2,7 +2,7 @@
 import { formatError } from "@/lib/backend/errorUtils";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { MqAdminConfig, MqClusterInfo, MqSystemKind, NamespaceRef, TopicInfo } from "@/types/mq";
+import type { MqAdminConfig, MqClusterInfo, MqSystemKind, NamespaceRef, TopicInfo, TopicRef } from "@/types/mq";
 import { mqCreateNamespace, mqListNamespaces, mqTestConnection } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useMqMutationGuard } from "@/composables/useMqMutationGuard";
@@ -41,6 +41,7 @@ import RocketMqMessagesPanel from "./RocketMqMessagesPanel.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
 import MessageQueryPanel from "./MessageQueryPanel.vue";
 import KafkaMessagesPanel from "./KafkaMessagesPanel.vue";
+import MessageBrowser from "./MessageBrowser.vue";
 import BrokerPanel from "./BrokerPanel.vue";
 import RabbitMqClientsPanel from "./rabbitmq/RabbitMqClientsPanel.vue";
 import RabbitMqPermissionsPanel from "./rabbitmq/RabbitMqPermissionsPanel.vue";
@@ -144,6 +145,7 @@ trackUiState(() => ({
 const mqSystemKind = computed<MqSystemKind | undefined>(() => clusterInfo.value?.systemKind ?? configuredSystemKind.value);
 const isFlatMqCluster = computed(() => isFlatMqSystemKind(mqSystemKind.value));
 const isRabbitMqCluster = computed(() => mqSystemKind.value === "rabbitmq");
+const isActiveMqCluster = computed(() => mqSystemKind.value === "activemq");
 const isRocketMqCluster = computed(() => mqSystemKind.value === "rocketmq");
 const isKafkaCluster = computed(() => mqSystemKind.value === "kafka");
 const canBrowseKafkaMessages = computed(() => isKafkaCluster.value && canPeekMessages.value);
@@ -164,6 +166,11 @@ const effectiveTenant = computed(() => {
 const effectiveNamespace = computed(() => {
   if (isRabbitMqCluster.value) return selectedNamespace.value || rabbitMqDefaultVhost.value;
   return isFlatMqCluster.value ? selectedNamespace.value || FLAT_MQ_CONTEXT : selectedNamespace.value;
+});
+const selectedActiveMqQueue = computed<TopicRef | undefined>(() => {
+  const queue = selectedTopic.value;
+  if (!queue) return undefined;
+  return { tenant: FLAT_MQ_CONTEXT, namespace: FLAT_MQ_CONTEXT, topic: queue.shortName, persistent: queue.persistent };
 });
 const breadcrumbTenant = computed(() => (isFlatMqCluster.value ? undefined : selectedTenant.value));
 const breadcrumbNamespace = computed(() => (isFlatMqCluster.value && !isRabbitMqCluster.value ? undefined : selectedNamespace.value));
@@ -220,6 +227,7 @@ const availableTabs = computed<MqTab[]>(() =>
 );
 
 function tabLabelKey(tab: MqTab): string {
+  if (isActiveMqCluster.value && tab === "topics") return "mqTopics.tabQueues";
   if (isRocketMqCluster.value) {
     if (tab === "broker") return "mqAdmin.tabCluster";
     if (tab === "subscriptions") return "mqAdmin.tabConsumers";
@@ -494,7 +502,7 @@ onUnmounted(() => {
     <div class="mq-toolbar">
       <div class="mq-breadcrumb">
         <span v-if="mqSystemKind" class="cluster-info">
-          {{ isRocketMqCluster && rocketmqClusterLabel ? rocketmqClusterLabel : mqSystemKind.toUpperCase() }}
+          {{ isActiveMqCluster ? "ActiveMQ Classic" : isRocketMqCluster && rocketmqClusterLabel ? rocketmqClusterLabel : mqSystemKind.toUpperCase() }}
           {{ clusterInfo?.serverVersion ? ` ${clusterInfo.serverVersion}` : "" }}
         </span>
         <span v-if="breadcrumbTenant" class="breadcrumb-separator">›</span>
@@ -509,7 +517,7 @@ onUnmounted(() => {
           {{ t(`connection.rocketmqChannel${channel.channel === "messaging" ? "Messaging" : "Management"}`) }}: {{ t(`connection.rocketmqChannel${channel.status}`) }}
         </span>
         <span v-if="isProductionConnection" class="prod-badge">PROD</span>
-        <span v-if="readOnly" class="readonly-badge">{{ t("mqAdmin.readOnly") }}</span>
+        <span v-if="readOnly || isActiveMqCluster" class="readonly-badge">{{ t("mqAdmin.readOnly") }}</span>
         <span v-if="error" class="toolbar-error">{{ error }}</span>
       </div>
     </div>
@@ -564,6 +572,7 @@ onUnmounted(() => {
         :supports-topic-stats="effectiveCapabilities.supportsTopicStats"
         :supports-broker-admin="effectiveCapabilities.supportsBrokerAdmin"
         :supports-message-query="canMessageQuery"
+        :supports-peek-messages="canPeekMessages"
         @topic-selected="handleTopicSelected"
         @navigate-tab="handleNavigateTab"
       />
@@ -633,6 +642,10 @@ onUnmounted(() => {
         :prefer-dlq-topic="preferDlqTopic"
       />
       <MessageTracePanel v-else-if="activeTab === 'trace' && isRocketMqCluster && canMessageTrace" :connection-id="connectionId" :tenant="effectiveTenant" :namespace="effectiveNamespace" :topic="selectedTopic" :read-only="readOnly" :mq-system-kind="mqSystemKind" />
+      <div v-else-if="activeTab === 'messages' && isActiveMqCluster && canPeekMessages" class="activemq-messages">
+        <MessageBrowser v-if="selectedActiveMqQueue" :connection-id="connectionId" :topic="selectedActiveMqQueue" mq-system-kind="activemq" />
+        <div v-else class="panel-placeholder">{{ t("mqMessages.selectQueueToBrowse") }}</div>
+      </div>
       <KafkaMessagesPanel
         v-else-if="activeTab === 'messages' && canBrowseKafkaMessages"
         :connection-id="connectionId"
@@ -832,6 +845,12 @@ onUnmounted(() => {
 .mq-content {
   flex: 1;
   overflow: hidden;
+}
+
+.activemq-messages {
+  height: 100%;
+  padding: 1rem;
+  overflow: auto;
 }
 
 .mq-content :deep(table) {

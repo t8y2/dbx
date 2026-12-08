@@ -44,6 +44,7 @@ interface Props {
   supportsTopicStats?: boolean;
   supportsBrokerAdmin?: boolean;
   supportsMessageQuery?: boolean;
+  supportsPeekMessages?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -108,6 +109,7 @@ const messageTypeFilters = ref<Record<RocketMqTopicMessageType, boolean>>({
 const isRocketMqCluster = computed(() => props.mqSystemKind === "rocketmq");
 const isKafkaCluster = computed(() => props.mqSystemKind === "kafka");
 const isRabbitMqCluster = computed(() => props.mqSystemKind === "rabbitmq");
+const isActiveMqCluster = computed(() => props.mqSystemKind === "activemq");
 const kafkaTopicLoadKey = computed(() => `dbx-kafka-auto-load-topics:${props.connectionId}`);
 const kafkaAutoLoadTopics = ref(true);
 const kafkaTopicsRequested = ref(false);
@@ -627,14 +629,14 @@ onBeforeUnmount(() => {
     <template v-else>
       <div class="panel-toolbar">
         <div class="toolbar-left">
-          <h3>{{ t("mqTopics.title") }}</h3>
-          <input v-model="topicSearch" type="search" class="topic-search" :placeholder="t('mqTopics.searchPlaceholder')" :disabled="loading && !topics.length && !topicSearch" />
+          <h3>{{ t(isActiveMqCluster ? "mqTopics.tabQueues" : "mqTopics.title") }}</h3>
+          <input v-model="topicSearch" type="search" class="topic-search" :placeholder="t(isActiveMqCluster ? 'mqTopics.searchQueues' : 'mqTopics.searchPlaceholder')" :disabled="loading && !topics.length && !topicSearch" />
           <span v-if="topics.length" class="topic-count"> {{ filteredTopics.length }} / {{ isRabbitMqCluster ? rabbitMqTotalCount : typeFilteredTopics.length }} </span>
           <label v-if="isKafkaCluster" class="checkbox-label">
             <input v-model="includeSystemTopics" type="checkbox" />
             {{ t("mqTopics.includeSystemTopics") }}
           </label>
-          <label v-else-if="!isRocketMqCluster" class="checkbox-label">
+          <label v-else-if="!isRocketMqCluster && !isActiveMqCluster" class="checkbox-label">
             <input v-model="includeNonPersistent" type="checkbox" />
             {{ t("mqTopics.includeNonPersistent") }}
           </label>
@@ -647,7 +649,9 @@ onBeforeUnmount(() => {
           <button @click="loadTopics" :disabled="loading || !tenant || !namespace" class="btn-secondary">
             {{ loading ? t("mqTopics.refreshing") : isKafkaCluster && !kafkaTopicsRequested ? t("mqTopics.loadTopics") : t("mqTopics.refresh") }}
           </button>
-          <button @click="openCreateDialog" :disabled="loading || readOnly || supportsCreateTopic === false || !tenant || !namespace || showNamespaceColumn" :title="showNamespaceColumn ? t('mqAdmin.selectNamespaceToCreate') : undefined" class="btn-primary">+ {{ t("mqTopics.createTopic") }}</button>
+          <button v-if="!isActiveMqCluster" @click="openCreateDialog" :disabled="loading || readOnly || supportsCreateTopic === false || !tenant || !namespace || showNamespaceColumn" :title="showNamespaceColumn ? t('mqAdmin.selectNamespaceToCreate') : undefined" class="btn-primary">
+            + {{ t("mqTopics.createTopic") }}
+          </button>
         </div>
       </div>
 
@@ -666,10 +670,10 @@ onBeforeUnmount(() => {
 
       <div v-else-if="isKafkaCluster && !kafkaTopicsRequested" class="panel-placeholder">{{ t("mqTopics.kafkaTopicsNotLoaded") }}</div>
 
-      <div v-else-if="!topics.length" class="panel-placeholder">{{ isRabbitMqCluster && topicSearch.trim() ? t("mqTopics.noMatches") : t("mqTopics.noTopics") }}</div>
+      <div v-else-if="!topics.length" class="panel-placeholder">{{ isRabbitMqCluster && topicSearch.trim() ? t("mqTopics.noMatches") : t(isActiveMqCluster ? "mqTopics.noQueues" : "mqTopics.noTopics") }}</div>
 
       <div v-else-if="!filteredTopics.length" class="panel-placeholder">
-        {{ isRocketMqCluster && userTopicCount === 0 ? t("mqTopics.noUserTopics") : isKafkaCluster && !includeSystemTopics && userTopicCount === 0 ? t("mqTopics.noUserTopics") : t("mqTopics.noMatches") }}
+        {{ isRocketMqCluster && userTopicCount === 0 ? t("mqTopics.noUserTopics") : isKafkaCluster && !includeSystemTopics && userTopicCount === 0 ? t("mqTopics.noUserTopics") : t(isActiveMqCluster ? "mqTopics.noQueues" : "mqTopics.noMatches") }}
       </div>
 
       <div v-else class="topics-table">
@@ -677,7 +681,7 @@ onBeforeUnmount(() => {
         <div class="topics-table-hscroll" :style="{ '--topics-table-min-width': `${topicsTableMinWidthPx}px` }">
           <div class="topics-table-header" :style="{ gridTemplateColumns: topicsGridTemplate }">
             <div v-for="column in topicColumns" :key="column.key" class="topics-col topics-header-col" :data-column="column.key" :title="column.key === 'rates' ? rabbitMqRatesTitle() : undefined">
-              <button v-if="column.key === 'messages'" type="button" class="topics-sort-button" data-testid="rabbitmq-message-sort" @click="toggleRabbitMqMessageSort">
+              <button v-if="isRabbitMqCluster && column.key === 'messages'" type="button" class="topics-sort-button" data-testid="rabbitmq-message-sort" @click="toggleRabbitMqMessageSort">
                 {{ t(column.label) }}
                 <span v-if="rabbitMqMessageSort" aria-hidden="true">{{ rabbitMqMessageSort === "desc" ? "↓" : "↑" }}</span>
               </button>
@@ -691,7 +695,7 @@ onBeforeUnmount(() => {
                 <div class="topics-col topic-name">
                   <div class="topic-name-cell">
                     <span class="topic-name-text" :title="row.topic.shortName">{{ row.topic.shortName }}</span>
-                    <span v-if="!row.topic.persistent" class="badge badge-warning">{{ t("mqTopics.nonPersistent") }}</span>
+                    <span v-if="!isActiveMqCluster && !row.topic.persistent" class="badge badge-warning">{{ t("mqTopics.nonPersistent") }}</span>
                   </div>
                 </div>
                 <div v-if="showNamespaceColumn" class="topics-col">{{ row.topic.namespace || "-" }}</div>
@@ -701,7 +705,7 @@ onBeforeUnmount(() => {
                   </span>
                   <span v-if="row.topic.state" class="queue-state" :title="t('mqTopics.rabbitmqState')">{{ row.topic.state }}</span>
                 </div>
-                <div v-else class="topics-col">
+                <div v-else-if="!isActiveMqCluster" class="topics-col">
                   <span class="badge" :class="topicTypeBadgeClass(row.topic)">
                     {{ topicTypeLabel(row.topic) }}
                   </span>
@@ -717,11 +721,13 @@ onBeforeUnmount(() => {
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-message-count" :title="rabbitMqMessageCountTitle(row.topic)">
                   {{ rabbitMqReadyMessageCount(row.topic) }}
                 </div>
+                <div v-else-if="isActiveMqCluster" class="topics-col" data-testid="activemq-message-count">{{ row.topic.messageCount ?? "-" }}</div>
                 <div v-else-if="!isRocketMqCluster" class="topics-col">
                   <span v-if="row.topic.partitioned">{{ row.topic.partitions ? t("mqTopics.partitionCount", { count: row.topic.partitions }) : t("mqTopics.partitionsUnknown") }}</span>
                   <span v-else class="text-muted">-</span>
                 </div>
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
+                <div v-if="isActiveMqCluster" class="topics-col" data-testid="activemq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">
                   <span>{{ formatMqRateCompact(row.topic.publishRate) }}</span>
                   <span class="rate-sep">/</span>
@@ -743,6 +749,9 @@ onBeforeUnmount(() => {
                     <button type="button" class="btn-sm" :disabled="readOnly || isTopicProtected(row.topic)" @click="openRocketMqDialog('reset', row.topic)">{{ t("mqTopics.actionReset") }}</button>
                     <button type="button" class="btn-sm" :disabled="readOnly || isTopicProtected(row.topic)" @click="openRocketMqDialog('skip', row.topic)">{{ t("mqTopics.actionSkip") }}</button>
                     <button type="button" class="btn-sm btn-danger" :disabled="readOnly || supportsDeleteTopic === false || isTopicProtected(row.topic)" @click="handleDelete(row.topic)">{{ t("mqTopics.delete") }}</button>
+                  </template>
+                  <template v-else-if="isActiveMqCluster">
+                    <button v-if="supportsPeekMessages" type="button" class="btn-sm" @click="selectTopic(row.topic)">{{ t("mqMessages.browseQueueMessages") }}</button>
                   </template>
                   <template v-else>
                     <button v-if="row.topic.partitioned && supportsPartitionedTopics !== false && !isTopicProtected(row.topic)" type="button" @click="openPartitionsDialog(row.topic)" :disabled="readOnly || !row.topic.partitions" class="btn-sm">

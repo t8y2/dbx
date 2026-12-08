@@ -1828,6 +1828,7 @@ export default withEnglishFallback({
     connectCancelled: "Koneksi dibatalkan",
     sshTotpCancelled: "Entri kode sekali pakai dibatalkan",
     sshLocalPortBindFailed: "Port lokal {port} sedang digunakan atau tidak tersedia ({error}). Tutup program yang memakainya atau pilih port lokal lain.",
+    mqActiveMqJolokiaUrl: "Alamat Jolokia",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -11024,6 +11025,8 @@ export default withEnglishFallback({
     rabbitmqPublishRate: "Publish",
     rabbitmqDeliverRate: "Deliver/Get",
     rabbitmqAckRate: "Ack",
+    searchQueues: "Cari antrean",
+    noQueues: "Belum ada antrean",
   },
   mqExchanges: {
     searchPlaceholder: "Cari exchange",
@@ -11347,6 +11350,9 @@ export default withEnglishFallback({
     resendMessage: "Kirim ulang",
     payloadCopied: "Disalin",
     dlqConsumerGroupPlaceholder: "Consumer group (opsional)",
+    selectQueueToBrowse: "Pilih antrean untuk melihat pratinjau pesan",
+    browseQueueMessages: "Pratinjau pesan",
+    peekQueueHint: "Setelah pratinjau, pesan tetap berada di antrean.",
   },
   mqMonitoring: {
     title: "Pemantauan",

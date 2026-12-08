@@ -17,6 +17,9 @@ export function useMqTopicColumnResize(systemKind: MaybeRefOrGetter<MqSystemKind
     const rabbit = kind === "rabbitmq";
     const rocket = kind === "rocketmq";
     const result: MqTopicColumn[] = [{ key: "name", label: "mqTopics.name", minWidth: 180, track: "minmax(180px, 1.6fr)" }];
+    if (kind === "activemq") {
+      return [...result, { key: "messages", label: "mqTopics.messageCount", minWidth: 90, track: "110px" }, { key: "consumers", label: "mqTopics.consumers", minWidth: 90, track: "110px" }, { key: "actions", label: "mqTopics.actions", minWidth: 150, track: "minmax(150px, 1fr)" }];
+    }
     if (toValue(showNamespace)) result.push({ key: "namespace", label: "mqAdmin.namespace", minWidth: 100, track: "minmax(100px, 0.8fr)" });
     result.push({ key: "type", label: rabbit ? "mqTopics.rabbitmqQueueType" : "mqTopics.type", minWidth: 80, track: rabbit ? "110px" : "120px" });
     if (rabbit) {

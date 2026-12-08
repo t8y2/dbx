@@ -1368,7 +1368,7 @@ async fn save_connection_configs(
     }
     // Capture before storage strips no-save auth. Commit to the session only after
     // persistence and config synchronization succeed (which may clear stale identities).
-    let prepared: Vec<_> = configs.iter().cloned().map(prepare_rocketmq_runtime_config).collect();
+    let prepared: Vec<_> = configs.iter().cloned().map(prepare_mq_runtime_config).collect();
     let configs: Vec<_> = prepared.iter().map(|(config, _)| config.clone()).collect();
     if !removed_ids.is_empty() {
         state.storage.delete_connections(&removed_ids).await?;
@@ -1648,8 +1648,8 @@ async fn test_connection_with_info_inner(
     state: &Arc<AppState>,
     config: ConnectionConfig,
 ) -> Result<ConnectionTestResult, String> {
-    let (mut config, password) = prepare_rocketmq_runtime_config(config);
-    if !dbx_core::connection::connection_secrets::is_rocketmq_connection(&config) {
+    let (mut config, password) = prepare_mq_runtime_config(config);
+    if !dbx_core::connection::connection_secrets::uses_mq_session_password(&config) {
         return test_connection_with_info_impl(state, config).await;
     }
     // Test Connection must never replace credentials or transports of a live connection.
@@ -2212,6 +2212,7 @@ async fn test_connection_with_info_impl(
                                 dbx_core::mq::types::MqSystemKind::Kafka => "Kafka",
                                 dbx_core::mq::types::MqSystemKind::RocketMq => "RocketMQ",
                                 dbx_core::mq::types::MqSystemKind::RabbitMq => "RabbitMQ",
+                                dbx_core::mq::types::MqSystemKind::ActiveMq => "ActiveMQ Classic",
                             }
                             .to_string(),
                         ),
@@ -2287,12 +2288,12 @@ async fn test_connection_with_info_impl(
     result
 }
 
-/// Normalize legacy RocketMQ ACL copies and capture no-save SK before either
+/// Normalize legacy RocketMQ ACL copies and capture no-save MQ passwords before either
 /// persistence or runtime caching. Only canonical auth owns the credential.
-fn prepare_rocketmq_runtime_config(mut config: ConnectionConfig) -> (ConnectionConfig, Option<String>) {
-    use dbx_core::connection::connection_secrets::{is_rocketmq_connection, normalize_rocketmq_credentials};
+fn prepare_mq_runtime_config(mut config: ConnectionConfig) -> (ConnectionConfig, Option<String>) {
+    use dbx_core::connection::connection_secrets::{normalize_rocketmq_credentials, uses_mq_session_password};
     normalize_rocketmq_credentials(&mut config);
-    if config.save_password || !is_rocketmq_connection(&config) {
+    if config.save_password || !uses_mq_session_password(&config) {
         return (config, None);
     }
     let password = config
@@ -2309,10 +2310,10 @@ fn prepare_rocketmq_runtime_config(mut config: ConnectionConfig) -> (ConnectionC
 }
 
 /// Other desktop drivers retain their existing success-only capture timing.
-/// RocketMQ is captured before core adapter creation, which reads only the session.
+/// These MQ passwords are captured before core adapter creation, which reads only the session.
 fn record_session_credential(state: &AppState, config: &ConnectionConfig, connection_id: &str) {
-    if dbx_core::connection::connection_secrets::is_rocketmq_connection(config) {
-        let (_, password) = prepare_rocketmq_runtime_config(config.clone());
+    if dbx_core::connection::connection_secrets::uses_mq_session_password(config) {
+        let (_, password) = prepare_mq_runtime_config(config.clone());
         if let Some(password) = password {
             state.session_credentials.set("", connection_id, &password);
         }
@@ -2329,7 +2330,7 @@ pub async fn connect_db(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
-    let (config, password) = prepare_rocketmq_runtime_config(config);
+    let (config, password) = prepare_mq_runtime_config(config);
     let app = state.inner().clone();
     // Observation context must be captured before `config` moves into the
     // inner call. The core pool funnel never runs on this explicit path, so
@@ -2911,7 +2912,7 @@ pub async fn connection_final_proxy_port(
     let db_config = metadata_connection_config(&runtime_config);
     // This pre-connect path caches the configuration for tunnel resolution. Keep
     // no-save passwords out of that shared runtime cache just like connect_db.
-    let (mut stored_config, _) = prepare_rocketmq_runtime_config(runtime_config.clone());
+    let (mut stored_config, _) = prepare_mq_runtime_config(runtime_config.clone());
     if !stored_config.save_password {
         stored_config.password.clear();
     }

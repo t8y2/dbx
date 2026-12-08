@@ -74,12 +74,12 @@ async function setSelectValue(trigger: HTMLElement, value: string) {
   await flushUi();
 }
 
-async function mountBrowser(mqSystemKind: "kafka" | "rabbitmq" = "kafka", appearance: "form" | "monitoring" = "form") {
+async function mountBrowser(mqSystemKind: "kafka" | "rabbitmq" | "activemq" = "kafka", appearance: "form" | "monitoring" = "form") {
   root = document.createElement("div");
   document.body.appendChild(root);
   app = createApp(MessageBrowser, {
     connectionId: "mq-1",
-    topic: { ...TOPIC, tenant: mqSystemKind === "rabbitmq" ? "_rabbitmq" : "_kafka" },
+    topic: { ...TOPIC, tenant: mqSystemKind === "activemq" ? "_flat_mq" : mqSystemKind === "rabbitmq" ? "_rabbitmq" : "_kafka" },
     mqSystemKind,
     appearance,
   });
@@ -151,6 +151,18 @@ afterEach(() => {
 });
 
 describe("MessageBrowser", () => {
+  it("previews ActiveMQ queue messages without a group or offset", async () => {
+    backend.mqPeekMessages.mockResolvedValueOnce({ messages: [{ position: 1, messageId: "ID:sample:1", payloadText: "Hello queue", headers: {}, properties: { attempted: true, priorityHint: 3 } }], incomplete: false });
+    const browser = await mountBrowser("activemq");
+    await setInputValue(browser.querySelector<HTMLInputElement>('[data-testid="peek-count"]')!, "500");
+    await loadMessages(browser);
+    expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", { ...TOPIC, tenant: "_flat_mq" }, "", 100, {});
+    expect(browser.textContent).toContain("Hello queue");
+    expect(browser.textContent).toContain("ID:sample:1");
+    expect(browser.querySelector('[data-testid="message-properties"]')?.textContent).toContain("attempted: true");
+    expect(browser.querySelector('[data-testid="message-properties"]')?.textContent).toContain("priorityHint: 3");
+    expect(browser.textContent).not.toContain("mqMessages.advancedFilter");
+  });
   it("shows and copies RabbitMQ standard properties separately from headers", async () => {
     const properties = { content_type: "application/json", delivery_mode: "2", priority: "0", expiration: "60000", correlation_id: "rpc-13512" };
     backend.mqPeekMessages.mockResolvedValueOnce([

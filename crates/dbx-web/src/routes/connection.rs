@@ -59,7 +59,7 @@ fn prepare_runtime_config(mut config: ConnectionConfig) -> (ConnectionConfig, No
     if config.save_password {
         return (config, NoSaveRuntimeSecrets::default());
     }
-    if dbx_core::connection::connection_secrets::is_rocketmq_connection(&config) {
+    if dbx_core::connection::connection_secrets::uses_mq_session_password(&config) {
         let primary = config
             .external_config
             .as_mut()
@@ -343,9 +343,9 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let temp_id = format!("{TEST_PROBE_ID_PREFIX}{}", uuid::Uuid::new_v4());
-    // Only RocketMQ needs auth.password moved into the owner-scoped probe store.
+    // Move session-only MQ passwords into the owner-scoped probe store.
     // Other connectors (notably plugin password binding) consume the draft directly.
-    let (mut config, secrets) = if dbx_core::connection::connection_secrets::is_rocketmq_connection(&config) {
+    let (mut config, secrets) = if dbx_core::connection::connection_secrets::uses_mq_session_password(&config) {
         prepare_runtime_config(config)
     } else {
         (config, NoSaveRuntimeSecrets::default())

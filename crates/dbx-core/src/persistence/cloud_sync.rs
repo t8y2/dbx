@@ -22,7 +22,7 @@ pub use s3::{
 
 use crate::ai::AiConfigItem;
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
+    normalize_rocketmq_credentials, plugin_connection_secret_key, uses_mq_session_password,
     CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY,
     MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_TOKEN_KEY,
     MQ_TOKEN_SIGNING_KEY, NACOS_AUTH_PASSWORD_KEY, NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX,
@@ -1451,7 +1451,7 @@ pub async fn apply_sync_snapshot_with_selection(
                             secret.key.starts_with(crate::connection_secrets::MQ_AUTH_SECRET_PREFIX)
                                 && connections.iter().any(|config| {
                                     config.id == secret.connection_id
-                                        && is_rocketmq_connection(config)
+                                        && uses_mq_session_password(config)
                                         && (!config.save_password
                                             || config
                                                 .external_config
@@ -2696,7 +2696,7 @@ fn collect_connection_secrets(
     if let Some(connection_string) = &config.connection_string {
         push_secret(secrets, &config.id, "connection_string", connection_string);
     }
-    if !is_rocketmq_connection(config) || config.save_password {
+    if !uses_mq_session_password(config) || config.save_password {
         push_mq_external_config_secrets(secrets, config);
     }
     push_mqtt_external_config_secret(secrets, config);

@@ -2,7 +2,7 @@
 
 import type { KafkaTlsConfig } from "@/lib/connection/kafkaTlsOptions";
 
-export type MqSystemKind = "pulsar" | "kafka" | "rocketmq" | "rabbitmq";
+export type MqSystemKind = "pulsar" | "kafka" | "rocketmq" | "rabbitmq" | "activemq";
 
 export interface MqCapabilities {
   supportsListTopics?: boolean;
@@ -165,7 +165,7 @@ export interface TopicInfo {
   messageType?: RocketMqTopicMessageType | string;
   /** RabbitMQ: owning virtual host, present when listing across all vhosts. */
   namespace?: string;
-  /** RabbitMQ total queue messages, including ready and unacknowledged messages. */
+  /** Total queue messages; RabbitMQ includes ready and unacknowledged messages. */
   messageCount?: number;
   /** RabbitMQ messages ready for delivery. */
   messagesReady?: number;
@@ -181,7 +181,7 @@ export interface TopicInfo {
   queueType?: string;
   /** RabbitMQ queue: x-arguments preserving the original JSON value types. */
   arguments?: Record<string, unknown>;
-  /** RabbitMQ queue: consumer count. */
+  /** Number of consumers on the queue. */
   consumerCount?: number;
   /** RabbitMQ queue: publish rate (msg/s) when the management API sampled message_stats. */
   publishRate?: number;

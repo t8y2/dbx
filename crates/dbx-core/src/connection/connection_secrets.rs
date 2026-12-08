@@ -115,15 +115,25 @@ impl ConnectionSecretStore for FileSecretStore {
 /// Match only explicitly identified RocketMQ connections. An explicit system
 /// kind takes precedence over a stale driver profile.
 pub fn is_rocketmq_connection(config: &ConnectionConfig) -> bool {
+    mq_system_kind(config).is_some_and(|kind| kind.eq_ignore_ascii_case("rocketmq"))
+}
+
+/// These MQ drivers keep unchecked Basic passwords in the session store.
+pub fn uses_mq_session_password(config: &ConnectionConfig) -> bool {
+    mq_system_kind(config)
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("rocketmq") || kind.eq_ignore_ascii_case("activemq"))
+}
+
+fn mq_system_kind(config: &ConnectionConfig) -> Option<&str> {
     if config.db_type != DatabaseType::MessageQueue {
-        return false;
+        return None;
     }
-    let kind = config
+    config
         .external_config
         .as_ref()
         .and_then(|external| external.get("systemKind"))
-        .and_then(serde_json::Value::as_str);
-    kind.or(config.driver_profile.as_deref()).is_some_and(|kind| kind.eq_ignore_ascii_case("rocketmq"))
+        .and_then(serde_json::Value::as_str)
+        .or(config.driver_profile.as_deref())
 }
 
 /// Move legacy RocketMQ ACL copies into Basic auth only when auth is absent.
@@ -493,7 +503,7 @@ fn delete_secret_prefix(
 }
 
 fn persist_mq_auth_secrets(store: &dyn ConnectionSecretStore, config: &ConnectionConfig) -> Result<(), String> {
-    if is_rocketmq_connection(config) && !config.save_password {
+    if uses_mq_session_password(config) && !config.save_password {
         return delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
     if config.db_type != DatabaseType::MessageQueue {
@@ -558,7 +568,7 @@ fn hydrate_mq_auth_secrets(
     config: &mut ConnectionConfig,
     needs_rewrite: &mut bool,
 ) -> Result<(), String> {
-    if is_rocketmq_connection(config) && !config.save_password {
+    if uses_mq_session_password(config) && !config.save_password {
         *needs_rewrite |= mq_auth_object(config.external_config.as_ref())
             .and_then(|auth| auth.get("password"))
             .and_then(serde_json::Value::as_str)

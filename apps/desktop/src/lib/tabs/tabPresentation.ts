@@ -13,6 +13,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
+import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
 import type { ResultTabNamingMode } from "@/stores/settingsStore";
@@ -521,8 +522,13 @@ export function sourceStatementTooltip(statement: string | undefined, maxLength 
   return singleLine.length > maxLength ? `${singleLine.slice(0, maxLength)}…` : singleLine;
 }
 
+export function queryResultSqlWithPreamble(result: Pick<QueryResult, "sourceStatement" | "sourcePreamble"> | undefined): string | undefined {
+  if (!result?.sourceStatement) return undefined;
+  return prependSqlServerBatchPreamble(result.sourcePreamble, result.sourceStatement);
+}
+
 export function resultSqlForGrid(tab: Pick<QueryTab, "result" | "resultBaseSql" | "lastExecutedSql" | "sql">): string {
-  return tab.result?.sourceStatement || tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
+  return queryResultSqlWithPreamble(tab.result) || tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
 }
 
 /**

@@ -194,6 +194,7 @@ import {
   executionSummaryItems,
   isPreviewTab,
   queryResultExecutionSql,
+  queryResultSqlWithPreamble,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -783,7 +784,7 @@ const allResultExportSheets = computed(() => {
   return tabularResults.value.map((item) => ({
     sheetName: item.label || t("tabs.resultN", { n: item.n }),
     result: activeEffectiveDatabaseType.value === "neo4j" ? projectNeo4jNodeResult(item.result) : item.result,
-    sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : item.result.sourceStatement,
+    sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : (queryResultSqlWithPreamble(item.result) ?? item.result.sourceStatement),
     captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result),
   }));
 });
@@ -939,7 +940,7 @@ function loadQueryResultForTransfer(): Promise<QueryResult | undefined> {
 }
 const activeResultSql = computed(() => resultSqlForGrid(props.activeTab));
 const activeResultExportSql = computed(() => queryResultExecutionSql(props.activeTab));
-const activeResultSourceAnalysis = computed(() => analyzeEditableQuery(activeResultExportSql.value));
+const activeResultSourceAnalysis = computed(() => analyzeEditableQuery(props.activeTab.result?.sourceStatement || activeResultExportSql.value));
 const activeResultSourceTable = computed(() => {
   const analysis = activeResultSourceAnalysis.value;
   return analysis?.selectStar && !analysis.sources?.length ? analysis.tableName : undefined;

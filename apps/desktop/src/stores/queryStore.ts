@@ -145,6 +145,7 @@ import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQuer
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
+import { alignSqlServerBatchResultsToStatements, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
@@ -560,6 +561,7 @@ function releaseResultObjectPayload(result: QueryResult): void {
   result.sourceQualifier = undefined;
   result.sourceName = undefined;
   result.sourceStatement = undefined;
+  result.sourcePreamble = undefined;
 }
 
 function preservedResultIndex(results: QueryResult[], currentIndex: number | undefined, preserve: boolean | undefined): number | undefined {
@@ -580,6 +582,66 @@ function findSourceDocumentStatement(statements: ReturnType<typeof splitSqlState
 }
 
 function annotateQueryResultSources(results: QueryResult[], sql: string, database: string | undefined, databaseType?: DatabaseType, sourceOffset?: number, parameterOptions?: SqlParameterOptions, executedSql?: string, sourceDocumentSql?: string): { results: QueryResult[]; useDatabase?: string } {
+  if (databaseType === "sqlserver") {
+    const alignment = alignSqlServerBatchResultsToStatements(results, sql, parameterOptions);
+    const executedStatements = executedSql && executedSql !== sql ? alignSqlServerBatchResultsToStatements([], executedSql, parameterOptions).statements : undefined;
+    const alignedExecutedStatements = executedStatements && executedStatements.length === alignment.statements.length ? executedStatements : undefined;
+    const documentStatements = sourceDocumentSql && sourceOffset !== undefined ? alignSqlServerBatchResultsToStatements([], sourceDocumentSql, parameterOptions).statements : [];
+    const statementPositions = new Map(alignment.statements.map((statement, index) => [statement, index] as const));
+    let sourceDatabase = database;
+    let useDatabase: string | undefined;
+    let scannedStatementCursor = 0;
+
+    for (let resultIndex = 0; resultIndex < results.length; resultIndex += 1) {
+      const result = results[resultIndex]!;
+      const entry = alignment.aligned[resultIndex];
+      if (!entry) continue;
+      const statement = entry.statement;
+      const statementPos = statementPositions.get(statement);
+      // Apply any silent `USE db` statements that ran earlier in the batch
+      // before this result (e.g. `USE FooDB; DECLARE @x = 1; SELECT ...`).
+      if (result.execution_error !== true && statementPos !== undefined) {
+        for (; scannedStatementCursor < statementPos; scannedStatementCursor += 1) {
+          const precedingUse = useDatabaseFromStatement(alignment.statements[scannedStatementCursor]!.sql, databaseType);
+          if (precedingUse) {
+            sourceDatabase = precedingUse;
+            useDatabase = precedingUse;
+          }
+        }
+      }
+      annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, entry.preamble);
+      const executedStatement = entry.preamble && results.length === 1 && executedSql && executedSql !== sql ? executedSql : statementPos !== undefined ? alignedExecutedStatements?.[statementPos]?.sql : undefined;
+      if (executedStatement && executedStatement !== statement.sql) {
+        result.executedStatement = executedStatement;
+        if (isSqlErrorPositionDebugEnabled()) {
+          logSqlErrorPosition("executed-statement-drift", {
+            statementIndex: statementPos ?? resultIndex,
+            sourceStatement: statement.sql,
+            executedStatement,
+            resultIsError: result.execution_error === true,
+            errorPosition: result.error?.errorPosition ?? null,
+          });
+        }
+      }
+      const documentStatement = sourceOffset === undefined ? undefined : findSourceDocumentStatement(documentStatements, sourceOffset + statement.from);
+      const commentPreamble = documentStatement ? sourceDocumentSql!.slice(documentStatement.hitFrom, documentStatement.from) : sql.slice(statement.hitFrom, statement.from);
+      const customName = queryResultNameFromPreamble(commentPreamble, { databaseType });
+      if (customName) {
+        result.sourceLabel = customName;
+        result.sourceLabelKind = "comment";
+      }
+      const successfulUseDatabase = result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
+      if (successfulUseDatabase) {
+        sourceDatabase = successfulUseDatabase;
+        useDatabase = successfulUseDatabase;
+      }
+      if (statementPos !== undefined) {
+        scannedStatementCursor = Math.max(scannedStatementCursor, statementPos + 1);
+      }
+    }
+    return { results, useDatabase };
+  }
+
   const statements = splitSqlStatementRanges(sql, databaseType, parameterOptions);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
@@ -841,8 +903,9 @@ function sapHanaCurrentSchemaFromResult(result: QueryResult): string | undefined
   return typeof schema === "string" && schema.trim() ? schema.trim() : undefined;
 }
 
-function annotateQueryResultSource(result: QueryResult, sourceStatement: string, database?: string, databaseType?: DatabaseType, sourceRange?: { from: number; to: number }): QueryResult {
+function annotateQueryResultSource(result: QueryResult, sourceStatement: string, database?: string, databaseType?: DatabaseType, sourceRange?: { from: number; to: number }, sourcePreamble?: string): QueryResult {
   result.sourceStatement = sourceStatement;
+  result.sourcePreamble = sourcePreamble;
   if (sourceRange) {
     result.sourceFrom = sourceRange.from;
     result.sourceTo = sourceRange.to;
@@ -896,7 +959,8 @@ function elasticsearchHttpErrorStatus(result: QueryResult): number | undefined {
 }
 
 function displayedQueryMetadataSql(tab: QueryTab, fallbackSql: string): string {
-  return tab.results?.length ? (tab.result?.sourceStatement ?? fallbackSql) : fallbackSql;
+  if (tab.results?.length) return tab.result?.sourceStatement ?? fallbackSql;
+  return tab.result?.sourcePreamble && tab.result.sourceStatement ? tab.result.sourceStatement : fallbackSql;
 }
 
 async function withFrontendQueryTimeout<T>(promise: Promise<T>, timeoutSecs: number, message: string, onTimeout?: () => void): Promise<T> {
@@ -9937,12 +10001,14 @@ export const useQueryStore = defineStore("query", () => {
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows)) : undefined;
 
       if (tab.mode === "query") {
-        const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed);
-        sqlToExecute = prepared.sql;
+        const sqlServerPreambleSplit = effectiveDbType === "sqlserver" ? splitSqlServerBatchPreamble(sqlToExecute, sqlStatementParameterOptions) : undefined;
+        const prepared = await prepareEditableQueryExecution(tab, sqlServerPreambleSplit?.query ?? sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed);
+        sqlToExecute = sqlServerPreambleSplit ? prependSqlServerBatchPreamble(sqlServerPreambleSplit.preamble, prepared.sql) : prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
         // Keep editability metadata anchored to the original query so the wrapper
         // does not turn an otherwise editable result into a complex read-only one.
-        queryMetadataSql = options?.resultSortedSql && !options?.querySort ? queryBaseSql : prepared.metadataSql;
+        const metadataBaseSql = effectiveDbType === "sqlserver" ? (splitSqlServerBatchPreamble(queryBaseSql, sqlStatementParameterOptions)?.query ?? queryBaseSql) : queryBaseSql;
+        queryMetadataSql = options?.resultSortedSql && !options?.querySort ? metadataBaseSql : prepared.metadataSql;
         hiddenPrimaryKeys = prepared.hiddenPrimaryKeys;
         useLargeValuePreview = prepared.largeValuePreview;
         if (options?.querySort) {
@@ -10605,7 +10671,15 @@ export const useQueryStore = defineStore("query", () => {
           }
           current.result = appendedResult;
         } else if (shouldReplaceActiveResultInGroup) {
-          results[0]!.statement_index = current.result?.statement_index ?? results[0]!.statement_index;
+          const previousResult = current.result;
+          results[0]!.statement_index = previousResult?.statement_index ?? results[0]!.statement_index;
+          if (results[0]!.sourceFrom === undefined && previousResult?.sourceFrom !== undefined && previousResult.sourceStatement === results[0]!.sourceStatement) {
+            results[0]!.sourceFrom = previousResult.sourceFrom;
+            results[0]!.sourceTo = previousResult.sourceTo;
+          }
+          if (!results[0]!.sourcePreamble && previousResult?.sourcePreamble && previousResult.sourceStatement === results[0]!.sourceStatement) {
+            results[0]!.sourcePreamble = previousResult.sourcePreamble;
+          }
           current.results = activeGroupResults.slice();
           current.results[activeGroupIndex] = results[0];
           current.result = results[0];

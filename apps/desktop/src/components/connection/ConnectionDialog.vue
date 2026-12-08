@@ -1113,6 +1113,7 @@ const mqKafkaSecurityProtocol = ref(MQ_KAFKA_SECURITY_PROTOCOL_AUTO);
 const mqKafkaSaslMechanism = ref("PLAIN");
 const mqKafkaKerberosPrincipal = ref("");
 const mqKafkaKerberosKeytabPath = ref("");
+const mqKafkaClientId = ref("");
 const mqKafkaKerberosServiceName = ref("kafka");
 const mqKafkaKrb5ConfPath = ref("");
 const mqAuthKind = ref<MqUiAuthKind>("none");
@@ -1519,6 +1520,7 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqKafkaSaslMechanism.value = mqExtraString(extra, "saslMechanism") || "PLAIN";
   mqKafkaKerberosPrincipal.value = parseJaasStringProperty(jaasConfig, "principal");
   mqKafkaKerberosKeytabPath.value = parseJaasStringProperty(jaasConfig, "keyTab");
+  mqKafkaClientId.value = mqExtraPropertyString(extra, "client.id");
   mqKafkaKerberosServiceName.value = typeof properties["sasl.kerberos.service.name"] === "string" ? properties["sasl.kerberos.service.name"] : "kafka";
   mqKafkaKrb5ConfPath.value = typeof properties["java.security.krb5.conf"] === "string" ? properties["java.security.krb5.conf"] : "";
   mqTlsSkipVerify.value = !!config?.tlsSkipVerify;
@@ -2296,6 +2298,8 @@ function buildMqAdminConfig(): MqAdminConfig {
     const securityProtocol = mqExtraString(extra, "securityProtocol");
     const saslMechanism = mqAuthKind.value === "kerberos" ? "GSSAPI" : mqKafkaSaslMechanism.value.trim();
     const properties: Record<string, string> = {};
+    const clientId = mqKafkaClientId.value.trim();
+    if (clientId) properties["client.id"] = clientId;
     if (securityProtocol) extra.securityProtocol = securityProtocol;
     if (mqAuthKind.value === "basic" && saslMechanism) extra.saslMechanism = saslMechanism;
     if (mqAuthKind.value === "kerberos") {
@@ -8559,6 +8563,10 @@ function openExternalUrl(url: string) {
                           <Switch id="kafka-use-bootstrap-for-brokers" v-model="mqKafkaUseBootstrapForBrokers" aria-describedby="kafka-use-bootstrap-for-brokers-hint" @update:model-value="resetTestState" />
                           <p id="kafka-use-bootstrap-for-brokers-hint" class="text-xs text-muted-foreground">{{ t("connection.mqKafkaUseBootstrapForBrokersHint") }}</p>
                         </div>
+                      </div>
+                      <div class="grid grid-cols-4 items-center gap-4">
+                        <Label for="kafka-client-id" :class="connectionLabelClass">client.id{{ t("connection.optionalSuffix") }}</Label>
+                        <Input id="kafka-client-id" v-model="mqKafkaClientId" class="col-span-3" @update:model-value="resetTestState" />
                       </div>
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.mqSecurity") }}</Label>

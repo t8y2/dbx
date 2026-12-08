@@ -335,7 +335,7 @@ async function disconnectAllActiveConnections() {
   try {
     const result = await disconnectSidebarConnections(connectionIds, (connectionId) => store.disconnect(connectionId));
     if (!result.failed) {
-      if (result.succeeded) toast(t("connection.disconnectedSelected", { count: result.succeeded }), 2000);
+      toast(t("connection.disconnectedSelected", { count: connectionIds.length }), 2000);
     } else if (result.succeeded > 0) {
       toast(t("connection.disconnectSelectedPartial", { succeeded: result.succeeded, failed: result.failed }), 5000);
     } else {

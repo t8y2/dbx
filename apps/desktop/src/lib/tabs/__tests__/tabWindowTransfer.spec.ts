@@ -2,7 +2,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  clearTabWindowTransfer,
   consumeDetachedTabTransfer,
   createTabWindowGroupTransfer,
   createDetachedTabWindow,
@@ -72,12 +71,6 @@ afterEach(() => {
 });
 
 describe("detached tab window role", () => {
-  it("removes the durable transfer snapshot when the source releases it", async () => {
-    await storeDetachedTabTransfer(transfer);
-    clearTabWindowTransfer(transfer.transferId);
-    await vi.waitFor(() => expect(bridge.invoke).toHaveBeenCalledWith("delete_detached_tab_handoff", expect.objectContaining({ tabId: expect.stringContaining(transfer.transferId) })));
-  });
-
   it("announces a newly created workspace and clamps its placement before showing it", async () => {
     expect(await createDetachedTabWindow(transfer, { x: 1490, y: 900 })).toBe(true);
     expect(bridge.created).toHaveBeenCalledWith(`dbx-tab-${transfer.transferId}`, expect.objectContaining({ x: 300, y: 112, width: 1200, height: 800 }));

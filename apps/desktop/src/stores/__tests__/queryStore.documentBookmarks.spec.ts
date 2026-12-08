@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("bookmarks after closing a SQL document", () => {
-  it.each(["", "-- inserted outside DBX\n"])("preserves full-document anchors through a large workspace restart and reopen (%j)", async (prefix) => {
+  it.each(["", "-- inserted outside DBX\n"])("preserves full-document anchors through a truncated workspace restart and reopen (%j)", async (prefix) => {
     const store = await restart();
     const api = await import("@/lib/backend/api");
     const { MAX_PERSISTED_TAB_SQL_CHARS } = await import("@/lib/app/openTabsPersistence");
@@ -46,7 +46,8 @@ describe("bookmarks after closing a SQL document", () => {
     await store.flushPendingPersist();
     const originalRecord = structuredClone(records.get(key));
     const workspace = structuredClone(vi.mocked(api.saveOpenTabsState).mock.lastCall![0]);
-    expect(workspace.tabs.find((tab) => tab.id === id)).toMatchObject({ sql, editorBookmarks: [2, 3] });
+    expect(workspace.tabs.find((tab) => tab.id === id)).toMatchObject({ sqlTruncated: true, editorBookmarks: [2, 3] });
+    expect(workspace.tabs.find((tab) => tab.id === id)?.sql).toHaveLength(MAX_PERSISTED_TAB_SQL_CHARS);
     store.$dispose();
 
     const restored = await restart();

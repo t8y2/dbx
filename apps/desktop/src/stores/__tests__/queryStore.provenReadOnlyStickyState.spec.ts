@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   analyzeEditableQueryEditability: vi.fn(),
   beginManualTransaction: vi.fn(),
-  cancelQuery: vi.fn(),
   closeClientConnectionSession: vi.fn(),
   closeQuerySession: vi.fn(),
   commitManualTransaction: vi.fn(),
@@ -19,7 +18,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/backend/api", () => ({
   analyzeEditableQueryEditability: mocks.analyzeEditableQueryEditability,
   beginManualTransaction: mocks.beginManualTransaction,
-  cancelQuery: mocks.cancelQuery,
   closeClientConnectionSession: mocks.closeClientConnectionSession,
   closeQuerySession: mocks.closeQuerySession,
   commitManualTransaction: mocks.commitManualTransaction,
@@ -29,8 +27,6 @@ vi.mock("@/lib/backend/api", () => ({
   rollbackManualTransaction: mocks.rollbackManualTransaction,
   saveOpenTabsState: mocks.saveOpenTabsState,
 }));
-
-vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
@@ -105,7 +101,6 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
       database: "ORCL",
       query_timeout_secs: 30,
     });
-    mocks.cancelQuery.mockResolvedValue(false);
     mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => ({
       sqlToExecute: options.sql,
       pageSql: undefined,
@@ -159,7 +154,7 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     expect(store.tabs.find((item) => item.id === tabId)?.txnSessionId).toBeUndefined();
   });
 
-  it("keeps the database fixed while BEGIN is pending", async () => {
+  it("rolls back a session opened for a database the tab has left", async () => {
     let finishBegin!: (sessionId: string) => void;
     mocks.beginManualTransaction.mockReturnValue(
       new Promise<string>((resolve) => {
@@ -172,12 +167,12 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     store.setAutoCommit(tabId, false);
 
     const starting = store.ensureManualTransactionSession(tabId, "ORCL");
-    expect(await store.updateDatabase(tabId, "OTHER_DB")).toBe(false);
+    store.updateDatabase(tabId, "OTHER_DB");
     finishBegin("txn-old-database");
 
-    await expect(starting).resolves.toBe("txn-old-database");
-    expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
-    expect(store.tabs.find((item) => item.id === tabId)).toMatchObject({ database: "ORCL", txnSessionId: "txn-old-database" });
+    await expect(starting).rejects.toThrow("Query tab changed");
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("txn-old-database");
+    expect(store.tabs.find((item) => item.id === tabId)?.txnSessionId).toBeUndefined();
   });
 
   it("does not attach a pending session after leaving and returning to the same database", async () => {
@@ -193,10 +188,8 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     store.setAutoCommit(tabId, false);
 
     const starting = store.ensureManualTransactionSession(tabId, "ORCL");
-    store.releaseConnectionTabs("oracle-1");
-    expect(await store.updateDatabase(tabId, "OTHER_DB")).toBe(true);
-    expect(await store.updateDatabase(tabId, "ORCL")).toBe(true);
-    store.setAutoCommit(tabId, false);
+    store.updateDatabase(tabId, "OTHER_DB");
+    store.updateDatabase(tabId, "ORCL");
     finishBegin("txn-before-switch");
 
     await expect(starting).rejects.toThrow("Query tab changed");
@@ -204,7 +197,7 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     expect(store.tabs.find((item) => item.id === tabId)?.txnSessionId).toBeUndefined();
   });
 
-  it("keeps the catalog fixed while BEGIN is pending", async () => {
+  it("rolls back a session opened for a catalog the tab has left", async () => {
     let finishBegin!: (sessionId: string) => void;
     mocks.beginManualTransaction.mockReturnValue(
       new Promise<string>((resolve) => {
@@ -217,14 +210,12 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     store.setAutoCommit(tabId, false);
 
     const starting = store.ensureManualTransactionSession(tabId, "ORCL");
-    expect(await store.updateCatalog(tabId, "NEW_CATALOG", "ORCL")).toBe(false);
+    store.updateCatalog(tabId, "NEW_CATALOG", "ORCL");
     finishBegin("txn-old-catalog");
 
-    await expect(starting).resolves.toBe("txn-old-catalog");
-    expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
-    const tab = store.tabs.find((item) => item.id === tabId)!;
-    expect(tab.catalog).toBeUndefined();
-    expect(tab.txnSessionId).toBe("txn-old-catalog");
+    await expect(starting).rejects.toThrow("Query tab changed");
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("txn-old-catalog");
+    expect(store.tabs.find((item) => item.id === tabId)?.txnSessionId).toBeUndefined();
   });
 
   it("does not reuse a previous database's transaction while rollback is pending", async () => {
@@ -257,8 +248,8 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     expect(mocks.executeInManualTransaction).toHaveBeenCalledOnce();
     const args = mocks.executeInManualTransaction.mock.calls[0]!;
     expect(args[0]).toBe("txn-oracle");
-    expect(args[8]).toBe("SELECT * FROM EMP");
-    expect(args[9]).toEqual(expect.any(String));
+    // classificationSql is the last argument of the non-cursor branch.
+    expect(args.at(-1)).toBe("SELECT * FROM EMP");
   });
 
   it("keeps a clean Oracle manual session clean after a proven simple SELECT", async () => {
@@ -429,8 +420,7 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
 
     const running = store.executeTabSql(tabId, "SELECT * FROM EMP");
     await vi.waitFor(() => expect(mocks.beginManualTransaction).toHaveBeenCalledTimes(2));
-    store.releaseConnectionTabs("oracle-1");
-    expect(await store.updateDatabase(tabId, "OTHER_DB")).toBe(true);
+    store.updateDatabase(tabId, "OTHER_DB");
     finishBegin("txn-recovered-old-database");
     await running;
 
@@ -479,18 +469,7 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
   });
 
   it("clears session and sticky state when a statement failure disposes the manual session", async () => {
-    mocks.executeInManualTransaction.mockResolvedValueOnce(dirtyUpdate()).mockRejectedValueOnce({
-      version: 1,
-      code: "DBX-TXN-1009",
-      messageKey: "backendErrors.transaction.executionFailed",
-      messageParams: {},
-      source: "legacyBackend",
-      origin: { subsystem: "database", adapter: "native" },
-      operationOutcome: "unknown",
-      transactionOutcome: "rolled_back",
-      diagnostics: { sessionEnded: true },
-      detail: "ORA-02292 integrity constraint violated",
-    });
+    mocks.executeInManualTransaction.mockResolvedValueOnce(dirtyUpdate()).mockRejectedValueOnce(new Error("Statement 1 failed: ORA-02292 integrity constraint violated. The manual transaction was rolled back."));
 
     const { useQueryStore } = await import("@/stores/queryStore");
     const store = useQueryStore();
@@ -500,6 +479,8 @@ describe("queryStore Oracle/OceanBase manual-transaction sticky state (behavior 
     await store.executeTabSql(tabId, "DELETE FROM EMP WHERE DEPTNO = 99");
 
     const tab = store.tabs.find((item) => item.id === tabId)!;
+    // The `rolled back` fragment is the cleanup compatibility contract: the
+    // backend removed the manual session, so both fields must reset with it.
     expect(tab.txnSessionId).toBeUndefined();
     expect(tab.txnPossiblyDirty).not.toBe(true);
     expect(tab.txnAutoRolledBack).not.toBe(true);

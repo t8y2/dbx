@@ -2187,12 +2187,12 @@ function openMongoTreeData(node: TreeNode) {
 async function openSavedSqlFile() {
   const node = activeNode.value;
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
+  const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
+  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  await savedSqlStore.ensureFileContent(node.savedSqlId, (file) => {
-    const tabId = queryStore.openSavedSql(file);
-    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-    void savedSqlStore.recordFileUsage(file.id);
-  });
+  const tabId = queryStore.openSavedSql(file);
+  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+  void savedSqlStore.recordFileUsage(file.id);
 }
 
 async function copySavedSqlFiles() {
@@ -4564,10 +4564,8 @@ async function executeTreeNodeSqlWithProductionGuard(
       await options.beforeExecute?.();
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
-      const readTimeout = options.timeoutSecs ?? timeoutSecs;
-      if (options.execute) return options.execute(readTimeout);
-      const schema = options.schema ?? node.schema;
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema, readTimeout) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: readTimeout });
+      if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, options.schema ?? node.schema) : api.executeQuery(node.connectionId!, database, sql, options.schema ?? node.schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
     },
   });
 }
@@ -5024,9 +5022,7 @@ async function confirmRenameObject() {
         renameObjectPreviewSql.value = plan.previewSql;
         const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.previewSql, {
           database: "",
-          beforeExecute: async () => {
-            if ((await connectionStore.closeDatabaseConnection(connectionId, node.label)) === false) throw new Error(t("common.cancel"));
-          },
+          beforeExecute: () => connectionStore.closeDatabaseConnection(connectionId, node.label),
           execute: async () => {
             moveStarted = true;
             await executeMysqlDatabaseRename(plan);
@@ -5080,9 +5076,7 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
         database: maintenanceDatabase,
         executeAsScript: true,
-        beforeExecute: async () => {
-          if ((await connectionStore.closeDatabaseConnection(node.connectionId!, node.label)) === false) throw new Error(t("common.cancel"));
-        },
+        beforeExecute: () => connectionStore.closeDatabaseConnection(node.connectionId!, node.label),
       });
       if (executed === undefined) return;
       renameApplied = true;
@@ -5232,7 +5226,7 @@ async function confirmRenameObject() {
       // remove the old pin instead of allowing it to revive later.
       connectionStore.removePinnedTreeNodes([node]);
     }
-    renameObjectError.value = translateBackendError(t, e);
+    renameObjectError.value = e?.message || String(e);
   } finally {
     tableRenameFreeze?.cancel();
     tableRenameFreeze?.finish();
@@ -8047,12 +8041,12 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 }
 
 async function openSavedSqlHistoryFile(fileId: string) {
+  const file = await savedSqlStore.ensureFileContent(fileId);
+  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  await savedSqlStore.ensureFileContent(fileId, (file) => {
-    const tabId = queryStore.openSavedSql(file);
-    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-    void savedSqlStore.recordFileUsage(file.id);
-  });
+  const tabId = queryStore.openSavedSql(file);
+  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+  void savedSqlStore.recordFileUsage(file.id);
 }
 
 function savedSqlHistorySubmenu(): ContextMenuItem | null {

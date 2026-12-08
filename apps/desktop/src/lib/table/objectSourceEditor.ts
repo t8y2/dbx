@@ -144,8 +144,7 @@ export async function executeObjectSourceSave(connectionId: string, database: st
   if (databaseType === "informix" && nonEmptyStatements.length > 1) {
     // Informix/GBase 8s view replacement is validate + drop/create; run it atomically
     // so a failing final CREATE rolls back the original view instead of deleting it.
-    if (timeoutSecs === undefined) await api.executeInTransaction(connectionId, database, nonEmptyStatements, schema);
-    else await api.executeInTransaction(connectionId, database, nonEmptyStatements, schema, undefined, undefined, timeoutSecs);
+    await api.executeInTransaction(connectionId, database, nonEmptyStatements, schema);
     return;
   }
 
@@ -154,8 +153,7 @@ export async function executeObjectSourceSave(connectionId: string, database: st
       if (timeoutSecs === undefined) await api.executeQuery(connectionId, database, sql, schema);
       else await api.executeQuery(connectionId, database, sql, schema, undefined, { timeoutSecs });
     } else {
-      if (timeoutSecs === undefined) await api.executeScript(connectionId, database, sql, schema);
-      else await api.executeScript(connectionId, database, sql, schema, timeoutSecs);
+      await api.executeScript(connectionId, database, sql, schema);
     }
   }
 }

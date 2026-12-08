@@ -5465,12 +5465,8 @@ done
         config.query_timeout_secs = 0;
         assert_eq!(mysql_browser_interactive_budget(Some(&config)), Duration::from_secs(60));
 
-        // New sessions use the unlimited SQL default and still have a bounded browse budget.
+        // Default 60s session timeout: a comfortable browse budget, still bounded.
         config.query_timeout_secs = crate::models::connection::default_query_timeout_secs();
-        assert_eq!(mysql_browser_interactive_budget(Some(&config)), Duration::from_secs(60));
-
-        // A saved 60s statement timeout still gets the original protocol margin.
-        config.query_timeout_secs = 60;
         assert_eq!(mysql_browser_interactive_budget(Some(&config)), Duration::from_secs(65));
 
         // Unknown config (pool only) keeps the historical driver default.

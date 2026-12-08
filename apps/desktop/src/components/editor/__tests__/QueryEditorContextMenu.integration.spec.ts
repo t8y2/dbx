@@ -21,6 +21,7 @@ function mountMenu() {
   const actions = {
     executeFromContextMenu: vi.fn(),
     executeAllFromContextMenu: vi.fn(),
+    executeAllWithoutClientTimeout: vi.fn(),
     executeScriptFromContextPosition: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
@@ -122,6 +123,15 @@ describe("QueryEditor extracted context menu", () => {
     expect(actions.copyCurrentStatementFromContextMenu).toHaveBeenCalledExactlyOnceWith();
   });
 
+  it("routes the no-client-timeout entry to its own menu action", async () => {
+    const { state, open, actions } = mountMenu();
+    state.executableSql = "DECLARE l_count NUMBER; BEGIN NULL; END;";
+    await open();
+    expect(document.querySelector('[data-menu-action="toolbar.executeAllSqlNoTimeout"]')).toBeNull();
+    (await button("editor.contextMenu.executeAllWithoutTimeout")).click();
+    expect(actions.executeAllWithoutClientTimeout).toHaveBeenCalledOnce();
+  });
+
   it("uses fixed defaults and removes the obsolete layout switch", async () => {
     const { state, actions, open } = mountMenu();
     state.selectedSql = "SELECT 1";
@@ -167,13 +177,15 @@ describe("QueryEditor extracted context menu", () => {
     const old = {
       showExecutionTargetPicker: false,
       sidebarMenuPinnedActions: { "sql-editor": ["editor.contextMenu.uppercaseSelection"] },
-      menuCustomization: { version: 2, editor: { hidden: ["text"], order: {} }, navigation: { hidden: ["view"], order: {} } },
+      menuCustomization: { version: 2, editor: { hidden: ["text", "execute"], order: {} }, navigation: { hidden: ["view"], order: {} } },
     };
     settings.editorSettings = normalizeEditorSettings(old);
     state.selectedSql = "SELECT 1";
     state.executableSql = state.selectedSql;
     await open();
     expect(document.body.textContent).not.toContain("menuCustomization.text");
+    expect(document.querySelector('[data-menu-action="menu.editor.execute"]')).toBeNull();
+    expect(document.querySelector('[data-menu-action="toolbar.executeAllSqlNoTimeout"]')).toBeNull();
     expect(document.body.textContent).not.toContain("editor.contextMenu.uppercaseSelection");
     expect(settings.editorSettings.navigationMenuCustomization.hidden).toEqual(["view"]);
   });

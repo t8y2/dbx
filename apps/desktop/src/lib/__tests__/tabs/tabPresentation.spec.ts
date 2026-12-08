@@ -3,8 +3,10 @@ import { createPinia, setActivePinia } from "pinia";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
+  connectionDisplayName,
   connectionGroupDisplayName,
   executionSummaryItems,
+  formatConnectionDisplayName,
   middleEllipsis,
   queryResultBaseSql,
   queryResultExecutionSql,
@@ -618,6 +620,87 @@ describe("tab group presentation", () => {
       expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "prod-db" });
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "prod-db", translate)?.id).toBe("tab-1");
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+    });
+  });
+
+  describe("connection tab title format", () => {
+    beforeEach(() => {
+      useConnectionStore().connections = [
+        { id: "conn-dev", name: "order-db", username: "dev_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-test", name: "order-db", username: "test_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-prefixed", name: "ops@order-db", username: "ops", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-sqlite", name: "local-sqlite", username: "", db_type: "sqlite", database: "main" } as ConnectionConfig,
+        { id: "conn-redis-no-user", name: "cache-redis", username: "   ", db_type: "redis", database: "" } as ConnectionConfig,
+        { id: "conn-redis-acl", name: "cache-redis", username: "acl_reader", db_type: "redis", database: "" } as ConnectionConfig,
+        { id: "conn-mqtt", name: "broker", username: "", db_type: "mqtt", external_config: { auth: { kind: "password", username: "iot_dev" } } } as ConnectionConfig,
+      ];
+    });
+
+    it("keeps only the connection name by default so existing tabs stay unchanged", () => {
+      useSettingsStore().editorSettings.compactTabTitle = true;
+      const tabs = [queryTab({ id: "tab-dev", connectionId: "conn-dev", database: "orders" }), queryTab({ id: "tab-test", connectionId: "conn-test", database: "orders" })];
+
+      const titles = titlesWithNumbers(tabs);
+      expect(titles.get("tab-dev")).toBe("order-db 1");
+      expect(titles.get("tab-test")).toBe("order-db 2");
+    });
+
+    it("formats database connection tabs as username@connection and resolves collisions without numbering", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      const tabs = [queryTab({ id: "tab-dev", connectionId: "conn-dev", database: "orders" }), queryTab({ id: "tab-test", connectionId: "conn-test", database: "orders" }), queryTab({ id: "tab-custom", connectionId: "conn-dev", database: "orders", customTitle: true, title: "orders.sql" })];
+      // Start in default mode where both tabs collide and receive numbers.
+      expect(titlesWithNumbers(tabs).get("tab-dev")).toBe("order-db 1");
+
+      settings.connectionTabTitleFormat = "user-at-connection";
+      const titles = titlesWithNumbers(tabs);
+      expect(titles.get("tab-dev")).toBe("dev_user@order-db");
+      expect(titles.get("tab-test")).toBe("test_user@order-db");
+      expect(titles.get("tab-custom")).toBe("orders.sql");
+
+      // Full mode preserves database/schema scope after the user@connection label.
+      settings.compactTabTitle = false;
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", database: "orders", schema: "public" }), translate)).toBe("dev_user@order-db@orders.public");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", mode: "databases" }), translate)).toBe("tabs.databases@dev_user@order-db");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", mode: "users" }), translate)).toBe("tabs.users@dev_user@order-db");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-mqtt", mode: "mqtt" }), translate)).toBe("iot_dev@broker - connection.mqttConsoleTitle");
+    });
+
+    it("gracefully falls back to the connection name when username is empty and avoids duplicate prefixes", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      settings.connectionTabTitleFormat = "user-at-connection";
+
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toBe("local-sqlite");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-redis-no-user", database: "" }), translate)).toBe("cache-redis");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-redis-acl", database: "" }), translate)).toBe("acl_reader@cache-redis");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-prefixed", database: "orders" }), translate)).toBe("ops@order-db");
+      expect(connectionDisplayName("missing-conn")).toBe("missing-conn");
+      expect(formatConnectionDisplayName(undefined, "detached-name", "user-at-connection")).toBe("detached-name");
+
+      settings.compactTabTitle = false;
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toBe("local-sqlite@main");
+    });
+
+    it("disambiguates duplicate object tabs across same-name connections with different users and keeps tooltips consistent", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      settings.duplicateTabTitleMode = "connection";
+      const dataTabs = [
+        queryTab({ id: "data-dev", connectionId: "conn-dev", mode: "data", title: "users", tableMeta: { schema: "public", tableName: "users", columns: [], primaryKeys: [] } }),
+        queryTab({ id: "data-test", connectionId: "conn-test", mode: "data", title: "users", tableMeta: { schema: "public", tableName: "users", columns: [], primaryKeys: [] } }),
+      ];
+
+      // Under default format both connections share "order-db", so duplicate tabs fall back to numbers.
+      expect([...titlesWithNumbers(dataTabs).values()]).toEqual(["users 1", "users 2"]);
+
+      // Under user-at-connection the connection labels are distinct, so the connection suffix applies cleanly.
+      settings.connectionTabTitleFormat = "user-at-connection";
+      expect([...titlesWithNumbers(dataTabs).values()]).toEqual(["users dev_user@order-db", "users test_user@order-db"]);
+
+      // Tooltips stay consistent with the active connection display format and fallback cleanly for SQLite.
+      expect(tabTooltipLines(queryTab({ connectionId: "conn-dev", database: "orders" }), translate)).toContainEqual({ label: "Connection:", value: "dev_user@order-db" });
+      expect(tabTooltipLines(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toContainEqual({ label: "Connection:", value: "local-sqlite" });
     });
   });
 

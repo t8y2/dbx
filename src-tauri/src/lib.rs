@@ -2830,6 +2830,8 @@ pub fn run() {
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
             commands::app_settings::list_detached_tab_handoffs,
+            commands::app_settings::list_workspace_window_names,
+            commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,

@@ -3,7 +3,7 @@ import { menuContainer, menuLeaves } from "./universalMenuLayout";
 import { EDITOR_MENU_DOMAINS, customizedMenuOrder, type EditorMenuDomain, type MenuCustomizationProfile } from "./menuCustomization";
 
 const ids: Record<string, readonly string[]> = {
-  execute: ["editor.execute", "editor.contextMenu.executeScriptFromHere", "toolbar.executeAllSql", "settings.shortcutExecuteSqlInNewResultTab"],
+  execute: ["editor.execute", "editor.contextMenu.executeScriptFromHere", "toolbar.executeAllSql", "toolbar.executeAllSqlNoTimeout", "settings.shortcutExecuteSqlInNewResultTab"],
   explain: ["toolbar.explainPlan"],
   debug: ["plDebug.start.title"],
   preview: ["editor.previewChanges"],

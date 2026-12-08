@@ -367,6 +367,16 @@ export async function createMockHost(options) {
           return null;
         });
       }
+      case "dev.blockedModal": {
+        // The sandbox drops alert/confirm/prompt without any error, exactly like the DBX host.
+        if (!["alert", "confirm", "prompt"].includes(p.name)) throw new Error("Blocked dialog name is invalid");
+        if (p.message !== undefined && (typeof p.message !== "string" || p.message.length > 200)) throw new Error("Blocked dialog message is invalid");
+        diagnostics.record("error", "ui", "原生弹窗在 DBX 里不会显示，请改用页内对话框", {
+          method: p.name,
+          params: p.message ? { message: p.message } : {},
+        });
+        return null;
+      }
       default:
         throw new Error(`Unsupported mock host method: ${input.method}`);
     }

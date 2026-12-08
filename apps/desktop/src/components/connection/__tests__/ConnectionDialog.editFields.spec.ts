@@ -24,7 +24,17 @@ const { store, settings, backend } = vi.hoisted(() => ({
     getConfig: vi.fn(),
   },
   settings: {
-    editorSettings: { sidebarShowConnectionNotes: false, globalConnectTimeoutSecs: 10, globalQueryTimeoutSecs: 0 },
+    editorSettings: {
+      sidebarShowConnectionNotes: false,
+      globalConnectTimeoutSecs: 10,
+      globalQueryTimeoutSecs: 0,
+      globalWriteTimeoutSecs: 0,
+      globalIdleDisconnectSecs: 0,
+      globalKeepaliveIntervalSecs: 30,
+      writeTimeoutInheritConnectionIds: [],
+      idleDisconnectInheritConnectionIds: [],
+      keepaliveIntervalInheritConnectionIds: [],
+    },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     persistEditorSettings: vi.fn(),
     updateEditorSettings: vi.fn(),
@@ -138,6 +148,7 @@ async function mountDialog(config: ConnectionConfig) {
   mountedApps.push(app);
   app.mount(container);
   await settle();
+  return props;
 }
 
 function inputByValue(value: string): HTMLInputElement | null {
@@ -226,5 +237,56 @@ describe("ConnectionDialog whitespace trimming", () => {
     await saveDialog();
 
     expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: "/tmp/ spaced name.db " }));
+  });
+});
+
+function tdengineConnection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
+  return {
+    id: "td-1",
+    name: "TDengine",
+    db_type: "tdengine",
+    driver_profile: "tdengine",
+    host: "td.example.com",
+    port: 6041,
+    username: "root",
+    password: "secret-pass",
+    ...overrides,
+  };
+}
+
+describe("ConnectionDialog TDengine port", () => {
+  beforeEach(() => {
+    backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "tdengine", installed: true }]);
+  });
+
+  it.each([6030, 6031])("keeps port %i after saving and reopening", async (port) => {
+    const props = await mountDialog(tdengineConnection());
+    const portInput = inputByValue("6041");
+    expect(portInput).not.toBeNull();
+    setInputValue(portInput!, String(port));
+    await settle();
+
+    await saveDialog();
+
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port }));
+    expect(props.open).toBe(false);
+    props.editConfig = store.updateConnection.mock.calls[0]![0];
+    props.open = true;
+    await settle();
+
+    expect(inputByValue(String(port))).not.toBeNull();
+    await saveDialog();
+    expect(store.updateConnection).toHaveBeenLastCalledWith(expect.objectContaining({ db_type: "tdengine", port }));
+  });
+
+  it.each([
+    { db_type: "mysql", port: 6030 },
+    { db_type: "tdengine", port: 0 },
+  ] as const)("uses port 6041 for a $db_type record with port $port", async (overrides) => {
+    await mountDialog(tdengineConnection(overrides));
+
+    expect(inputByValue("6041")).not.toBeNull();
+    await saveDialog();
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port: 6041 }));
   });
 });

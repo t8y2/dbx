@@ -12,11 +12,12 @@ import { normalizeTableHoverLookupMode } from "@/lib/editor/hoverTableLookup";
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { normalizeCsvNullMode } from "@/lib/export/csvNullMode";
 import { normalizeAiSqlApplyTargetMode } from "@/lib/ai/aiSqlTargetTab";
-import { normalizeConnectTimeoutSecs, normalizeQueryTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
   "fontSize",
+  "sqlLineHeight",
   "tableFontFamily",
   "uiFontFamily",
   "uiScale",
@@ -109,6 +110,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridCrosshairColBg",
   "dataGridStripedRows",
   "dataGridZebraRowBg",
+  "dataGridResultBackground",
   "pageSize",
   "tableOpenPageSize",
   "tableOpenSortMode",
@@ -123,6 +125,8 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
   "modelGenerationTemplates",
+  "hideCommonColumns",
+  "hiddenCommonColumnNames",
   "tableColumnTemplateFields",
   "shortcuts",
   "sqlFormatter",
@@ -137,7 +141,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarPinDefaultDatabase",
   "sidebarBrowseObjectsOnDatabaseActivation",
   "sidebarAutoExpandOnDatabaseActivation",
-  "sidebarTableClickNavigation",
+  "sidebarTableDoubleClickAction",
   "openTabsRestoreMode",
   "autoReloadRestoredDataTabsOnOpen",
   "disconnectTabHandlingMode",
@@ -165,6 +169,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarObjectInfoMode",
   "sidebarAllowHorizontalScroll",
   "sidebarShowConnectionEndpoints",
+  "sidebarShowGroupConnectionCounts",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
   "sidebarShowTooltips",
@@ -211,6 +216,9 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "keepExplicitTransactionInAutoCommit",
   "globalConnectTimeoutSecs",
   "globalQueryTimeoutSecs",
+  "globalWriteTimeoutSecs",
+  "globalIdleDisconnectSecs",
+  "globalKeepaliveIntervalSecs",
 ] as const satisfies readonly (keyof EditorSettings)[];
 
 export type EditorSettingsDraftKey = (typeof EDITOR_SETTINGS_DRAFT_KEYS)[number];
@@ -268,6 +276,9 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   // 草稿比较与回填都走同一 normalize，避免输入框残留越界值导致面板卡在“未保存”。
   if (key === "globalConnectTimeoutSecs") return normalizeConnectTimeoutSecs(value);
   if (key === "globalQueryTimeoutSecs") return normalizeQueryTimeoutSecs(value);
+  if (key === "globalWriteTimeoutSecs") return normalizeWriteTimeoutSecs(value);
+  if (key === "globalIdleDisconnectSecs") return normalizeIdleDisconnectSecs(value);
+  if (key === "globalKeepaliveIntervalSecs") return normalizeKeepaliveIntervalSecs(value);
   return value;
 }
 

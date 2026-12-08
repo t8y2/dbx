@@ -36,15 +36,16 @@ import DiagramInspector from "./DiagramInspector.vue";
 import DiagramSyncDialog from "./DiagramSyncDialog.vue";
 import CreateDraftTableDialog from "./CreateDraftTableDialog.vue";
 import { buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
-import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPolylines, computeTableDiagramCanvas } from "@/lib/export/diagramSvgExport";
+import { buildEngineeringDiagramSvg, buildTableDiagramRelationshipGeometry, buildTableDiagramSvg, computeTableDiagramCanvas, fitExpandedTableDiagramPositions } from "@/lib/export/diagramSvgExport";
 import { pointsToSvgPath } from "@/lib/diagram/edge-obstacle-router";
 import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportFileName, svgToPngBlob, type DiagramExportFormat } from "@/lib/export/diagramFormats";
 import { saveDiagramBinaryExport, saveDiagramTextExport } from "@/lib/export/saveDiagramExport";
 import { inferRelationships, filterByStorage } from "@/lib/diagram/match-engine";
 import { loadMatchConfirms, saveMatchConfirms, loadMatchIgnores, saveMatchIgnores, isAutoMatchEnabled } from "@/lib/diagram/match-storage";
-import { toVueFlowNodes, toVueFlowEdges, toDiagramEdges, toVueFlowLayerNodes, toAbsolutePosition, isTableCanvasVisible } from "@/lib/diagram/vue-flow-adapter";
+import { toVueFlowNodes, toVueFlowEdges, toDiagramEdges, toVueFlowLayerNodes, toAbsolutePosition, isTableCanvasVisible, selfRelationshipColumnHandle } from "@/lib/diagram/vue-flow-adapter";
 import {
   CARD_WIDTH,
+  diagramTableCardHeight,
   CARD_HEADER_HEIGHT,
   COLUMN_ROW_HEIGHT,
   CARD_BOTTOM_PADDING,
@@ -603,7 +604,13 @@ const canvasSize = computed(() => {
   return { width, height };
 });
 
-const engineeringDiagram = computed(() => buildEngineeringDiagram(visibleTables.value, visibleRelationships.value, positions.value));
+const engineeringDiagram = computed(() =>
+  buildEngineeringDiagram(
+    visibleTables.value.map((table) => ({ ...table, name: getTableKey(table) })),
+    visibleRelationships.value,
+    positions.value,
+  ),
+);
 const engineeringConnections = computed(() => buildEngineeringDiagramConnections(engineeringDiagram.value));
 const virtualizeTableDiagram = computed(() => visibleTables.value.length > LARGE_TABLE_DIAGRAM_THRESHOLD);
 const virtualizeEngineeringDiagram = computed(() => engineeringDiagram.value.entities.length + engineeringDiagram.value.attributes.length + engineeringDiagram.value.relationships.length > LARGE_ENGINEERING_DIAGRAM_THRESHOLD);
@@ -1041,16 +1048,45 @@ function syncVueFlowNodes() {
   const tableNodes = toVueFlowNodes(visibleTables.value, positions.value, isMultiSchema.value);
   const layerNodes = toVueFlowLayerNodes(layerStore.layers);
   const vueEdges = toVueFlowEdges(visibleRelationships.value, positions.value, edgeWaypoints.value, heights, edgeHandleHints.value);
+  const selfEdgesByTable = new Map<string, typeof vueEdges>();
+  for (const edge of vueEdges) {
+    if (edge.source !== edge.target) continue;
+    const tableEdges = selfEdgesByTable.get(edge.source) ?? [];
+    tableEdges.push(edge);
+    selfEdgesByTable.set(edge.source, tableEdges);
+  }
+
   const displayNodes = tableNodes.map((node) => {
     const table = node.data!.table;
     const key = diagramIdentityKey(table);
     const expanded = expandedFields.value.has(key);
-    const { total, canToggle } = diagramCardColumns(table, expanded);
+    const { rows, total, canToggle } = diagramCardColumns(table, expanded);
+    const selfReferenceColumns = new Set<string>();
+    const selfEdges = selfEdgesByTable.get(node.id);
+    if (selfEdges) {
+      const visibleColumns = new Set(rows.map((column) => column.name));
+      for (const edge of selfEdges) {
+        const { sourceColumn, targetColumn } = edge.data!.relationship;
+        if (visibleColumns.has(sourceColumn)) {
+          selfReferenceColumns.add(sourceColumn);
+          edge.sourceHandle = selfRelationshipColumnHandle(sourceColumn, "source");
+        } else {
+          edge.sourceHandle = "right";
+        }
+        if (visibleColumns.has(targetColumn)) {
+          selfReferenceColumns.add(targetColumn);
+          edge.targetHandle = selfRelationshipColumnHandle(targetColumn, "target");
+        } else {
+          edge.targetHandle = "right-target";
+        }
+      }
+    }
     return {
       ...node,
       selected: selected.has(node.id),
       data: {
         ...node.data,
+        selfReferenceColumns,
         fieldsExpanded: expanded,
         fieldsToggleLabel: canToggle ? (expanded ? t("diagram.collapseFields") : t("diagram.showMoreFields", { count: total - COLLAPSED_DIAGRAM_COLUMNS })) : undefined,
         toggleFields: canToggle
@@ -2143,34 +2179,32 @@ function teardownFullscreenListeners() {
   }
 }
 
-function exportSvgLayers() {
+function exportSvgLayers(exportPositions: Record<string, DiagramPosition>, heights: Record<string, number>) {
   return layerStore.layers
     .filter((layer) => layer.visible)
-    .map((layer) => ({
-      id: layer.id,
-      name: layer.name,
-      color: layer.color,
-      x: layer.position?.x ?? 0,
-      y: layer.position?.y ?? 0,
-      width: layer.width ?? 0,
-      height: layer.height ?? 0,
-    }));
+    .map((layer) => {
+      const fitted = { ...layer };
+      sizeLayerToFit(fitted, exportPositions, heights);
+      return {
+        id: fitted.id,
+        name: fitted.name,
+        color: fitted.color,
+        x: fitted.position?.x ?? 0,
+        y: fitted.position?.y ?? 0,
+        width: fitted.width ?? 0,
+        height: fitted.height ?? 0,
+      };
+    });
 }
 
-/** Sync Vue Flow node positions into absolute canvas coords and fit visible layer bounds before export. */
-function prepareTableDiagramExportGeometry() {
+/** Read live Vue Flow positions in absolute canvas coordinates. */
+function tableDiagramExportPositions() {
   const nextPositions: Record<string, DiagramPosition> = { ...positions.value };
   for (const node of nodes.value) {
     if (node.type === "layer") continue;
     nextPositions[node.id] = toAbsolutePosition(node.id, node.position, layerStore.layers);
   }
-  positions.value = nextPositions;
-
-  const heights = tableHeightsMap();
-  for (const layer of layerStore.layers) {
-    if (!layer.visible) continue;
-    sizeLayerToFit(layer, positions.value, heights);
-  }
+  return nextPositions;
 }
 
 function currentDiagramSvg(): string {
@@ -2178,23 +2212,37 @@ function currentDiagramSvg(): string {
     return buildEngineeringDiagramSvg(engineeringDiagram.value);
   }
 
-  prepareTableDiagramExportGeometry();
-
   // Positions are keyed by the diagram table id (`getTableKey`), which is schema-qualified in
   // multi-schema mode; hand that id to the exporter so cards are not all drawn at the origin.
   const exportTables = canvasVisibleTables.value.map((table) => ({ ...table, diagramKey: getTableKey(table) }));
   const exportRelationships = canvasVisibleRelationships.value;
-  const layers = exportSvgLayers();
-  const geometryInput = {
+  const canvasPositions = tableDiagramExportPositions();
+  const canvasHeights = tableHeightsMap();
+  const fittedPositions = fitExpandedTableDiagramPositions(exportTables, canvasPositions, canvasHeights);
+  const exportHeights = { ...canvasHeights };
+  const changedGeometry = new Set<string>();
+  for (const table of exportTables) {
+    const height = diagramTableCardHeight(table);
+    if (height !== canvasHeights[table.diagramKey] || fittedPositions[table.diagramKey] !== canvasPositions[table.diagramKey]) changedGeometry.add(table.diagramKey);
+    exportHeights[table.name] = height;
+    exportHeights[table.diagramKey] = height;
+  }
+  const waypoints: Record<string, Point[]> = {};
+  for (const { id, sourceTable, targetTable } of exportRelationships) {
+    if (changedGeometry.has(sourceTable) || changedGeometry.has(targetTable)) continue;
+    const stored = edgeWaypoints.value[id];
+    if (stored) waypoints[id] = stored;
+  }
+  const { positions: exportPositions, relationshipPolylines } = buildTableDiagramRelationshipGeometry({
     relationships: exportRelationships,
-    positions: positions.value,
+    positions: fittedPositions,
     tables: exportTables,
-    waypoints: edgeWaypoints.value,
+    waypoints,
     cardWidth: CARD_WIDTH,
-  };
-  const relationshipPolylines = buildTableRelationshipPolylines(geometryInput);
+  });
+  const layers = exportSvgLayers(exportPositions, exportHeights);
   const relationshipPaths = Object.fromEntries(Object.entries(relationshipPolylines).map(([id, points]) => [id, pointsToSvgPath(points)]));
-  const canvas = computeTableDiagramCanvas(exportTables, positions.value, {
+  const canvas = computeTableDiagramCanvas(exportTables, exportPositions, {
     cardWidth: CARD_WIDTH,
     cardHeaderHeight: CARD_HEADER_HEIGHT,
     columnRowHeight: COLUMN_ROW_HEIGHT,
@@ -2206,7 +2254,7 @@ function currentDiagramSvg(): string {
   return buildTableDiagramSvg({
     tables: exportTables,
     relationships: exportRelationships,
-    positions: positions.value,
+    positions: exportPositions,
     relationshipPaths,
     relationshipPolylines,
     canvas,
@@ -2619,7 +2667,7 @@ onUnmounted(() => {
                   v-for="entity in engineeringRenderSlice.entities"
                   :key="entity.id"
                   class="absolute flex cursor-pointer items-center justify-center border border-blue-500/70 bg-blue-100/80 px-3 text-center text-sm font-semibold text-blue-950 shadow-sm dark:bg-blue-950/35 dark:text-blue-100"
-                  :class="entity.name === focusTableName ? 'ring-2 ring-primary/40' : ''"
+                  :class="entity.name === focusTableName || tableMap.get(entity.name)?.name === focusTableName ? 'ring-2 ring-primary/40' : ''"
                   :style="{ width: `${entity.width}px`, height: `${entity.height}px`, transform: `translate(${entity.x}px, ${entity.y}px)` }"
                   @dblclick.stop="openTableData(entity.name)"
                 >

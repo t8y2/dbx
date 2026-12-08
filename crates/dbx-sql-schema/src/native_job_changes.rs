@@ -226,7 +226,7 @@ pub fn native_job_legacy_create_preview(
 fn scheduler_package(engine: NativeJobCatalogDialect) -> &'static str {
     match engine {
         NativeJobCatalogDialect::Oracle | NativeJobCatalogDialect::OceanbaseOracle => "SYS.DBMS_SCHEDULER",
-        NativeJobCatalogDialect::Dameng => "DBMS_SCHEDULER",
+        NativeJobCatalogDialect::Dameng | NativeJobCatalogDialect::Gaussdb => "DBMS_SCHEDULER",
     }
 }
 
@@ -236,6 +236,9 @@ pub fn native_job_mutation_plan(
     details: &NativeJobDetails,
 ) -> Result<NativeJobSqlPlan, &'static str> {
     request.target.validate()?;
+    if engine == NativeJobCatalogDialect::Gaussdb {
+        return Err("native_job_mutation_unsupported");
+    }
     if details.snapshot.job_ref != request.target {
         return Err("native_job_identity_mismatch");
     }

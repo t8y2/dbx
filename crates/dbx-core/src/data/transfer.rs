@@ -62,6 +62,39 @@ pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
     static TRANSFER_OPERATION_TIMEOUT_SECS: Option<u64>;
+    static MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
+}
+
+pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
+    target_pool_key: Option<String>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+}
+
+pub async fn validate_transfer_target_foreign_key_checks(
+    state: &AppState,
+    request: &TransferRequest,
+    skip_checks: bool,
+) -> Result<(), String> {
+    if !skip_checks {
+        return Ok(());
+    }
+    let configs = state.configs.read().await;
+    if request.content == TransferContent::StructureOnly
+        || request.tables.is_empty()
+        || request.drop_target_before_create
+        || !configs.get(&request.target_connection_id).is_some_and(|config| {
+            config.db_type == DatabaseType::Mysql
+                && config
+                    .driver_profile
+                    .as_deref()
+                    .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("mysql"))
+        })
+    {
+        return Err("Skipping foreign key checks requires a native MySQL target and a transfer with data without rebuilding tables".into());
+    }
+    Ok(())
 }
 
 pub fn validate_transfer_operation_timeout(timeout_secs: Option<u64>) -> Result<(), String> {
@@ -2354,6 +2387,16 @@ fn writable_transfer_columns(
         })
         .cloned()
         .collect()
+}
+
+/// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
+/// target and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
+/// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
+fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
+    column
+        .extra
+        .as_deref()
+        .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
 }
 
 fn mysql_generated_only_transfer(
@@ -9687,7 +9730,13 @@ async fn execute_on_pool_once(
             // resets for every row the server delivers, so a large table is no
             // longer cancelled just for taking longer than the timeout overall.
             let progress_clock = Arc::new(StreamProgressClock::new());
-            db::mysql::execute_query_with_max_rows_progress(
+            let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+                .try_with(|target_key| target_key.as_deref() == Some(pool_key))
+                .unwrap_or(false);
+            if skip_foreign_key_checks && p.is_stateless_http_tunnel() {
+                return Err("Skipping foreign key checks requires a persistent MySQL session".into());
+            }
+            db::mysql::execute_query_with_max_rows_progress_and_foreign_key_policy(
                 &p,
                 sql,
                 bare,
@@ -9695,6 +9744,7 @@ async fn execute_on_pool_once(
                 Default::default(),
                 progress_clock,
                 query_timeout,
+                skip_foreign_key_checks,
             )
             .await
         }
@@ -13923,7 +13973,7 @@ where
     )
     .await?;
 
-    let writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
+    let mut writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
     let xugu_clob_indexes = xugu_transfer_clob_indexes(&writable_columns, source_db_type, target_db_type);
     let default_rows_only = mysql_generated_only_transfer(&columns, source_db_type, target_db_type)
         || xugu_rowversion_only_transfer(&columns, source_db_type, target_db_type);
@@ -14204,7 +14254,7 @@ where
 
     // Read SQL keeps the source names (the source table is untouched); write SQL
     // has to use the names the target table actually declares.
-    let write_col_names = if target_table_preexisting && !target_columns.is_empty() {
+    let mut write_col_names = if target_table_preexisting && !target_columns.is_empty() {
         // A preexisting target keeps its own declared spelling (exact, then
         // case-insensitive match against the source name); only columns it does not
         // declare fall back to the requested case.
@@ -14212,6 +14262,40 @@ where
     } else {
         target_col_names
     };
+
+    // PostgreSQL computes generated expressions at the target. Filter the
+    // resolved target names so a computed source stays writable into a plain target.
+    let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
+        target_columns
+            .iter()
+            .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if write_col_names
+        .iter()
+        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    {
+        let keep =
+            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let mut kept_columns = Vec::with_capacity(writable_columns.len());
+        let mut kept_names = Vec::with_capacity(write_col_names.len());
+        let mut kept_types = Vec::with_capacity(col_types.len());
+        for ((column, name), column_type) in writable_columns.into_iter().zip(write_col_names).zip(col_types) {
+            if keep(&name) {
+                kept_columns.push(column);
+                kept_names.push(name);
+                kept_types.push(column_type);
+            }
+        }
+        (writable_columns, write_col_names, col_types) = (kept_columns, kept_names, kept_types);
+        if writable_columns.is_empty() {
+            return Err(format!("No writable columns found for table {target_table}"));
+        }
+        col_names = writable_columns.iter().map(|column| column.name.clone()).collect();
+    }
 
     if *target_db_type == DatabaseType::Db2 {
         let sql = db2::generated_columns_sql(&request.target_schema, &target_table, &write_col_names);
@@ -14264,7 +14348,10 @@ where
         } else {
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
-                .filter(|name| col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name)))
+                .filter(|name| {
+                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
+                        || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
+                })
                 .collect();
             if pks.is_empty() {
                 log::warn!("[transfer] table {} has no primary key, falling back to append", table);
@@ -15178,8 +15265,9 @@ where
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(TRANSFER_PROGRESS_CHANNEL_CAPACITY);
     let (source_count_tx, mut source_count_rx) = tokio::sync::mpsc::channel(1);
     let operation_timeout_secs = current_transfer_operation_timeout_secs();
+    let checks_disabled_pool = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
 
-    let mut task = tokio::spawn(async move {
+    let transfer_table = async move {
         let mut task_pending_fk_alters = Vec::new();
         let result = with_transfer_operation_timeout(
             operation_timeout_secs,
@@ -15206,7 +15294,8 @@ where
         )
         .await;
         (result, task_pending_fk_alters)
-    });
+    };
+    let mut task = tokio::spawn(with_transfer_target_foreign_key_checks_disabled(checks_disabled_pool, transfer_table));
     let _abort_on_drop = AbortTransferTaskOnDrop(task.abort_handle());
 
     loop {
@@ -19091,6 +19180,18 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 ("INSERT INTO \"APP\".\"VERSIONS\" DEFAULT VALUES".into(), 1),
             ]
         );
+    }
+
+    #[test]
+    fn postgres_generated_columns_are_detected_but_identity_columns_stay_writable() {
+        let generated =
+            |name: &str, extra: &str| db::ColumnInfo { extra: Some(extra.into()), ..test_column(name, "int") };
+        assert!(is_postgres_generated_column(&generated("a", "GENERATED ALWAYS AS (b + 1) STORED")));
+        assert!(is_postgres_generated_column(&generated("a", "generated always as (b + 1) virtual")));
+        assert!(is_postgres_generated_column(&generated("a", "  GENERATED ALWAYS AS (b * 2) STORED")));
+        assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
+        assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
+        assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
     }
 
     #[test]

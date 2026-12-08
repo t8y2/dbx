@@ -1,4 +1,4 @@
-use chrono::{Local, NaiveDateTime};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -463,10 +463,11 @@ pub fn prepare_data_grid_save(options: DataGridSaveStatementOptions) -> DataGrid
 }
 
 pub fn prepare_data_grid_save_for_driver_profile(
-    options: DataGridSaveStatementOptions,
+    mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
 ) -> DataGridSavePreparation {
-    let validation_error = validate_data_grid_save(&options);
+    let validation_error =
+        prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
         return DataGridSavePreparation {
             validation_error,
@@ -723,6 +724,15 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         .cloned()
         .collect();
 
+    let includes_generated_always_identity =
+        insert_columns.iter().any(|(_, _, info)| is_generated_always_identity_column(info.as_ref()));
+    if includes_generated_always_identity && !supports_overriding_system_value(options.database_type) {
+        // Do not silently drop an explicitly included identity value; the caller must choose a
+        // different primary-key mode or database that supports OVERRIDING SYSTEM VALUE.
+        return None;
+    }
+    let overriding = if includes_generated_always_identity { " OVERRIDING SYSTEM VALUE" } else { "" };
+
     if insert_columns
         .iter()
         .any(|(_, _, info)| info.as_ref().is_some_and(|info| is_opaque_aggregate_state_type(&info.data_type)))
@@ -826,8 +836,14 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                             .copied()
                             .flatten()
                             .or_else(|| spatial_columns.get(index).copied().flatten());
+                        let value = row.get(*index).unwrap_or(&Value::Null);
+                        // An included GENERATED ALWAYS column with no value must still let the
+                        // server generate one; NULL would be rejected under OVERRIDING SYSTEM VALUE.
+                        if value.is_null() && is_generated_always_identity_column(info.as_ref()) {
+                            return "DEFAULT".to_string();
+                        }
                         format_literal(
-                            row.get(*index).unwrap_or(&Value::Null),
+                            value,
                             options.database_type,
                             info.as_ref(),
                             options.identifier_quote.as_deref(),
@@ -845,7 +861,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         value_rows
             .iter()
             .map(|values| {
-                let sql = format!("{insert_keyword} INTO {table} ({columns}) VALUES {values}");
+                let sql = format!("{insert_keyword} INTO {table} ({columns}){overriding} VALUES {values}");
                 if options.database_type == Some(DatabaseType::OceanbaseOracle) {
                     data_grid_statement(options.database_type, sql)
                 } else {
@@ -855,7 +871,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .collect::<Vec<_>>()
     } else {
         vec![format!(
-            "{insert_keyword} INTO {table} ({columns}) VALUES{}{};",
+            "{insert_keyword} INTO {table} ({columns}){overriding} VALUES{}{};",
             if value_rows.len() == 1 { " " } else { "\n" },
             value_rows.join(",\n")
         )]
@@ -1533,6 +1549,9 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
     }
 
     let save_columns = effective_columns(options);
+    if let Some(error) = validate_generated_always_identity_insert_values(options, &save_columns) {
+        return Some(error);
+    }
     let not_null_columns: Vec<String> = options
         .table_meta
         .columns
@@ -1583,6 +1602,33 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
         }
     }
 
+    None
+}
+
+fn validate_generated_always_identity_insert_values(
+    options: &DataGridSaveStatementOptions,
+    save_columns: &[Option<String>],
+) -> Option<String> {
+    // Supporting databases get OVERRIDING SYSTEM VALUE in the generated INSERT. For the rest,
+    // reject the explicit value instead of silently replacing it with a server-generated one.
+    if supports_overriding_system_value(options.database_type) {
+        return None;
+    }
+    let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    for row in &options.new_rows {
+        for (index, column) in save_columns.iter().enumerate() {
+            let Some(name) = column.as_deref() else { continue };
+            let Some(info) = column_info_for(column_info, name) else { continue };
+            if is_generated_always_identity_column(Some(info))
+                && !grid_value_is_empty(row.get(index).unwrap_or(&Value::Null))
+            {
+                return Some(format!(
+                    "Column \"{}\" is GENERATED ALWAYS AS IDENTITY and does not accept an explicit value on this database.",
+                    info.name
+                ));
+            }
+        }
+    }
     None
 }
 
@@ -2064,7 +2110,8 @@ fn build_data_grid_save_statements(
             .filter_map(|(index, column)| Some((column.as_deref()?, row.get(index).unwrap_or(&Value::Null))))
             .filter(|(column, value)| {
                 let column_info = column_info_for(column_info, column);
-                // Empty generated values must be omitted so the database can apply AUTO_INCREMENT/IDENTITY semantics.
+                // Empty generated values are omitted so the database can generate them. A non-empty
+                // GENERATED ALWAYS value is kept and gets OVERRIDING SYSTEM VALUE below.
                 !column_info.is_some_and(is_auto_generated_column) || !grid_value_is_empty(value)
             })
             .filter(|(column, _)| {
@@ -2087,6 +2134,15 @@ fn build_data_grid_save_statements(
             }
             continue;
         }
+        let overriding = if supports_overriding_system_value(options.database_type)
+            && insert_pairs
+                .iter()
+                .any(|(column, _)| is_generated_always_identity_column(column_info_for(column_info, column)))
+        {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         let columns = insert_pairs
             .iter()
             .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
@@ -2131,12 +2187,32 @@ fn build_data_grid_save_statements(
             })
             .collect::<Vec<_>>()
             .join(", ");
+        // Paimon INSERT is an upsert. Also check keys outside the loaded page.
+        // This preflight does not provide isolation from concurrent writers.
+        if options.database_type == Some(DatabaseType::Spark) && !options.table_meta.primary_keys.is_empty() {
+            let predicate = build_primary_key_predicate(
+                options.database_type,
+                &options.table_meta.primary_keys,
+                &save_columns,
+                row,
+                column_info,
+                options.identifier_quote.as_deref(),
+            );
+            keyless_guards.push(DataGridSaveGuard {
+                sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({})", predicate.sql),
+                max_matched_rows: 0,
+                min_matched_rows: 0,
+                message: "New row duplicates an existing Spark/Paimon primary key. Change the key before saving."
+                    .into(),
+                min_message: None,
+            });
+        }
         statements.push(data_grid_save_statement(
             options.database_type,
             if options.database_type == Some(DatabaseType::Transwarp) {
                 format!("INSERT INTO {table} ({columns}) SELECT {values}")
             } else {
-                format!("INSERT INTO {table} ({columns}) VALUES ({values})")
+                format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
             },
             false,
             bound_statements,
@@ -2177,6 +2253,13 @@ fn build_data_grid_rollback_statements(
 
     let save_columns = effective_columns(options);
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    // Partial undo would misrepresent a deleted row whose identity cannot be restored.
+    if !options.deleted_rows.is_empty()
+        && !supports_overriding_system_value(options.database_type)
+        && column_info.iter().any(|column| is_generated_always_identity_column(Some(column)))
+    {
+        return Vec::new();
+    }
     let schema = crate::sql_dialect::table_data_schema(
         options.database_type,
         driver_profile,
@@ -2205,10 +2288,10 @@ fn build_data_grid_rollback_statements(
             );
             (!where_clause.is_empty()).then_some(where_clause)
         };
-        if let Some(where_clause) = where_clause {
-            statements
-                .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
-        }
+        // Returning only the other undo statements would present a partial rollback as complete.
+        let Some(where_clause) = where_clause else { return Vec::new() };
+        statements
+            .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
     }
 
     let batch_mysql_writes = supports_mysql_data_grid_batch(options);
@@ -2229,14 +2312,19 @@ fn build_data_grid_rollback_statements(
             .enumerate()
             .filter_map(|(index, column)| Some((column.as_deref()?, row.get(index).unwrap_or(&Value::Null))))
             .filter(|(column, _)| {
-                !is_grid_insert_omitted_column(
-                    options.database_type,
-                    column_info_for(column_info, column),
-                    Some(column),
-                    false,
-                )
+                let info = column_info_for(column_info, column);
+                !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
+        let overriding = if supports_overriding_system_value(options.database_type)
+            && insert_pairs
+                .iter()
+                .any(|(column, _)| is_generated_always_identity_column(column_info_for(column_info, column)))
+        {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         let columns = insert_pairs
             .iter()
             .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
@@ -2272,7 +2360,7 @@ fn build_data_grid_rollback_statements(
                 if options.database_type == Some(DatabaseType::Transwarp) {
                     format!("INSERT INTO {table} ({columns}) SELECT {values}")
                 } else {
-                    format!("INSERT INTO {table} ({columns}) VALUES ({values})")
+                    format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
                 },
             ));
         }
@@ -3128,7 +3216,7 @@ pub fn format_grid_sql_literal_with_spatial(
     if database_type == Some(DatabaseType::SqlServer) {
         return format_sqlserver_unicode_literal(&literal_text);
     }
-    let escaped_text = if database_type == Some(DatabaseType::Neo4j) {
+    let escaped_text = if matches!(database_type, Some(DatabaseType::Neo4j | DatabaseType::Spark)) {
         literal_text.replace('\\', "\\\\").replace('\'', "\\'")
     } else if is_sqlite_literal_database(database_type) || keeps_literal_backslashes(database_type) {
         // These engines keep backslashes literal in ordinary string literals,
@@ -4679,6 +4767,24 @@ pub fn is_auto_generated_column(column: &DataGridColumnInfo) -> bool {
         || column.column_default.as_deref().is_some_and(|default| default.to_ascii_lowercase().contains("nextval("))
 }
 
+/// `GENERATED ALWAYS AS IDENTITY` rejects explicit values on INSERT (unlike
+/// `GENERATED BY DEFAULT`), so the column must be omitted or explicitly overridden.
+pub(crate) fn is_generated_always_identity_column(column_info: Option<&DataGridColumnInfo>) -> bool {
+    column_info.and_then(|column| column.extra.as_deref()).is_some_and(|extra| {
+        let mut parts = extra.split_whitespace();
+        parts.next().is_some_and(|part| part.eq_ignore_ascii_case("generated"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("always"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("as"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("identity"))
+    })
+}
+
+/// Databases that accept `INSERT ... OVERRIDING SYSTEM VALUE` for an explicit
+/// `GENERATED ALWAYS AS IDENTITY` value.
+pub(crate) fn supports_overriding_system_value(database_type: Option<DatabaseType>) -> bool {
+    matches!(database_type, Some(DatabaseType::Postgres | DatabaseType::Firebird | DatabaseType::H2))
+}
+
 fn grid_value_is_empty(value: &Value) -> bool {
     value.is_null() || value.as_str().is_some_and(str::is_empty)
 }
@@ -5291,9 +5397,199 @@ fn uses_keyless_row_predicate(database_type: Option<DatabaseType>) -> bool {
     )
 }
 
+// Materialize write-time partitions once, before validation, INSERT and rollback.
+// Offset timestamps require the server session timezone; never guess their date.
+fn spark_partition_value(mode: &str, value: &Value) -> Result<Value, String> {
+    let text = value.as_str().unwrap_or("");
+    let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().filter(|date| date.to_string() == text).or_else(|| {
+        ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
+            .iter()
+            .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok().map(|date| date.date()))
+    });
+    let Some(date) = date else {
+        return Err("Cannot safely compute the Spark partition date. Use an ISO date or a timestamp without a timezone, or explicitly supply the partition value for a new row.".into());
+    };
+    Ok(match mode {
+        "day" => Value::String(date.to_string()),
+        "month" => Value::String(date.with_day(1).unwrap().to_string()),
+        "year" => Value::from(date.year()),
+        _ => unreachable!(),
+    })
+}
+
+fn spark_partition_values_equal(left: &Value, right: &Value) -> bool {
+    left == right || left.as_i64().is_some_and(|n| right.as_str().and_then(|s| s.parse::<i64>().ok()) == Some(n))
+}
+
+fn spark_range_partition_value(ranges: &[(String, i64, i64)], value: &Value) -> Result<Value, String> {
+    if value.is_null() {
+        return Ok(Value::String("OTHER".into()));
+    }
+    let number = value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .ok_or_else(|| "Enter an integer value for the Spark/Paimon range source.".to_string())?;
+    let label = ranges
+        .iter()
+        .find(|(_, lower, upper)| *lower <= number && number < *upper)
+        .map_or("OTHER", |(name, _, _)| name.as_str());
+    Ok(Value::String(label.into()))
+}
+
+fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) -> Result<(), String> {
+    if options.database_type != Some(DatabaseType::Spark) {
+        return Ok(());
+    }
+    let columns = effective_columns(options);
+    let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    for target in info {
+        let manual = target.extra.as_deref().is_some_and(|extra| extra.starts_with("dbx:manual-partition:"));
+        let rule = spark_time_partition_rule(target);
+        let range_rule = target
+            .extra
+            .as_deref()
+            .and_then(|extra| extra.strip_prefix("dbx:range-partition:"))
+            .map(serde_json::from_str::<(String, Vec<(String, i64, i64)>)>)
+            .transpose()
+            .map_err(|_| format!("Invalid range partition metadata for '{}'.", target.name))?;
+        let group_rule = target
+            .extra
+            .as_deref()
+            .and_then(|extra| extra.strip_prefix("dbx:group-partition:"))
+            .map(serde_json::from_str::<(String, Vec<(String, Vec<String>)>)>)
+            .transpose()
+            .map_err(|_| format!("Invalid group partition metadata for '{}'.", target.name))?;
+        let source = range_rule
+            .as_ref()
+            .map(|(source, _)| source.as_str())
+            .or_else(|| group_rule.as_ref().map(|(source, _)| source.as_str()))
+            .or_else(|| rule.map(|(_, source)| source));
+        let source_type =
+            source.and_then(|source| column_info_for(info, source)).map(|column| column.data_type.to_ascii_lowercase());
+        let derive = |value: &Value| {
+            if let Some((_, ranges)) = &range_rule {
+                return spark_range_partition_value(ranges, value);
+            }
+            if let Some((_, groups)) = &group_rule {
+                let label = if value.is_null() {
+                    "OTHER"
+                } else {
+                    let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                    let text = match source_type.as_deref() {
+                        Some("tinyint" | "smallint" | "int" | "integer" | "bigint") => text
+                            .trim()
+                            .parse::<i64>()
+                            .map_err(|_| "Enter an integer value for the Spark/Paimon group source.".to_string())?
+                            .to_string(),
+                        Some("bool" | "boolean") => text.trim().to_ascii_lowercase(),
+                        _ => text,
+                    };
+                    groups
+                        .iter()
+                        .find(|(_, values)| values.contains(&text))
+                        .map_or("OTHER", |(label, _)| label.as_str())
+                };
+                return Ok(Value::String(label.into()));
+            }
+            spark_partition_value(rule.unwrap().0, value)
+        };
+        if !manual && source.is_none() {
+            continue;
+        }
+        let target_index = find_column_index(options.database_type, &columns, &target.name);
+        if !options.new_rows.is_empty() && target_index.is_none() {
+            return Err(format!("Include partition column '{}' in the grid before inserting rows.", target.name));
+        }
+        for row in &mut options.new_rows {
+            let index = target_index.unwrap();
+            if row.get(index).is_some_and(|value| !value.is_null()) {
+                continue;
+            }
+            if manual {
+                return Err(format!("Partition column '{}' is manually maintained. Supply its value before saving; group/range rules are not applied automatically.", target.name));
+            }
+            let source = source.unwrap();
+            let source_index = find_column_index(options.database_type, &columns, source).ok_or_else(|| {
+                format!("Include partition source column '{source}' in the grid before inserting rows.")
+            })?;
+            let value = derive(row.get(source_index).unwrap_or(&Value::Null))?;
+            row.resize(row.len().max(index + 1), Value::Null);
+            row[index] = value;
+        }
+        for (row_index, changes) in &options.dirty_rows {
+            let Some(row) = options.rows.get(*row_index) else {
+                continue;
+            };
+            let error = || {
+                format!("Cannot move Spark/Paimon partition '{}': changing its value or source would require a partition/primary-key move. Use an explicit data migration instead.", target.name)
+            };
+            if let Some(index) = target_index {
+                if changes.iter().any(|(changed, value)| *changed == index && row.get(index) != Some(value)) {
+                    return Err(error());
+                }
+            }
+            if let Some(source) = source {
+                if let Some(index) = find_column_index(options.database_type, &columns, source) {
+                    if let Some((_, value)) =
+                        changes.iter().find(|(changed, value)| *changed == index && row.get(index) != Some(value))
+                    {
+                        let derived = derive(value)?;
+                        let current = target_index.and_then(|index| row.get(index)).ok_or_else(error)?;
+                        if !spark_partition_values_equal(&derived, current) {
+                            return Err(error());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Spark/Paimon does not enforce uniqueness on INSERT. Never skip validation
+    // for a missing key (including an omitted projection or generated key).
+    if !options.new_rows.is_empty() {
+        for key in &options.table_meta.primary_keys {
+            let index = find_column_index(options.database_type, &columns, key)
+                .ok_or_else(|| format!("Include the complete Spark/Paimon primary key before inserting rows: {key}"))?;
+            if options.new_rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
+                return Err(format!("Supply the complete Spark/Paimon primary key before inserting rows: {key}"));
+            }
+            // JDBC and edited cells can encode the same integer as a number or
+            // text. Compare and write one representation (especially YEAR keys).
+            if let Some(column) = column_info_for(info, key) {
+                if matches!(
+                    column.data_type.to_ascii_lowercase().as_str(),
+                    "tinyint" | "smallint" | "int" | "integer" | "bigint"
+                ) {
+                    for row in options.new_rows.iter_mut().chain(options.rows.iter_mut()) {
+                        if let Some(value) = row.get_mut(index).filter(|value| !value.is_null()) {
+                            let number = value
+                                .as_i64()
+                                .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
+                                .ok_or_else(|| format!("Supply an integer Spark/Paimon primary key: {key}"))?;
+                            *value = Value::from(number);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn spark_time_partition_rule(column: &DataGridColumnInfo) -> Option<(&str, &str)> {
+    let (mode, source) = column.extra.as_deref()?.strip_prefix("dbx:time-partition:")?.split_once(':')?;
+    matches!(mode, "day" | "month" | "year").then_some((mode, source))
+}
+
 pub fn column_info_for<'a>(columns: &'a [DataGridColumnInfo], name: &str) -> Option<&'a DataGridColumnInfo> {
+    // Quoted identifiers are case-sensitive, so two columns may differ only by case. Prefer the
+    // exact metadata name and fall back case-insensitively only when that match is unambiguous.
+    if let Some(column) = columns.iter().find(|column| column.name == name) {
+        return Some(column);
+    }
     let normalized = normalize_column_name(name);
-    columns.iter().find(|column| normalize_column_name(&column.name) == normalized)
+    let mut matches = columns.iter().filter(|column| normalize_column_name(&column.name) == normalized);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 #[cfg(test)]
@@ -5562,6 +5858,194 @@ mod tests {
             deleted_rows: vec![],
             new_rows: vec![],
             include_database_name: false,
+        }
+    }
+
+    #[test]
+    fn spark_applies_persisted_range_bounds_before_checking_keys() {
+        let mut options = spark_partition_options("month");
+        let columns = options.table_meta.columns.as_mut().unwrap();
+        columns[1].data_type = "bigint".into();
+        columns[2].data_type = "string".into();
+        columns[2].extra = Some(r#"dbx:range-partition:["created",[["small",0,10],["large",10,20]]]"#.into());
+        options.new_rows = vec![
+            vec![json!(1), json!(0), Value::Null],
+            vec![json!(1), json!("10"), Value::Null],
+            vec![json!(1), json!(20), Value::Null],
+        ];
+        let plan = prepare_data_grid_save(options.clone());
+        assert_eq!(plan.validation_error, None);
+        for (sql, label) in plan.statements.iter().zip(["'small'", "'large'", "'OTHER'"]) {
+            assert!(sql.contains(label), "{sql}");
+        }
+        options.new_rows.push(vec![json!(1), json!(9), Value::Null]);
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("duplicates"));
+        options.new_rows.clear();
+        options.rows = vec![vec![json!(1), json!(0), json!("small")]];
+        options.dirty_rows = vec![(0, vec![(1, json!(9))])];
+        assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+        options.dirty_rows = vec![(0, vec![(1, json!(10))])];
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot move"));
+    }
+
+    #[test]
+    fn spark_applies_persisted_groups_before_checking_keys() {
+        let mut options = spark_partition_options("month");
+        let columns = options.table_meta.columns.as_mut().unwrap();
+        columns[1].data_type = "string".into();
+        columns[2].data_type = "string".into();
+        columns[2].extra = Some(r#"dbx:group-partition:["created",[["north",["Beijing","Tianjin"]]]]"#.into());
+        options.new_rows =
+            vec![vec![json!(1), json!("Beijing"), Value::Null], vec![json!(1), json!("Shanghai"), Value::Null]];
+        let plan = prepare_data_grid_save(options.clone());
+        assert_eq!(plan.validation_error, None);
+        assert!(plan.statements[0].contains("'north'"));
+        assert!(plan.statements[1].contains("'OTHER'"));
+        options.new_rows.push(vec![json!(1), json!("Tianjin"), Value::Null]);
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
+    }
+
+    #[test]
+    fn spark_insert_derives_month_only_when_unset() {
+        let mut options = mysql_people_save_options(0);
+        options.database_type = Some(DatabaseType::Spark);
+        options.columns = vec!["create_date".into(), "p_month".into()];
+        options.table_meta.primary_keys.clear();
+        options.table_meta.columns = Some(vec![
+            column("create_date", "date", false, None),
+            column("p_month", "date", false, Some("dbx:time-partition:month:create_date")),
+        ]);
+        options.new_rows = vec![vec![json!("2026-11-23"), Value::Null], vec![json!("2026-11-23"), json!("2026-10-01")]];
+        let plan = prepare_data_grid_save(options);
+        assert_eq!(plan.validation_error, None);
+        assert!(plan.statements[0].contains("'2026-11-01'"));
+        assert!(plan.statements[1].contains("'2026-10-01'"));
+    }
+
+    fn spark_partition_options(mode: &str) -> DataGridSaveStatementOptions {
+        let mut options = mysql_people_save_options(0);
+        options.database_type = Some(DatabaseType::Spark);
+        options.columns = vec!["id".into(), "created".into(), "partition".into()];
+        options.table_meta.primary_keys = vec!["id".into(), "partition".into()];
+        options.table_meta.columns = Some(vec![
+            column("id", "bigint", false, None),
+            column("created", "date", false, None),
+            column(
+                "partition",
+                if mode == "year" { "int" } else { "date" },
+                false,
+                Some(&format!("dbx:time-partition:{mode}:created")),
+            ),
+        ]);
+        options
+    }
+
+    #[test]
+    fn spark_partition_rejects_existing_and_same_batch_duplicates() {
+        for (mode, date, partition) in [
+            ("day", "2024-02-29", json!("2024-02-29")),
+            ("month", "2024-02-29", json!("2024-02-01")),
+            ("year", "2024-02-29", json!(2024)),
+        ] {
+            for existing in [true, false] {
+                let mut options = spark_partition_options(mode);
+                options.new_rows = vec![vec![json!(1), json!(date), Value::Null]];
+                let duplicate = vec![json!(1), json!(date), partition.clone()];
+                if existing {
+                    options.rows.push(duplicate);
+                } else {
+                    options.new_rows.push(duplicate);
+                }
+                let plan = prepare_data_grid_save(options);
+                assert!(plan.validation_error.as_deref().unwrap().contains("duplicates"));
+                assert!(plan.statements.is_empty());
+                assert!(plan.rollback_statements.is_empty());
+            }
+        }
+        let mut options = spark_partition_options("month");
+        options.new_rows =
+            vec![vec![json!(1), json!("2024-02-01"), Value::Null], vec![json!(1), json!("2024-02-29"), Value::Null]];
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
+    }
+
+    #[test]
+    fn spark_partition_compares_text_and_numeric_year_keys() {
+        let mut options = spark_partition_options("year");
+        options.new_rows = vec![
+            vec![json!(1), json!("2024-02-29"), Value::Null],
+            vec![json!("01"), json!("2024-06-01"), json!("2024")],
+        ];
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("duplicates"));
+        options.rows.push(options.new_rows.pop().unwrap());
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
+    }
+
+    #[test]
+    fn spark_partition_insert_guard_and_rollback_use_materialized_key() {
+        let mut options = spark_partition_options("month");
+        options.new_rows = vec![vec![json!(1), json!("2024-02-29 23:59:59.123"), Value::Null]];
+        let plan = prepare_data_grid_save(options);
+        assert_eq!(plan.validation_error, None);
+        assert!(plan.statements[0].contains("'2024-02-01'"));
+        assert_eq!(plan.keyless_guards.len(), 1);
+        assert_eq!(plan.keyless_guards[0].max_matched_rows, 0);
+        assert!(plan.keyless_guards[0].sql.contains("`partition` = '2024-02-01'"));
+        assert!(plan.rollback_statements[0].contains("`partition` = '2024-02-01'"));
+    }
+
+    #[test]
+    fn spark_partition_rejects_unknown_dates_and_incomplete_keys() {
+        for date in ["2023-02-29", "2024-02-29T23:00:00-05:00", "not-a-date", ""] {
+            let mut options = spark_partition_options("month");
+            options.new_rows = vec![vec![json!(1), json!(date), Value::Null]];
+            assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot safely compute"));
+        }
+        let mut options = spark_partition_options("month");
+        options.new_rows = vec![vec![Value::Null, json!("2024-02-29"), Value::Null]];
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("complete"));
+        options.columns.pop();
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Include partition column"));
+    }
+
+    #[test]
+    fn spark_partition_updates_allow_same_partition_and_block_moves() {
+        for (mode, original, partition, same, moved) in [
+            ("day", "2024-02-29 01:00:00", json!("2024-02-29"), "2024-02-29 23:00:00", "2024-03-01"),
+            ("month", "2024-02-01", json!("2024-02-01"), "2024-02-29", "2024-03-01"),
+            ("year", "2024-02-01", json!(2024), "2024-12-31", "2025-01-01"),
+        ] {
+            let mut options = spark_partition_options(mode);
+            options.rows = vec![vec![json!(1), json!(original), partition]];
+            options.dirty_rows = vec![(0, vec![(1, json!(same))])];
+            let plan = prepare_data_grid_save(options.clone());
+            assert_eq!(plan.validation_error, None);
+            assert_eq!(plan.statements.len(), 1);
+            options.dirty_rows = vec![(0, vec![(1, json!(moved))])];
+            let plan = prepare_data_grid_save(options.clone());
+            assert!(plan.validation_error.unwrap().contains("Cannot move"));
+            assert!(plan.statements.is_empty());
+            options.dirty_rows = vec![(0, vec![(2, Value::Null)])];
+            assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("Cannot move"));
+            options.columns.pop();
+            options.dirty_rows = vec![(0, vec![(1, json!(same))])];
+            assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot move"));
+        }
+    }
+
+    #[test]
+    fn spark_partition_resolves_source_aliases_and_requires_manual_values() {
+        let mut options = spark_partition_options("month");
+        options.source_columns = Some(options.columns.iter().cloned().map(Some).collect());
+        options.columns = vec!["key_alias".into(), "source_alias".into(), "partition_alias".into()];
+        options.new_rows = vec![vec![json!(1), json!("2024-02-29"), Value::Null]];
+        assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+        for mode in ["group", "range"] {
+            options.table_meta.columns.as_mut().unwrap()[2].extra =
+                Some(format!("dbx:manual-partition:{mode}:created"));
+            assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("manually maintained"));
+            options.new_rows[0][2] = json!("OTHER");
+            assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+            options.new_rows[0][2] = Value::Null;
         }
     }
 
@@ -6539,6 +7023,25 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_firebird_identity_and_generated_column_extras() {
+        // FirebirdAgent emits these strings; keep them in lockstep with the grid save/export paths.
+        assert!(extra_is_auto_generated("generated by default as identity"));
+        assert!(extra_is_auto_generated("generated always as identity"));
+        assert!(!is_non_identity_generated_column(Some(&column(
+            "id",
+            "integer",
+            false,
+            Some("generated always as identity")
+        ))));
+        assert!(is_non_identity_generated_column(Some(&column(
+            "total",
+            "integer",
+            false,
+            Some("generated always as")
+        ))));
+    }
+
+    #[test]
     fn builds_postgres_copy_insert_without_serial_primary_key() {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
@@ -6583,6 +7086,234 @@ mod tests {
         });
 
         assert_eq!(statement.as_deref(), Some("INSERT INTO \"public\".\"users\" (\"name\") VALUES ('Ada');"));
+    }
+
+    fn always_identity_copy_insert_options(
+        database_type: DatabaseType,
+        table_name: &str,
+        id_name: &str,
+        payload_name: &str,
+        primary_key_mode: DataGridPrimaryKeyMode,
+        rows: Vec<Vec<Value>>,
+        include_payload: bool,
+    ) -> DataGridCopyInsertStatementOptions {
+        let mut table_columns = vec![pk_column(id_name, "INTEGER", false, Some("generated always as identity"))];
+        let mut columns = vec![id_name.to_string()];
+        if include_payload {
+            table_columns.push(column(payload_name, "VARCHAR(64)", false, None));
+            columns.push(payload_name.to_string());
+        }
+        DataGridCopyInsertStatementOptions {
+            database_type: Some(database_type),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: table_name.to_string(),
+                primary_keys: vec![id_name.to_string()],
+                columns: Some(table_columns),
+            }),
+            columns,
+            column_types: None,
+            source_columns: None,
+            rows,
+            primary_key_mode,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        }
+    }
+
+    #[test]
+    fn firebird_copy_insert_keeps_generated_always_identity_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (7, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn firebird_copy_insert_excludes_generated_always_identity_by_primary_key_mode() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::ExcludeGenerated,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "REPORTS" ("PAYLOAD") VALUES ('x');"#));
+    }
+
+    #[test]
+    fn postgres_copy_insert_keeps_generated_always_identity_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Postgres,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "reports" ("id", "payload") OVERRIDING SYSTEM VALUE VALUES (7, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn postgres_copy_insert_excludes_generated_always_identity_by_primary_key_mode() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Postgres,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::ExcludeGenerated,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "reports" ("payload") VALUES ('x');"#));
+    }
+
+    #[test]
+    fn generated_always_identity_copy_insert_uses_default_for_null_value() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![Value::Null, json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn identity_only_copy_insert_keeps_the_key_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7)]],
+            false,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "REPORTS" ("ID") OVERRIDING SYSTEM VALUE VALUES (7);"#));
+    }
+
+    #[test]
+    fn copy_insert_rejects_generated_always_identity_without_override_support() {
+        let options = always_identity_copy_insert_options(
+            DatabaseType::Mysql,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        );
+        assert_eq!(build_data_grid_copy_insert_statement(options), None);
+    }
+
+    #[test]
+    fn column_info_for_prefers_exact_case_and_rejects_ambiguous_fallback() {
+        let columns = vec![
+            pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+            column("id", "INTEGER", true, None),
+        ];
+        assert!(is_generated_always_identity_column(column_info_for(&columns, "ID")));
+        assert!(!is_generated_always_identity_column(column_info_for(&columns, "id")));
+        assert!(column_info_for(&columns, "Id").is_none());
+    }
+
+    #[test]
+    fn firebird_save_keeps_case_distinct_generated_and_ordinary_columns() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["ID".to_string()],
+                columns: Some(vec![
+                    pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                    column("id", "INTEGER", true, None),
+                ]),
+            },
+            columns: vec!["ID".to_string(), "id".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!(5)]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("ID", "id") OVERRIDING SYSTEM VALUE VALUES (99, 5);"#]
+        );
+    }
+
+    #[test]
+    fn firebird_copy_insert_keeps_case_distinct_generated_and_ordinary_columns() {
+        let options = |primary_key_mode| DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["ID".to_string()],
+                columns: Some(vec![
+                    pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                    column("id", "INTEGER", true, None),
+                ]),
+            }),
+            columns: vec!["ID".to_string(), "id".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![json!(99), json!(5)]],
+            primary_key_mode,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        };
+
+        assert_eq!(
+            build_data_grid_copy_insert_statement(options(DataGridPrimaryKeyMode::Include)).as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "id") OVERRIDING SYSTEM VALUE VALUES (99, 5);"#)
+        );
+        assert_eq!(
+            build_data_grid_copy_insert_statement(options(DataGridPrimaryKeyMode::ExcludeGenerated)).as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("id") VALUES (5);"#)
+        );
     }
 
     #[test]
@@ -14318,6 +15049,253 @@ mod tests {
             vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") VALUES (7, 'created');"#]
         );
         assert_eq!(result.rollback_statements, vec![r#"DELETE FROM "REPORTS" WHERE "REPORT_DID" = 7;"#]);
+    }
+
+    #[test]
+    fn prepare_data_grid_save_treats_firebird_identity_metadata_as_generated() {
+        // FirebirdAgent marks identity columns. Even an explicit BY DEFAULT value is treated like
+        // MySQL auto_increment, so no rollback predicate is invented for a possibly overridden key.
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated by default as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(7), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") VALUES (7, 'created');"#]
+        );
+        assert!(result.rollback_statements.is_empty());
+    }
+
+    #[test]
+    fn prepare_data_grid_save_overrides_generated_always_identity_insert() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated always as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (99, 'created');"#]
+        );
+        assert!(result.rollback_statements.is_empty());
+    }
+
+    #[test]
+    fn prepare_data_grid_save_omits_empty_generated_always_identity_insert() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated always as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![Value::Null, json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements, vec![r#"INSERT INTO "REPORTS" ("PAYLOAD") VALUES ('created');"#]);
+    }
+
+    #[test]
+    fn prepare_data_grid_save_rejects_always_identity_value_without_override_support() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "reports".to_string(),
+                primary_keys: vec!["report_did".to_string()],
+                columns: Some(vec![
+                    pk_column("report_did", "INTEGER", false, Some("generated always as identity")),
+                    column("payload", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["report_did".to_string(), "payload".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(
+            result.validation_error,
+            Some(
+                r#"Column "report_did" is GENERATED ALWAYS AS IDENTITY and does not accept an explicit value on this database."#
+                    .to_string()
+            )
+        );
+        assert!(result.statements.is_empty());
+    }
+
+    #[test]
+    fn generated_insert_key_makes_mixed_batch_rollback_unavailable() {
+        for database in [DatabaseType::Firebird, DatabaseType::Mysql, DatabaseType::StarRocks] {
+            let mut options = DataGridSaveStatementOptions {
+                database_type: Some(database),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "T".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: Some(vec![
+                        pk_column("ID", "INTEGER", false, Some("generated by default as identity")),
+                        column("V", "INTEGER", true, None),
+                    ]),
+                },
+                columns: vec!["ID".to_string(), "V".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(1), json!(10)], vec![json!(2), json!(20)]],
+                dirty_rows: vec![(0, vec![(1, json!(11))])],
+                deleted_rows: vec![],
+                new_rows: vec![vec![Value::Null, json!(30)]],
+                include_database_name: false,
+            };
+            let updated = prepare_data_grid_save(options.clone());
+            assert_eq!(updated.validation_error, None);
+            assert!(!updated.statements.is_empty());
+            assert!(updated.rollback_statements.is_empty(), "{database:?} insert plus update");
+            options.dirty_rows.clear();
+            options.deleted_rows.push(1);
+            assert!(
+                prepare_data_grid_save(options.clone()).rollback_statements.is_empty(),
+                "{database:?} insert plus delete"
+            );
+            // Even if another insert has a known key, no partial rollback is safe.
+            options.deleted_rows.clear();
+            options.table_meta.columns.as_mut().unwrap()[0].extra = None;
+            options.new_rows.insert(0, vec![json!(3), json!(40)]);
+            assert!(prepare_data_grid_save(options).rollback_statements.is_empty(), "{database:?} mixed insert keys");
+        }
+    }
+
+    #[test]
+    fn identity_override_capabilities_and_unrestorable_delete_rollbacks() {
+        for database in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Db2, DatabaseType::Kingbase]
+        {
+            assert!(!supports_overriding_system_value(Some(database)));
+            let mut options = DataGridSaveStatementOptions {
+                database_type: Some(database),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "T".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: Some(vec![
+                        pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                        column("V", "INTEGER", true, None),
+                    ]),
+                },
+                columns: vec!["ID".to_string(), "V".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(7), json!(1)]],
+                dirty_rows: vec![],
+                deleted_rows: vec![0],
+                new_rows: vec![],
+                include_database_name: false,
+            };
+            let deleted = prepare_data_grid_save(options.clone());
+            assert_eq!(deleted.validation_error, None, "{database:?}");
+            assert_eq!(deleted.statements.len(), 1, "{database:?}");
+            assert!(deleted.rollback_statements.is_empty(), "{database:?}");
+            let mut identity_only = options.clone();
+            identity_only.columns.truncate(1);
+            identity_only.rows[0].truncate(1);
+            assert!(prepare_data_grid_save(identity_only).rollback_statements.is_empty(), "{database:?}");
+            let mut supported = options.clone();
+            supported.database_type = Some(DatabaseType::Firebird);
+            let restored = prepare_data_grid_save(supported);
+            assert!(restored.rollback_statements[0].contains("OVERRIDING SYSTEM VALUE VALUES (7, 1)"));
+            // Do not offer a partial rollback for a batch containing other changes either.
+            options.new_rows.push(vec![Value::Null, json!(2)]);
+            assert!(prepare_data_grid_save(options.clone()).rollback_statements.is_empty(), "{database:?}");
+            options.deleted_rows.clear();
+            options.new_rows[0][0] = json!(9);
+            let inserted = prepare_data_grid_save(options);
+            assert!(inserted.validation_error.is_some(), "{database:?}");
+            assert!(inserted.statements.is_empty(), "{database:?}");
+            assert!(
+                build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+                    database,
+                    "T",
+                    "ID",
+                    "V",
+                    DataGridPrimaryKeyMode::Include,
+                    vec![vec![json!(7), json!(1)]],
+                    true
+                ))
+                .is_none(),
+                "{database:?}"
+            );
+        }
+        for database in [DatabaseType::Postgres, DatabaseType::Firebird, DatabaseType::H2] {
+            assert!(supports_overriding_system_value(Some(database)));
+        }
     }
 
     #[test]

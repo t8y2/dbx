@@ -7515,6 +7515,15 @@ pub fn sanitized_connection_config(config: &ConnectionConfig) -> ConnectionConfi
     sanitized
 }
 
+fn extract_saved_mqtt_topics(config_json: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<ConnectionConfig>(config_json)
+        .ok()
+        .filter(|previous| previous.db_type == DatabaseType::Mqtt)
+        .and_then(|previous| previous.external_config)
+        .and_then(|mut previous| previous.as_object_mut()?.remove("savedTopics"))
+        .filter(serde_json::Value::is_array)
+}
+
 fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfig) -> Result<(), String> {
     if config.db_type != DatabaseType::Mqtt {
         return Ok(());
@@ -7526,12 +7535,7 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
         .query_row("SELECT config_json FROM connections WHERE id = ?1", [&config.id], |row| row.get(0))
         .optional()
         .map_err(|error| error.to_string())?;
-    let saved_topics = persisted
-        .and_then(|json| serde_json::from_str::<ConnectionConfig>(&json).ok())
-        .filter(|previous| previous.db_type == DatabaseType::Mqtt)
-        .and_then(|previous| previous.external_config)
-        .and_then(|mut previous| previous.as_object_mut()?.remove("savedTopics"))
-        .filter(serde_json::Value::is_array);
+    let saved_topics = persisted.as_deref().and_then(extract_saved_mqtt_topics);
     if let Some(saved_topics) = saved_topics {
         external_config.insert("savedTopics".to_string(), saved_topics);
     }
@@ -8456,6 +8460,22 @@ impl Storage {
             conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![json, connection_id])
                 .map(|_| true)
                 .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    /// Load the persisted MQTT `savedTopics` array for one saved connection, if present.
+    pub async fn load_connection_mqtt_saved_topics(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let connection_id = connection_id.to_string();
+        self.with_conn(move |conn| {
+            let persisted: Option<String> = conn
+                .query_row("SELECT config_json FROM connections WHERE id = ?1", [&connection_id], |row| row.get(0))
+                .optional()
+                .map_err(|error| error.to_string())?;
+            Ok(persisted.as_deref().and_then(extract_saved_mqtt_topics))
         })
         .await
     }
@@ -14486,6 +14506,44 @@ mod tests {
         let error = storage.save_connection_mqtt_saved_topics(&target.id, serde_json::json!([])).await.unwrap_err();
         assert!(error.contains("external_config"));
         assert_eq!(storage.load_connections().await.unwrap(), vec![target]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn load_connection_mqtt_saved_topics_returns_persisted_array_including_empty() {
+        let path = temp_db_path("mqtt-load-saved-topics");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut mqtt = mq_connection("mqtt-target", "");
+        mqtt.db_type = DatabaseType::Mqtt;
+        mqtt.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut non_mqtt = mq_connection("non-mqtt", "secret");
+        non_mqtt.external_config = Some(serde_json::json!({
+            "savedTopics": [{ "topic": "ignored/topic" }],
+        }));
+        storage.save_connections(&[mqtt.clone(), non_mqtt.clone()]).await.unwrap();
+
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&non_mqtt.id).await.unwrap(), None);
+        assert_eq!(storage.load_connection_mqtt_saved_topics("missing").await.unwrap(), None);
+
+        let saved_topics = serde_json::json!([{
+            "topic": "factory/+/temp",
+            "alias": "温度",
+            "qos": "atleastonce",
+            "noLocal": true,
+            "enabled": true,
+        }]);
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, saved_topics.clone()).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(saved_topics));
+
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, serde_json::json!([])).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+
         let _ = std::fs::remove_file(path);
     }
     #[tokio::test]

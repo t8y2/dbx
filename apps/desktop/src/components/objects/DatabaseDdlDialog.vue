@@ -107,7 +107,7 @@ function openInNewTab() {
         <pre v-else class="whitespace-pre-wrap break-words rounded border bg-muted/30 p-3 font-mono text-xs" data-testid="database-ddl">{{ ddl }}</pre>
       </div>
 
-      <DialogFooter class="shrink-0 flex-wrap gap-2 border-t px-4 py-3 sm:justify-end">
+      <DialogFooter class="mx-0 mb-0 shrink-0 flex-wrap gap-2 border-t px-4 py-3 sm:justify-end">
         <Button variant="outline" @click="emit('update:open', false)">{{ t("common.close") }}</Button>
         <Button variant="outline" :disabled="loading || !!error || !ddl" :title="t('contextMenu.openDdlInNewTab')" @click="openInNewTab">
           <ExternalLink class="h-4 w-4" />

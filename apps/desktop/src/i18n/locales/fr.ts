@@ -12059,6 +12059,7 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

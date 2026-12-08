@@ -4377,6 +4377,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Kopiuj informacje zaawansowane",
     name: "Nazwa",
     fullPath: "Pełna ścieżka",
+    copyConnectionId: "ID połączenia",
     copyFinalProxyPort: "Kopiuj końcowy port proxy",
     finalProxyPortCopied: "Skopiowano końcowy port proxy {port}",
     copyConnectionInfo: "Kopiuj informacje o połączeniu",

@@ -5208,6 +5208,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Copier les infos avancées",
     name: "Nom",
     fullPath: "Chemin complet",
+    copyConnectionId: "ID de connexion",
     copyFinalProxyPort: "Copier le port final du proxy",
     finalProxyPortCopied: "Port final du proxy {port} copié",
     copyConnectionInfo: "Copier les infos de connexion",

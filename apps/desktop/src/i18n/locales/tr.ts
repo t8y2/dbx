@@ -3986,6 +3986,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Gelişmiş bilgileri kopyala",
     name: "Ad",
     fullPath: "Tam Yol",
+    copyConnectionId: "Bağlantı Kimliği",
     copyFinalProxyPort: "Son Proxy Portunu Kopyala",
     finalProxyPortCopied: "Son proxy portu {port} kopyalandı",
     setDefaultDatabase: "Varsayılan Veritabanı Yap",

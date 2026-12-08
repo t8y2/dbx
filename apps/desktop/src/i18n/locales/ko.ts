@@ -5083,6 +5083,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "고급 정보 복사",
     name: "이름",
     fullPath: "전체 경로",
+    copyConnectionId: "연결 ID",
     copyQualifiedName: "정규화된 이름 복사",
     copyQualifiedNameSameConnection: "정규화된 이름을 복사하려면 같은 연결의 객체를 선택하세요.",
     copyQualifiedNameUnavailable: "{name}의 정규화된 이름을 확인할 수 없습니다.",

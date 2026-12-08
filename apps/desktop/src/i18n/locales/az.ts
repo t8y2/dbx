@@ -4011,6 +4011,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Təkmil məlumatı kopyala",
     name: "Ad",
     fullPath: "Tam yol",
+    copyConnectionId: "Bağlantı ID",
     copyFinalProxyPort: "Son proksi portunu kopyala",
     finalProxyPortCopied: "Son proksi portu {port} kopyalandı",
     setDefaultDatabase: "Standart verilənlər bazası olaraq təyin et",

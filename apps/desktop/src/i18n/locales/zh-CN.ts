@@ -5520,6 +5520,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "复制高级信息",
     name: "名称",
     fullPath: "完整路径",
+    copyConnectionId: "连接 ID",
     copyQualifiedName: "复制全限定名",
     copyQualifiedNameSameConnection: "请选择同一连接中的对象以复制全限定名。",
     copyQualifiedNameUnavailable: "无法解析 {name} 的全限定名。",

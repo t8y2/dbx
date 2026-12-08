@@ -5600,6 +5600,7 @@ export default {
     copyAdvancedInfo: "Copy Advanced Info",
     name: "Name",
     fullPath: "Full Path",
+    copyConnectionId: "Connection ID",
     copyQualifiedName: "Copy Qualified Name",
     copyQualifiedNameSameConnection: "Select objects from one connection to copy qualified names.",
     copyQualifiedNameUnavailable: "Cannot resolve a qualified name for {name}.",

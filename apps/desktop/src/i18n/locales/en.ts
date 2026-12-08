@@ -9993,6 +9993,8 @@ export default {
     resolveIncludesHint: "Supports -- {'@'}include \"path.sql\"; only .sql files within the entry script directory are allowed.",
     encodingHint: "Applies to all selected files. A byte order mark (BOM), if present, takes precedence.",
     manualTransactionHint: "Changes wait for Commit or Rollback. Errors roll back. DDL and COMMIT inside the file can still commit changes.",
+    mysqlDisableAutocommit: "Disable autocommit",
+    mysqlDisableAutocommitHint: "Speeds up bulk writes. DBX commits outstanding changes when execution finishes. DDL and COMMIT statements in the file can commit changes earlier.",
     manualCancelHint: "Cancel waits for the current statement, then rolls back uncommitted changes.",
     pendingTransaction: "Awaiting Commit or Rollback",
     rollbackBeforeClose: "There are uncommitted changes. Roll back and close?",

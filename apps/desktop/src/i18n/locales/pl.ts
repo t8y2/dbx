@@ -8027,6 +8027,8 @@ export default withEnglishFallback({
     },
     fileColumn: "Plik",
     totalFiles: "Pliki: {count}",
+    mysqlDisableAutocommit: "Wyłącz automatyczne zatwierdzanie",
+    mysqlDisableAutocommitHint: "Przyspiesza wykonywanie dużej liczby zapisów. Po zakończeniu wykonania DBX zatwierdza niezatwierdzone zmiany. DDL i COMMIT w pliku nadal mogą zostać zatwierdzone wcześniej.",
   },
   sqlFileTree: {
     moveDockLeft: "Przenieś panel plików SQL w lewo",

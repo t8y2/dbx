@@ -9273,6 +9273,8 @@ export default withEnglishFallback({
     schema: "Schéma",
     schemaDefault: "Défaut de la connexion",
     schemaPlaceholder: "Sélectionner un schéma",
+    mysqlDisableAutocommit: "Désactiver la validation automatique",
+    mysqlDisableAutocommitHint: "Accélère les écritures massives. Une fois l'exécution terminée, DBX valide les modifications non encore validées. Les DDL et COMMIT présents dans le fichier peuvent encore être validés prématurément.",
   },
   sqlFileTree: {
     folderNameInvalid: "Saisissez un seul nom de dossier, pas un chemin.",

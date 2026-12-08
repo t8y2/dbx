@@ -9950,6 +9950,8 @@ export default withEnglishFallback({
     resolveIncludesHint: "支持 -- {'@'}include \"路径.sql\"；引用仅限入口脚本目录内的 .sql 文件。",
     encodingHint: "应用于本次选择的所有文件；文件含字节序标记（BOM）时，优先采用 BOM 指定的编码。",
     manualTransactionHint: "修改等待手动提交或回滚，出错时回滚。文件中的 DDL 和 COMMIT 仍可能提交修改。",
+    mysqlDisableAutocommit: "关闭自动提交",
+    mysqlDisableAutocommitHint: "加快大量写入。执行结束后，DBX 提交尚未提交的修改。文件中的 DDL 和 COMMIT 仍可能提前提交。",
     manualCancelHint: "取消会等待当前语句结束，再回滚未提交的修改。",
     pendingTransaction: "等待提交或回滚",
     rollbackBeforeClose: "尚有未提交的修改。回滚并关闭？",

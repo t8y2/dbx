@@ -7786,6 +7786,8 @@ export default withEnglishFallback({
     resolveIncludesHint: "支援 -- {'@'}include \"路徑.sql\"；引用僅限入口指令碼目錄內的 .sql 檔案。",
     encodingHint: "套用至本次選取的所有檔案；檔案含位元組順序標記（BOM）時，優先採用 BOM 指定的編碼。",
     manualTransactionHint: "修改等待手動提交或回復，出錯時回復。檔案中的 DDL 和 COMMIT 仍可能提交修改。",
+    mysqlDisableAutocommit: "關閉自動提交",
+    mysqlDisableAutocommitHint: "加快大量寫入。執行結束後，DBX 提交尚未提交的修改。檔案中的 DDL 和 COMMIT 仍可能提前提交。",
     manualCancelHint: "取消會等待目前陳述式結束，再回復未提交的修改。",
     pendingTransaction: "等待提交或回復",
     rollbackBeforeClose: "尚有未提交的修改。回復並關閉？",

@@ -9142,6 +9142,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "作成",
     newDatabaseCreated: "データベース「{name}」を作成しました",
     newDatabaseFailed: "データベースを作成できません: {message}",
+    mysqlDisableAutocommit: "自動コミットを無効にする",
+    mysqlDisableAutocommitHint: "大量の書き込みを高速化します。実行終了後、DBX は未コミットの変更をコミットします。ファイル内の DDL および COMMIT は依然として早期にコミットされる可能性があります。",
   },
   diff: {
     additionalSchemas: "これらのスキーマも比較",

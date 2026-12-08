@@ -5725,6 +5725,9 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "Copiar DDL y omitir el valor inicial de AUTO_INCREMENT",
     closeTabsAbove: "Cerrar pestañas superiores",
     closeTabsBelow: "Cerrar pestañas inferiores",
+    dropDatabaseCloseConnections: "Eliminar forzando el cierre de las conexiones existentes",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server no permite eliminar una base de datos que todavía está en uso por otras sesiones. Antes de eliminarla, se forzará la desconexión de esas sesiones (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); las consultas que estén ejecutando y las transacciones sin confirmar se revertirán.",
   },
   visibleDatabases: {
     title: "Bases de datos visibles",

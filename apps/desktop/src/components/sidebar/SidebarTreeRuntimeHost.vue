@@ -236,6 +236,7 @@ import {
   buildMysqlAutoIncrementSql,
   kingbaseDuplicateStructureTransaction,
   MYSQL_TABLE_MAINTENANCE_OPERATIONS,
+  supportsDropDatabaseCloseConnections,
   supportsDropTableCascade,
   supportsTruncateTableCascade,
   supportsMysqlAutoIncrement as connectionSupportsMysqlAutoIncrement,
@@ -393,6 +394,7 @@ import {
   batchTruncatePreviewSql,
   batchTruncateCascade,
   dropDatabasePreviewSql,
+  dropDatabaseCloseExistingConnections,
   dropSchemaPreviewSql,
   showDuplicateDialog,
   duplicateTableName,
@@ -5771,6 +5773,7 @@ async function refreshDropDatabasePreviewSql() {
     databaseType: currentDatabaseType(),
     name: node.label,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+    closeExistingConnections: dropDatabaseCloseExistingConnections.value,
   }).catch(() => "");
 }
 
@@ -6435,6 +6438,7 @@ function createDatabaseAuthorizationScopeLabel(scope: AuthorizationStepResult["s
 }
 
 function dropDatabase() {
+  dropDatabaseCloseExistingConnections.value = supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value));
   void refreshDropDatabasePreviewSql();
   dropDatabaseLoading.value = false;
   showDropDatabaseConfirm.value = true;
@@ -6456,14 +6460,19 @@ async function confirmDropDatabase() {
   dropDatabaseLoading.value = true;
   try {
     await connectionStore.ensureConnected(connectionId);
+    const closeExistingConnections = dropDatabaseCloseExistingConnections.value && supportsDropDatabaseCloseConnections(databaseTypeForNode(node));
     const sql =
       dropDatabasePreviewSql.value ||
       (await buildDropDatabaseSql({
         databaseType: databaseTypeForNode(node),
         name: node.label,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+        closeExistingConnections,
       }));
-    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: "" });
+    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
+      database: "",
+      beforeExecute: closeExistingConnections ? () => connectionStore.closeDatabaseConnection(connectionId, node.label) : undefined,
+    });
     if (!executed) return;
     connectionStore.updateDatabaseVGroupMember(node);
     toast(t("contextMenu.dropDatabaseSuccess", { name: node.label }), 3000);
@@ -7464,6 +7473,17 @@ routeDangerDialog(showDropDatabaseConfirm, () =>
     get sql() {
       return dropDatabasePreviewSql.value;
     },
+    option: supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value))
+      ? {
+          checked: dropDatabaseCloseExistingConnections.value,
+          label: t("contextMenu.dropDatabaseCloseConnections"),
+          hint: t("contextMenu.dropDatabaseCloseConnectionsHint"),
+          async onChange(checked) {
+            dropDatabaseCloseExistingConnections.value = checked;
+            await refreshDropDatabasePreviewSql();
+          },
+        }
+      : undefined,
     confirmLabel: t("contextMenu.dropDatabase"),
     get loading() {
       return dropDatabaseLoading.value;

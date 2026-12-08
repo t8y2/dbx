@@ -4366,6 +4366,8 @@ export default withEnglishFallback({
     copyPasswordConfirmTitle: "Parolayla kopyala",
     copyPasswordConfirmMessage: "Kopyalanan metin depolanan parolayı düz metin olarak içerecek. Devam edilsin mi?",
     copyPasswordConfirmAction: "Kopyala",
+    dropDatabaseCloseConnections: "Mevcut bağlantıları zorla kapattıktan sonra sil",
+    dropDatabaseCloseConnectionsHint: "SQL Server, başka oturumlar tarafından hâlâ kullanılan bir veritabanının silinmesine izin vermez. Silmeden önce bu oturumlar zorla kesilir (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); bu oturumlarda çalışan sorgular ve commit edilmemiş işlemler geri alınır.",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

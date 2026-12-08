@@ -5653,6 +5653,9 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "Копировать DDL без начального значения AUTO_INCREMENT",
     closeTabsAbove: "Закрыть вкладки выше",
     closeTabsBelow: "Закрыть вкладки ниже",
+    dropDatabaseCloseConnections: "Удалить, принудительно закрыв существующие подключения",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

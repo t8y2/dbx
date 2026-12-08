@@ -4392,6 +4392,9 @@ export default withEnglishFallback({
     copyPasswordConfirmTitle: "Parol ilə kopyala",
     copyPasswordConfirmMessage: "Kopyalanan mətndə saxlanılan parol açıq şəkildə olacaq. Davam edilsin?",
     copyPasswordConfirmAction: "Kopyala",
+    dropDatabaseCloseConnections: "Mövcud bağlantıları məcburi bağladıqdan sonra sil",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",

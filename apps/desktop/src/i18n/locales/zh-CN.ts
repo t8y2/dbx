@@ -5885,6 +5885,8 @@ export default withEnglishFallback({
     dropDatabaseSuccess: "数据库「{name}」已删除",
     dropDatabaseInUseSessions: "无法删除数据库「{name}」：仍有 {count} 个其他会话连接到该数据库。请关闭这些连接后重试。",
     dropDatabaseInUse: "无法删除数据库「{name}」：仍有其他连接正在使用该数据库。请关闭这些连接后重试。",
+    dropDatabaseCloseConnections: "强制关闭现有连接后删除",
+    dropDatabaseCloseConnectionsHint: "SQL Server 不允许删除仍被其他会话占用的数据库。删除前会强制断开这些会话（SET SINGLE_USER WITH ROLLBACK IMMEDIATE），它们正在执行的查询和未提交的事务会被回滚。",
     dropCollection: "删除集合",
     createCollection: "新建集合",
     createCollectionNamePlaceholder: "集合名称",

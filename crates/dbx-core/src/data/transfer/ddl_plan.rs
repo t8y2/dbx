@@ -648,4 +648,127 @@ mod tests {
         ));
         assert!(!xugu_table_ddl_is_unavailable("CREATE TABLE \"APP\".\"T\" (\"ID\" INTEGER)"));
     }
+
+    #[tokio::test]
+    async fn prepare_table_ddl_strip_not_null_for_sqlserver_to_oracle_preserves_pk_and_strips_non_pk() {
+        let (state, _directory) = state_fixture().await;
+        let source_columns = vec![
+            db::ColumnInfo { name: "ID".into(), data_type: "int".into(), is_primary_key: true, ..Default::default() },
+            db::ColumnInfo { name: "TITLE".into(), data_type: "nvarchar(100)".into(), ..Default::default() },
+            db::ColumnInfo {
+                name: "OPTIONAL_NOTE".into(),
+                data_type: "varchar(50)".into(),
+                is_nullable: true,
+                ..Default::default()
+            },
+        ];
+        let known = HashMap::from([("items".into(), Vec::new())]);
+
+        let mut default_req = request(false);
+        default_req.strip_not_null = false;
+        let kept = prepare_table_ddl(
+            &state,
+            &default_req,
+            "items",
+            "ITEMS",
+            &DatabaseType::SqlServer,
+            &DatabaseType::Oracle,
+            "unused-source-pool",
+            &source_columns,
+            None,
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(kept.ddl.contains("\"ID\" INTEGER NOT NULL"), "{}", kept.ddl);
+        assert!(kept.ddl.contains("\"TITLE\" VARCHAR(100 CHAR) NOT NULL"), "{}", kept.ddl);
+
+        let mut stripped_req = request(false);
+        stripped_req.strip_not_null = true;
+        let stripped = prepare_table_ddl(
+            &state,
+            &stripped_req,
+            "items",
+            "ITEMS",
+            &DatabaseType::SqlServer,
+            &DatabaseType::Oracle,
+            "unused-source-pool",
+            &source_columns,
+            None,
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(!stripped.reused_source_ddl);
+        assert!(stripped.ddl.contains("\"ID\" INTEGER NOT NULL"), "{}", stripped.ddl);
+        assert!(stripped.ddl.contains("\"TITLE\" VARCHAR(100 CHAR),"), "{}", stripped.ddl);
+        assert!(!stripped.ddl.contains("\"TITLE\" VARCHAR(100 CHAR) NOT NULL"), "{}", stripped.ddl);
+        assert!(stripped.ddl.contains("PRIMARY KEY (\"ID\")"), "{}", stripped.ddl);
+    }
+
+    #[tokio::test]
+    async fn prepare_table_ddl_strip_not_null_bypasses_same_dialect_ddl_reuse_and_allows_null_writes() {
+        let (state, directory) = state_fixture().await;
+        let path = directory.path().join("source_strip.db");
+        let pool = crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        pool.with_connection(|connection| {
+            connection
+                .execute_batch("CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, code TEXT NOT NULL, note TEXT);")
+                .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "source", "name": "source", "db_type": "sqlite", "host": path.to_str().unwrap(),
+            "port": 0, "username": "", "password": "", "database": null,
+            "one_time": false, "save_password": false, "read_only": false
+        }))
+        .unwrap();
+        state.configs.write().await.insert("source".into(), config);
+        let source_pool_key = ensure_transfer_pool(&state, "source", "main", None).await.unwrap();
+        let source_columns = crate::db::sqlite::get_columns(&pool, "main", "items").await.unwrap();
+
+        let mut req = request(false);
+        req.strip_not_null = true;
+        let prepared = prepare_table_ddl(
+            &state,
+            &req,
+            "items",
+            "items",
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &source_columns,
+            None,
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!prepared.reused_source_ddl);
+        assert!(prepared.ddl.contains("\"id\" TEXT NOT NULL"), "{}", prepared.ddl);
+        assert!(!prepared.ddl.contains("\"code\" TEXT NOT NULL"), "{}", prepared.ddl);
+
+        let target = crate::db::sqlite::connect_path_create_if_missing(
+            directory.path().join("target_strip.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        target
+            .with_connection(|connection| connection.execute_batch(&prepared.ddl).map_err(|error| error.to_string()))
+            .unwrap();
+        let target_columns = crate::db::sqlite::get_columns(&target, "main", "items").await.unwrap();
+        assert!(!target_columns.iter().find(|c| c.name == "id").unwrap().is_nullable);
+        assert!(target_columns.iter().find(|c| c.name == "code").unwrap().is_nullable);
+        assert!(crate::db::sqlite::execute_query(
+            &target,
+            "INSERT INTO items (id, code, note) VALUES ('k1', NULL, NULL)"
+        )
+        .await
+        .is_ok());
+        assert!(crate::db::sqlite::execute_query(
+            &target,
+            "INSERT INTO items (id, code, note) VALUES (NULL, 'x', 'y')"
+        )
+        .await
+        .is_err());
+    }
 }

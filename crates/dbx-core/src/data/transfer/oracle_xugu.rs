@@ -1269,4 +1269,17 @@ mod tests {
         rows[1000][2] = "bad\0later row".into();
         assert!(validate_rows(&columns, &rows).is_err());
     }
+
+    #[test]
+    fn strip_not_null_omits_non_pk_not_null_while_preserving_pk_not_null() {
+        let columns = vec![
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..column("Id", "NUMBER(10,0)") },
+            db::ColumnInfo { is_nullable: false, ..column("Text", "VARCHAR2(30 CHAR)") },
+        ];
+        let ddl = r#"CREATE TABLE "Src"."Items" ("Id" NUMBER(10,0) NOT NULL, "Text" VARCHAR2(30 CHAR) NOT NULL, PRIMARY KEY ("Id"))"#;
+        let result = super::prepare(ddl, &columns, "Src", "Items", "Dst", "Items", None, true).unwrap();
+        assert!(result.ddl.contains("\"Id\" NUMERIC(10,0) NOT NULL"), "{}", result.ddl);
+        assert!(result.ddl.contains("\"Text\" VARCHAR(30),"), "{}", result.ddl);
+        assert!(!result.ddl.contains("\"Text\" VARCHAR(30) NOT NULL"), "{}", result.ddl);
+    }
 }

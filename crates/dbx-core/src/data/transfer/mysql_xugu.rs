@@ -1177,4 +1177,24 @@ mod tests {
         assert!(ddl.contains("CREATE INDEX `MixedTable_idx_v` ON `Dst`.`MixedTable` (`v`)"), "{ddl}");
         assert!(!ddl.contains("CREATE INDEX `Dst`."), "{ddl}");
     }
+
+    #[test]
+    fn strip_not_null_omits_non_pk_not_null_while_preserving_pk_not_null() {
+        let columns = vec![
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..col("ID", "int") },
+            db::ColumnInfo { is_nullable: false, ..col("Name", "varchar(40)") },
+        ];
+        let ddl = super::prepare(
+            "CREATE TABLE `Source` (`ID` int NOT NULL, `Name` varchar(40) NOT NULL, PRIMARY KEY (`ID`)) ENGINE=InnoDB",
+            &columns,
+            "Dst",
+            "Target",
+            true,
+        )
+        .unwrap()
+        .ddl;
+        assert!(ddl.contains("`ID` INTEGER NOT NULL"), "{ddl}");
+        assert!(ddl.contains("`Name` VARCHAR(40),"), "{ddl}");
+        assert!(!ddl.contains("`Name` VARCHAR(40) NOT NULL"), "{ddl}");
+    }
 }

@@ -1,4 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
+import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -979,15 +980,10 @@ export async function clearPluginObservationInterest(_ownerId: string): Promise<
 /**
  * Subscribe to backend connection-liveness messages (#4339).
  *
- * The SSE payload is one `ConnectionLivenessMessage`: the plugin stream's `{ kind }` wrapper
- * multiplexes two streams, whereas here `kind` is the message's own discriminator.
+ * The SSE payload matches the `ConnectionLivenessMessage` emitted by the desktop shell.
  */
 export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLivenessMessage) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/liveness-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionLivenessMessage);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-liveness", (data) => onEvent(JSON.parse(data) as ConnectionLivenessMessage));
 }
 
 /**
@@ -996,11 +992,7 @@ export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLiv
  * `{ connectionId }`，因此前端在 desktop（Tauri 事件）与 web 两种传输上解析同一种结构。
  */
 export async function subscribeConnectionIdleClosed(onEvent: (event: ConnectionIdleClosedEvent) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/idle-closed-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionIdleClosedEvent);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-idle-closed", (data) => onEvent(JSON.parse(data) as ConnectionIdleClosedEvent));
 }
 
 async function pluginAssetPayload(path: string): Promise<PluginUiAssetPayload> {

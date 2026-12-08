@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { computed, createApp, h, nextTick, ref, type App } from "vue";
+import { computed, createApp, h, nextTick, reactive, ref, type App } from "vue";
 import { createPinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 import { createI18n } from "vue-i18n";
@@ -7,7 +7,7 @@ import en from "@/i18n/locales/en";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
 import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { createSidebarLabelMatcher, matchSidebarLabel } from "@/lib/sidebar/sidebarSearch";
-import { qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
+import { filterLocallySearchedTables, filterSidebarTree, narrowRemotelySearchedTables, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 vi.mock("@/lib/backend/api", () => ({ loadEditorSettings: vi.fn(async () => DEFAULT_EDITOR_SETTINGS), saveEditorSettings: vi.fn(async () => {}) }));
@@ -159,4 +159,100 @@ it("filters globally indexed names exactly while retaining regex comment matchin
   regexMode.value = false;
   searchMatchMode.value = "fuzzy";
   expect(filter([])[0].entries).toHaveLength(3);
+});
+
+it("applies sidebarSearchMatchMode to database table search in both local and remote modes (#16496)", () => {
+  const compiledNodes = compileConnectionTreeTestScript(["connectionSearchNodeTypes", "filteredNodes"]);
+  const settingsStore = reactive({
+    editorSettings: {
+      sidebarTableSearchLocal: true,
+      hideCommonColumns: false,
+      sidebarObjectDisplay: "simple" as const,
+      sidebarSimpleHideIndexes: false,
+    },
+  });
+  const searchMatchMode = ref<"fuzzy" | "contains" | "exact">("fuzzy");
+  const displayedTreeNodes = ref([
+    {
+      id: "conn",
+      label: "MySQL 5.7",
+      type: "connection",
+      connectionId: "conn",
+      isExpanded: true,
+      children: [
+        {
+          id: "conn:shop",
+          label: "shop",
+          type: "database",
+          connectionId: "conn",
+          database: "shop",
+          isExpanded: true,
+          children: [
+            { id: "conn:shop:t_101", label: "t_101", type: "table", connectionId: "conn", database: "shop" },
+            { id: "conn:shop:t_1001", label: "t_1001", type: "table", connectionId: "conn", database: "shop" },
+            { id: "conn:shop:order_101_bak", label: "order_101_bak", type: "table", connectionId: "conn", database: "shop" },
+          ],
+        },
+      ],
+    },
+  ]);
+  const store = {
+    connectedIds: new Set(["conn"]),
+    sidebarTableSearchQueries: { "conn:shop": "101" },
+    resolveSidebarSearchDetailTable: (node: unknown) => node,
+    getConfig: () => undefined,
+  };
+  const bindings = {
+    computed,
+    displayedTreeNodes,
+    showConnectedConnectionsOnly: ref(false),
+    store,
+    isTreeSearchFiltering: ref(false),
+    filterConnectionIndexes: (nodes: unknown) => nodes,
+    indexSearchConnectionIds: ref(new Set<string>()),
+    connectionIndexSearchQueries: ref({}),
+    filterLocallySearchedTables,
+    narrowRemotelySearchedTables,
+    settingsStore,
+    localTableSearchResults: ref({}),
+    qualifiedGlobalSearch: ref(null),
+    regexMode: ref(false),
+    searchMatchMode,
+    searchExpandedIds: ref(new Set<string>()),
+    t: (key: string) => key,
+    searchableNodeTypes: ref(undefined),
+    filterSidebarTree,
+    deferredSearchQuery: ref(""),
+    searchCollapsedIds: ref(new Set<string>()),
+    filterGloballyIndexedTables: (nodes: unknown) => nodes,
+    mergeSidebarRemoteSearchResults: (nodes: unknown) => nodes,
+    remoteSearchResults: ref([]),
+    hideSidebarCommonColumns: (nodes: unknown) => nodes,
+    resolveHiddenCommonColumnNames: () => new Set<string>(),
+    tableStructureIdentifierComparisonKey: (name: string) => name,
+    effectiveDatabaseTypeForConnection: () => "mysql",
+    hideSimpleSidebarIndexes: (nodes: unknown) => nodes,
+    filterSidebarSearchRootsByConnectionState: (nodes: unknown) => nodes,
+    filterSidebarTreeToConnectedConnections: (nodes: unknown) => nodes,
+  };
+  const filteredNodes = new Function(...Object.keys(bindings), `${compiledNodes}; return filteredNodes;`)(...Object.values(bindings)) as {
+    value: Array<{ children?: Array<{ children?: Array<{ label: string }> }> }>;
+  };
+
+  const visibleTables = () => filteredNodes.value[0]?.children?.[0]?.children?.map((node) => node.label);
+
+  // Local mode: fuzzy matches t_1001, contains excludes it.
+  expect(visibleTables()).toEqual(["t_101", "t_1001", "order_101_bak"]);
+  searchMatchMode.value = "contains";
+  expect(visibleTables()).toEqual(["t_101", "order_101_bak"]);
+
+  // Remote mode: fuzzy keeps remote superset, contains narrows out t_1001, exact keeps exact name only.
+  settingsStore.editorSettings.sidebarTableSearchLocal = false;
+  searchMatchMode.value = "fuzzy";
+  expect(visibleTables()).toEqual(["t_101", "t_1001", "order_101_bak"]);
+  searchMatchMode.value = "contains";
+  expect(visibleTables()).toEqual(["t_101", "order_101_bak"]);
+  store.sidebarTableSearchQueries = { "conn:shop": "t_101" };
+  searchMatchMode.value = "exact";
+  expect(visibleTables()).toEqual(["t_101"]);
 });

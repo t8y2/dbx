@@ -11860,7 +11860,7 @@ export default {
     csvQuoteModeNecessary: "Only when needed",
     csvNullMode: "CSV NULL representation",
     csvNullModeDescription:
-      'How NULL is written when exporting CSV. With "\\N", NULL is written as \\N and empty strings as empty fields, so the two stay distinguishable and re-importing does not turn empty strings into NULL. With "Empty", NULL and empty strings are both written as empty fields and cannot be told apart.',
+      'How NULL is written when exporting table data as CSV (query result exports always leave NULL empty). With "\\N", NULL is written as \\N and empty strings as empty fields, so the two stay distinguishable and re-importing does not turn empty strings into NULL. With "Empty", NULL and empty strings are both written as empty fields and cannot be told apart.',
     csvNullModeMarker: "\\N",
     csvNullModeEmpty: "Empty",
     queryResultExportFileNameSource: "Query result export file name",

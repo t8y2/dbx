@@ -9935,6 +9935,8 @@ export default withEnglishFallback({
     targetTableNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อ Table เป้าหมาย",
     targetColumnNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อคอลัมน์เป้าหมาย",
     quoteTargetColumnNames: "ใส่ Quote ชื่อ Column เป้าหมาย",
+    stripNotNull: "ลบข้อจำกัด NOT NULL",
+    stripNotNullHint: "ละเว้นข้อจำกัด NOT NULL บนคอลัมน์ที่ไม่ใช่ Primary Key เมื่อสร้างตารางเป้าหมาย เพื่อรองรับฐานข้อมูลอย่าง Oracle ที่ถือว่าสตริงว่างเป็น NULL",
     tableNameCasePreserve: "คงเดิม",
     tableNameCaseLower: "ตัวพิมพ์เล็ก",
     tableNameCaseUpper: "ตัวพิมพ์ใหญ่",

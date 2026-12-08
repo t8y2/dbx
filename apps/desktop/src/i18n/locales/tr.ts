@@ -6644,6 +6644,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Hedef tablo adı harf durumu",
     targetColumnNameCase: "Hedef sütun adı harf durumu",
     quoteTargetColumnNames: "Hedef sütun adlarını tırnak içine al",
+    stripNotNull: "NOT NULL kısıtlamalarını kaldır",
+    stripNotNullHint: "Hedef tablolar oluşturulurken birincil anahtar olmayan sütunlardaki NOT NULL kısıtlamalarını kaldırır; boş dizeleri NULL olarak işleyen Oracle gibi veritabanlarıyla uyumluluk sağlar.",
     tableNameCasePreserve: "Koru",
     tableNameCaseLower: "Küçük harf",
     tableNameCaseUpper: "Büyük harf",

@@ -8342,6 +8342,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Mayúsculas/minúsculas de tabla destino",
     targetColumnNameCase: "Mayúsculas/minúsculas de columna destino",
     quoteTargetColumnNames: "Citar columnas de destino",
+    stripNotNull: "Eliminar restricciones NOT NULL",
+    stripNotNullHint: "Omite las restricciones NOT NULL en columnas que no son clave primaria al crear tablas de destino, para compatibilidad con dialectos como Oracle que tratan las cadenas vacías como NULL.",
     tableNameCasePreserve: "Conservar",
     tableNameCaseLower: "Convertir a minúsculas",
     tableNameCaseUpper: "Convertir a mayúsculas",

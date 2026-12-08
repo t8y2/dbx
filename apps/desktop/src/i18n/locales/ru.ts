@@ -9613,6 +9613,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Регистр имён целевых таблиц",
     targetColumnNameCase: "Регистр имён целевых столбцов",
     quoteTargetColumnNames: "Заключать имена целевых столбцов в кавычки",
+    stripNotNull: "Удалить ограничения NOT NULL",
+    stripNotNullHint: "Убирает ограничения NOT NULL для столбцов, не входящих в первичный ключ, при создании целевых таблиц — для совместимости с СУБД вроде Oracle, где пустая строка трактуется как NULL.",
     tableNameCasePreserve: "Сохранять",
     tableNameCaseLower: "Нижний регистр",
     tableNameCaseUpper: "Верхний регистр",

@@ -6747,6 +6747,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Hədəf cədvəl adının hərf registri",
     targetColumnNameCase: "Hədəf sütun adının hərf registri",
     quoteTargetColumnNames: "Hədəf sütun adlarını dırnağa al",
+    stripNotNull: "NOT NULL məhdudiyyətlərini sil",
+    stripNotNullHint: "Hədəf cədvəllər yaradılarkən əsas açar olmayan sütunlardan NOT NULL məhdudiyyətini çıxarır; boş sətirləri NULL kimi qəbul edən Oracle və oxşar verilənlər bazaları ilə uyğunluq üçündür.",
     tableNameCasePreserve: "Qoru",
     tableNameCaseLower: "Kiçik hərflər",
     tableNameCaseUpper: "Böyük hərflər",

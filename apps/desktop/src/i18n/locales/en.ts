@@ -9417,6 +9417,8 @@ export default {
     targetTableNameCase: "Target table name case",
     targetColumnNameCase: "Target column name case",
     quoteTargetColumnNames: "Quote target column names",
+    stripNotNull: "Strip NOT NULL constraints",
+    stripNotNullHint: "Omit NOT NULL constraints on non-primary-key columns when creating target tables, for compatibility with dialects like Oracle that treat empty strings as NULL.",
     tableNameCasePreserve: "Preserve",
     tableNameCaseLower: "Lowercase",
     tableNameCaseUpper: "Uppercase",

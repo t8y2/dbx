@@ -5,11 +5,6 @@ import { elasticsearchIndexAliasLabel } from "@/lib/sidebar/elasticsearchIndexAc
 import { supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 export type SidebarTreeTranslate = (key: string, values?: Record<string, number>) => string;
 
-export function sidebarTreeObjectCountText(node: TreeNode): string {
-  if (node.isLoading || node.objectCount == null || node.oracleNavigationStatus || node.children?.some((child) => child.type === "load-more") || node.hiddenChildren?.some((child) => child.type === "load-more")) return "";
-  return String(node.objectCount);
-}
-
 export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate, databaseType?: DatabaseType): string {
   // Synthetic Xugu scopes are persisted with their reserved protocol value.
   // Resolve them at render time as well, so an already-cached tree never
@@ -17,8 +12,6 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
   if (node.type === "schema" && node.connectionId) {
     if (databaseType === "xugu") return xuguSchemaDisplayName(node.schema ?? node.label);
   }
-  if (node.type === "native-job-scheduler") return t("tree.jobs");
-  if (node.type === "oracle-shared-objects") return t("tree.publicObjects");
   if (node.type === "load-more") return node.loadMore?.objectType === "INDEX" ? `${t("tree.indexes")} · ${t(node.label)}` : t(node.label);
   if (node.type === "object-browser") return t(node.label, { count: node.objectCount ?? 0 });
   if (node.type === "postgres-aggregate-functions") return t(node.label);

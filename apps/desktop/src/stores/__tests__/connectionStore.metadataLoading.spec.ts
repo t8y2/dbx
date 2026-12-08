@@ -1,7 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
-import { sidebarUserAdminVisibility } from "@/lib/sidebar/sidebarUserAdminVisibility";
 import { canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { filterLocallySearchedTables } from "@/lib/sidebar/sidebarSearchTree";
 import { tablePartitionGroups } from "@/lib/table/tableTree";
@@ -912,16 +911,18 @@ describe("connectionStore metadata loading", () => {
     expect(new Set(rows.map((node) => node.id)).size).toBe(2);
   });
 
-  it.each(["simple", "grouped"] as const)("loads scoped Oracle JDBC navigation without requesting empty catalogs in %s mode", async (mode) => {
+  it("loads inferred Oracle JDBC schemas without requesting empty catalogs", async () => {
     const listDatabases = vi.fn().mockResolvedValue([]);
     const listSchemas = vi.fn().mockResolvedValue(["ANONYMOUS", "DBX_TEST", "SYS", "SYSTEM"]);
     const listTables = vi.fn().mockResolvedValue([{ name: "sheet", table_type: "TABLE", comment: null }]);
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    let publicLinks = [["PUBLIC", "PUBLIC.EXAMPLE"]];
-    const executeQuery = vi.fn().mockImplementation(async (_connection, _database, sql: string) => {
-      if (sql.startsWith("SELECT SYS_CONTEXT")) return { columns: ["DBX_SESSION_USER"], rows: [["DBX_TEST"]] };
-      return { columns: ["OWNER", "DB_LINK"], rows: sql.includes("WHERE L.OWNER = 'PUBLIC'") ? publicLinks : [["DBX_TEST", "PRIVATE.EXAMPLE"]] };
+    const executeQuery = vi.fn().mockResolvedValue({
+      columns: ["OWNER", "DB_LINK", "USERNAME", "HOST", "CREATED"],
+      rows: [
+        ["DBX_TEST", "PRIVATE.EXAMPLE", "REMOTE", "service", ""],
+        ["PUBLIC", "PUBLIC.EXAMPLE", "REMOTE", "service", ""],
+      ],
     });
     vi.doMock("@/lib/backend/api", () => ({
       executeQuery,
@@ -940,7 +941,7 @@ describe("connectionStore metadata loading", () => {
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const { useSettingsStore } = await import("@/stores/settingsStore");
     const store = useConnectionStore();
-    useSettingsStore().editorSettings.sidebarObjectDisplay = mode;
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "simple";
     const connection = oracleJdbcConnection();
     const connectionNode: TreeNode = { id: connection.id, label: connection.name, type: "connection", connectionId: connection.id, isExpanded: false, children: [] };
     store.connections = [connection];
@@ -953,53 +954,43 @@ describe("connectionStore metadata loading", () => {
     expect(listSchemas).toHaveBeenCalledWith(connection.id, "");
     expect(connectionNode.children?.map((node) => [node.type, node.label, node.database, node.schema])).toEqual([
       ["schema", "DBX_TEST", "DBX_TEST", "DBX_TEST"],
-      ["oracle-shared-objects", "tree.publicObjects", "", undefined],
+      ["oracle-db-links", "tree.databaseLinks", "", undefined],
       ["database-job-admin", "tree.nativeJobs", "", undefined],
       ["user-admin", "tree.userAdmin", "", undefined],
     ]);
 
-    const shared = connectionNode.children!.find((node) => node.type === "oracle-shared-objects")!;
-    const publicGroup = shared.children!.find((node) => node.type === "oracle-db-links")!;
-    const publicScope = { kind: "public" } as const;
-    expect(publicGroup.databaseLinkScope).toEqual(publicScope);
-    await store.loadTreeNodeChildren(publicGroup, { force: true });
-    expect(executeQuery).toHaveBeenCalledWith(connection.id, "", expect.stringContaining("WHERE L.OWNER = 'PUBLIC'"), undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
-    expect(publicGroup.children?.map((node) => [node.type, node.label, node.schema])).toEqual([["oracle-db-link", "PUBLIC.EXAMPLE", "PUBLIC"]]);
-    expect(publicGroup.objectCount).toBe(1);
+    const linkRoot = connectionNode.children!.find((node) => node.type === "oracle-db-links")!;
+    await store.loadTreeNodeChildren(linkRoot, { force: true });
+    expect(executeQuery).toHaveBeenCalledWith(connection.id, "", expect.stringContaining("SESSION_USER"), undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
+    expect(linkRoot.children?.map((node) => [node.type, node.label, node.schema])).toEqual([
+      ["oracle-db-link", "PRIVATE.EXAMPLE", "DBX_TEST"],
+      ["oracle-db-link", "PUBLIC.EXAMPLE", "PUBLIC"],
+    ]);
+    expect(linkRoot.objectCount).toBe(2);
+    executeQuery.mockResolvedValue({ columns: ["OWNER", "DB_LINK"], rows: [] });
+    await store.refreshOracleDatabaseLinks(connection.id);
+    expect(linkRoot.children).toEqual([]);
+    expect(linkRoot.objectCount).toBe(0);
 
-    const schemaNode = connectionNode.children!.find((node) => node.type === "schema")!;
-    await store.loadTreeNodeChildren(schemaNode, { force: true });
+    const schemaNode = connectionNode.children?.[0];
+    expect(schemaNode).toBeDefined();
+    await store.loadTreeNodeChildren(schemaNode!, { force: true });
 
-    const tableParent = mode === "simple" ? schemaNode : schemaNode.children!.find((node) => node.type === "group-tables")!;
-    if (tableParent !== schemaNode) await store.loadTreeNodeChildren(tableParent, { force: true });
     expect(listTables.mock.calls[0]?.slice(0, 3)).toEqual([connection.id, "DBX_TEST", "DBX_TEST"]);
-    expect(tableParent.children?.filter((node) => node.type === "table").map((node) => [node.label, node.schema])).toEqual([["sheet", "DBX_TEST"]]);
-    expect(schemaNode.children?.find((node) => node.type === "native-job-scheduler")).toMatchObject({ label: "tree.jobs", schema: "DBX_TEST" });
-    const privateGroup = schemaNode.children!.find((node) => node.type === "oracle-db-links")!;
-    await store.loadTreeNodeChildren(privateGroup, { force: true });
-    expect(executeQuery).toHaveBeenCalledWith(connection.id, "DBX_TEST", expect.stringContaining("L.OWNER = SYS_CONTEXT('USERENV', 'SESSION_USER') AND L.OWNER = 'DBX_TEST'"), undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
-    expect(privateGroup.children?.map((node) => [node.type, node.label, node.schema])).toEqual([["oracle-db-link", "PRIVATE.EXAMPLE", "DBX_TEST"]]);
+    expect(schemaNode?.children?.map((node) => [node.type, node.label, node.schema])).toEqual([["table", "sheet", "DBX_TEST"]]);
 
-    const privateLink = privateGroup.children?.[0];
-    publicLinks = [];
-    await store.refreshOracleDatabaseLinks(connection.id, "", publicScope);
-    expect(publicGroup.children).toEqual([]);
-    expect(publicGroup.objectCount).toBe(0);
-    expect(privateGroup.children?.[0]).toBe(privateLink);
-
-    store.toggleTreeNodePin(publicGroup);
-    expect(store.isTreeNodePinned(publicGroup)).toBe(true);
+    store.toggleTreeNodePin(linkRoot);
+    expect(store.isTreeNodePinned(linkRoot)).toBe(true);
     await store.loadDatabases(connection.id, { force: true });
-    const refreshedShared = connectionNode.children!.find((node) => node.type === "oracle-shared-objects")!;
-    const refreshedPublicGroup = refreshedShared.children!.find((node) => node.type === "oracle-db-links")!;
-    expect(refreshedPublicGroup.pinned).toBe(true);
-    expect(orderSidebarConnectionUtilitiesForDisplay([connectionNode])[0].children?.map((node) => node.type)).toEqual(["oracle-shared-objects", "schema", "database-job-admin", "user-admin"]);
-    store.toggleTreeNodePin(refreshedPublicGroup);
-    expect(store.isTreeNodePinned(refreshedPublicGroup)).toBe(false);
-    expect(orderSidebarConnectionUtilitiesForDisplay([connectionNode])[0].children?.map((node) => node.type)).toEqual(["schema", "oracle-shared-objects", "database-job-admin", "user-admin"]);
+    const refreshedLinkRoot = connectionNode.children!.find((node) => node.type === "oracle-db-links")!;
+    expect(refreshedLinkRoot.pinned).toBe(true);
+    store.toggleTreeNodePin(refreshedLinkRoot);
+    expect(store.isTreeNodePinned(refreshedLinkRoot)).toBe(false);
+    expect(orderSidebarConnectionUtilitiesForDisplay([connectionNode])[0].children?.map((node) => node.type)).toEqual(["schema", "oracle-db-links", "database-job-admin", "user-admin"]);
   });
 
-  it("hides private links and the link-only public folder when database links are disabled", async () => {
+  it("omits oracle-db-links when show_database_links is configured as false", async () => {
+    vi.resetModules();
     const listDatabases = vi.fn().mockResolvedValue([]);
     const listSchemas = vi.fn().mockResolvedValue(["DBX_TEST"]);
 
@@ -1026,18 +1017,12 @@ describe("connectionStore metadata loading", () => {
     store.treeNodes = [connectionNode];
 
     await store.loadDatabases(connection.id, { force: true });
-    const schemaNode = connectionNode.children!.find((node) => node.type === "schema")!;
-    await store.loadTreeNodeChildren(schemaNode, { force: true });
 
-    const { nodes } = sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections);
-    expect(nodes[0].children?.map((node) => [node.type, node.label])).toEqual([
+    expect(connectionNode.children?.map((node) => [node.type, node.label])).toEqual([
       ["schema", "DBX_TEST"],
       ["database-job-admin", "tree.nativeJobs"],
       ["user-admin", "tree.userAdmin"],
     ]);
-    const visibleSchema = nodes[0].children!.find((node) => node.type === "schema")!;
-    expect(visibleSchema.children?.map((node) => node.type)).not.toContain("oracle-db-links");
-    expect(visibleSchema.children?.map((node) => node.type)).toContain("native-job-scheduler");
   });
 
   it.each([

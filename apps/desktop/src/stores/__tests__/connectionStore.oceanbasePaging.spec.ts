@@ -425,13 +425,7 @@ describe("OceanBase Oracle sidebar paging (#11418)", () => {
     expect(listObjects.mock.calls[0]?.slice(5, 7)).toEqual([3, 0]);
     expect(schema.children?.map((node) => node.type)).toContain("package");
     expect(schema.children?.map((node) => node.type)).not.toContain("package-body");
-    const jobs = schema.children!.find((node) => node.type === "native-job-scheduler");
-    const more = schema.children!.find((node) => node.type === "load-more");
-    expect(jobs).toBeDefined();
-    expect(more).toBeDefined();
-    await store.loadMoreObjectGroupChildren(jobs!);
-    expect(listObjects.mock.calls.filter((call) => call[10] !== true)).toHaveLength(1);
-    await store.loadMoreObjectGroupChildren(more!);
+    await store.loadMoreObjectGroupChildren(schema.children!.at(-1)!);
     const ordinaryCalls = listObjects.mock.calls.filter((call) => call[10] !== true);
     expect(ordinaryCalls).toHaveLength(2);
     expect(ordinaryCalls[1]?.[3]).toEqual(ordinaryCalls[0]?.[3]);
@@ -442,7 +436,6 @@ describe("OceanBase Oracle sidebar paging (#11418)", () => {
         .map((node) => node.type)
         .sort(),
     ).toEqual(["package", "package-body"]);
-    expect(schema.children?.filter((node) => node.type === "native-job-scheduler")).toEqual([jobs]);
   });
 
   it("pages globally searched tables using their captured filter", async () => {
@@ -470,11 +463,8 @@ describe("OceanBase Oracle sidebar paging (#11418)", () => {
     store.setSidebarTableSearchQuery(schema.id, "needle");
     await store.refreshSidebarTableSearch(schema.id);
     expect(listObjects.mock.calls[0]?.slice(3, 7)).toEqual([["TABLE"], "needle", 3, 0]);
-    const more = schema.children!.find((node) => node.type === "load-more");
-    expect(more).toBeDefined();
-    await store.loadMoreObjectGroupChildren(more!, { searchFilter: "needle" });
+    await store.loadMoreObjectGroupChildren(schema.children!.at(-1)!, { searchFilter: "needle" });
     expect(listObjects.mock.calls[1]?.slice(3, 7)).toEqual([["TABLE"], "needle", 3, 2]);
-    expect(schema.children?.filter((node) => node.type === "table").map((node) => node.label)).toEqual(["T_A", "T_B", "T_C"]);
   });
 
   it("keeps filtered object pages bounded and exposes their next page in global search", async () => {

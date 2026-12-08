@@ -1,6 +1,6 @@
 use dbx_sql_core::value_literals::quote_string_literal;
 pub use dbx_types::native_jobs::{NativeJobCatalogCoverage, NativeJobEngine as NativeJobCatalogDialect};
-use dbx_types::native_jobs::{NativeJobKind, NativeJobRef, NativeJobSchedulerCategory};
+use dbx_types::native_jobs::{NativeJobKind, NativeJobRef};
 
 mod references;
 pub use references::native_job_reference_queries;
@@ -23,24 +23,6 @@ pub struct NativeJobCatalogQuery {
     pub coverage: NativeJobCatalogCoverage,
     pub sql: String,
     pub limit: usize,
-}
-
-pub const NATIVE_JOB_CATEGORY_MATCH: &str = "DBX_CATEGORY_MATCH";
-
-fn scheduler_category_predicate(
-    dialect: NativeJobCatalogDialect,
-    category: NativeJobSchedulerCategory,
-    coverage: NativeJobCatalogCoverage,
-    owner: &str,
-) -> String {
-    let styles = category.styles().iter().map(|style| quote_string_literal(style)).collect::<Vec<_>>().join(", ");
-    let mut predicate = format!("J.JOB_STYLE IN ({styles})");
-    if category == NativeJobSchedulerCategory::Regular && dialect == NativeJobCatalogDialect::Oracle {
-        let legacy_source =
-            if coverage == NativeJobCatalogCoverage::CurrentUser { "SYS.USER_JOBS" } else { "SYS.DBA_JOBS" };
-        predicate.push_str(&format!(" AND NOT EXISTS (SELECT 1 FROM {legacy_source} L WHERE L.PRIV_USER = {owner} AND J.JOB_NAME = 'DBMS_JOB' || CHR(36) || '_' || TO_CHAR(L.JOB))"));
-    }
-    predicate
 }
 
 fn scheduler_sources(
@@ -100,15 +82,6 @@ pub fn native_job_catalog_queries(
     dialect: NativeJobCatalogDialect,
     target: &NativeJobRef,
     part: NativeJobCatalogPart,
-) -> Result<Vec<NativeJobCatalogQuery>, &'static str> {
-    native_job_catalog_queries_in_category(dialect, target, part, None)
-}
-
-pub fn native_job_catalog_queries_in_category(
-    dialect: NativeJobCatalogDialect,
-    target: &NativeJobRef,
-    part: NativeJobCatalogPart,
-    category: Option<NativeJobSchedulerCategory>,
 ) -> Result<Vec<NativeJobCatalogQuery>, &'static str> {
     target.validate()?;
     let limit = match part {
@@ -181,7 +154,7 @@ pub fn native_job_catalog_queries_in_category(
                 let current_user = coverage == NativeJobCatalogCoverage::CurrentUser;
                 let owner_column = if current_user { "USER" } else { "J.OWNER" };
                 let extra = if current_user { ", USER AS DBX_OWNER" } else { "" };
-                let (mut projection, name_column, filter) = if part == NativeJobCatalogPart::Generation {
+                let (projection, name_column, filter) = if part == NativeJobCatalogPart::Generation {
                     ("TO_CHAR(J.OBJECT_ID) AS DBX_JOB_ID, TO_CHAR(J.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS DBX_CREATED_AT".to_string(), "J.OBJECT_NAME", " AND J.OBJECT_TYPE = 'JOB'")
                 } else if part == NativeJobCatalogPart::Arguments && dialect == NativeJobCatalogDialect::Oracle {
                     let evidence = crate::native_job_arguments::anydata_projection(crate::native_job_arguments::AnydataColumn::JobArgument);
@@ -189,10 +162,6 @@ pub fn native_job_catalog_queries_in_category(
                 } else {
                     ("J.*".to_string(), "J.JOB_NAME", "")
                 };
-                if let Some(category) = category.filter(|_| part == NativeJobCatalogPart::Definition) {
-                    let matches = scheduler_category_predicate(dialect, category, coverage, owner_column);
-                    projection.push_str(&format!(", CASE WHEN {matches} THEN 'Y' ELSE 'N' END AS {NATIVE_JOB_CATEGORY_MATCH}"));
-                }
                 let order = match part {
                     NativeJobCatalogPart::History => " ORDER BY J.LOG_DATE DESC, J.LOG_ID DESC",
                     _ => "",
@@ -263,22 +232,8 @@ pub fn native_job_list_queries(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<NativeJobCatalogQuery>, &'static str> {
-    native_job_list_queries_in_category(dialect, kind, schema, filter, offset, limit, None)
-}
-
-pub fn native_job_list_queries_in_category(
-    dialect: NativeJobCatalogDialect,
-    kind: NativeJobKind,
-    schema: Option<&str>,
-    filter: &str,
-    offset: usize,
-    limit: usize,
-    category: Option<NativeJobSchedulerCategory>,
-) -> Result<Vec<NativeJobCatalogQuery>, &'static str> {
     if limit == 0
-        || limit > 1000
-        || (category.is_some()
-            && (kind != NativeJobKind::Scheduler || dialect == NativeJobCatalogDialect::Dameng || schema.is_none()))
+        || limit > 500
         || schema.is_some_and(|schema| schema.is_empty() || schema.contains('\0'))
         || filter.contains('\0')
     {
@@ -337,18 +292,14 @@ pub fn native_job_list_queries_in_category(
         quote_string_literal(&format!("%{}%", filter.replace('!', "!!").replace('%', "!%").replace('_', "!_")));
     Ok(sources.into_iter().map(|(source, coverage)| {
         let owner = if coverage == NativeJobCatalogCoverage::CurrentUser { "USER" } else { "J.OWNER" };
-        let style = if category.is_some() { "J.JOB_STYLE, " } else { "" };
         let (projection, name, schema_column, order) = if scheduler {
-            (format!("J.JOB_NAME, {owner} AS DBX_OWNER, J.JOB_TYPE, {style}J.ENABLED, J.STATE, J.NEXT_RUN_DATE, J.COMMENTS"), "J.JOB_NAME", owner, format!("{owner}, J.JOB_NAME"))
+            (format!("J.JOB_NAME, {owner} AS DBX_OWNER, J.JOB_TYPE, J.ENABLED, J.STATE, J.NEXT_RUN_DATE, J.COMMENTS"), "J.JOB_NAME", owner, format!("{owner}, J.JOB_NAME"))
         } else if dm_native {
             ("CAST(J.ID AS VARCHAR(40)) AS DBX_JOB_ID, J.NAME, J.ENABLE, J.USERNAME, J.DESCRIBE, J.SYS_FLAG".into(), "J.NAME", "J.USERNAME", "J.NAME, J.ID".into())
         } else {
             ("TO_CHAR(J.JOB) AS DBX_JOB_ID, J.LOG_USER, J.PRIV_USER, J.SCHEMA_USER, J.BROKEN, J.NEXT_DATE, J.FAILURES".into(), "TO_CHAR(J.JOB)", "J.SCHEMA_USER", "J.JOB".into())
         };
         let mut predicates = Vec::new();
-        if let Some(category) = category {
-            predicates.push(scheduler_category_predicate(dialect, category, coverage, owner));
-        }
         if let Some(schema) = schema { predicates.push(format!("{schema_column} = {}", quote_string_literal(schema))); }
         if !filter.is_empty() {
             let columns = if dm_native {vec![name, "J.USERNAME", "J.DESCRIBE"]} else {vec![name]};

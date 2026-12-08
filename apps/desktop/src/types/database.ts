@@ -7,7 +7,6 @@ import type { DatabaseType } from "@/types/generated/databaseTypes";
 import type { SavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
-import type { NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
 import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
 
 export type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -2263,10 +2262,6 @@ export type TreeNodeType =
   | "group-extensions"
   | "group-event-triggers"
   | "group-tablespaces"
-  | "oracle-shared-objects"
-  | "native-job-group"
-  | "native-job-scheduler"
-  | "native-job"
   | "group-datafiles"
   | "extension"
   | "event-trigger"
@@ -2376,10 +2371,6 @@ export interface TreeNode {
   signature?: string;
   customTypeKind?: CustomTypeKind;
   hasMembers?: boolean;
-  databaseLinkScope?: { kind: "schema"; schema: string } | { kind: "public" } | { kind: "tenant" };
-  oracleNavigationStatus?: { kind: "denied" | "error" | "unknown" | "unsupported" | "truncated"; reason: string };
-  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
-  nativeJobSelection?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string };
   /** Owning programmable object for a nested metadata member. */
   parentName?: string;
   parentSchema?: string;
@@ -2965,14 +2956,7 @@ export interface QueryTab {
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
-  /** Stable page scope, separate from the selected object and backend context. */
-  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
-  nativeJobCreationTargets?: { database: string; schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }[];
-  /** One-shot category creation intent; not persisted. */
-  nativeJobCreateRequest?: number;
-  /** Session-only inputs and verified draft anchors; excluded from tab persistence. */
-  nativeJobWorkspace?: import("vue").Raw<NativeJobWorkspaceState>;
-  /** Native Job selection; bodies and backend context IDs are not persisted. */
+  /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
   nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;
   mqInitialTab?: "topics";

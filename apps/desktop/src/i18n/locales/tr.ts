@@ -4414,13 +4414,7 @@ export default withEnglishFallback({
     emptySelection: "En az bir şema seçin ya da filtreyi temizlemek için Tümünü göster'i kullanın.",
     loadFailed: "Şemalar yüklenemedi: {message}",
   },
-  databaseLinks: {
-    foreignPrivateReadOnly: "Başka bir kullanıcının özel veritabanı bağlantısı yalnızca görüntülenebilir.",
-    privateSchemaUnavailable: "Başka bir kullanıcının şemasında özel veritabanı bağlantısı oluşturulamaz. Oturum açan kullanıcının şemasını kullanın.",
-    permissionUnknown: "Silme izni doğrulanmadı. Veritabanı, izinleri işlem sırasında denetler. Tekrar denetlemek için listeyi yenileyin.",
-  },
   tree: {
-    navigationStatus: { denied: "İzin yok", error: "Yüklenemedi", unknown: "Doğrulanmadı", unsupported: "Desteklenmiyor", truncated: "Kısmi sonuçlar" },
     savedSql: "SQL Kitaplığı",
     queries: "Sorgular",
     userAdmin: "Kullanıcılar ve Yetkiler",
@@ -4428,16 +4422,6 @@ export default withEnglishFallback({
     damengRoles: "Roller",
     damengJobAdmin: "Agent İşleri",
     xuguTablespaces: "Depolama Alanları",
-    publicObjects: "Ortak nesneler",
-    tenantObjects: "Kiracı nesneleri",
-    jobs: "İşler",
-    jobCategories: {
-      regular: "Zamanlanmış işler",
-      lightweight: "Hafif işler",
-      inMemory: "Bellek içi işler",
-      legacy: "Eski işler",
-    },
-    openList: "Listeyi aç",
     xuguDatafiles: "Dosyalar",
     xuguStorage: {
       name: "Ad",
@@ -4730,13 +4714,6 @@ export default withEnglishFallback({
     scopeSequences: "diziler",
     scopeFunctions: "işlevler",
     stepSkipped: "Gerekli bir önceki adım başarısız olduğu için atlandı.",
-  },
-  nativeJobs: {
-    contextChanged: "İş bağlamı değişti veya süresi doldu. Listeyi yenileyip tekrar deneyin.",
-    scopeMismatch: "İş, bu sayfanın şemasına veya kategorisine ait değil. İşi kendi kategorisinden yeniden açın.",
-    scopeInvalid: "İş sayfasının şeması veya kategorisi geçersiz. Sayfayı nesne ağacından yeniden açın.",
-    legacySchemaCreationUnavailable: "Bu yöntemle başka bir kullanıcının şemasında eski tip iş oluşturulamaz. Oturum açan kullanıcının şemasını kullanın.",
-    scopeResolutionUnavailable: "İşin şeması doğrulanamadı. Bağlantıyı ve katalog izinlerini denetleyip tekrar deneyin.",
   },
   damengJobAdmin: {
     title: "Dameng Agent İşleri",

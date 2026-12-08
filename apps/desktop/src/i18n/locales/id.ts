@@ -4765,9 +4765,6 @@ export default withEnglishFallback({
     loadFailed: "Gagal memuat skema: {message}",
   },
   databaseLinks: {
-    foreignPrivateReadOnly: "Tautan privat pengguna lain hanya dapat dilihat.",
-    privateSchemaUnavailable: "Tautan database privat tidak dapat dibuat dalam skema pengguna lain. Gunakan skema pengguna yang sedang masuk.",
-    permissionUnknown: "Izin penghapusan belum dikonfirmasi; database akan memeriksanya saat dijalankan. Muat ulang untuk memeriksa kembali.",
     remoteTenant: "Tenant jarak jauh",
     remoteProtocol: "Protokol database jarak jauh",
     remoteCluster: "Cluster jarak jauh (opsional)",
@@ -4793,7 +4790,6 @@ export default withEnglishFallback({
     manage: "Kelola link database",
   },
   tree: {
-    navigationStatus: { denied: "Tanpa izin", error: "Gagal memuat", unknown: "Belum diketahui", unsupported: "Tidak didukung", truncated: "Hasil sebagian" },
     savedSql: "Pustaka SQL",
     queries: "Kueri",
     userAdmin: "Pengguna & Hak Akses",
@@ -4850,16 +4846,6 @@ export default withEnglishFallback({
     sequences: "Sekuens",
     schedulerJobs: "Pekerjaan Terjadwal",
     databaseLinks: "Link Database",
-    publicObjects: "Objek publik",
-    tenantObjects: "Objek tenant",
-    jobs: "Pekerjaan",
-    jobCategories: {
-      regular: "Pekerjaan terjadwal",
-      lightweight: "Pekerjaan ringan",
-      inMemory: "Pekerjaan dalam memori",
-      legacy: "Pekerjaan lama",
-    },
-    openList: "Buka daftar",
     synonyms: "Sinonim",
     packages: "Paket",
     packageBodies: "Isi paket",
@@ -5433,13 +5419,6 @@ export default withEnglishFallback({
     operationSuccess: "Operasi selesai; data hak akses disegarkan.",
     operationFailed: "Operasi gagal",
     operationFailedWithMessage: "Operasi gagal: {message}",
-  },
-  nativeJobs: {
-    contextChanged: "Konteks tugas telah berubah atau kedaluwarsa. Muat ulang daftar dan coba lagi.",
-    scopeMismatch: "Tugas ini tidak termasuk dalam skema atau kategori halaman ini. Buka kembali dari kategori tugas tersebut.",
-    scopeInvalid: "Skema atau kategori halaman tugas tidak valid. Buka kembali dari pohon objek.",
-    legacySchemaCreationUnavailable: "Metode ini tidak dapat membuat tugas lama dalam skema pengguna lain. Gunakan skema pengguna yang sedang masuk.",
-    scopeResolutionUnavailable: "Skema tugas tidak dapat diverifikasi. Periksa koneksi dan izin katalog, lalu coba lagi.",
   },
   damengJobAdmin: {
     title: "Pekerjaan Agent Dameng",

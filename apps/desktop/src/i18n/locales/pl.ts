@@ -4812,9 +4812,6 @@ export default withEnglishFallback({
     loadFailed: "Nie udało się załadować schematów: {message}",
   },
   databaseLinks: {
-    foreignPrivateReadOnly: "Prywatne łącze innego użytkownika jest tylko do odczytu.",
-    privateSchemaUnavailable: "Nie można utworzyć prywatnego łącza w schemacie innego użytkownika. Użyj schematu zalogowanego użytkownika.",
-    permissionUnknown: "Uprawnienie do usuwania nie jest potwierdzone; baza danych sprawdzi je podczas wykonania. Odśwież, aby sprawdzić ponownie.",
     remoteTenant: "Zdalny tenant",
     remoteProtocol: "Protokół zdalnej bazy danych",
     remoteCluster: "Zdalny klaster (opcjonalnie)",
@@ -4840,7 +4837,6 @@ export default withEnglishFallback({
     manage: "Zarządzaj łączami bazodanowymi",
   },
   tree: {
-    navigationStatus: { denied: "Brak uprawnień", error: "Błąd wczytywania", unknown: "Niepotwierdzone", unsupported: "Nieobsługiwane", truncated: "Częściowe wyniki" },
     savedSql: "Biblioteka SQL",
     queries: "Zapytania",
     userAdmin: "Użytkownicy i uprawnienia",
@@ -4897,16 +4893,6 @@ export default withEnglishFallback({
     sequences: "Sekwencje",
     schedulerJobs: "Harmonogram zadań",
     databaseLinks: "Łącza bazodanowe",
-    publicObjects: "Obiekty publiczne",
-    tenantObjects: "Obiekty dzierżawcy",
-    jobs: "Zadania",
-    jobCategories: {
-      regular: "Zadania zaplanowane",
-      lightweight: "Zadania lekkie",
-      inMemory: "Zadania w pamięci",
-      legacy: "Zadania tradycyjne",
-    },
-    openList: "Otwórz listę",
     synonyms: "Synonimy",
     packages: "Pakiety",
     packageBodies: "Ciała pakietów",
@@ -5479,13 +5465,6 @@ export default withEnglishFallback({
     operationSuccess: "Operacja zakończona; dane uprawnień odświeżone.",
     operationFailed: "Operacja nie powiodła się",
     operationFailedWithMessage: "Operacja nie powiodła się: {message}",
-  },
-  nativeJobs: {
-    contextChanged: "Kontekst zadania zmienił się lub wygasł. Odśwież listę i spróbuj ponownie.",
-    scopeMismatch: "Zadanie nie należy do schematu lub kategorii tej strony. Otwórz je ponownie z właściwej kategorii.",
-    scopeInvalid: "Strona zadania ma nieprawidłowy schemat lub kategorię. Otwórz ją ponownie z drzewa obiektów.",
-    legacySchemaCreationUnavailable: "Ta metoda nie pozwala utworzyć zadania starszego typu w schemacie innego użytkownika. Użyj schematu zalogowanego użytkownika.",
-    scopeResolutionUnavailable: "Nie udało się zweryfikować schematu zadania. Sprawdź połączenie i uprawnienia do katalogu, a następnie spróbuj ponownie.",
   },
   damengJobAdmin: {
     title: "Zadania agenta Dameng",

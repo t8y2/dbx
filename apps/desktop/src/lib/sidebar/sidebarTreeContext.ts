@@ -1,13 +1,12 @@
 import type { InjectionKey } from "vue";
 import type { FlatTreeNode } from "@/composables/useFlatTree";
-import type { OracleDatabaseLinkScope } from "@/lib/database/oracleDatabaseLinks";
 import type { SidebarNodeHighlightMatcher } from "@/lib/sidebar/sidebarSearchHighlight";
 import type { TreeNode } from "@/types/database";
 
 export interface SidebarTreeContext {
   getVisibleNodes: () => TreeNode[];
   getVisibleNodeIndex: (id: string) => number;
-  openOracleDatabaseLinks?: (node: TreeNode, intent?: "list" | "create", createScopes?: OracleDatabaseLinkScope[]) => void;
+  openOracleDatabaseLinks?: (node: TreeNode) => void;
   getProjectedConnectionIds?: () => ReadonlySet<string> | null;
   isSearchProjectionActive?: () => boolean;
   getSearchHighlight?: (node: TreeNode) => SidebarNodeHighlightMatcher | null;

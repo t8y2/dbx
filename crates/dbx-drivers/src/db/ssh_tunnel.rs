@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, MissedTickBehavior};
 use tokio_util::task::AbortOnDropHandle;
+use zeroize::Zeroizing;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -29,6 +30,7 @@ tokio::task_local! {
 }
 
 use crate::db::ssh_host_key::{HostKeyState, HostKeyVerifier};
+use crate::db::ssh_key_pem::{decrypt_legacy_encrypted_pem, LegacyPemError};
 use crate::db::ssh_prompt;
 use crate::models::connection::SshTunnelConfig;
 
@@ -1155,17 +1157,36 @@ where
     }
 }
 
-fn load_ssh_private_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
-    let expanded = expand_tilde(path);
-    let secret = fs::read_to_string(&expanded).map_err(|e| e.to_string())?;
-    match decode_secret_key(&secret, passphrase) {
+pub fn decode_ssh_private_key(secret: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
+    if let Some(decrypted) = decrypt_legacy_encrypted_pem(secret, passphrase).map_err(|e| e.to_string())? {
+        return decode_secret_key(&decrypted.pem, None)
+            .map_err(|err| format_decrypted_legacy_pem_decode_error(&decrypted.label, &err));
+    }
+
+    match decode_secret_key(secret, passphrase) {
         Ok(key) => Ok(key),
         Err(err) if is_ssh_key_character_encoding_error(&err.to_string()) => {
-            let sanitized = sanitize_unencrypted_openssh_comment(&secret)?;
+            let sanitized = Zeroizing::new(sanitize_unencrypted_openssh_comment(secret)?);
             decode_secret_key(&sanitized, passphrase).map_err(|retry_err| retry_err.to_string())
         }
         Err(err) => Err(err.to_string()),
     }
+}
+
+fn format_decrypted_legacy_pem_decode_error(label: &str, err: &russh::keys::Error) -> String {
+    if label == "DSA PRIVATE KEY" {
+        return "DSA private keys are not supported".to_string();
+    }
+    match err {
+        russh::keys::Error::UnsupportedKeyType { .. } | russh::keys::Error::UnknownAlgorithm(_) => err.to_string(),
+        _ => LegacyPemError::InvalidPassphrase.to_string(),
+    }
+}
+
+pub fn load_ssh_private_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
+    let expanded = expand_tilde(path);
+    let secret = Zeroizing::new(fs::read_to_string(&expanded).map_err(|e| e.to_string())?);
+    decode_ssh_private_key(&secret, passphrase)
 }
 
 fn is_ssh_key_character_encoding_error(error: &str) -> bool {

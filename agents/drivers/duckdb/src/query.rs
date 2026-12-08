@@ -22,6 +22,169 @@ fn query_result_row_limit(max_rows: Option<usize>) -> usize {
 mod tests {
     use super::*;
     #[test]
+    fn duckdb_execute_for_database_switches_to_the_selected_schema() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch(
+            "CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.orders (id INTEGER); INSERT INTO a.orders VALUES (7)",
+        )
+        .expect("create schemas and table");
+
+        // The editor's schema picker must reach the session: an unqualified
+        // table then resolves inside that schema (#16511).
+        let scoped = duckdb_execute_for_database(&con, &[], Some("main"), Some("a"), "SELECT id FROM orders", None)
+            .expect("execute in schema a");
+        assert_eq!(scoped.rows[0][0], serde_json::json!(7));
+
+        let current = duckdb_execute_for_database(&con, &[], Some("main"), Some("b"), "SELECT current_schema()", None)
+            .expect("read current schema");
+        assert_eq!(current.rows[0][0], serde_json::json!("b"));
+
+        // A request without a schema keeps the old behaviour: catalog only, so
+        // the session falls back to the catalog's default schema.
+        let default = duckdb_execute_for_database(&con, &[], Some("main"), None, "SELECT current_schema()", None)
+            .expect("read default schema");
+        assert_eq!(default.rows[0][0], serde_json::json!("main"));
+    }
+
+    #[test]
+    fn duckdb_execute_fails_closed_when_the_selected_schema_is_missing() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch(
+            "CREATE SCHEMA analytics; \
+             CREATE TABLE main.orders (id INTEGER); INSERT INTO main.orders VALUES (9); \
+             CREATE TABLE analytics.orders (id INTEGER); INSERT INTO analytics.orders VALUES (7)",
+        )
+        .expect("create the two schemas with the same table name");
+
+        // The selected schema is honoured when it exists: the unqualified name
+        // resolves inside it rather than against the catalog default.
+        let scoped =
+            duckdb_execute_for_database(&con, &[], Some("main"), Some("analytics"), "SELECT id FROM orders", None)
+                .expect("execute in schema analytics");
+        assert_eq!(scoped.rows[0][0], serde_json::json!(7));
+
+        // A selected schema that is gone must not quietly fall back to the
+        // catalog default: an unqualified write would then land in main.orders.
+        let error = duckdb_execute_for_database(
+            &con,
+            &[],
+            Some("main"),
+            Some("analytics_gone"),
+            "UPDATE orders SET id = 99",
+            None,
+        )
+        .expect_err("a missing schema must fail instead of running the statement");
+        assert!(error.contains("cannot switch to schema"), "unexpected error: {error}");
+        assert!(error.contains("analytics_gone"), "the error must name the schema: {error}");
+
+        // The statement never ran: the other schema's rows are untouched.
+        let after = duckdb_execute_for_database(&con, &[], Some("main"), None, "SELECT id FROM main.orders", None)
+            .expect("read main.orders");
+        assert_eq!(after.rows[0][0], serde_json::json!(9));
+
+        // Without a catalog the same unresolvable schema must fail too, instead
+        // of running unqualified SQL against whatever schema is current.
+        let error = duckdb_execute_for_database(
+            &con,
+            &[],
+            None,
+            Some("analytics_gone"),
+            "UPDATE main.orders SET id = 99",
+            None,
+        )
+        .expect_err("a missing schema must fail without a catalog as well");
+        assert!(error.contains("cannot switch to schema"), "unexpected error: {error}");
+        let after = duckdb_execute_for_database(&con, &[], None, None, "SELECT id FROM main.orders", None)
+            .expect("read main.orders");
+        assert_eq!(after.rows[0][0], serde_json::json!(9));
+    }
+
+    #[test]
+    fn duckdb_execute_treats_the_catalog_name_as_a_catalog_not_a_schema() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch("CREATE TABLE main.orders (id INTEGER); INSERT INTO main.orders VALUES (9)")
+            .expect("create table");
+
+        // Some callers have no schema notion and put the catalog in `schema`.
+        // An in-memory connection's primary catalog is `memory`, so pass that
+        // name through `schema`: it has no schema of the same name, so the value
+        // is dropped and the catalog-only behaviour is kept.
+        let primary = crate::schema::duckdb_primary_catalog(&con, &[]).expect("primary catalog");
+        let result =
+            duckdb_execute_for_database(&con, &[], Some("main"), Some(primary.as_str()), "SELECT id FROM orders", None)
+                .expect("fall back to the catalog default schema");
+        assert_eq!(result.rows[0][0], serde_json::json!(9));
+    }
+
+    #[test]
+    fn duckdb_execute_keeps_a_schema_that_shares_the_catalog_name() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch(
+            "ATTACH ':memory:' AS sales; \
+             CREATE SCHEMA sales.sales; \
+             CREATE TABLE sales.main.orders (id INTEGER); INSERT INTO sales.main.orders VALUES (9); \
+             CREATE TABLE sales.sales.orders (id INTEGER); INSERT INTO sales.sales.orders VALUES (5)",
+        )
+        .expect("create a catalog with a schema of the same name");
+
+        // `database` and `schema` are both `sales`: the schema exists, so it must
+        // be selected instead of being mistaken for the catalog name.
+        let result = duckdb_execute_for_database(
+            &con,
+            &["sales".to_string()],
+            Some("sales"),
+            Some("sales"),
+            "SELECT id FROM orders",
+            None,
+        )
+        .expect("select the schema that shares the catalog name");
+        assert_eq!(result.rows[0][0], serde_json::json!(5));
+    }
+
+    #[test]
+    fn duckdb_execute_resets_the_schema_when_a_request_omits_it() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch(
+            "CREATE SCHEMA analytics; \
+             CREATE TABLE main.orders (id INTEGER); INSERT INTO main.orders VALUES (9); \
+             CREATE TABLE analytics.orders (id INTEGER); INSERT INTO analytics.orders VALUES (7)",
+        )
+        .expect("create the two schemas");
+
+        let scoped = duckdb_execute_for_database(&con, &[], None, Some("analytics"), "SELECT id FROM orders", None)
+            .expect("execute in schema analytics");
+        assert_eq!(scoped.rows[0][0], serde_json::json!(7));
+
+        // The worker connection is shared: a request that names no schema must
+        // not inherit analytics from the request above.
+        let plain = duckdb_execute_for_database(&con, &[], None, None, "SELECT id FROM orders", None)
+            .expect("execute without a schema");
+        assert_eq!(plain.rows[0][0], serde_json::json!(9));
+    }
+
+    #[test]
+    fn duckdb_execute_anchors_a_schema_without_a_database_to_the_primary_catalog() {
+        let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
+        con.execute_batch(
+            "ATTACH ':memory:' AS sales; \
+             CREATE SCHEMA analytics; CREATE TABLE analytics.orders (id INTEGER); INSERT INTO analytics.orders VALUES (11); \
+             CREATE SCHEMA sales.analytics; CREATE TABLE sales.analytics.orders (id INTEGER); INSERT INTO sales.analytics.orders VALUES (7)",
+        )
+        .expect("create the same schema in two catalogs");
+        let attached = vec!["sales".to_string()];
+
+        // Leave the shared connection on the attached catalog...
+        duckdb_execute_for_database(&con, &attached, Some("sales"), None, "SELECT 1", None)
+            .expect("switch to the attached catalog");
+        // ...then ask for a schema without a database: it must resolve in the
+        // primary catalog, not in the catalog the previous request selected.
+        let result =
+            duckdb_execute_for_database(&con, &attached, None, Some("analytics"), "SELECT id FROM orders", None)
+                .expect("select the schema in the primary catalog");
+        assert_eq!(result.rows[0][0], serde_json::json!(11));
+    }
+
+    #[test]
     fn duckdb_execute_preserves_double_precision() {
         let con = duckdb::Connection::open_in_memory().expect("connect in-memory DuckDB");
         let result = duckdb_execute(
@@ -758,20 +921,83 @@ pub(crate) fn duckdb_execute_for_database(
     con: &duckdb::Connection,
     attached_names: &[String],
     database: Option<&str>,
+    schema: Option<&str>,
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<db::QueryResult, String> {
-    if let Some(database) = database.map(str::trim).filter(|database| !database.is_empty()) {
-        let catalog = if database == "main" {
-            crate::schema::duckdb_primary_catalog(con, attached_names)?
-        } else {
-            database.to_string()
+    let database = database.map(str::trim).filter(|database| !database.is_empty());
+    let schema = schema.map(str::trim).filter(|schema| !schema.is_empty());
+    let catalog = match database {
+        Some("main") => Some(crate::schema::duckdb_primary_catalog(con, attached_names)?),
+        Some(database) => Some(database.to_string()),
+        None => None,
+    };
+    // Callers that have no schema notion may pass the catalog through `schema`;
+    // naming the catalog again as a schema would fail for no real reason, so
+    // keep the catalog-only behaviour for that value — but only when the catalog
+    // really has no schema of that name. A schema that legitimately shares the
+    // catalog's name must still be selected, otherwise an unqualified write
+    // would land in the catalog's default schema instead.
+    //
+    // Residual trade-off: when a caller really did select a schema that shares
+    // the catalog's name and that schema has since been dropped, this cannot be
+    // told apart from the legacy catalog-in-`schema` call, so the request falls
+    // back to the catalog default instead of failing. The alternative is to
+    // reject such requests, which would break callers that only have a catalog.
+    let schema = match schema {
+        Some(schema) => match catalog.as_deref() {
+            Some(catalog) if catalog.eq_ignore_ascii_case(schema) && !duckdb_schema_exists(con, catalog, schema)? => {
+                None
+            }
+            _ => Some(schema),
+        },
+        None => None,
+    };
+
+    // `USE "catalog"` only selects the catalog and leaves the session on its
+    // default schema, which is why the editor's schema picker never reached the
+    // worker (#16511). Whenever the client sent a schema, switch to it and let
+    // the statement run there — or fail without running it.
+    if let Some(schema) = schema {
+        let target = match catalog.as_deref() {
+            Some(catalog) => format!("{}.{}", duckdb_quote_ident(catalog), duckdb_quote_ident(schema)),
+            None => {
+                // No catalog named: anchor the schema to the primary catalog. The
+                // worker connection is shared, so a bare `USE "schema"` would
+                // resolve against whatever catalog an earlier request selected.
+                let primary = crate::schema::duckdb_primary_catalog(con, attached_names)?;
+                format!("{}.{}", duckdb_quote_ident(&primary), duckdb_quote_ident(schema))
+            }
         };
-        con.execute_batch(&format!("USE {}", duckdb_quote_ident(&catalog))).map_err(|e| e.to_string())?;
+        con.execute_batch(&format!("USE {target}")).map_err(|error| match catalog.as_deref() {
+            Some(catalog) => format!("DuckDB cannot switch to schema \"{schema}\" in catalog \"{catalog}\": {error}"),
+            None => format!("DuckDB cannot switch to schema \"{schema}\": {error}"),
+        })?;
+        return duckdb_execute_with_max_rows(con, sql, max_rows);
+    }
+    if let Some(catalog) = catalog.as_deref() {
+        con.execute_batch(&format!("USE {}", duckdb_quote_ident(catalog))).map_err(|e| e.to_string())?;
+    } else {
+        // The worker connection is shared, so a schema switched to by an earlier
+        // request would otherwise leak into this one. A request that names
+        // neither catalog nor schema returns to the primary catalog's default.
+        let primary = crate::schema::duckdb_primary_catalog(con, attached_names)?;
+        con.execute_batch(&format!("USE {}", duckdb_quote_ident(&primary))).map_err(|e| e.to_string())?;
     }
     duckdb_execute_with_max_rows(con, sql, max_rows)
 }
 
 fn duckdb_quote_ident(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn duckdb_schema_exists(con: &duckdb::Connection, catalog: &str, schema: &str) -> Result<bool, String> {
+    let mut statement = con
+        .prepare(
+            "SELECT 1 FROM information_schema.schemata \
+             WHERE lower(catalog_name) = lower(?) AND lower(schema_name) = lower(?) LIMIT 1",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = statement.query((catalog, schema)).map_err(|error| error.to_string())?;
+    Ok(rows.next().map_err(|error| error.to_string())?.is_some())
 }

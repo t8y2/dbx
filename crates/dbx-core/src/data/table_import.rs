@@ -707,7 +707,7 @@ struct DuckDbImportContext;
 #[cfg(feature = "duckdb-sidecar")]
 impl DuckDbImportContext {
     async fn execute(&self, sql: String, max_rows: Option<usize>) -> Result<db::QueryResult, String> {
-        self.client.execute(self.database.clone(), sql, max_rows, None, self.query_timeout).await
+        self.client.execute(self.database.clone(), None, sql, max_rows, None, self.query_timeout).await
     }
 
     async fn execute_preserving_insertion_order(
@@ -719,7 +719,7 @@ impl DuckDbImportContext {
         // DuckDB's order-preservation setting to that request so OFFSET refers
         // to the same source order even when the connection configured it off.
         self.client
-            .execute_preserving_insertion_order(self.database.clone(), sql, max_rows, None, self.query_timeout)
+            .execute_preserving_insertion_order(self.database.clone(), None, sql, max_rows, None, self.query_timeout)
             .await
     }
 }

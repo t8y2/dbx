@@ -57,6 +57,7 @@ impl DuckDbWorkerSession {
                 &locked,
                 &self.attached_names,
                 params.database.as_deref(),
+                params.schema.as_deref(),
                 &params.sql,
                 params.max_rows,
             )?
@@ -211,6 +212,7 @@ fn execute_with_preserved_insertion_order(
             connection,
             attached_names,
             params.database.as_deref(),
+            params.schema.as_deref(),
             &params.sql,
             params.max_rows,
         );
@@ -226,6 +228,7 @@ fn execute_with_preserved_insertion_order(
         connection,
         attached_names,
         params.database.as_deref(),
+        params.schema.as_deref(),
         &params.sql,
         params.max_rows,
     );
@@ -549,6 +552,7 @@ mod tests {
 
         let result = session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "SELECT 1 AS value".to_string(),
                 database: None,
                 max_rows: None,
@@ -573,6 +577,7 @@ mod tests {
 
         let disabled = session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
                 max_rows: None,
@@ -583,6 +588,7 @@ mod tests {
 
         let preserved = session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
                 max_rows: None,
@@ -593,6 +599,7 @@ mod tests {
 
         session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "SELECT * FROM missing_table".to_string(),
                 database: None,
                 max_rows: None,
@@ -602,6 +609,7 @@ mod tests {
 
         let restored = session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
                 max_rows: None,
@@ -623,6 +631,7 @@ mod tests {
             .expect("connect");
         session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR); \
                       CREATE SCHEMA analytics; \
                       CREATE TABLE analytics.items (id INTEGER)"
@@ -671,6 +680,7 @@ mod tests {
             .expect("connect");
         session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: "CREATE VIEW active_orders AS SELECT 1 AS id".to_string(),
                 database: None,
                 max_rows: None,
@@ -828,6 +838,7 @@ mod tests {
 
         session
             .execute(DuckDbWorkerExecuteParams {
+                schema: None,
                 sql: format!("ATTACH '{}' AS \"sales db\";", attached_path.to_string_lossy().replace('\'', "''")),
                 database: None,
                 max_rows: None,

@@ -114,6 +114,17 @@ pub struct DuckDbWorkerExecuteParams {
     pub sql: String,
     #[serde(default)]
     pub database: Option<String>,
+    /// Schema the statement must run in, sent only when the user picked one.
+    ///
+    /// `database` alone only selects the catalog (`USE "catalog"`), which
+    /// DuckDB leaves on its `main` schema, so an editor whose schema picker
+    /// says otherwise still runs in `main` (#16511). A worker that receives a
+    /// schema switches to it or fails the request without running the SQL,
+    /// because a silent fallback could execute an unqualified statement
+    /// against another schema's table of the same name. Older workers ignore
+    /// the field and older clients omit it, so both directions stay compatible.
+    #[serde(default)]
+    pub schema: Option<String>,
     #[serde(default)]
     pub max_rows: Option<usize>,
     /// Temporarily preserve source row order while executing this query.
@@ -183,6 +194,33 @@ mod tests {
         assert_eq!(parsed.method, DuckDbWorkerMethod::Connect);
         assert_eq!(params.path, "D:/tmp/app.duckdb");
         assert_eq!(params.attached_databases[0].name, "analytics");
+    }
+
+    #[test]
+    fn protocol_round_trips_execute_schema() {
+        let request = DuckDbWorkerRequest::new(
+            "req-2",
+            DuckDbWorkerMethod::Execute,
+            DuckDbWorkerExecuteParams {
+                sql: "SELECT 1".to_string(),
+                database: Some("main".to_string()),
+                schema: Some("a".to_string()),
+                max_rows: None,
+                preserve_insertion_order: false,
+            },
+        )
+        .expect("serialize request");
+
+        let json = serde_json::to_string(&request).expect("request json");
+        assert!(json.contains("\"schema\":\"a\""), "{json}");
+        let params: DuckDbWorkerExecuteParams =
+            serde_json::from_str::<DuckDbWorkerRequest>(&json).expect("parse request").parse_params().expect("params");
+        assert_eq!(params.schema.as_deref(), Some("a"));
+
+        // Requests from older clients carry no schema and must still parse.
+        let legacy: DuckDbWorkerExecuteParams =
+            serde_json::from_str(r#"{"sql":"SELECT 1"}"#).expect("parse legacy params");
+        assert_eq!(legacy.schema, None);
     }
 
     #[test]

@@ -2268,11 +2268,13 @@ async fn do_execute_typed(
             let cancel_token = Some(operation_cancel);
             let sql = sql.to_string();
             let database = database.map(str::to_string);
+            let schema = schema.map(str::to_string);
             let max_rows = options.max_rows;
             let result = if let Some(page_size) = options.page_size.filter(|_| !is_write_sql(&sql)) {
                 client
                     .execute_query_page(
                         database,
+                        schema,
                         sql,
                         max_rows,
                         page_size,
@@ -2283,7 +2285,7 @@ async fn do_execute_typed(
                     .await
                     .map_err(db::duckdb_worker_protocol::DuckDbWorkerError::from)
             } else {
-                client.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await
+                client.execute_typed(database, schema, sql, max_rows, cancel_token, query_timeout).await
             };
             match result {
                 Ok(result) => Ok(result),

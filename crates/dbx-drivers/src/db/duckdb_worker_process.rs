@@ -214,17 +214,21 @@ impl DuckDbWorkerClient {
     pub async fn execute(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         cancel_token: Option<CancellationToken>,
         query_timeout: Option<Duration>,
     ) -> Result<db::QueryResult, String> {
-        self.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await.map_err(|error| error.message)
+        self.execute_typed(database, schema, sql, max_rows, cancel_token, query_timeout)
+            .await
+            .map_err(|error| error.message)
     }
 
     pub async fn execute_typed(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         cancel_token: Option<CancellationToken>,
@@ -232,6 +236,7 @@ impl DuckDbWorkerClient {
     ) -> Result<db::QueryResult, DuckDbWorkerError> {
         self.execute_typed_with_options(
             database,
+            schema,
             sql,
             max_rows,
             cancel_token,
@@ -249,6 +254,7 @@ impl DuckDbWorkerClient {
     pub async fn execute_preserving_insertion_order(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         cancel_token: Option<CancellationToken>,
@@ -256,6 +262,7 @@ impl DuckDbWorkerClient {
     ) -> Result<db::QueryResult, String> {
         self.execute_typed_with_options(
             database,
+            schema,
             sql,
             max_rows,
             cancel_token,
@@ -275,18 +282,29 @@ impl DuckDbWorkerClient {
     pub async fn execute_interrupt_only(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         timeout: Duration,
     ) -> Result<db::QueryResult, String> {
-        self.execute_typed_with_options(database, sql, max_rows, None, Some(timeout), false, AbortPolicy::InterruptOnly)
-            .await
-            .map_err(|error| error.message)
+        self.execute_typed_with_options(
+            database,
+            schema,
+            sql,
+            max_rows,
+            None,
+            Some(timeout),
+            false,
+            AbortPolicy::InterruptOnly,
+        )
+        .await
+        .map_err(|error| error.message)
     }
 
     async fn execute_typed_with_options(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         cancel_token: Option<CancellationToken>,
@@ -333,7 +351,7 @@ impl DuckDbWorkerClient {
             match client
                 .send_request_structured::<db::QueryResult>(
                     DuckDbWorkerMethod::Execute,
-                    DuckDbWorkerExecuteParams { sql, database, max_rows, preserve_insertion_order },
+                    DuckDbWorkerExecuteParams { sql, database, schema, max_rows, preserve_insertion_order },
                     None,
                 )
                 .await

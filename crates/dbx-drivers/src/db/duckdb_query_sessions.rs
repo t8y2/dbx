@@ -11,6 +11,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct QuerySession {
     table: String,
     database: Option<String>,
+    schema: Option<String>,
     columns: Vec<String>,
     offset: usize,
     row_limit: usize,
@@ -32,6 +33,7 @@ impl DuckDbWorkerClient {
     pub async fn execute_query_page(
         &self,
         database: Option<String>,
+        schema: Option<String>,
         sql: String,
         max_rows: Option<usize>,
         page_size: usize,
@@ -61,11 +63,12 @@ impl DuckDbWorkerClient {
             let inspected = dbx_sql_core::query_execution_sql::strip_sql_comments_and_literals(sql);
             let keyword = inspected.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
             if !matches!(keyword.as_str(), "SELECT" | "WITH" | "FROM" | "VALUES" | "TABLE" | "PIVOT" | "UNPIVOT") {
-                return self.execute(database, sql.to_string(), max_rows, cancel, timeout).await;
+                return self.execute(database, schema, sql.to_string(), max_rows, cancel, timeout).await;
             }
             let metadata = self
                 .execute(
                     database.clone(),
+                    schema.clone(),
                     format!("DESCRIBE (\n{sql}\n)"),
                     Some(i32::MAX as usize),
                     cancel.clone(),
@@ -93,10 +96,11 @@ impl DuckDbWorkerClient {
                  SELECT row_number() OVER (), * FROM (\n{sql}\n) AS \"__dbx_source\" LIMIT {}",
                 row_limit.saturating_add(1),
             );
-            self.execute(database.clone(), create, Some(1), cancel.clone(), timeout).await?;
+            self.execute(database.clone(), schema.clone(), create, Some(1), cancel.clone(), timeout).await?;
             QuerySession {
                 table,
                 database: database.clone(),
+                schema: schema.clone(),
                 columns,
                 offset: 0,
                 row_limit,
@@ -111,7 +115,11 @@ impl DuckDbWorkerClient {
         let process = self.inner.state.lock().await;
         let alive = process.connected && process.generation == session.generation;
         drop(process);
-        if !alive || session.database != database || session.last_activity.elapsed() >= IDLE_TIMEOUT {
+        if !alive
+            || session.database != database
+            || session.schema != schema
+            || session.last_activity.elapsed() >= IDLE_TIMEOUT
+        {
             self.drop_query_snapshot(&session).await;
             return Err("DuckDB result session expired; rerun the query".into());
         }
@@ -130,7 +138,10 @@ impl DuckDbWorkerClient {
             session.offset,
             session.offset.saturating_add(page_size).saturating_add(1),
         );
-        let result = self.execute(database, page_sql, Some(page_size.saturating_add(1)), cancel, timeout).await;
+        // The page SQL reads a fully qualified temp table, so it does not depend
+        // on the session schema: passing it would only make every remaining page
+        // fail if that schema is dropped mid-session.
+        let result = self.execute(database, None, page_sql, Some(page_size.saturating_add(1)), cancel, timeout).await;
         let mut result = match result {
             Ok(result) => result,
             Err(error) => {
@@ -176,7 +187,13 @@ impl DuckDbWorkerClient {
             return;
         }
         let sql = format!("DROP TABLE IF EXISTS {}", session.qualified_table());
-        if let Err(error) = self.execute_interrupt_only(session.database.clone(), sql, Some(1), CLEANUP_TIMEOUT).await {
+        if let Err(error) = self
+            // The snapshot table is fully qualified, so the drop must not depend
+            // on the session schema still resolving — a dropped schema would
+            // otherwise leave the temp table behind.
+            .execute_interrupt_only(session.database.clone(), None, sql, Some(1), CLEANUP_TIMEOUT)
+            .await
+        {
             log::error!("Failed to remove DuckDB result snapshot {}: {error}", session.table);
         }
     }
@@ -229,7 +246,7 @@ mod tests {
         let client = queued_client();
         let _owner = client.inner.query_lock.lock().await;
         let cancel = CancellationToken::new();
-        let read = client.execute(None, "SELECT 1".into(), Some(1), Some(cancel.clone()), None);
+        let read = client.execute(None, None, "SELECT 1".into(), Some(1), Some(cancel.clone()), None);
         tokio::pin!(read);
         tokio::select! {
             _ = &mut read => panic!("read must wait for the owner"),
@@ -250,6 +267,7 @@ mod tests {
             QuerySession {
                 table: "__dbx_result_idle".into(),
                 database: None,
+                schema: None,
                 columns: vec!["id".into()],
                 offset: 1,
                 row_limit: 100,
@@ -272,7 +290,7 @@ mod tests {
         let _owner = client.inner.query_lock.lock().await;
         let error = tokio::time::timeout(
             CLEANUP_TIMEOUT + Duration::from_secs(1),
-            client.execute_interrupt_only(None, "DROP TABLE unused".into(), Some(1), CLEANUP_TIMEOUT),
+            client.execute_interrupt_only(None, None, "DROP TABLE unused".into(), Some(1), CLEANUP_TIMEOUT),
         )
         .await
         .expect("queued cleanup must stop waiting")

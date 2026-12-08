@@ -1123,6 +1123,7 @@ mod tests {
         client
             .execute(
                 None,
+                None,
                 "CREATE TABLE plan_example (id INTEGER, category_id INTEGER, name VARCHAR)".to_string(),
                 Some(100),
                 None,
@@ -1131,11 +1132,19 @@ mod tests {
             .await
             .expect("create example table");
         client
-            .execute(None, "CREATE TABLE plan_category (id INTEGER, label VARCHAR)".to_string(), Some(100), None, None)
+            .execute(
+                None,
+                None,
+                "CREATE TABLE plan_category (id INTEGER, label VARCHAR)".to_string(),
+                Some(100),
+                None,
+                None,
+            )
             .await
             .expect("create category table");
         client
             .execute(
+                None,
                 None,
                 "INSERT INTO plan_example VALUES (1, 1, 'alpha'), (2, 2, 'beta')".to_string(),
                 Some(100),
@@ -1145,7 +1154,14 @@ mod tests {
             .await
             .expect("insert example rows");
         client
-            .execute(None, "INSERT INTO plan_category VALUES (1, 'one'), (2, 'two')".to_string(), Some(100), None, None)
+            .execute(
+                None,
+                None,
+                "INSERT INTO plan_category VALUES (1, 'one'), (2, 'two')".to_string(),
+                Some(100),
+                None,
+                None,
+            )
             .await
             .expect("insert category rows");
 

@@ -269,6 +269,14 @@ pub struct DuckDbWorkerExecuteParams {
     pub sql: String,
     #[serde(default)]
     pub database: Option<String>,
+    /// Schema the statement must run in, sent only when the user picked one.
+    ///
+    /// A worker that receives no schema keeps its previous `USE "catalog"`
+    /// behaviour. A worker that receives a schema switches to it or fails the
+    /// request without running the SQL, because a silent fallback could execute
+    /// an unqualified statement against another schema's table of the same name.
+    #[serde(default)]
+    pub schema: Option<String>,
     #[serde(default)]
     pub max_rows: Option<usize>,
     /// Temporarily preserve source row order while executing this query.

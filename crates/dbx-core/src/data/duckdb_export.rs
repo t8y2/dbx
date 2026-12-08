@@ -102,7 +102,20 @@ impl DuckDbExportSnapshot {
                 // inheriting it would SIGKILL the worker and lose the shared
                 // `:memory:` session before the export writes a single row.
                 TemporaryDdlPolicy::Materialize => {
-                    client.execute(Some(self.database.clone()), sql.to_string(), Some(1), cancel_token, None).await?;
+                    // The materialisation re-runs the caller's query, whose table
+                    // names may be unqualified: it has to execute in the same
+                    // schema as the DESCRIBE and the page reads, otherwise the
+                    // scan silently resolves names against the catalog default.
+                    client
+                        .execute(
+                            Some(self.database.clone()),
+                            self.schema.clone(),
+                            sql.to_string(),
+                            Some(1),
+                            cancel_token,
+                            None,
+                        )
+                        .await?;
                 }
                 // Cleanup runs on a shared connection: a 5s timeout that killed
                 // the worker would discard the whole session, so it may only
@@ -111,6 +124,7 @@ impl DuckDbExportSnapshot {
                     client
                         .execute_interrupt_only(
                             Some(self.database.clone()),
+                            None,
                             sql.to_string(),
                             Some(1),
                             SNAPSHOT_CLEANUP_TIMEOUT,

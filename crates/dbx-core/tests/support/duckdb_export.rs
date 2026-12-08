@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     async fn sql(&self, sql: &str) -> dbx_core::types::QueryResult {
-        self.client.execute(None, sql.into(), Some(50), None, None).await.unwrap()
+        self.client.execute(None, None, sql.into(), Some(50), None, None).await.unwrap()
     }
 
     async fn assert_clean(&self) {
@@ -365,11 +365,12 @@ async fn query_pages_preserve_one_execution(driver: PathBuf) {
     fixture.assert_clean().await;
 
     let sql = "SELECT * FROM range(2050) t(id) ORDER BY id";
-    let first = fixture.client.execute_query_page(None, sql.into(), Some(513), 500, None, None, None).await.unwrap();
+    let first =
+        fixture.client.execute_query_page(None, None, sql.into(), Some(513), 500, None, None, None).await.unwrap();
     assert!(first.has_more);
     let last = fixture
         .client
-        .execute_query_page(None, sql.into(), Some(513), 500, first.session_id.as_deref(), None, None)
+        .execute_query_page(None, None, sql.into(), Some(513), 500, first.session_id.as_deref(), None, None)
         .await
         .unwrap();
     assert_eq!(last.rows.len(), 13);
@@ -377,12 +378,13 @@ async fn query_pages_preserve_one_execution(driver: PathBuf) {
     assert!(last.truncated);
     fixture.assert_clean().await;
 
-    let first = fixture.client.execute_query_page(None, sql.into(), Some(2050), 100, None, None, None).await.unwrap();
+    let first =
+        fixture.client.execute_query_page(None, None, sql.into(), Some(2050), 100, None, None, None).await.unwrap();
     let id = first.session_id.unwrap();
     assert!(close_query_session(&fixture.state, &fixture.id, "main", &id, None, None).await.unwrap());
     assert!(fixture
         .client
-        .execute_query_page(None, sql.into(), Some(2050), 100, Some(&id), None, None)
+        .execute_query_page(None, None, sql.into(), Some(2050), 100, Some(&id), None, None)
         .await
         .unwrap_err()
         .contains("expired"));

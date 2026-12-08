@@ -1418,11 +1418,12 @@ async fn export_query_result_core_inner(
             // 实验性流式导出：HighGo 默认被强制走 LIMIT/OFFSET 翻页，深分页会重复
             // 执行整条查询。开关打开时首屏改为执行一次原始查询并保留 Agent 结果
             // 游标，后续页从游标读取。仅在 Agent 游标可用且尚未建立会话时生效。
-            let plan = if request.streaming_cursor
-                && request.database_type == DatabaseType::Highgo
-                && use_agent_cursor
-                && session_id.is_none()
-            {
+            let plan = if should_stream_query_result_export(
+                request.streaming_cursor,
+                request.database_type,
+                use_agent_cursor,
+                session_id.is_some(),
+            ) {
                 QueryPaginationExecutionPlan {
                     sql_to_execute: request.query_base_sql.clone(),
                     page_limit: Some(this_page.max(1)),
@@ -2708,10 +2709,37 @@ async fn try_export_sqlserver_query_result_stream(
     Ok(true)
 }
 
+/// Whether the experimental switch replaces the LIMIT/OFFSET plan with a
+/// single execution that keeps an agent result cursor for the following pages.
+///
+/// Only the first page selects the plan (`has_session == false`); later pages
+/// keep reading from the cursor established by that first execution.
+fn should_stream_query_result_export(
+    streaming_cursor: bool,
+    database_type: DatabaseType,
+    use_agent_cursor: bool,
+    has_session: bool,
+) -> bool {
+    streaming_cursor && database_type == DatabaseType::Highgo && use_agent_cursor && !has_session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn streaming_plan_only_applies_to_highgo_agent_cursor_first_page() {
+        assert!(should_stream_query_result_export(true, DatabaseType::Highgo, true, false));
+        // Switch off: keep the paged plan.
+        assert!(!should_stream_query_result_export(false, DatabaseType::Highgo, true, false));
+        // Other databases keep their existing plan.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Postgres, true, false));
+        // Without an agent cursor the single-execution plan cannot resume.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Highgo, false, false));
+        // Later pages must reuse the session opened by the first page.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Highgo, true, true));
+    }
 
     #[test]
     fn query_sql_export_primary_key_modes_distinguish_generated_and_manual_keys() {

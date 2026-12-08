@@ -632,6 +632,20 @@ fn table_export_cursor_allowed(database_type: DatabaseType, cursor_kind: TableEx
     database_type != DatabaseType::Highgo || cursor_kind != TableExportCursorKind::Agent
 }
 
+/// Effective cursor gate for an export request.
+///
+/// The experimental `streaming_cursor` switch re-enables the agent cursor for
+/// databases whose driver may buffer the whole result (HighGo). It never relaxes
+/// the gate for external plugin drivers, whose cursors follow their own rules.
+fn table_export_cursor_effective(
+    database_type: DatabaseType,
+    cursor_kind: TableExportCursorKind,
+    streaming_cursor: bool,
+) -> bool {
+    table_export_cursor_allowed(database_type, cursor_kind)
+        || (streaming_cursor && cursor_kind == TableExportCursorKind::Agent)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TableExportCursorSession {
     Agent(String),
@@ -796,10 +810,7 @@ async fn fetch_table_export_batch(
     if !*table_read_attempted {
         let cursor_kind = table_export_cursor_kind(state, pool_key)
             .await
-            .filter(|cursor_kind| {
-                table_export_cursor_allowed(*db_type, *cursor_kind)
-                    || (request.streaming_cursor && *cursor_kind == TableExportCursorKind::Agent)
-            });
+            .filter(|cursor_kind| table_export_cursor_effective(*db_type, *cursor_kind, request.streaming_cursor));
         match cursor_kind {
             Some(TableExportCursorKind::Agent) => {
                 *table_read_attempted = true;
@@ -2592,6 +2603,19 @@ mod tests {
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn highgo_agent_cursor_stays_disabled_until_the_experimental_switch_is_on() {
+        assert!(!table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::Agent, false));
+        assert!(table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::Agent, true));
+    }
+
+    #[test]
+    fn streaming_switch_leaves_other_cursor_paths_untouched() {
+        assert!(table_export_cursor_effective(DatabaseType::Postgres, TableExportCursorKind::Agent, false));
+        assert!(table_export_cursor_effective(DatabaseType::Postgres, TableExportCursorKind::Agent, true));
+        assert!(table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::ExternalDriver, true));
+    }
 
     #[test]
     fn sql_export_primary_key_modes_keep_manual_keys_or_exclude_all_keys() {

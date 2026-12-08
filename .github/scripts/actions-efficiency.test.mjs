@@ -59,32 +59,13 @@ test("issue command prefilter admits every supported command and skips unrelated
   }
 });
 
-test("spam prefilter retains all existing malicious-link cases and never bypasses the matcher", () => {
-  const content = job(workflow("spam-comment-guard"), "delete-malicious-link");
-  const pattern = content.match(/grep -qiP '([^']+)'/)[1];
-  const matcher = new RegExp(pattern.replaceAll("[:space:]", "\\s"), "i");
-  for (const body of [
-    "https://evil.example/update.zip",
-    "https://evil.example/update.ZIP?download=1",
-    "[update.zip](//evil.example/download)",
-    "[update.ZIP](https://evil%2Eexample/download)",
-    "[update.7z](https://evil.example/download)",
-    "[update.exe](https://evil.example/download)",
-    "[update.SCR](//evil.example/download)",
-  ]) {
-    assert.equal(matcher.test(body), true, body);
-    assert.equal(evaluateCondition(content, commentEvent(body)), true, body);
-    assert.equal(evaluateCondition(content, commentEvent(body, { userType: "Bot" })), false);
-    assert.equal(evaluateCondition(content, commentEvent(body, { login: "t8y2" })), false);
-    assert.equal(evaluateCondition(content, commentEvent(body, { pullRequest: true })), true);
-  }
-  for (const body of ["Thanks!", "https://example.com/docs", "", null]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), false);
-  }
-  for (const body of ["Please upload a .zip", "https://github.com/t8y2/dbx/archive/main.zip", "https://user-images.githubusercontent.com/files/logs.zip", "[logs.exe](https://github.com/user-attachments/files/123/logs.exe)", "[logs.7z](//raw.githubusercontent.com/t8y2/dbx/main/logs.7z)"]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), true, body);
-    assert.equal(matcher.test(body), false, body);
-  }
+test("spam guard delegates matching to the tested script and also watches edits", () => {
+  const content = workflow("spam-comment-guard");
+  assert.match(content, /issue_comment:\s+types: \[created, edited\]/);
+  assert.match(content, /issues:\s+types: \[opened, edited\]/);
+  assert.match(content, /node \.github\/scripts\/spam-comment-guard\.mjs/);
+  assert.match(content, /PROJECT_AUTOMATION_TOKEN/);
+  assert.doesNotMatch(content, /\$\{\{\s*github\.event\.(?:comment|issue)\.body/);
 });
 
 test("PR notification automation stays disabled while its configuration is retained", () => {

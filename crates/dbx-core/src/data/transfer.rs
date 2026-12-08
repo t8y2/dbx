@@ -25397,6 +25397,41 @@ SELECT 1 FROM dual"#
     }
 
     #[test]
+    fn oscar_keeps_literal_backslashes_and_single_row_insert_batches() {
+        assert_eq!(
+            escape_value_typed(&serde_json::json!(r"C:\tmp\o'clock"), &DatabaseType::Oscar, None),
+            r"'C:\tmp\o''clock'"
+        );
+        assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Oscar, Some("BOOLEAN")), "TRUE");
+        assert_eq!(SqlBatchLimits::for_database(&DatabaseType::Oscar, 500).max_rows, 1);
+        assert!(!supports_primary_key_upsert(&DatabaseType::Oscar));
+
+        let rows = ["(1, 'Ada')".to_string(), "(2, 'Grace')".to_string()];
+        let limits = SqlBatchLimits { max_rows: 500, target_sql_bytes: 64 * 1024, hard_sql_bytes: None };
+        let batches = generate_insert_sql_batches_from_value_rows(
+            &["ID".to_string(), "NAME".to_string()],
+            &rows,
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            None,
+            limits,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(), 1),
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(), 1),
+            ]
+        );
+    }
+
+    #[test]
     fn transfer_create_table_mysql_to_oracle_uses_clob_for_text_columns() {
         let columns = vec![
             db::ColumnInfo { is_primary_key: true, ..test_column("ID", "INT") },

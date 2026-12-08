@@ -219,6 +219,14 @@ pub struct DatabaseNameSqlOptions {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    /// Ask the server to drop the database even while other sessions still reference it.
+    ///
+    /// SQL Server refuses `DROP DATABASE` with `Msg 3702` as long as any other session sits in
+    /// the database, so the generated script evicts them first. Only SQL Server implements the
+    /// switch today; for every other dialect the flag is ignored and the plain statement is
+    /// returned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_existing_connections: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -842,7 +850,26 @@ pub fn build_drop_database_sql(options: DatabaseNameSqlOptions) -> String {
     if options.database_type == Some(DatabaseType::Transwarp) {
         return format!("DROP DATABASE IF EXISTS {name};");
     }
+    if options.close_existing_connections && options.database_type == Some(DatabaseType::SqlServer) {
+        return build_sqlserver_drop_database_sql(&name);
+    }
     format!("DROP DATABASE {name};")
+}
+
+/// SQL Server only drops a database that no session references; a single leftover connection
+/// fails the drop with `Msg 3702: Cannot drop database "…" because it is currently in use.`
+///
+/// Taking the database single-user with `ROLLBACK IMMEDIATE` evicts every other session (and
+/// rolls back their open transactions) so the following `DROP DATABASE` runs against an idle
+/// database. `USE [master]` keeps the calling session out of the way too: a session whose own
+/// context is the target database counts as "in use" just like any other.
+fn build_sqlserver_drop_database_sql(quoted_name: &str) -> String {
+    [
+        "USE [master];".to_string(),
+        format!("ALTER DATABASE {quoted_name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;"),
+        format!("DROP DATABASE {quoted_name};"),
+    ]
+    .join("\n")
 }
 
 pub fn build_update_database_properties_sql(options: DatabasePropertyEditSqlOptions) -> Result<String, String> {
@@ -2071,6 +2098,7 @@ mod tests {
                 database_type: Some(DatabaseType::Transwarp),
                 name: "analytics db".to_string(),
                 identifier_quote: None,
+                close_existing_connections: false,
             }),
             "DROP DATABASE IF EXISTS `analytics db`;"
         );
@@ -2832,6 +2860,7 @@ mod tests {
                 database_type: Some(DatabaseType::Mysql),
                 name: "app db".to_string(),
                 identifier_quote: None,
+                close_existing_connections: false,
             }),
             "DROP DATABASE `app db`;"
         );
@@ -2926,6 +2955,45 @@ mod tests {
             }),
             "DROP USER \"ana\"\"lytics\" CASCADE;"
         );
+    }
+
+    #[test]
+    fn sqlserver_drop_database_evicts_other_sessions_only_when_asked() {
+        assert_eq!(
+            build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: false,
+            }),
+            "DROP DATABASE [app db];"
+        );
+        assert_eq!(
+            build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: true,
+            }),
+            "USE [master];\n\
+             ALTER DATABASE [app db] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n\
+             DROP DATABASE [app db];"
+        );
+    }
+
+    #[test]
+    fn close_existing_connections_is_a_sqlserver_only_switch() {
+        for database_type in [DatabaseType::Mysql, DatabaseType::Postgres, DatabaseType::Gaussdb] {
+            let sql = build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(database_type),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: true,
+            });
+            assert!(!sql.contains("SINGLE_USER"), "{database_type:?} has no session eviction step: {sql}");
+            assert!(!sql.contains("USE [master]"), "{database_type:?} keeps its plain statement: {sql}");
+            assert_eq!(sql.lines().count(), 1, "{database_type:?} stays a single statement: {sql}");
+        }
     }
 
     #[test]
@@ -4412,6 +4480,7 @@ mod tests {
                 database_type: Some(DatabaseType::Gaussdb),
                 name: "app db".to_string(),
                 identifier_quote: backtick.clone(),
+                close_existing_connections: false,
             }),
             "DROP DATABASE `app db`;"
         );

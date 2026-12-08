@@ -5960,6 +5960,8 @@ export default {
     dropDatabaseSuccess: 'Database "{name}" dropped',
     dropDatabaseInUseSessions: 'Cannot drop database "{name}": {count} other session(s) are still connected to it. Close those connections and try again.',
     dropDatabaseInUse: 'Cannot drop database "{name}": other connections are still using it. Close those connections and try again.',
+    dropDatabaseCloseConnections: "Close existing connections before dropping",
+    dropDatabaseCloseConnectionsHint: "SQL Server refuses to drop a database that other sessions still use. Their sessions are disconnected first (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), which rolls back their running queries and uncommitted transactions.",
     dropCollection: "Drop Collection",
     createCollection: "Create Collection",
     createCollectionNamePlaceholder: "Collection name",

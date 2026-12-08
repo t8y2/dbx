@@ -5435,7 +5435,7 @@ function onMcpDatabaseExecutionModeChange(connectionId: string, databaseName: st
   }
   const next = {
     ...existing,
-    ...migrated,
+    ...(migrated ?? {}),
     executionModePolicyVersion: 1,
     databasePolicies,
   };

@@ -991,7 +991,7 @@ defineExpose({ focusSearch, refresh });
     <div v-else-if="error" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">{{ t("databaseBrowser.loadFailed", { message: error }) }}</div>
     <div v-else-if="visibleRows.length === 0" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">{{ t("databaseBrowser.empty") }}</div>
     <div v-else class="flex min-h-0 min-w-0 flex-1">
-      <div v-if="isListView" ref="listOuterRef" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
+      <div v-if="isListView" ref="listOuterRef" class="dbx-workspace-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
         <div class="relative grid h-7 shrink-0 items-center gap-3 border-b bg-muted/40 px-3 text-xs font-medium text-muted-foreground" :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }">
           <div v-for="key in visibleColumns" :key="key" class="relative flex min-w-0 items-center">
             <button class="flex min-w-0 items-center gap-1 truncate pr-4 text-left" type="button" @click="toggleSort(key)">
@@ -1025,7 +1025,7 @@ defineExpose({ focusSearch, refresh });
         </div>
         <RecycleScroller
           :ref="setListScroller"
-          class="database-browser-scroller min-h-0 flex-1"
+          class="database-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
           data-database-browser-scroller="list"
           :style="{ '--dbx-database-grid-min-width': `${gridMinWidth}px` }"
           :items="visibleRows"
@@ -1111,7 +1111,7 @@ defineExpose({ focusSearch, refresh });
         </RecycleScroller>
       </div>
       <div v-else ref="gridContainerRef" class="min-h-0 flex-1" :class="isCompactView ? 'p-1' : 'p-3'">
-        <RecycleScroller :ref="setGridScroller" class="h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
+        <RecycleScroller :ref="setGridScroller" class="dbx-workspace-scrollbar h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
           <template #default="{ item: gridRow }">
             <div class="grid items-stretch" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${gridGap}px`, height: `${gridRowHeight - gridGap}px` }">
               <div

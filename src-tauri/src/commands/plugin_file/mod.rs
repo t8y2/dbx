@@ -63,7 +63,15 @@ struct OpenFile {
     owner: String,
 }
 
+#[cfg(not(windows))]
 type FileIdentity = (u64, u128);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FileIdentity {
+    Extended(u64, u128),
+    NtfsIndex(u32, u64),
+}
 
 /// A drop-granted file held as metadata only: opened just-in-time for each
 /// chunk read, so it never occupies a slot in the 64-handle registry.
@@ -112,10 +120,56 @@ fn windows_file_identity(file: &File) -> std::io::Result<FileIdentity> {
             std::mem::size_of::<FILE_ID_INFO>() as u32,
         )
     };
-    if result == 0 {
+    if result != 0 {
+        return Ok(FileIdentity::Extended(info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)));
+    }
+    let error = std::io::Error::last_os_error();
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => ntfs_file_identity(file),
+        _ => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn ntfs_file_identity(file: &File) -> std::io::Result<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    // Windows 7 NTFS has stable 64-bit file indices. ReFS requires the extended identity.
+    let handle = file.as_raw_handle();
+    let mut fs_name = [0u16; 32];
+    // SAFETY: the handle stays open and fs_name is writable for the specified length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)))
+    if !fs_name.starts_with(&[b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16, 0]) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "legacy file identity requires NTFS"));
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: info is a writable buffer for this open file handle.
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err(std::io::Error::other("file index unavailable"));
+    }
+    Ok(FileIdentity::NtfsIndex(info.dwVolumeSerialNumber, index))
 }
 
 #[derive(Default)]
@@ -905,6 +959,27 @@ mod tests {
         // The consume attempt also retired the expired entry outright.
         assert!(state.dropped_paths.lock().unwrap().get("main").is_none());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_ntfs_identity_recognizes_separate_opens_of_the_same_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let first = fixture.path().join("first");
+        let second = fixture.path().join("second");
+        std::fs::write(&first, b"same content").unwrap();
+        std::fs::write(&second, b"same content").unwrap();
+        let identity = |path| ntfs_file_identity(&File::open(path).unwrap());
+        match identity(&first) {
+            Ok(first_id) => {
+                assert_eq!(first_id, identity(&first).unwrap());
+                assert_ne!(first_id, identity(&second).unwrap());
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+                assert_eq!(identity(&second).unwrap_err().kind(), error.kind());
+            }
+        }
     }
 
     #[cfg(any(unix, windows))]

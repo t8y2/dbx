@@ -1,6 +1,7 @@
 import type { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { uiTuning } from "@/lib/app/uiTuning";
 import { appendDebugLog } from "@/lib/backend/debugLog";
+import { normalizeMultilineImeText, toMultilineImeEditorText } from "./queryEditorMultilineIme";
 
 /**
  * macOS 26/27 asks the web view to serialize the browser selection into an
@@ -665,10 +666,11 @@ export function createQueryEditorNativeSelectionGuard(
           // WebKit snapshots the native target before beforeinput. Restoring
           // here is too late for dictation/emoji input without a keydown.
           const view = this.currentView;
-          const text = replacementText;
+          const text = normalizeMultilineImeText(replacementText);
+          const insertDoc = toMultilineImeEditorText(view.state, text);
           const selection = view.state.selection.main;
           const userEvent = event.inputType.startsWith("delete") ? "delete.selection" : "input.type";
-          const insert = () => view.state.update({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent });
+          const insert = () => view.state.update({ ...view.state.replaceSelection(insertDoc), scrollIntoView: true, userEvent });
           if (!view.state.facet(options.inputHandler).some((handler) => handler(view, selection.from, selection.to, text, insert))) view.dispatch(insert());
           return;
         }

@@ -62,6 +62,7 @@ import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEdi
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
+import { createQueryEditorMultilineImeExtension } from "@/lib/editor/queryEditorMultilineIme";
 import SnippetQuickAddDialog from "./SnippetQuickAddDialog.vue";
 import CodeSnapshotDialog from "@/components/codeSnapshot/CodeSnapshotDialog.vue";
 import ClipboardCompareDialog from "./ClipboardCompareDialog.vue";
@@ -2319,6 +2320,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       ViewPlugin,
       EditorState,
       Prec,
+      Transaction,
       completionKeymap,
       history,
       historyKeymap,
@@ -2427,6 +2429,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // callback reads it, otherwise the gutter would trigger a full parse.
         statementBoundariesTrackingPlugin,
         createQueryEditorNativeSelectionGuard(ViewPlugin, { enabled: isTauriRuntime() && isMacOS(), inputHandler: EditorView.inputHandler, finalizeClipboardText: (text) => clipboardLineEndings(text) }),
+        createQueryEditorMultilineImeExtension({ EditorView, ViewPlugin, Prec, Transaction }),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
         bookmarks.extension,
         lastEditLocationRuntime.extension,

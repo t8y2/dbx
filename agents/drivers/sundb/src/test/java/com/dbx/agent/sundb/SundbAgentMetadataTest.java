@@ -162,9 +162,14 @@ class SundbAgentMetadataTest {
         });
         SundbAgent agent = new SundbAgent();
         TestSupport.setPrivateConnection(agent, catalogConnection(jdbcMetadata, (sql, parameters) -> {
-            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_COL_COMMENTS"), sql);
-            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_CONSTRAINTS"), sql);
             Assertions.assertEquals(Map.of(1, "APP", 2, "ORDERS"), parameters);
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_COL_COMMENTS")) {
+                return rows(new String[] {"COLUMN_NAME", "COMMENTS"}, new Object[][] {{"ID", "customer's ID"}});
+            }
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_TAB_COMMENTS")) {
+                return rows(new String[] {"COMMENTS"}, new Object[][] {{"Order list"}});
+            }
+            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_CONSTRAINTS"), sql);
             return rows(new String[] {"COLUMN_NAME", "DATA_DEFAULT", "COLUMN_COMMENT", "TABLE_COMMENT", "PRIMARY_INDEX"},
                 new Object[][] {{"ID", "t APP.ORDER_SEQ.nextval", "customer's ID", "Order list", "CUSTOM_PK_IDX"}});
         }));
@@ -183,6 +188,32 @@ class SundbAgentMetadataTest {
         Assertions.assertTrue(ddl.contains("COMMENT ON TABLE \"APP\".\"ORDERS\" IS 'Order list'"), ddl);
         Assertions.assertEquals("Order list", agent.getTableComment("APP", "ORDERS"));
         Assertions.assertEquals("customer's ID", agent.getColumns("APP", "ORDERS").get(0).getComment());
+    }
+
+    @Test
+    void keepsColumnCommentsInDdlWhenJoinedMetadataIsUnavailable() {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getColumns" -> rows(
+                new String[] {"COLUMN_NAME", "TYPE_NAME", "NULLABLE", "COLUMN_DEF", "REMARKS", "COLUMN_SIZE", "DECIMAL_DIGITS"},
+                new Object[][] {{"PARAMID", "VARCHAR", 1, null, null, 200, 0}}
+            );
+            case "getPrimaryKeys", "getIndexInfo", "getImportedKeys", "getTables" -> emptyRows();
+            default -> defaultValue(method.getReturnType());
+        });
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(metadata, (sql, parameters) -> {
+            Assertions.assertEquals(Map.of(1, "VPNEW", 2, "ALLOWANCE_PARAM"), parameters);
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_COL_COMMENTS")) {
+                return rows(new String[] {"COLUMN_NAME", "COMMENTS"}, new Object[][] {{"PARAMID", "参数标识"}});
+            }
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_TAB_COMMENTS")) return emptyRows();
+            throw new SQLException("Joined dictionary metadata unavailable");
+        }));
+
+        Assertions.assertEquals("参数标识", agent.getColumns("VPNEW", "ALLOWANCE_PARAM").get(0).getComment());
+        String ddl = agent.getTableDdl("VPNEW", "ALLOWANCE_PARAM");
+        Assertions.assertTrue(ddl.contains("COMMENT ON COLUMN \"VPNEW\".\"ALLOWANCE_PARAM\".\"PARAMID\" IS '参数标识';"), ddl);
+        Assertions.assertFalse(ddl.contains("COMMENT ON TABLE"), ddl);
     }
 
     @Test

@@ -5,7 +5,7 @@
 // `immediate` default-selection watcher runs during setup. That path once read
 // `boundConnection` before it was declared, and the TDZ ReferenceError kept the
 // panel from opening at all.
-import { createApp, h, ref } from "vue";
+import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPinia } from "pinia";
 import i18n from "@/i18n";
@@ -539,6 +539,51 @@ describe("AiAssistant mount", () => {
     expect(container.querySelector(".ai-code-block")).not.toBeNull();
     expect(container.querySelector("textarea.ai-conversation-text")).not.toBeNull();
     expect(container.firstElementChild?.firstElementChild?.classList.contains("ai-conversation-text")).toBe(false);
+    expect(errors.map(String)).toEqual([]);
+  });
+
+  it("propagates custom AI font stack to SQL and markdown code blocks and clears it on reset (#16493)", async () => {
+    const customFont = "'Iosevka', 'LXGW WenKai Mono', monospace";
+    aiAssistantMountApi.conversations = [
+      {
+        id: "sql-code-font-conversation",
+        title: "SQL Code Font",
+        connectionName: "",
+        connectionId: "",
+        database: "",
+        messages: [
+          { role: "user", content: "查询活跃用户" },
+          {
+            role: "assistant",
+            content: ["说明 `users` 表：", "", "    SELECT id FROM users; -- 缩进代码块", "", "```sql", "-- 查询活跃用户", "SELECT id, name FROM users WHERE active = 1;", "```"].join("\n"),
+          },
+        ],
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+    ];
+
+    let capturedSettings!: ReturnType<typeof useSettingsStore>;
+    const { container, errors } = await mountPanel(true, undefined, (settings) => {
+      capturedSettings = settings;
+      settings.restoreLastConversation = true;
+      settings.editorSettings.aiFontFamily = customFont;
+      settings.editorSettings.aiFontSize = 15;
+    });
+
+    const root = container.querySelector<HTMLElement>("[data-ai-assistant-root]");
+    expect(root?.style.getPropertyValue("--dbx-ai-content-font-family")).toBe(customFont);
+    expect(root?.style.getPropertyValue("--dbx-ai-content-font-size")).toBe("15px");
+    expect(root?.style.getPropertyValue("--dbx-ai-code-font-size")).toBe("15px");
+    expect(root?.style.getPropertyValue("--dbx-ai-inline-code-font-size")).toBe("14px");
+    expect(container.querySelector(".ai-code-block")).not.toBeNull();
+    expect(container.querySelector(".ai-code-block code")?.textContent).toContain("查询活跃用户");
+    expect(container.querySelector(".ai-markdown pre code")?.textContent).toContain("缩进代码块");
+
+    capturedSettings.editorSettings.aiFontFamily = "";
+    await nextTick();
+    expect(root?.style.getPropertyValue("--dbx-ai-content-font-family")).toBe("");
+    expect(root?.style.getPropertyValue("--dbx-ai-code-font-size")).toBe("15px");
     expect(errors.map(String)).toEqual([]);
   });
 

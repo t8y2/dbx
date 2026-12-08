@@ -2,8 +2,13 @@
 
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionConfig } from "@/types/database";
 
-const saveDraft = vi.fn();
+const store = vi.hoisted(() => ({
+  config: undefined as Partial<ConnectionConfig> | undefined,
+  setVisibleSchemas: vi.fn(async () => {}),
+  clearVisibleSchemas: vi.fn(async () => {}),
+}));
 
 function passthrough(tag: string) {
   return defineComponent({
@@ -53,13 +58,26 @@ vi.mock("vue-virtual-scroller", () => ({
     },
   }),
 }));
+vi.mock("@/stores/connectionStore", () => ({
+  useConnectionStore: () => ({
+    getConfig: () => store.config,
+    ensureConnected: async () => {},
+    setVisibleSchemas: store.setVisibleSchemas,
+    clearVisibleSchemas: store.clearVisibleSchemas,
+  }),
+}));
+vi.mock("@/lib/backend/api", () => ({
+  listSchemas: async () => ["app_orders", "app_users", "billing", "information_schema", "public"],
+}));
+
 import VisibleSchemasDialog from "@/components/sidebar/VisibleSchemasDialog.vue";
 
 let app: ReturnType<typeof createApp> | undefined;
 let root: HTMLDivElement | undefined;
 
 beforeEach(() => {
-  saveDraft.mockClear();
+  store.setVisibleSchemas.mockClear();
+  store.clearVisibleSchemas.mockClear();
 });
 
 afterEach(() => {
@@ -76,25 +94,19 @@ async function flush() {
   }
 }
 
-async function mountDialog() {
+async function mountDialog(config: Partial<ConnectionConfig> = {}) {
   app?.unmount();
   root?.remove();
+  store.config = { id: "conn-1", name: "pg", db_type: "postgres", database: "db1", username: "postgres", ...config };
   root = document.createElement("div");
   document.body.append(root);
-  app = createApp(VisibleSchemasDialog, {
-    open: true,
-    connectionName: "pg",
-    databaseType: "postgres",
-    draftSchemaNames: ["app_orders", "app_users", "billing", "information_schema", "public"],
-    draftInitialSelection: [],
-    "onDraft:save": saveDraft,
-  });
+  app = createApp(VisibleSchemasDialog, { open: true, connectionId: "conn-1", connectionName: "pg", database: "db1" });
   app.mount(root);
   await flush();
 }
 
 function rowNames(): string[] {
-  return [...root!.querySelectorAll<HTMLElement>("[data-schema-row]")].map((element) => element.getAttribute("data-schema-row") ?? "");
+  return [...root!.querySelectorAll<HTMLElement>("[data-visible-schema-row]")].map((element) => element.getAttribute("data-visible-schema-row") ?? "");
 }
 
 function button(label: string): HTMLButtonElement {
@@ -125,10 +137,10 @@ describe("VisibleSchemasDialog wildcard search (#15109)", () => {
     expect(root!.textContent).toContain('visibleSchemas.searchMatchCount:{"count":2}');
 
     await click(button("visibleSchemas.selectFiltered"));
-    expect(root!.textContent).toContain('visibleSchemas.selectedCount:{"selected":2,"total":5}');
+    expect(root!.textContent).toContain('visibleSchemas.selectedCount:{"selected":2,"total":4}');
 
     await click(button("visibleSchemas.save"));
-    expect(saveDraft).toHaveBeenCalledExactlyOnceWith(["app_orders", "app_users"]);
+    expect(store.setVisibleSchemas).toHaveBeenCalledWith("conn-1", "db1", ["app_orders", "app_users"]);
   });
 
   it("keeps plain text as a case-insensitive substring search", async () => {
@@ -140,7 +152,7 @@ describe("VisibleSchemasDialog wildcard search (#15109)", () => {
 
   it("anchors % patterns instead of matching anywhere", async () => {
     await mountDialog();
-    await typeSearch("%orders");
+    await typeSearch("%orders%");
     expect(rowNames()).toEqual(["app_orders"]);
   });
 
@@ -150,8 +162,7 @@ describe("VisibleSchemasDialog wildcard search (#15109)", () => {
     await typeSearch("proj_%");
     expect(rowNames()).toEqual([]);
     expect(root!.textContent).toContain("grid.noSearchResults");
-    await click(button("visibleSchemas.save"));
-    expect(saveDraft).toHaveBeenCalledExactlyOnceWith([]);
+    expect(button("visibleSchemas.save").disabled).toBe(true);
   });
 
   it("clears the query and restores every listed schema", async () => {

@@ -25,7 +25,6 @@ const treeGroupNodeTypes = new Set<TreeNodeType>([
   "group-types",
   "group-partitions",
   "group-extensions",
-  "connection-extensions",
   "group-event-triggers",
   "group-tablespaces",
   "group-datafiles",

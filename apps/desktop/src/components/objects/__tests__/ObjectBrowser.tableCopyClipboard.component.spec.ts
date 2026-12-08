@@ -33,8 +33,6 @@ vi.mock("@/stores/connectionStore", () => ({
     },
     ensureConnected: mocks.ensureConnected,
     getConfig: () => connection,
-    schemaChoiceRevision: () => 0,
-    readVisibleSchemaSelection: async (...args: unknown[]) => ({ visibleNames: await mocks.listSchemas(...args) }),
     tableNameFilterForScope: (...args: unknown[]) => mocks.tableNameFilterForScope(...args),
     orderByPinnedTreeNodes: (rows: unknown[]) => rows,
   }),

@@ -1,5 +1,5 @@
 import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
-import { normalizeCompletionAutoActivationDelay, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
+import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -48,7 +48,6 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "snippetTriggerKey",
   "sortCompletionColumnsAlphabetically",
   "selectFirstCompletionOnOpen",
-  "compactSqlCompletionSources",
   "completionAutoActivationDelayMs",
   "wordWrap",
   "showWhitespace",
@@ -135,7 +134,6 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarColumnDoubleClickAction",
   "sidebarObjectDisplay",
   "sidebarSimpleHideIndexes",
-  "sidebarShowTreeTools",
   "routineSourceOpenMode",
   "sidebarTableSearchEnabled",
   "sidebarSearchOpenedDatabasesOnly",
@@ -151,6 +149,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "rememberConnectionDatabaseOnDelete",
   "deepLinkConnectionConfirmMode",
   "duplicateTabTitleMode",
+  "connectionTabTitleFormat",
   "dataTabReuseMode",
   "openDataTabsNextToActive",
   "openTablesInDetachedWindow",
@@ -271,6 +270,7 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "backgroundImage") return normalizeBackgroundImageSettings(value);
   if (key === "snippetTriggerKey") return value === "space" || value === "both" ? value : "tab";
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
+  if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);
   if (key === "colorizeConnectionTabsScope") return value === "active" ? "active" : "all";

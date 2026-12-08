@@ -1,9 +1,10 @@
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isSchemaAware as isSchemaAwareType, isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { sortSidebarNames } from "@/lib/database/databaseTree";
-import { filterSchemaNamesForConnection, schemaVisibilityDatabaseKey } from "@/lib/database/visibleDatabases";
-import { loadingSchemaOptionsByKey, schemaOptionMetadata, schemaOptionRequests, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
+import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
+import { loadingSchemaOptionsByKey, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
 import type { ConnectionConfig } from "@/types/database";
+import * as api from "@/lib/backend/api";
 
 export function hasSchemaOptionsCacheEntry(options: Record<string, string[]>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(options, key);
@@ -13,9 +14,9 @@ export function schemaOptionsCacheKey(connectionId: string, database: string, sh
   return `${connectionId}:${database}:${showSystemSchemas ? "show-system" : "hide-system"}`;
 }
 
-export function schemaOptionsForConnection(schemaNames: string[], connection: Partial<ConnectionConfig> | undefined, database = "", oracleMaintainedSchemas?: ReadonlySet<string>): string[] {
+export function schemaOptionsForConnection(schemaNames: string[], connection: Pick<ConnectionConfig, "db_type" | "driver_profile" | "visible_databases" | "visible_schemas" | "show_system_schemas"> | undefined, database = ""): string[] {
   // Keep numeric schema suffixes in human order (SCHEMA2 before SCHEMA10), matching the database tree.
-  return sortSidebarNames(filterSchemaNamesForConnection(schemaNames, connection, database, { oracleMaintainedSchemas }));
+  return sortSidebarNames(filterSchemaNamesForConnection(schemaNames, connection, database));
 }
 
 export function useSchemaOptions() {
@@ -23,9 +24,10 @@ export function useSchemaOptions() {
 
   const schemaOptions = schemaOptionsByKey;
   const loadingSchemaOptions = loadingSchemaOptionsByKey;
+  const schemaRequests = new Map<string, Promise<void>>();
 
   function cacheKey(connectionId: string, database: string) {
-    return schemaOptionsCacheKey(connectionId, database, true);
+    return schemaOptionsCacheKey(connectionId, database, connectionStore.getConfig(connectionId)?.show_system_schemas === true);
   }
 
   function isSchemaAware(connectionId: string): boolean {
@@ -38,40 +40,29 @@ export function useSchemaOptions() {
     const dbType = connection?.db_type;
     if (!database && !isSingleDatabase(dbType) && !usesTreeSchemaMode(dbType)) return;
     const key = cacheKey(connectionId, database);
-    const databaseKey = schemaVisibilityDatabaseKey(connection, database);
-    const overrides = connection?.schema_visibility?.databases[databaseKey];
-    const selected = overrides ? Object.keys(overrides).filter((name) => overrides[name]) : connection?.visible_schemas?.[databaseKey];
-    const signature = JSON.stringify(selected);
-    const cached = schemaOptions.value[key];
-    const lastLoad = schemaOptionMetadata.get(key);
-    const revision = connectionStore.schemaChoiceRevision(connectionId, database);
-    const refresh = !!cached && lastLoad?.selection !== signature && selected?.some((name) => !cached.includes(name)) === true;
-    if (cached && !refresh && lastLoad?.revision === revision) return;
-    const pending = schemaOptionRequests.get(key);
+    if (hasSchemaOptionsCacheEntry(schemaOptions.value, key)) return;
+    const pending = schemaRequests.get(key);
     if (pending) return pending;
 
     const request = (async () => {
       loadingSchemaOptions.value[key] = true;
       try {
-        await connectionStore.ensureConnected(connectionId);
-        const selectionRequest = connectionStore.readVisibleSchemaSelection(connectionId, database, refresh);
-        const requestRevision = connectionStore.schemaChoiceRevision(connectionId, database);
-        const selection = await selectionRequest;
-        if (requestRevision !== connectionStore.schemaChoiceRevision(connectionId, database)) return;
-        schemaOptionMetadata.set(key, { selection: signature, oracleMaintainedSchemas: selection.oracleMaintainedSchemas, revision: requestRevision });
-        schemaOptions.value[key] = selection.names;
+        await connectionStore.ensureConnected(connectionId, { activate: false });
+        schemaOptions.value[key] = schemaOptionsForConnection(await api.listSchemas(connectionId, database), connection, database);
+      } catch (e) {
+        schemaOptions.value[key] = [];
+        throw e;
       } finally {
         loadingSchemaOptions.value[key] = false;
-        schemaOptionRequests.delete(key);
+        schemaRequests.delete(key);
       }
     })();
-    schemaOptionRequests.set(key, request);
+    schemaRequests.set(key, request);
     return request;
   }
 
   function getSchemaOptionsForDb(connectionId: string, database: string): string[] {
-    const key = cacheKey(connectionId, database);
-    return schemaOptionsForConnection(schemaOptions.value[key] ?? [], connectionStore.getConfig(connectionId), database, schemaOptionMetadata.get(key)?.oracleMaintainedSchemas);
+    return schemaOptions.value[cacheKey(connectionId, database)] ?? [];
   }
 
   function isLoadingSchemas(connectionId: string, database: string): boolean {

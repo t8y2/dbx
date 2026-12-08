@@ -25,7 +25,7 @@ import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
-import { filterDatabaseNamesForConnection } from "@/lib/database/visibleDatabases";
+import { filterDatabaseNamesForConnection, filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import { formatObjectBrowserBytes, formatObjectBrowserTimestamp } from "@/lib/table/objectBrowserRows";
 import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
@@ -37,6 +37,7 @@ import type { ConnectionConfig, TreeNode } from "@/types/database";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { editableDatabasePropertyGroups } from "@/lib/database/databasePropertyEditing";
@@ -263,6 +264,12 @@ function setListScroller(instance: unknown) {
 
 function setGridScroller(instance: unknown) {
   gridScrollerRef.value = recycleScrollerElement(instance);
+}
+
+function onDatabaseRowMousedown(event: MouseEvent) {
+  // The row is focusable, so macOS WebKit moves focus to it when a trigger is
+  // pressed; Reka then dismisses the picker as a focus-outside (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
 }
 
 function openDatabase(database: string) {
@@ -706,9 +713,26 @@ async function refresh(): Promise<boolean> {
   try {
     if (connectionUsesConnectionRootSchemaMode(props.connection)) {
       const database = props.connection.database || "";
-      const { infos: schemas, visibleNames: names } = await connectionStore.readVisibleSchemaSelection(props.connection.id, database, true);
+      let schemas: Array<{ name: string; comment?: string | null }> = [];
+      try {
+        schemas = await api.listSchemaInfos(props.connection.id, database);
+      } catch {
+        const names = await api.listSchemas(props.connection.id, database, true).catch(() => []);
+        schemas = names.map((name) => ({ name, comment: null }));
+      }
       if (generation !== refreshGeneration) return true;
-      const visibleNames = new Set(names);
+      if (schemas.length === 0) {
+        const databases = await api.listDatabases(props.connection.id).catch(() => []);
+        if (generation !== refreshGeneration) return true;
+        schemas = databases.map((database) => ({ name: database.name, comment: database.comment ?? null }));
+      }
+      const visibleNames = new Set(
+        filterSchemaNamesForConnection(
+          schemas.map((schema) => schema.name),
+          props.connection,
+          database,
+        ),
+      );
       rows.value = schemas
         .filter((schema) => schema.name.trim() && visibleNames.has(schema.name))
         .map((schema) => ({
@@ -819,21 +843,7 @@ watch([sortKey, sortDirection], () => {
 
 let initialConnectionWatch = true;
 watch(
-  () =>
-    JSON.stringify([
-      props.connection.id,
-      connectionUsesConnectionRootSchemaMode(props.connection)
-        ? [
-            connectionStore.completionCacheRevision(props.connection.id),
-            props.connection.database,
-            props.connection.schema_visibility?.databases[props.connection.database || ""],
-            props.connection.show_system_schemas,
-            props.connection.visible_schemas?.[props.connection.database || ""],
-            props.connection.visible_databases,
-            props.connection.visible_database_patterns,
-          ]
-        : undefined,
-    ]),
+  () => props.connection.id,
   () => {
     if (initialConnectionWatch) initialConnectionWatch = false;
     else {
@@ -981,7 +991,7 @@ defineExpose({ focusSearch, refresh });
     <div v-else-if="error" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">{{ t("databaseBrowser.loadFailed", { message: error }) }}</div>
     <div v-else-if="visibleRows.length === 0" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">{{ t("databaseBrowser.empty") }}</div>
     <div v-else class="flex min-h-0 min-w-0 flex-1">
-      <div v-if="isListView" ref="listOuterRef" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
+      <div v-if="isListView" ref="listOuterRef" class="dbx-workspace-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
         <div class="relative grid h-7 shrink-0 items-center gap-3 border-b bg-muted/40 px-3 text-xs font-medium text-muted-foreground" :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }">
           <div v-for="key in visibleColumns" :key="key" class="relative flex min-w-0 items-center">
             <button class="flex min-w-0 items-center gap-1 truncate pr-4 text-left" type="button" @click="toggleSort(key)">
@@ -1015,7 +1025,7 @@ defineExpose({ focusSearch, refresh });
         </div>
         <RecycleScroller
           :ref="setListScroller"
-          class="database-browser-scroller min-h-0 flex-1"
+          class="database-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
           data-database-browser-scroller="list"
           :style="{ '--dbx-database-grid-min-width': `${gridMinWidth}px` }"
           :items="visibleRows"
@@ -1030,6 +1040,7 @@ defineExpose({ focusSearch, refresh });
               tabindex="0"
               class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
               :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
+              @mousedown="onDatabaseRowMousedown"
               @dblclick="openDatabase(row.name)"
               @keydown.enter.prevent="openDatabase(row.name)"
             >
@@ -1100,7 +1111,7 @@ defineExpose({ focusSearch, refresh });
         </RecycleScroller>
       </div>
       <div v-else ref="gridContainerRef" class="min-h-0 flex-1" :class="isCompactView ? 'p-1' : 'p-3'">
-        <RecycleScroller :ref="setGridScroller" class="h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
+        <RecycleScroller :ref="setGridScroller" class="dbx-workspace-scrollbar h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
           <template #default="{ item: gridRow }">
             <div class="grid items-stretch" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${gridGap}px`, height: `${gridRowHeight - gridGap}px` }">
               <div
@@ -1139,7 +1150,6 @@ defineExpose({ focusSearch, refresh });
         </RecycleScroller>
       </div>
     </div>
-    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" v-bind="sidebarMenuPreferences" />
     <DangerConfirmDialog
       v-model:open="showMysqlCharsetChangeConfirm"
       :title="t('databaseBrowser.charsetChangeTitle')"
@@ -1149,6 +1159,7 @@ defineExpose({ focusSearch, refresh });
       :confirm-label="t('databaseBrowser.charsetChangeConfirm')"
       @confirm="confirmMysqlDatabaseCharsetChange"
     />
+    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <SidebarTreeRuntimeHost
       ref="sidebarRuntimeHost"
       :node="sidebarRuntimeNode"

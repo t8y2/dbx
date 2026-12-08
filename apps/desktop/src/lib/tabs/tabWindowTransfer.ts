@@ -1,7 +1,5 @@
-import { emitTo } from "@tauri-apps/api/event";
 import type { SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
-import { isDetachedWindowLabel } from "@/lib/app/windowContext";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
@@ -89,27 +87,15 @@ export interface NativeTabDragPreviewRelease {
   top: number;
 }
 
-export interface TabSchemaScope {
-  connectionId: string;
-  database: string;
-  schema: string;
-}
-
-export function tabsUseSchema(tabs: readonly QueryTab[], scope: TabSchemaScope): boolean {
-  return tabs.some((tab) => tab.connectionId === scope.connectionId && tab.database === scope.database && tab.schema === scope.schema);
-}
-
 export interface TabWindowInfoRequest {
   requestId: string;
   sourceWindowLabel: string;
-  schemaScope?: TabSchemaScope;
 }
 
 export interface TabWindowInfoResponse {
   requestId: string;
   windowLabel: string;
   activeTabTitle: string;
-  schemaInUse?: boolean;
 }
 
 export interface TabWindowConsolidateRequest {
@@ -386,60 +372,21 @@ export async function tabWindowAtPhysicalPosition(cursorPhysical: { x: number; y
 /** 列出其他可接收标签转移的 DBX 窗口。 */
 export async function listOtherTabWindows(): Promise<TabWindowTarget[]> {
   if (!isTauriRuntime()) return [];
-  const { windows } = await otherTabWindows();
-  const targets = await Promise.all(
-    windows.map(async (window) => {
-      try {
-        return { label: window.label, title: await window.title() };
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return targets.filter((target): target is TabWindowTarget => !!target).sort((left, right) => left.label.localeCompare(right.label));
-}
-
-async function otherTabWindows(canUseWindow = isTransferableTabWindowLabel) {
   const { getAllWindows, getCurrentWindow } = await import("@tauri-apps/api/window");
   const sourceWindowLabel = getCurrentWindow().label;
-  const windows = (await getAllWindows()).filter((window) => window.label !== sourceWindowLabel && canUseWindow(window.label));
-  return { sourceWindowLabel, windows };
-}
-
-/** Check live tabs. Return true if any window uses the schema or cannot confirm that its tabs are clear. */
-export async function otherTabWindowsMayUseSchema(schemaScope: TabSchemaScope): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  const canUseSchema = (label: string) => isTransferableTabWindowLabel(label) || isDetachedWindowLabel(label);
-  const { sourceWindowLabel, windows } = await otherTabWindows(canUseSchema);
-  if (windows.length === 0) return false;
-
-  const requestId = uuid();
-  const pending = new Set(windows.map((window) => window.label));
-  let resolveUsage!: (inUse: boolean) => void;
-  const usage = new Promise<boolean>((resolve) => {
-    resolveUsage = resolve;
-  });
-  const unlisten = await listenForTabWindowInfoResponse((reply) => {
-    if (reply.requestId !== requestId || !pending.delete(reply.windowLabel)) return;
-    if (reply.schemaInUse !== false) resolveUsage(true);
-    else if (pending.size === 0) resolveUsage(false);
-  });
-  const timer = window.setTimeout(() => resolveUsage(true), 1500);
-  try {
-    for (const { label } of windows) {
-      void requestTabWindowInfo(label, { requestId, sourceWindowLabel, schemaScope }).then((sent) => {
-        if (!sent) resolveUsage(true);
-      });
-    }
-    if (await usage) return true;
-    // A workspace opened while the original windows were answering has not
-    // confirmed its state. Retry the rename rather than issuing DDL blind.
-    const checked = new Set(windows.map(({ label }) => label));
-    return (await otherTabWindows(canUseSchema)).windows.some(({ label }) => !checked.has(label));
-  } finally {
-    window.clearTimeout(timer);
-    unlisten();
-  }
+  const windows = await getAllWindows();
+  const targets = await Promise.all(
+    windows
+      .filter((window) => window.label !== sourceWindowLabel && isTransferableTabWindowLabel(window.label))
+      .map(async (window) => {
+        try {
+          return { label: window.label, title: await window.title() };
+        } catch {
+          return null;
+        }
+      }),
+  );
+  return targets.filter((target): target is TabWindowTarget => !!target).sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export async function focusTabWindow(targetWindowLabel: string): Promise<boolean> {
@@ -472,6 +419,7 @@ export async function sendTabWindowTransfer(targetWindowLabel: string, payload: 
 export async function requestTabWindowInfo(targetWindowLabel: string, payload: TabWindowInfoRequest): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   try {
+    const { emitTo } = await import("@tauri-apps/api/event");
     await emitTo({ kind: "WebviewWindow", label: targetWindowLabel }, TAB_WINDOW_INFO_REQUEST_EVENT, payload);
     return true;
   } catch {

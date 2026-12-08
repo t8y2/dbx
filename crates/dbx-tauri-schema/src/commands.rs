@@ -218,14 +218,12 @@ pub async fn list_schemas(
     connection_id: String,
     database: String,
     apply_visible_filter: Option<bool>,
-    show_system_schemas: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    dbx_core::schema::list_schemas_core_with_options(
+    dbx_core::schema::list_schemas_core_with_visible_filter(
         &state,
         &connection_id,
         &database,
         apply_visible_filter.unwrap_or(false),
-        show_system_schemas,
     )
     .await
 }
@@ -235,10 +233,8 @@ pub async fn list_schema_infos(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
     database: String,
-    show_system_schemas: Option<bool>,
 ) -> Result<Vec<db::SchemaInfo>, String> {
-    dbx_core::schema::list_schema_infos_core_with_system_schemas(&state, &connection_id, &database, show_system_schemas)
-        .await
+    dbx_core::schema::list_schema_infos_core(&state, &connection_id, &database).await
 }
 
 #[tauri::command]
@@ -390,7 +386,6 @@ pub async fn list_objects(
     identity_mode: Option<dbx_core::schema::MetadataIdentityMode>,
     exact_identity: Option<bool>,
     lightweight: Option<bool>,
-    directory_page: Option<bool>,
 ) -> Result<Vec<db::ObjectInfo>, String> {
     let app = Arc::clone(state.inner());
     let operation_app = Arc::clone(&app);
@@ -452,7 +447,7 @@ pub async fn list_objects(
             offset,
             object_types.as_deref(),
             table_name_filter.as_ref(),
-            &dbx_core::schema::MetadataReadOptions { identity_mode, catalog, directory_page },
+            &dbx_core::schema::MetadataReadOptions { identity_mode, catalog },
             lightweight,
         )
         .await
@@ -518,7 +513,7 @@ pub async fn get_object_source(
         object_type,
         signature.as_deref(),
         relation_name.as_deref(),
-        &dbx_core::schema::MetadataReadOptions { identity_mode, catalog, ..Default::default() },
+        &dbx_core::schema::MetadataReadOptions { identity_mode, catalog },
     )
     .await
 }
@@ -785,7 +780,7 @@ pub async fn list_triggers(
         &database,
         &schema,
         &table,
-        &dbx_core::schema::MetadataReadOptions { identity_mode, catalog, ..Default::default() },
+        &dbx_core::schema::MetadataReadOptions { identity_mode, catalog },
     )
     .await
 }

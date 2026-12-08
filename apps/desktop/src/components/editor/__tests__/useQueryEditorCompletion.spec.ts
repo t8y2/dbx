@@ -13,8 +13,7 @@ import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } fro
 import { analyzeSqlCompletion, type SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
 
 vi.mock("@/stores/connectionStore", () => ({ COMPLETION_METADATA_CONCURRENCY: 4 }));
-const completionApi = vi.hoisted(() => ({ executeQuery: vi.fn() }));
-vi.mock("@/lib/backend/api", () => completionApi);
+vi.mock("@/lib/backend/api", () => ({}));
 
 type Options = Parameters<typeof useQueryEditorCompletion>[0];
 const cleanups: Array<() => void> = [];
@@ -24,7 +23,6 @@ const commands: RedisCommandDocumentation[] = [
 ];
 
 beforeEach(() => {
-  completionApi.executeQuery.mockReset();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -43,8 +41,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   const store = {
     getConfig: vi.fn(() => undefined),
     lookupLocalCompletionTables: vi.fn((): SqlCompletionTable[] => []),
-    lookupCompleteCompletionTables: vi.fn((): SqlCompletionTable[] | undefined => undefined),
-    lookupLocalCompletionColumns: vi.fn<Options["connectionStore"]["lookupLocalCompletionColumns"]>(() => []),
+    lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
     lookupLocalCompletionColumnsByPrefix: vi.fn(() => []),
     lookupLocalCompletionObjects: vi.fn((): SqlCompletionObject[] => []),
     lookupLocalCompletionDatabases: vi.fn((): string[] => []),
@@ -52,7 +49,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     lookupLocalCompletionForeignKeys: vi.fn(() => []),
     listCompletionTables: vi.fn(async (): Promise<SqlCompletionTable[]> => []),
     listCompletionObjects: vi.fn(async (): Promise<SqlCompletionObject[]> => []),
-    listCompletionColumns: vi.fn<Options["connectionStore"]["listCompletionColumns"]>(async () => []),
+    listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
     listCompletionSchemas: vi.fn(async (): Promise<string[]> => []),
     listCompletionDatabases: vi.fn(async (): Promise<string[]> => []),
     refreshCompletionTables: vi.fn(async () => []),
@@ -69,16 +66,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   };
   const connectionStore = store as unknown as Options["connectionStore"];
   const settings = reactive({
-    editorSettings: {
-      completionTriggerMode: "positional",
-      completionAutoActivationDelayMs: 0,
-      compactSqlCompletionSources: true,
-      snippets: [],
-      sqlFormatter: { keywordCase: "upper", functionCase: "upper" },
-      autoAliasTables: false,
-      tableCompletionSchemaQualification: "collision",
-      generateSqlQuoteIdentifiers: false,
-    },
+    editorSettings: { completionTriggerMode: "positional", completionAutoActivationDelayMs: 0, snippets: [], sqlFormatter: { keywordCase: "upper", functionCase: "upper" }, autoAliasTables: false, tableCompletionSchemaQualification: "collision", generateSqlQuoteIdentifiers: false },
   });
   const metadata = useQueryEditorCompletionMetadata({ props, view, connectionStore, sqlBehaviorDialect: () => props.dialect, remoteLatencyBudgetMs: 40, maxCompletionTables: 100, onDemandMinPrefix: 2, semanticCompletionEnabled });
   configureMetadata?.(metadata);
@@ -102,6 +90,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     batchSelection,
     runtime,
     isEditorComposing: () => runtime.imeCompositionActive,
+    debounceDelayMs: 30,
     triggerDeferDelayMs: 25,
     maxCompletionTables: 100,
     onDemandTableLimit: 100,
@@ -117,172 +106,20 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   return { props, currentView, view, store, settings, runtime, metadata, completion, provide, startCompletion };
 }
 
-it("groups one table's columns with its wildcard expansion", async () => {
-  vi.useRealTimers();
-  const sql = "SELECT t. FROM app.orders t";
-  const { provide, store, currentView } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
-  const columns = [
-    { name: "id", table: "orders", schema: "app", dataType: "integer" },
-    { name: "note", table: "orders", schema: "app", dataType: "text", comment: "Order note" },
-  ];
-  store.lookupLocalCompletionColumns.mockReturnValue(columns);
-  store.listCompletionColumns.mockResolvedValue(columns);
-  currentView.dispatch({ selection: { anchor: "SELECT t.".length } });
-
-  const result = await provide();
-  expect(result?.options).toEqual(
-    expect.arrayContaining([expect.objectContaining({ label: "note", section: "t → app.orders", detail: "[text]  -- Order note", info: expect.stringContaining("app.orders.note") }), expect.objectContaining({ label: "t.*", section: "t → app.orders", detail: expect.stringContaining("id, t.note") })]),
-  );
-});
-
-it.each([true, false])("applies the same full INSERT snippet with compact sources %s", async (compact) => {
-  vi.useRealTimers();
-  const sql = "INSERT INTO app.orders (";
-  const { provide, store, currentView, settings } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
-  settings.editorSettings.compactSqlCompletionSources = compact;
-  const columns = [
-    { name: "id", table: "orders", schema: "app", dataType: "integer" },
-    { name: "note", table: "orders", schema: "app", dataType: "text" },
-  ];
-  store.lookupLocalCompletionColumns.mockReturnValue(columns);
-  store.listCompletionColumns.mockResolvedValue(columns);
-
-  const result = (await provide())!;
-  expect(result.options).toContainEqual(expect.objectContaining({ label: "id", detail: compact ? "[integer]" : "app.orders  [integer]" }));
-  const expansion = result.options.find(({ label }) => label === "orders.*")!;
-  expect(expansion.section).toBe(compact ? "app.orders" : undefined);
-  expect(expansion.detail).toContain("id, note) VALUES (value, value)");
-  if (typeof expansion.apply === "function") expansion.apply(currentView, expansion, result.from, sql.length);
-  expect(currentView.state.doc.toString()).toBe("INSERT INTO app.orders (id, note) VALUES (value, value)");
-});
-
-it.each([
-  { databases: ["sales", "archive"], schemas: ["dbo", "dbo"], prefixes: ["sales.dbo.", "archive.dbo."] },
-  { databases: ["sales", "sales"], schemas: ["dbo", "audit"], prefixes: ["dbo.", "audit."] },
-])("keeps mixed table sources distinct with prefixes $prefixes", async ({ databases, schemas, prefixes }) => {
-  vi.useRealTimers();
-  const { provide, store, settings } = createHarness({ databaseType: "sqlserver", dialect: "sqlserver", modelValue: "SELECT * FROM ORD" });
-  const tables: SqlCompletionTable[] = [
-    { database: databases[0], schema: schemas[0], name: "ORDERS", type: "table" },
-    { database: databases[1], schema: schemas[1], name: "ORDERS_HISTORY", type: "table" },
-  ];
-  store.lookupLocalCompletionTables.mockReturnValue(tables);
-  store.listCompletionTables.mockResolvedValue(tables);
-  const compact = (await provide())!.options;
-  expect(compact).toEqual(expect.arrayContaining([expect.objectContaining({ label: "ORDERS", dbxSourcePrefix: prefixes[0] }), expect.objectContaining({ label: "ORDERS_HISTORY", dbxSourcePrefix: prefixes[1] })]));
-  expect(compact.every((option) => option.section === undefined)).toBe(true);
-
-  settings.editorSettings.compactSqlCompletionSources = false;
-  const full = (await provide())!.options;
-  expect(full.map(({ label }) => label)).toEqual(compact.map(({ label }) => label));
-  expect(full.every((option) => !("dbxSourcePrefix" in option) && option.section === undefined)).toBe(true);
-});
-
-it("keeps per-column source details in a joined query", async () => {
-  vi.useRealTimers();
-  const sql = "SELECT no FROM app.orders o JOIN sales.shipments s ON o.id = s.order_id";
-  const { provide, store, currentView } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
-  const columns = [
-    { name: "note", table: "orders", schema: "app", dataType: "text" },
-    { name: "notice", table: "shipments", schema: "sales", dataType: "text" },
-  ];
-  store.lookupLocalCompletionColumns.mockImplementation((_connectionId, _database, table) => columns.filter((column) => column.table === table));
-  store.listCompletionColumns.mockImplementation(async (_connectionId, _database, table) => columns.filter((column) => column.table === table));
-  currentView.dispatch({ selection: { anchor: "SELECT no".length } });
-
-  const result = await provide();
-  expect(result?.options).toEqual(expect.arrayContaining([expect.objectContaining({ displayLabel: "o.note", detail: "app.orders  [text]" }), expect.objectContaining({ displayLabel: "s.notice", detail: "sales.shipments  [text]" })]));
-  expect(result?.options.every((option) => !option.section)).toBe(true);
-});
-
-it.each([true, false])("inserts the same qualified Oracle table with compact sources %s", async (compact) => {
-  vi.useRealTimers();
-  const sql = "SELECT * FROM APP.ORD";
-  const { provide, store, currentView, settings } = createHarness({ databaseType: "oracle", dialect: "oracle", schema: "APP", modelValue: sql });
-  settings.editorSettings.compactSqlCompletionSources = compact;
-  const tables: SqlCompletionTable[] = [
-    { name: "ORDERS", schema: "APP", type: "table", detail: "APP · table", oraclePopupDetail: "" },
-    { name: "ORDERS_VIEW", schema: "APP", type: "view", detail: "APP · view  Order history", oraclePopupDetail: "view  Order history" },
-  ];
-  store.lookupLocalCompletionTables.mockReturnValue(tables);
-  store.listCompletionTables.mockResolvedValue(tables);
-
-  const result = (await provide())!;
-  expect(result.options).toHaveLength(2);
-  expect(result.options[1]).toMatchObject({ label: "ORDERS_VIEW", detail: compact ? "view  Order history" : "APP · view  Order history" });
-  expect(result.options.map((option) => option.section)).toEqual(compact ? ["APP", "APP"] : [undefined, undefined]);
-  const option = result.options[0]!;
-  if (typeof option.apply === "function") option.apply(currentView, option, result.from, sql.length);
-  expect(currentView.state.doc.toString()).toBe("SELECT * FROM APP.ORDERS");
-});
-
 it("settles a superseded table completion while opening the popup for the new prefix", async () => {
   const sql = "SELECT * FROM repo";
   const { currentView, provide, store } = createHarness({ databaseType: "doris", dialect: "doris", modelValue: sql });
-  let resolveSuperseded!: (tables: SqlCompletionTable[]) => void;
-  store.listCompletionTables
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSuperseded = resolve;
-        }),
-    )
-    .mockResolvedValue([{ name: "report_zebra", type: "view" }]);
+  store.listCompletionTables.mockResolvedValue([{ name: "report_zebra", type: "view" }]);
   const superseded = vi.fn();
   void provide().then(superseded);
   await vi.advanceTimersByTimeAsync(1);
 
   currentView.dispatch({ changes: { from: sql.length, insert: "rt_z" }, selection: { anchor: sql.length + 4 } });
   const current = provide();
-  resolveSuperseded([{ name: "old_report", type: "view" }]);
   await vi.advanceTimersByTimeAsync(31);
 
   expect(superseded).toHaveBeenCalledWith(null);
   expect((await current)?.options.map((option) => option.label)).toContain("report_zebra");
-});
-
-it.each(["oracle", "oceanbase-oracle"] as const)("completes a cold %s alias with the verified session owner even when its answer takes longer than 120ms", async (databaseType) => {
-  let resolveOwner!: (value: { rows: string[][] }) => void;
-  const ownerRead = new Promise<{ rows: string[][] }>((resolve) => {
-    resolveOwner = resolve;
-  });
-  completionApi.executeQuery.mockReturnValue(ownerRead);
-  const { provide, store, completion } = createHarness({ databaseType, dialect: "oracle", database: "DB", schema: "APP", clientSessionId: "session", modelValue: "SELECT * FROM employees e WHERE e." });
-  store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => {
-    const owner = databaseType === "oracle" ? args[3] : (args[4] as { currentSchema?: string }).currentSchema;
-    return [{ name: owner === "SALES" ? "SALES_ID" : "APP_ID", table: "EMPLOYEES", schema: "SALES" }];
-  });
-  const settled = vi.fn();
-  const result = provide().then(settled);
-
-  await vi.advanceTimersByTimeAsync(250);
-  expect(settled).not.toHaveBeenCalled();
-  expect(store.listCompletionColumns).not.toHaveBeenCalled();
-  expect(completion.metadataLoading.value).toBe(true);
-  resolveOwner({ rows: [["SALES"]] });
-  await result;
-
-  const context = databaseType === "oracle" ? expect.any(Object) : expect.objectContaining({ currentSchema: "SALES" });
-  expect(store.listCompletionColumns).toHaveBeenCalledExactlyOnceWith("connection", "DB", "employees", databaseType === "oracle" ? "SALES" : undefined, context, undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
-  expect(settled.mock.calls[0]?.[0]?.options.map((option: { label: string }) => option.label)).toContain("SALES_ID");
-  expect(completion.metadataLoading.value).toBe(false);
-});
-
-it("does not apply the Oracle owner lookup after invalidating its completion", async () => {
-  let resolveOwner!: (value: { rows: string[][] }) => void;
-  completionApi.executeQuery.mockReturnValue(
-    new Promise((resolve) => {
-      resolveOwner = resolve;
-    }),
-  );
-  const { provide, store, completion } = createHarness({ databaseType: "oracle", dialect: "oracle", database: "DB", schema: "APP", clientSessionId: "session", modelValue: "SELECT * FROM employees e WHERE e." });
-  const result = provide();
-  await vi.advanceTimersByTimeAsync(250);
-  completion.invalidateRequests();
-  resolveOwner({ rows: [["SALES"]] });
-  expect(await result).toBeNull();
-  expect(store.listCompletionColumns).not.toHaveBeenCalled();
-  expect(completion.metadataLoading.value).toBe(false);
 });
 
 describe.each([false, true])("MySQL-compatible table completion before LIMIT (semantic=%s)", (semanticCompletionEnabled) => {
@@ -293,7 +130,6 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     const { currentView, provide, store, runtime, startCompletion } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
     currentView.dispatch({ selection: { anchor: position } });
     runtime.codeMirrorCompletionStatus = () => "active";
-    const dispatch = vi.spyOn(currentView, "dispatch");
     const cached: SqlCompletionTable = { name: "archived_monthly_policy", type: "table" };
     const target: SqlCompletionTable = { name: "monthly_policy", type: "table" };
     store.lookupLocalCompletionTables.mockReturnValue([cached]);
@@ -304,8 +140,7 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
 
     expect((await provide(false))?.options.map((option) => option.label)).toEqual([cached.name]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(dispatch).toHaveBeenCalledWith({ userEvent: "input.type.dbxCompletionRefresh" });
-    expect(startCompletion).not.toHaveBeenCalled();
+    expect(startCompletion).toHaveBeenCalledExactlyOnceWith(currentView);
     expect((await provide(false))?.options.map((option) => option.label)).toContain(target.name);
   });
 
@@ -322,87 +157,6 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     const result = provide(false);
     await vi.advanceTimersByTimeAsync(250);
     expect((await result)?.options.map((option) => option.label)).toContain("monthly_policy");
-  });
-});
-
-describe.each(["oracle", "oceanbase-oracle"] as const)("%s table completion scope", (databaseType) => {
-  beforeEach(() => vi.useRealTimers());
-
-  it.each([
-    ["PUBLIC", "PUBLIC_ALIAS", "always", false, "PUBLIC_ALIAS"],
-    ["PUBLIC", "MixedAlias", "always", true, '"MixedAlias"'],
-    ["A", "MixedCase", "collision", true, '"MixedCase"'],
-    ["A", "Order Items", "collision", true, '"Order Items"'],
-    ["A", "ORDERS", "collision", false, "ORDERS"],
-  ])("accepts %s.%s with %s qualification and quoteIdentifiers=%s", async (schema, name, qualification, quoteIdentifiers, expected) => {
-    const { provide, store, currentView, settings } = createHarness({ databaseType, dialect: "oracle", schema: "A", modelValue: "SELECT * FROM " });
-    settings.editorSettings.tableCompletionSchemaQualification = qualification;
-    settings.editorSettings.generateSqlQuoteIdentifiers = quoteIdentifiers;
-    const table: SqlCompletionTable = { schema, name, type: "table", ...(schema === "PUBLIC" ? { tableType: "SYNONYM", applyName: `PUBLIC.${name}` } : {}) };
-    store.lookupLocalCompletionTables.mockReturnValue([table]);
-    store.listCompletionTables.mockResolvedValue([table]);
-    const result = await provide();
-    const option = result!.options.find((candidate) => candidate.label === name)!;
-    expect(option).toBeDefined();
-    if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, option.apply ?? option.label, result!.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(`SELECT * FROM ${expected}`);
-  });
-
-  it("keeps warm other-owner tables out of implicit, explicit and failed completion", async () => {
-    const harness = createHarness({ databaseType, schema: "A", modelValue: "SELECT * FROM " });
-    const tables: SqlCompletionTable[] = [
-      { schema: "B", name: "OTHER_TABLE", type: "table" },
-      { schema: "SYS", name: "SYSTEM_TABLE", type: "table" },
-      { schema: "A", name: "LOCAL_TABLE", type: "table" },
-      { schema: "A", name: "ALIAS", tableType: "SYNONYM", type: "table" },
-      { schema: "PUBLIC", name: "PUBLIC_ALIAS", tableType: "SYNONYM", type: "table" },
-      { schema: "PUBLIC", name: "ALIAS", tableType: "SYNONYM", type: "table" },
-    ];
-    harness.store.lookupLocalCompletionTables.mockReturnValue(tables);
-    harness.store.listCompletionTables.mockResolvedValue(tables);
-    harness.store.listCompletionSchemas.mockResolvedValue(["A", "B", "SYS"]);
-    harness.store.lookupLocalCompletionSchemas.mockReturnValue(["A", "B", "SYS"]);
-    const implicit = await harness.provide();
-    const labels = implicit!.options.map((option) => option.label);
-    expect(labels).toContain("LOCAL_TABLE");
-    expect(labels).toContain("PUBLIC_ALIAS");
-    expect(labels.filter((label) => label === "ALIAS")).toHaveLength(1);
-    expect(labels).not.toContain("OTHER_TABLE");
-    expect(labels).not.toContain("SYSTEM_TABLE");
-    expect(labels).toContain("B");
-    const alias = implicit!.options.find((option) => option.label === "ALIAS")!;
-    if (typeof alias.apply === "function") alias.apply(harness.currentView, alias, implicit!.from, harness.currentView.state.doc.length);
-    else harness.currentView.dispatch({ changes: { from: implicit!.from, to: harness.currentView.state.doc.length, insert: alias.apply ?? alias.label } });
-    expect(harness.currentView.state.doc.toString()).toBe("SELECT * FROM ALIAS");
-    const update = (sql: string) => harness.currentView.dispatch({ changes: { from: 0, to: harness.currentView.state.doc.length, insert: sql }, selection: { anchor: sql.length } });
-    update("SELECT * FROM b.");
-    const explicit = await harness.provide();
-    expect(explicit!.options.map((option) => option.label)).toContain("OTHER_TABLE");
-    expect(explicit!.options.map((option) => option.label)).not.toContain("LOCAL_TABLE");
-    expect(explicit!.options.map((option) => option.label)).not.toContain("PUBLIC_ALIAS");
-    const other = explicit!.options.find((option) => option.label === "OTHER_TABLE")!;
-    if (typeof other.apply === "function") other.apply(harness.currentView, other, explicit!.from, harness.currentView.state.doc.length);
-    else harness.currentView.dispatch(insertCompletionText(harness.currentView.state, other.apply ?? other.label, explicit!.from, harness.currentView.state.doc.length));
-    expect(harness.currentView.state.doc.toString()).toBe("SELECT * FROM b.OTHER_TABLE");
-    harness.store.listCompletionTables.mockRejectedValue(new Error("metadata timeout"));
-    update("SELECT * FROM ");
-    const fallback = await harness.provide();
-    expect(fallback!.options.map((option) => option.label)).not.toContain("OTHER_TABLE");
-    expect(fallback!.options.map((option) => option.label)).toContain("LOCAL_TABLE");
-  });
-
-  it("rejects folded owners for an explicitly quoted mixed-case owner", async () => {
-    const { provide, store } = createHarness({ databaseType, schema: "A", modelValue: 'SELECT * FROM "MixedOwner".' });
-    const tables: SqlCompletionTable[] = [
-      { schema: "MIXEDOWNER", name: "WRONG_OWNER", type: "table" },
-      { schema: "MixedOwner", name: "RIGHT_OWNER", type: "table" },
-    ];
-    store.lookupLocalCompletionTables.mockReturnValue(tables);
-    store.listCompletionTables.mockResolvedValue(tables);
-    const result = await provide();
-    expect(result!.options.map((option) => option.label)).toContain("RIGHT_OWNER");
-    expect(result!.options.map((option) => option.label)).not.toContain("WRONG_OWNER");
   });
 });
 
@@ -426,7 +180,7 @@ describe.each([false, true])("OceanBase standalone routine completion (semantic=
     settings.editorSettings.generateSqlQuoteIdentifiers = true;
     store.listCompletionObjects.mockResolvedValue([{ name: "Do.Work", schema: "Mixed.Owner", type: "procedure", signature: "" }]);
     const result = await provide();
-    expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, "Mixed.Owner", undefined, false, "APP", expect.any(Array), false, expect.any(Function));
+    expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, "Mixed.Owner", undefined, false, "APP", expect.any(Array), false);
     const option = result!.options.find((candidate) => candidate.label === "Do.Work")!;
     expect(option).toBeDefined();
     if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
@@ -442,7 +196,7 @@ describe.each([false, true])("OceanBase standalone routine completion (semantic=
     settings.editorSettings.generateSqlQuoteIdentifiers = true;
     store.listCompletionObjects.mockImplementation(async (...args: unknown[]) => (args[5] === packageName ? [{ name: "Do.Work", schema: owner, parentSchema: owner, parentName: packageName, type: "procedure", signature: "", routineId: "101:1" }] : []));
     const result = await provide();
-    expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, owner, packageName, false, "APP", expect.any(Array), false, expect.any(Function));
+    expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, owner, packageName, false, "APP", expect.any(Array), false);
     const option = result!.options.find((candidate) => candidate.label === "Do.Work")!;
     expect(option).toBeDefined();
     if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
@@ -491,16 +245,17 @@ describe("OceanBase INSERT completion", () => {
     const { provide, store } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", schema: "APP", modelValue: `INSERT INTO ${source} (` });
     store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => (args[3] === explicitSchema ? [{ name: "ID", table: "Alias", schema: explicitSchema }] : []));
     expect((await provide())?.options.map((option) => option.label)).toContain("ID");
-    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ currentSchema: "APP" }), undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
-    if (source.startsWith('"')) expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ tableQuoted: true }), undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
+    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ currentSchema: "APP" }), undefined);
+    if (source.startsWith('"')) expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ tableQuoted: true }), undefined);
   });
 
-  it("reuses INSERT columns read from the selected schema without a refresh", async () => {
+  it("keeps synchronous INSERT lookup and background refresh unqualified", async () => {
     const { provide, store } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", schema: "APP", modelValue: "INSERT INTO Alias (" });
-    store.lookupLocalCompletionColumns.mockImplementation((...args: unknown[]) => (args[3] === "APP" ? [{ name: "ID", table: "Alias", schema: "APP" }] : []));
+    store.lookupLocalCompletionColumns.mockImplementation((...args: unknown[]) => (args[3] === undefined ? [{ name: "ID", table: "Alias" }] : []));
+    store.refreshCompletionColumns.mockResolvedValue([{ name: "ID", table: "Alias" }]);
     expect((await provide(false))?.options.map((option) => option.label)).toContain("ID");
-    expect(store.lookupLocalCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", "APP", undefined, expect.objectContaining({ currentSchema: "APP" }));
-    expect(store.refreshCompletionColumns).not.toHaveBeenCalled();
+    expect(store.lookupLocalCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", undefined, undefined, expect.objectContaining({ currentSchema: "APP" }));
+    expect(store.refreshCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", undefined, expect.objectContaining({ currentSchema: "APP" }), undefined);
   });
 });
 
@@ -528,7 +283,7 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     props.schema = undefined;
     const result = await provide();
     expect(result?.options.map((option) => option.label)).toContain("PUBLIC");
-    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database.toUpperCase(), expect.any(Function));
+    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database.toUpperCase());
     expect(result?.options.map((option) => option.label)).toEqual(["PUBLIC"]);
   });
 
@@ -538,7 +293,7 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
   ] as const)("keeps the exact quoted database %s when listing schemas", async (qualifier, database, schemas) => {
     const { provide, store } = snowflakeHarness(`SELECT * FROM ${qualifier}.`);
     expect((await provide())?.options.map((option) => option.label).sort()).toEqual(schemas);
-    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database, expect.any(Function));
+    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database);
   });
 
   it.each([
@@ -576,7 +331,7 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     const { catalogs, provide, store } = snowflakeHarness("SELECT * FROM other_db.");
     catalogs.DEFAULT_DB!.OTHER_DB = ["SCHEMA_TABLE"];
     expect((await provide())?.options.map((option) => option.label)).toEqual(["SCHEMA_TABLE"]);
-    expect(store.listCompletionSchemas.mock.calls.some((call) => (call as unknown[])[1] === "OTHER_DB")).toBe(false);
+    expect(store.listCompletionSchemas).not.toHaveBeenCalledWith("connection", "OTHER_DB");
   });
 
   it.each(['"other_db".', '"other_db".PUBLIC.', "MISSING_DB.", '"OTHER_DB"."public".'])("does not substitute case-distinct or unknown namespaces for %s", async (qualifier) => {
@@ -702,7 +457,7 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     store.lookupLocalCompletionDatabases.mockReturnValue(["OTHER_DB"]);
     store.lookupLocalCompletionSchemas.mockImplementation((...args: unknown[]) => (args[1] === "OTHER_DB" ? ["PUBLIC"] : []));
     expect((await provide())?.options.map((option) => option.label)).toEqual(["PUBLIC"]);
-    expect(store.refreshCompletionSchemas).toHaveBeenCalledWith("connection", "OTHER_DB", expect.any(Function));
+    expect(store.refreshCompletionSchemas).toHaveBeenCalledWith("connection", "OTHER_DB");
   });
 });
 
@@ -818,48 +573,6 @@ describe("QueryEditor completion provider ownership", () => {
     const typed = provide(false);
     await vi.advanceTimersByTimeAsync(100);
     expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
-  });
-
-  it("skips an Oracle whitespace edit and reuses the session owner after manual and typed completion", async () => {
-    let resolveOwner!: (value: { rows: string[][] }) => void;
-    completionApi.executeQuery.mockReturnValue(
-      new Promise((resolve) => {
-        resolveOwner = resolve;
-      }),
-    );
-    const { completion, currentView, provide, startCompletion, store } = createHarness({ databaseType: "oracle", dialect: "oracle", schema: "APP", clientSessionId: "session", modelValue: "SELECT * FROM" });
-    store.listCompletionTables.mockResolvedValue([{ name: "EMPLOYEES", schema: "SALES", type: "table" }]);
-
-    const typeText = (text: string) => {
-      const from = currentView.state.selection.main.head;
-      currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
-      completion.scheduleDeferredCompletionTrigger(currentView, text);
-    };
-
-    typeText(" ");
-    expect(await provide(false)).toBeNull();
-    await vi.advanceTimersByTimeAsync(50);
-    expect(startCompletion).not.toHaveBeenCalled();
-    expect(completionApi.executeQuery).not.toHaveBeenCalled();
-
-    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
-    const manual = provide();
-    await vi.advanceTimersByTimeAsync(250);
-    expect(completion.metadataLoading.value).toBe(true);
-    resolveOwner({ rows: [["SALES"]] });
-    await vi.advanceTimersByTimeAsync(50);
-    expect((await manual)?.options.map((option) => option.label)).toContain("EMPLOYEES");
-    expect(completion.metadataLoading.value).toBe(false);
-
-    completion.activeOrigin = null;
-    startCompletion.mockClear();
-    typeText("emp");
-    await vi.advanceTimersByTimeAsync(50);
-    expect(startCompletion).toHaveBeenCalledExactlyOnceWith(currentView);
-    const typed = provide(false);
-    await vi.advanceTimersByTimeAsync(50);
-    expect((await typed)?.options.map((option) => option.label)).toContain("EMPLOYEES");
-    expect(completionApi.executeQuery).toHaveBeenCalledOnce();
   });
 
   it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {
@@ -1254,48 +967,6 @@ describe.each([false, true])("bare alias-dot column resolution (semantic=%s)", (
 describe("Oracle SQL column completion case-insensitivity and live refresh (#15212)", () => {
   beforeEach(() => vi.useRealTimers());
 
-  it.each([false, true])("shows columns on the first explicit call for a bare Oracle alias (cached=%s)", async (cached) => {
-    const { provide, store, completion } = createHarness({ databaseType: "oracle", dialect: "oracle", database: "ORCL", schema: "APP", modelValue: "SELECT * FROM employees e WHERE e." });
-    const column = { name: "EMPLOYEE_ID", table: "EMPLOYEES", schema: "APP", dataType: "NUMBER" };
-    store.lookupLocalCompletionTables.mockReturnValue([{ name: "EMPLOYEES", schema: "APP", type: "table" }]);
-    if (cached) store.lookupLocalCompletionColumns.mockReturnValue([column]);
-    else store.listCompletionColumns.mockResolvedValue([column]);
-
-    expect((await provide(true))?.options.map((option) => option.label)).toContain("EMPLOYEE_ID");
-    expect(store.listCompletionColumns.mock.calls.map((call) => (call as unknown[]).slice(0, 4))).toEqual(cached ? [] : [["connection", "ORCL", "employees", "APP"]]);
-    expect(store.refreshCompletionColumns).not.toHaveBeenCalled();
-    expect(completion.metadataLoading.value).toBe(false);
-  });
-
-  it("shows the complete cached table directory without starting a refresh", async () => {
-    const { provide, store, completion } = createHarness({ databaseType: "oracle", dialect: "oracle", database: "ORCL", schema: "APP", modelValue: "SELECT * FROM APP.emp" });
-    const tables: SqlCompletionTable[] = [{ name: "EMPLOYEES", schema: "APP", type: "table" }];
-    store.lookupLocalCompletionTables.mockReturnValue(tables);
-    store.lookupCompleteCompletionTables.mockReturnValue(tables);
-    expect((await provide())?.options.map((option) => option.label)).toContain("EMPLOYEES");
-    expect(store.listCompletionTables).not.toHaveBeenCalled();
-    expect(store.refreshCompletionTables).not.toHaveBeenCalled();
-    expect(completion.metadataLoading.value).toBe(false);
-  });
-
-  it.each([
-    ["a", "APP_ID"],
-    ["b", "MIXED_CASE_ID"],
-  ])("keeps the %s alias bound to its own Oracle schema", async (alias, expectedColumn) => {
-    const marker = "$cursor";
-    const sql = `SELECT ${alias}.${marker} FROM employees a JOIN "App".employees b ON 1=1`;
-    const { provide, currentView, store } = createHarness({ databaseType: "oracle", dialect: "oracle", database: "ORCL", schema: "APP", modelValue: sql.replace(marker, "") });
-    currentView.dispatch({ selection: { anchor: sql.indexOf(marker) } });
-    store.lookupLocalCompletionColumns.mockImplementation((...args: unknown[]) => {
-      const schema = String(args[3]);
-      return [{ name: schema === "App" ? "MIXED_CASE_ID" : "APP_ID", table: "EMPLOYEES", schema }];
-    });
-
-    const result = await provide();
-    expect(result?.options.filter((option) => option.type === "column").map((option) => option.label)).toEqual([expectedColumn]);
-    expect(store.listCompletionColumns).not.toHaveBeenCalled();
-  });
-
   it("passes unquoted table/schema quote flags to local column lookup and matches Oracle cache case-insensitively", async () => {
     const { provide, store, metadata } = createHarness(
       {
@@ -1316,7 +987,7 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
 
     // Reusing cached metadata under uppercase HR.EMPLOYEES succeeds case-insensitively.
     metadata.cachedColumnsByTable.clear();
-    metadata.cachedColumnsByTable.set(metadata.completionCacheKey({ name: "EMPLOYEES", schema: "HR" }), [{ name: "CUSTOMER_ID", table: "EMPLOYEES", schema: "HR", dataType: "NUMBER" }]);
+    metadata.cachedColumnsByTable.set("HR.EMPLOYEES", [{ name: "CUSTOMER_ID", table: "EMPLOYEES", schema: "HR", dataType: "NUMBER" }]);
     const second = await provide(false);
     expect(second?.options.map((option) => option.label)).toContain("CUSTOMER_ID");
   });
@@ -1336,7 +1007,6 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
     );
     settings.editorSettings.snippets = [{ id: "case-when", label: "case when", prefix: "case", body: "CASE WHEN ${1:cond} THEN ${2:val} END" }];
     runtime.codeMirrorCompletionStatus = () => "active";
-    const dispatch = vi.spyOn(currentView, "dispatch");
     let resolveRefresh!: (columns: SqlCompletionColumn[]) => void;
     store.refreshCompletionColumns.mockImplementationOnce(
       () =>
@@ -1348,13 +1018,12 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
     // Local result returns snippets immediately without blocking typing.
     const initial = await provide(false);
     expect(initial?.options.some((option) => option.type === "snippet")).toBe(true);
-    expect(store.refreshCompletionColumns).toHaveBeenCalledWith("connection", "ORCL", "employees", "hr", expect.objectContaining({ tableQuoted: false, schemaQuoted: false }), undefined, expect.any(Function));
+    expect(store.refreshCompletionColumns).toHaveBeenCalledWith("connection", "ORCL", "employees", "hr", expect.objectContaining({ tableQuoted: false, schemaQuoted: false }), undefined);
 
     // Once background column load resolves, active completion refreshes and now serves columns.
     resolveRefresh([{ name: "CREATED_BY", table: "EMPLOYEES", schema: "HR", dataType: "VARCHAR2" }]);
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(dispatch).toHaveBeenCalledWith({ userEvent: "input.type.dbxCompletionRefresh" });
-    expect(startCompletion).not.toHaveBeenCalled();
+    expect(startCompletion).toHaveBeenCalledWith(currentView);
     const refreshed = await provide(false);
     expect(refreshed?.options.map((option) => option.label)).toContain("CREATED_BY");
   });
@@ -1374,7 +1043,6 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
       true,
     );
     runtime.codeMirrorCompletionStatus = () => "active";
-    const dispatch = vi.spyOn(currentView, "dispatch");
     store.listCompletionTables.mockResolvedValue([{ name: "SYS_USER", schema: "YJ1235", type: "table" }]);
     let resolveRefresh!: (tables: SqlCompletionTable[]) => void;
     store.refreshCompletionTables.mockImplementationOnce(
@@ -1399,8 +1067,7 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
     ];
     store.lookupLocalCompletionTables.mockReturnValue(refreshedTables);
     resolveRefresh(refreshedTables);
-    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith({ userEvent: "input.type.dbxCompletionRefresh" }));
-    expect(startCompletion).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(startCompletion).toHaveBeenCalledWith(currentView));
   });
 
   it("prefers the active Dameng schema over another cached schema for unqualified table columns (#15630)", async () => {
@@ -1423,7 +1090,7 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
 
     const result = await provide(true);
     expect(result?.options.map((option) => option.label)).toContain("id");
-    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "", "sys_user", "YJ1235", expect.objectContaining({ tableQuoted: false }), undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
+    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "", "sys_user", "YJ1235", expect.objectContaining({ tableQuoted: false }), undefined);
   });
 
   it("does not query routine objects for Dameng table alias qualifiers when completing columns (#15630)", async () => {
@@ -1448,7 +1115,7 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
     const result = await provide(true);
     expect(result?.options.map((option) => option.label)).toContain("id");
     expect(store.listCompletionObjects).not.toHaveBeenCalled();
-    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "", "SYS_USER", "YJ1235", expect.objectContaining({ tableQuoted: false, schemaQuoted: false }), undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
+    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "", "SYS_USER", "YJ1235", expect.objectContaining({ tableQuoted: false, schemaQuoted: false }), undefined);
   });
 });
 
@@ -1510,5 +1177,69 @@ describe("unexecuted local DDL completion", () => {
     const { provide } = harnessAtMarker('CREATE TABLE "Mixed" ("Id" BIGINT);\nCREATE TABLE "mixed" ("other" TEXT);\nSELECT * FROM |');
     const result = await provide(false);
     expect(result?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["Mixed", "mixed"]));
+  });
+});
+
+describe("auto-alias column prefix acceptance (#16222)", () => {
+  beforeEach(() => vi.useRealTimers());
+
+  const userDetailColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "user_detail", dataType: "bigint" },
+    { name: "user_id", table: "user_detail", dataType: "bigint" },
+    { name: "user_name", table: "user_detail", dataType: "varchar(64)" },
+    { name: "created_at", table: "user_detail", dataType: "datetime" },
+  ];
+
+  function setupAliasedQuery(markedSql: string, options: { autoAliasTables?: boolean; qualifyColumnCompletions?: boolean; databaseType?: "mysql" | "postgres" } = {}) {
+    const cursor = markedSql.indexOf("|");
+    const modelValue = markedSql.replace("|", "");
+    const databaseType = options.databaseType ?? "mysql";
+    const harness = createHarness({ databaseType, dialect: databaseType, modelValue }, undefined, true);
+    harness.settings.editorSettings.autoAliasTables = options.autoAliasTables ?? true;
+    (harness.settings.editorSettings as Record<string, unknown>).qualifyColumnCompletions = options.qualifyColumnCompletions ?? true;
+    harness.store.lookupLocalCompletionColumns.mockReturnValue(userDetailColumns);
+    harness.store.listCompletionColumns.mockResolvedValue(userDetailColumns);
+    harness.currentView.dispatch({ selection: { anchor: cursor } });
+    return { ...harness, cursor };
+  }
+
+  it.each([
+    ["SELECT", "SELECT u|\nFROM user_detail t\nWHERE user_id = 610106680;", "t.user_id", "SELECT t.user_id\nFROM user_detail t\nWHERE user_id = 610106680;"],
+    ["WHERE", "SELECT id, user_id\nFROM user_detail t\nWHERE u|", "t.user_id", "SELECT id, user_id\nFROM user_detail t\nWHERE t.user_id"],
+    ["ORDER BY", "SELECT id\nFROM user_detail t\nORDER BY c|", "t.created_at", "SELECT id\nFROM user_detail t\nORDER BY t.created_at"],
+    ["GROUP BY", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY |", "t.user_id", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY t.user_id"],
+  ])("inserts the table alias prefix when accepting a column completion in %s", async (_clause, markedSql, displayLabel, expectedDoc) => {
+    const { currentView, provide, cursor } = setupAliasedQuery(markedSql);
+    const result = await provide(true);
+    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+    expect(option).toBeDefined();
+    expect(typeof option?.apply).toBe("function");
+    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe(expectedDoc);
+  });
+
+  it("keeps column completions bare when autoAliasTables is disabled or alias prefix is already typed", async () => {
+    const disabled = setupAliasedQuery("SELECT * FROM user_detail t WHERE u|", { autoAliasTables: false });
+    const disabledResult = await disabled.provide(true);
+    const bareOption = disabledResult?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === "user_id");
+    expect(bareOption).toBeDefined();
+    (bareOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(disabled.currentView, bareOption, disabledResult!.from, disabled.cursor);
+    expect(disabled.currentView.state.doc.toString()).toBe("SELECT * FROM user_detail t WHERE user_id");
+
+    const explicit = setupAliasedQuery("SELECT * FROM user_detail t WHERE t.u|", { autoAliasTables: true });
+    const explicitResult = await explicit.provide(true);
+    const explicitOption = explicitResult?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === "user_id");
+    expect(explicitOption).toBeDefined();
+    (explicitOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(explicit.currentView, explicitOption, explicitResult!.from, explicit.cursor);
+    expect(explicit.currentView.state.doc.toString()).toBe("SELECT * FROM user_detail t WHERE t.user_id");
+  });
+
+  it("expands SELECT * with the single-table alias when autoAliasTables is enabled", async () => {
+    const { currentView, provide, cursor } = setupAliasedQuery("SELECT *| FROM user_detail t", { autoAliasTables: true, qualifyColumnCompletions: true });
+    const result = await provide(true);
+    const starOption = result?.options.find((candidate) => candidate.label === "* → columns");
+    expect(starOption).toBeDefined();
+    (starOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, starOption, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe("SELECT t.id, t.user_id, t.user_name, t.created_at FROM user_detail t");
   });
 });

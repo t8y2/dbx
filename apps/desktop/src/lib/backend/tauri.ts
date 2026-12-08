@@ -1921,14 +1921,6 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, _publicProof?: string): Promise<string | null> {
-  return invokeBackend("capture_postgres_schema_rename_target", { connectionId, endpoint });
-}
-
-export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
-  return invokeBackend("save_postgres_schema_rename_preferences", { update: { connectionId, database, oldName, newName, expected } });
-}
-
 export interface WriteUnlockState {
   remainingMs: number;
 }
@@ -2144,7 +2136,6 @@ export async function listObjects(
     executionId,
     ...(readOptions?.identityMode ? { identityMode: readOptions.identityMode } : {}),
     ...(readOptions?.lightweight !== undefined ? { lightweight: readOptions.lightweight } : {}),
-    ...(readOptions?.directoryPage ? { directoryPage: true } : {}),
     ...(options === true ? { exactIdentity: true } : {}),
   });
 }
@@ -2179,12 +2170,12 @@ export async function getEventInfo(connectionId: string, database: string, schem
   return invoke("get_event_info", { connectionId, database, schema, name });
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
-  return invoke("list_schemas", { connectionId, database, applyVisibleFilter, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
+  return invoke("list_schemas", { connectionId, database, applyVisibleFilter });
 }
 
-export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
-  return invoke("list_schema_infos", { connectionId, database, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
+export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
+  return invoke("list_schema_infos", { connectionId, database });
 }
 
 export async function getCustomTypeDetails(connectionId: string, database: string, schema: string, name: string): Promise<CustomTypeDetails> {
@@ -6276,6 +6267,7 @@ export interface SqlFileRequest {
   filePath: string;
   continueOnError: boolean;
   txnSessionId?: string;
+  mysqlDisableAutocommit?: boolean;
   selectedTables?: SqlFileTable[];
   partCooldownMs?: number;
   skipRelationalConstraints?: boolean;

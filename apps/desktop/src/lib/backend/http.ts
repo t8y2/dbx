@@ -620,14 +620,6 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, publicProof?: string): Promise<string | null> {
-  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint, publicProof });
-}
-
-export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
-  return post("/api/connection/postgres-schema-rename/preferences", { connectionId, database, oldName, newName, expected });
-}
-
 export async function unlockConnectionWrites(connectionId: string, durationSecs: number): Promise<number> {
   const state = await post<{ remainingMs: number }>("/api/connection/write-unlock", { connectionId, durationSecs });
   return state.remainingMs;
@@ -1381,12 +1373,12 @@ export async function deleteSchemaCachePrefix(prefix: string): Promise<void> {
   return del(`/api/schema/cache-prefix?${qs({ prefix })}`);
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
-  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined, show_system_schemas: showSystemSchemas })}`);
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
+  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined })}`);
 }
 
-export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
-  const schemas = await listSchemas(connectionId, database, false, showSystemSchemas);
+export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
+  const schemas = await listSchemas(connectionId, database);
   return schemas.map((name) => ({ name, comment: null }));
 }
 
@@ -1449,7 +1441,6 @@ export async function listObjects(
       execution_id: executionId,
       identity_mode: readOptions?.identityMode,
       lightweight: readOptions?.lightweight,
-      directory_page: readOptions?.directoryPage,
       exact_identity: options === true || undefined,
     })}`,
   );

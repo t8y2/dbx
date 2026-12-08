@@ -830,9 +830,9 @@ async function loadSchemaOptions() {
   loadingSchemas.value = true;
   try {
     await store.ensureConnected(connectionId);
-    const selection = await store.readVisibleSchemaSelection(connectionId, database);
+    const rawSchemas = await api.listSchemas(connectionId, database);
     if (requestId !== schemaOptionsRequestId) return;
-    const filtered = schemaOptionsForConnection(selection.names, store.getConfig(connectionId), database, selection.oracleMaintainedSchemas);
+    const filtered = schemaOptionsForConnection(rawSchemas, selectedConnection.value, database);
     const active = selectedSchema.value || targetSchema.value;
     if (active && !filtered.includes(active)) {
       schemaOptions.value = [active, ...filtered];

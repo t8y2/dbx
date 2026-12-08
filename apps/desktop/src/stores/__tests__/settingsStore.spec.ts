@@ -752,6 +752,16 @@ describe("normalizeEditorSettings", () => {
     }
   });
 
+  it("keeps connection tab titles on connection name by default and accepts user-at-connection", () => {
+    expect(normalizeEditorSettings({}).connectionTabTitleFormat).toBe("connection");
+    expect(DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "connection" }).connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "user-at-connection" }).connectionTabTitleFormat).toBe("user-at-connection");
+    for (const invalid of ["user@connection", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ connectionTabTitleFormat: invalid } as any).connectionTabTitleFormat).toBe("connection");
+    }
+  });
+
   it("remembers connection databases by default and sanitizes the stored map", () => {
     expect(normalizeEditorSettings({}).rememberConnectionDatabaseOnDelete).toBe(true);
     expect(normalizeEditorSettings({ rememberConnectionDatabaseOnDelete: false }).rememberConnectionDatabaseOnDelete).toBe(false);
@@ -2098,30 +2108,6 @@ describe("settingsStore persisted settings initialization", () => {
     expect(store.editorSettings.compactTabTitle).toBe(false);
     await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledTimes(2));
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ compactTabTitle: false, compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION }));
-  });
-
-  it("defaults to compact completion sources and reloads a saved opt-out", async () => {
-    let saved = { ...DEFAULT_EDITOR_SETTINGS };
-    const loadEditorSettings = vi.fn(async () => saved);
-    const saveEditorSettings = vi.fn(async (value: typeof saved) => {
-      saved = value;
-    });
-    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
-
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(normalizeEditorSettings({}).compactSqlCompletionSources).toBe(true);
-    expect(store.editorSettings.compactSqlCompletionSources).toBe(true);
-    await store.updateEditorSettingsAndPersist({ compactSqlCompletionSources: false });
-    expect(saved.compactSqlCompletionSources).toBe(false);
-
-    setActivePinia(createPinia());
-    const reloaded = useSettingsStore();
-    await reloaded.initEditorSettings();
-    expect(reloaded.editorSettings.compactSqlCompletionSources).toBe(false);
-    await reloaded.updateEditorSettingsAndPersist({ compactSqlCompletionSources: DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources });
-    expect(saved.compactSqlCompletionSources).toBe(true);
   });
 
   it("migrates the legacy 500ms completion delay to the 50ms default but keeps deliberate values", () => {

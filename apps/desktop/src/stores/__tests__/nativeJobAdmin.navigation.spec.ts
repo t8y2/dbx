@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   loadSchemaCache: vi.fn().mockResolvedValue(null),
   saveSchemaCache: vi.fn().mockResolvedValue(undefined),
   listSchemas: vi.fn().mockResolvedValue(["Owner"]),
-  listSchemaInfos: vi.fn().mockResolvedValue([{ name: "Owner" }]),
   listDatabases: vi.fn().mockResolvedValue([{ name: "DB" }]),
   saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
   checkConnectionHealth: vi.fn().mockResolvedValue(undefined),

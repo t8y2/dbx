@@ -41,7 +41,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: mocks.ensureConnected,
     getConfig: mocks.getConnectionConfig,
-    connectionIdentifierQuote: () => '"',
     recordConnectionLostError: vi.fn(),
   }),
 }));
@@ -950,21 +949,6 @@ describe("queryStore multi-statement errors", () => {
     await store.executeTabSql(tabA, "-- switch back\nALTER SESSION SET CURRENT_SCHEMA = APP");
     expect(store.tabs.find((tab) => tab.id === tabA)?.completionContextVersion).toBe(2);
     expect(mocks.executeMulti.mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([tabA, tabA, tabA]);
-  });
-
-  it("keeps a generated view tied to its selected target after a second selection", async () => {
-    mocks.getConnectionConfig.mockReturnValue({ id: "test", name: "Oracle", db_type: "oracle", database: "ORCL" });
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const store = useQueryStore();
-    const targets = ["FIRST", "SECOND"].map((schema) => ({ database: "ORCL", schema, nodeType: "group-views" as const }));
-    const id = store.openObjectTemplateCreation("test", targets)!;
-    store.selectObjectTemplateTarget(id, 0);
-    const tab = store.tabs.find((item) => item.id === id)!;
-    const originalSql = tab.sql;
-    expect(originalSql).toMatch(/create\s+view/i);
-    store.selectObjectTemplateTarget(id, 1);
-    store.updateSchema(id, "SECOND");
-    expect(tab).toMatchObject({ schema: "FIRST", sql: originalSql, objectSource: { schema: "FIRST" } });
   });
 
   it("resolves the actual SAP HANA schema from the executing Agent session", async () => {

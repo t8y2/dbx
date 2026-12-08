@@ -3,42 +3,47 @@ import { sidebarUserAdminVisibility } from "@/lib/sidebar/sidebarUserAdminVisibi
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 describe("sidebar utility visibility", () => {
-  it("restores utility nodes only where the connection allows them", () => {
-    const nodes: TreeNode[] = [
-      { id: "a-users", type: "user-admin", label: "Users", connectionId: "a" },
-      { id: "b-users", type: "user-admin", label: "Users", connectionId: "b" },
-      { id: "b-sql", type: "saved-sql-root", label: "Queries", connectionId: "b" },
-    ];
-    const config = { id: "a", show_user_admin: false } as ConnectionConfig;
-    const result = sidebarUserAdminVisibility(nodes, (id) => (id === "a" ? config : undefined), [config], true);
-    expect(result.nodes.map((node) => node.id)).toEqual(["b-users", "b-sql"]);
-    expect([...result.hiddenNodeIds]).toEqual(["a-users"]);
+  const entries = [
+    ["oracle-db-links", "show_database_links"],
+    ["database-job-admin", "show_native_jobs"],
+    ["dameng-job-admin", "show_native_jobs"],
+    ["user-admin", "show_user_admin"],
+    ["xugu-user-admin", "show_user_admin"],
+  ] as const;
+
+  it.each(entries)("applies %s connection opt-outs without mutating the live tree", (type, field) => {
+    for (const override of [undefined, false, true]) {
+      const utility: TreeNode = { id: "entry", type, label: "tool", connectionId: "c1", children: [{ id: "child", type: "oracle-db-link", label: "link", connectionId: "c1" }] };
+      const nodes: TreeNode[] = [{ id: "c1", type: "connection", label: "connection", children: [utility], hiddenChildren: [utility] }];
+      const config = { id: "c1", [field]: override } as ConnectionConfig;
+      const result = sidebarUserAdminVisibility(nodes, () => config);
+      const visible = override !== false;
+      expect(result.nodes[0].children).toHaveLength(visible ? 1 : 0);
+      expect(result.nodes[0].hiddenChildren).toHaveLength(visible ? 1 : 0);
+      expect(result.hiddenNodeIds.has("entry")).toBe(!visible);
+      expect(result.hiddenNodeIds.has("child")).toBe(!visible);
+      expect(nodes[0].children).toEqual([utility]);
+      const restored = sidebarUserAdminVisibility(nodes, () => undefined);
+      expect(restored.nodes).toBe(nodes);
+    }
   });
 
-  it("drops retired management groups from visible and hidden cached children without mutating the source", () => {
-    const utility: TreeNode = { id: "entry", type: "connection-extensions", label: "tool", connectionId: "c1", children: [{ id: "child", type: "user-admin", label: "users", connectionId: "c1" }] };
-    const nodes: TreeNode[] = [{ id: "c1", type: "connection", label: "connection", children: [utility], hiddenChildren: [utility] }];
-    const result = sidebarUserAdminVisibility(nodes).nodes;
-    expect(result[0].children).toEqual([]);
-    expect(result[0].hiddenChildren).toEqual([]);
-    expect(nodes[0].children).toEqual([utility]);
+  it("keeps opt-outs scoped to their connection", () => {
+    const nodes: TreeNode[] = ["c1", "c2"].map((connectionId) => ({ id: connectionId, connectionId, type: "database-job-admin", label: "jobs" }));
+    const result = sidebarUserAdminVisibility(nodes, (id) => ({ id, show_native_jobs: id === "c1" ? false : undefined }) as ConnectionConfig);
+    expect(result.nodes.map((node) => node.id)).toEqual(["c2"]);
   });
 
-  it("strips saved-query shortcuts without modifying their original file nodes", () => {
-    const file: TreeNode = { id: "file", type: "saved-sql-file", label: "Saved SQL", savedSqlId: "retained-file" };
-    const nodes: TreeNode[] = [{ id: "DB", type: "database", label: "DB", children: [{ id: "queries", type: "saved-sql-root", label: "Queries", children: [file] }] }];
-    expect(sidebarUserAdminVisibility(nodes).nodes[0].children).toEqual([]);
-    expect(nodes[0].children![0].children).toEqual([file]);
-    expect(file.savedSqlId).toBe("retained-file");
-  });
-
-  it("retains real PostgreSQL extensions, event triggers, tablespaces and Oracle object groups", () => {
-    const nodes: TreeNode[] = ["group-extensions", "group-event-triggers", "group-tablespaces", "oracle-db-links"].map((type) => ({ id: type, connectionId: "c1", type: type as TreeNode["type"], label: type }));
-    expect(sidebarUserAdminVisibility(nodes).nodes).toBe(nodes);
-  });
-
-  it("removes old ungrouped management shortcuts while preserving adjacent objects", () => {
-    const nodes: TreeNode[] = ["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "process-list", "server-dashboard", "table"].map((type) => ({ id: type, type: type as TreeNode["type"], label: type }));
-    expect(sidebarUserAdminVisibility(nodes).nodes.map((node) => node.type)).toEqual(["table"]);
+  it("returns the tree untouched when no connection opts out, and still filters when one does", () => {
+    const jobs: TreeNode = { id: "jobs", connectionId: "c1", type: "database-job-admin", label: "jobs" };
+    const nodes: TreeNode[] = [{ id: "c1", connectionId: "c1", type: "connection", label: "c1", children: [jobs] }];
+    const visible = { id: "c1" } as ConnectionConfig;
+    const optedOut = { id: "c1", show_native_jobs: false } as ConnectionConfig;
+    const untouched = sidebarUserAdminVisibility(nodes, () => visible, [visible]);
+    expect(untouched.nodes).toBe(nodes);
+    expect(untouched.hiddenNodeIds.size).toBe(0);
+    const filtered = sidebarUserAdminVisibility(nodes, () => optedOut, [optedOut]);
+    expect(filtered.nodes[0].children).toEqual([]);
+    expect(filtered.hiddenNodeIds.has("jobs")).toBe(true);
   });
 });

@@ -7,12 +7,19 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { canSaveVisibleDatabaseSelection, connectionUsesVisibleSchemaFilter, databaseNameMatchesVisiblePatterns, filterDatabaseNamesForVisiblePicker, MATCH_ALL_VISIBLE_DATABASE_PATTERN, parseVisibleDatabasePatternsInput, visibleNameMatchesSearch } from "@/lib/database/visibleDatabases";
+import {
+  canSaveVisibleDatabaseSelection,
+  connectionUsesVisibleSchemaFilter,
+  databaseNameMatchesVisiblePatterns,
+  filterDatabaseNamesForVisiblePicker,
+  filterSchemaNamesForVisiblePicker,
+  MATCH_ALL_VISIBLE_DATABASE_PATTERN,
+  normalizeVisibleDatabaseSelection,
+  parseVisibleDatabasePatternsInput,
+  visibleNameMatchesSearch,
+} from "@/lib/database/visibleDatabases";
 import { initialVisibleDatabaseDialogSelection, resolveVisibleDatabaseSaveAction, visibleDatabaseFilterShowsNothing, visibleDatabasePatternMatches, visibleDatabasePatternsWithoutMatchAll } from "./visibleDatabasesDialogState";
 import * as api from "@/lib/backend/api";
-import SchemaSelectionList from "./SchemaSelectionList.vue";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { loadSchemaSelection } from "@/lib/database/schemaSelection";
 
 const props = defineProps<{
   open: boolean;
@@ -38,8 +45,6 @@ const searchText = ref("");
 const showSystemDatabases = ref(false);
 const isLoading = ref(false);
 const errorMessage = ref("");
-const schemaSystemNames = ref<ReadonlySet<string>>();
-const schemaInitialSelection = ref<string[]>([]);
 
 const connection = computed(() => connectionStore.getConfig(props.connectionId));
 const filterMode = computed<FilterMode>(() => (connectionUsesVisibleSchemaFilter(connection.value) ? "schema" : "database"));
@@ -54,7 +59,7 @@ const showSystemObjectsKey = computed(() => (isSchemaFilterMode.value ? "visible
 const searchHintKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.searchWildcardHint" : "visibleDatabases.searchWildcardHint"));
 const searchMatchCountKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.searchMatchCount" : "visibleDatabases.searchMatchCount"));
 const defaultObjectNames = computed(() => {
-  if (isSchemaFilterMode.value) return objectNames.value;
+  if (isSchemaFilterMode.value) return filterSchemaNamesForVisiblePicker(objectNames.value, connection.value);
   return filterDatabaseNamesForVisiblePicker(objectNames.value, connection.value);
 });
 const listedObjectNames = computed(() => (showSystemDatabases.value ? objectNames.value : defaultObjectNames.value));
@@ -73,9 +78,12 @@ const patternMatchedNames = computed(() => visibleDatabasePatternMatches(objectN
 const showsNothing = computed(() => visibleDatabaseFilterShowsNothing(selectedNames.value, userPatterns.value, patternMatchedNames.value));
 const selectedCount = computed(() => listedObjectNames.value.filter((name) => selectedNames.value.has(name) || patternMatchedNames.value.has(name)).length);
 const totalCount = computed(() => listedObjectNames.value.length);
-const canSaveSelection = computed(() => isSchemaFilterMode.value || canSaveVisibleDatabaseSelection([...selectedNames.value], userPatterns.value));
+const canSaveSelection = computed(() => canSaveVisibleDatabaseSelection([...selectedNames.value], userPatterns.value));
 const hasSystemObjects = computed(() => defaultObjectNames.value.length < objectNames.value.length);
 const showAllDisabled = computed(() => {
+  if (isSchemaFilterMode.value) {
+    return !connection.value?.visible_schemas?.[databaseKey.value];
+  }
   return !Array.isArray(connection.value?.visible_databases) && parsedPatterns.value.length === 0;
 });
 
@@ -90,7 +98,6 @@ watch(
 );
 
 watch(showSystemDatabases, (show) => {
-  if (isSchemaFilterMode.value) return;
   if (show) return;
   const visible = new Set(listedObjectNames.value);
   selectedNames.value = new Set([...selectedNames.value].filter((name) => visible.has(name)));
@@ -105,8 +112,9 @@ async function loadDatabases() {
     connectionStore.recordPrimaryVisibleObjectNames(props.connectionId, names);
     objectNames.value = names;
     showSystemDatabases.value = false;
+    const configured = isSchemaFilterMode.value ? connection.value?.visible_schemas?.[databaseKey.value] : connection.value?.visible_databases;
     patternInput.value = isSchemaFilterMode.value ? "" : (connection.value?.visible_database_patterns?.join(", ") ?? "");
-    const initialSelection = isSchemaFilterMode.value ? schemaInitialSelection.value : initialVisibleDatabaseDialogSelection(names, connection.value);
+    const initialSelection = isSchemaFilterMode.value ? (Array.isArray(configured) ? normalizeVisibleDatabaseSelection(configured, names) : listedObjectNames.value) : initialVisibleDatabaseDialogSelection(names, connection.value);
     selectedNames.value = new Set(initialSelection);
     const defaultVisible = new Set(defaultObjectNames.value);
     showSystemDatabases.value = initialSelection.some((name) => !defaultVisible.has(name));
@@ -124,10 +132,7 @@ async function loadObjectNames(): Promise<string[]> {
   const config = connection.value;
   if (isSchemaFilterMode.value) {
     await connectionStore.ensureConnected(props.connectionId);
-    const result = await loadSchemaSelection(props.connectionId, config?.database || "", config ?? {});
-    schemaSystemNames.value = result.systemNames;
-    schemaInitialSelection.value = result.selected;
-    return result.names;
+    return api.listSchemas(props.connectionId, config?.database || "");
   }
   await connectionStore.ensureConnected(props.connectionId);
   if (config?.db_type === "redis") {
@@ -154,7 +159,7 @@ function selectAll() {
 }
 
 function selectFiltered() {
-  selectedNames.value = new Set([...(isSchemaFilterMode.value ? selectedNames.value : []), ...filteredObjectNames.value]);
+  selectedNames.value = new Set(filteredObjectNames.value);
 }
 
 function clearSelection() {
@@ -162,7 +167,9 @@ function clearSelection() {
 }
 
 async function showAllDatabases() {
-  if (showSystemDatabases.value && hasSystemObjects.value) {
+  if (isSchemaFilterMode.value) {
+    await connectionStore.clearVisibleSchemas(props.connectionId, databaseKey.value);
+  } else if (showSystemDatabases.value && hasSystemObjects.value) {
     // 未筛选时系统库默认隐藏；用全匹配通配符保留“显示全部（含系统库）”，
     // 同时不冻结当前库名，之后新建的库仍会自动出现。
     await connectionStore.setVisibleDatabaseFilter(props.connectionId, undefined, [MATCH_ALL_VISIBLE_DATABASE_PATTERN]);
@@ -175,7 +182,7 @@ async function showAllDatabases() {
 async function saveSelection() {
   if (!canSaveSelection.value) return;
   if (isSchemaFilterMode.value) {
-    await connectionStore.setVisibleSchemas(props.connectionId, databaseKey.value, [...selectedNames.value], { names: objectNames.value, systemNames: schemaSystemNames.value ?? new Set() });
+    await connectionStore.setVisibleSchemas(props.connectionId, databaseKey.value, normalizeVisibleDatabaseSelection([...selectedNames.value], objectNames.value));
     emit("update:open", false);
     return;
   }
@@ -243,7 +250,7 @@ async function saveSelection() {
           <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading" @click="clearSelection">
             {{ t("visibleDatabases.clear") }}
           </button>
-          <button v-if="!isSchemaFilterMode" class="hover:text-foreground disabled:opacity-50" :disabled="isLoading || showAllDisabled" @click="showAllDatabases">
+          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading || showAllDisabled" @click="showAllDatabases">
             {{ t("visibleDatabases.showAll") }}
           </button>
         </div>
@@ -255,13 +262,12 @@ async function saveSelection() {
         {{ t("visibleDatabases.patternsNoMatch") }}
       </p>
 
-      <label v-if="!isSchemaFilterMode && hasSystemObjects" class="flex h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground">
+      <label v-if="hasSystemObjects" class="flex h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground">
         <input v-model="showSystemDatabases" type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="isLoading || !!errorMessage" />
         <span>{{ t(showSystemObjectsKey) }}</span>
       </label>
 
-      <SchemaSelectionList v-if="isSchemaFilterMode && !isLoading && !errorMessage" v-model="selectedNames" :names="objectNames" :database-type="effectiveDatabaseTypeForConnection(connection)" :system-names="schemaSystemNames" :search="searchText" />
-      <div v-else class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
+      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoading" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}

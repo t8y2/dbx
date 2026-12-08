@@ -53,8 +53,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     getConfig: () => connection,
     ensureConnected: vi.fn().mockResolvedValue(undefined),
-    schemaChoiceRevision: () => 0,
-    readVisibleSchemaSelection: vi.fn().mockResolvedValue({ visibleNames: ["public"] }),
     tableNameFilterForScope: () => undefined,
     orderByPinnedTreeNodes: (rows: unknown[]) => rows,
   }),

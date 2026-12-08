@@ -3,19 +3,6 @@ import { orderSidebarConnectionUtilitiesForDisplay, sortSidebarTreeChildrenForPa
 import type { TreeNode } from "@/types/database";
 
 describe("Oracle sidebar ordering", () => {
-  it("keeps extensions ahead of schemas in both ordering paths without moving saved queries", () => {
-    const children: TreeNode[] = [
-      { id: "z", type: "schema", label: "Z" },
-      { id: "ext", type: "connection-extensions", label: "zzz extensions" },
-      { id: "a", type: "schema", label: "A" },
-      { id: "sql", type: "saved-sql-root", label: "sql" },
-    ];
-    const sorted = sortSidebarTreeChildrenForParent({ type: "connection" }, children, "oracle");
-    expect(sorted.map((node) => node.id)).toEqual(["sql", "ext", "a", "z"]);
-    const projected = orderSidebarConnectionUtilitiesForDisplay([{ id: "c", type: "connection", label: "c", children }]);
-    expect(projected[0].children!.map((node) => node.id)).toEqual(["sql", "ext", "z", "a"]);
-    expect(children.map((node) => node.id)).toEqual(["z", "ext", "a", "sql"]);
-  });
   it("projects an already-loaded grouped connection without changing schema order, nested objects, or the live tree", () => {
     const children: TreeNode[] = [
       { id: "links", type: "oracle-db-links", label: "links" },

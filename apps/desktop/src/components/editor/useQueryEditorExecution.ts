@@ -13,6 +13,8 @@ interface RequestExecuteOptions {
   bypassPicker?: boolean;
   openInNewResultTab?: boolean;
   forceExecuteAll?: boolean;
+  /** This run gets no client-side deadline (long Oracle scripts). */
+  noClientTimeout?: boolean;
 }
 
 interface QueryEditorExecutionOptions {
@@ -23,7 +25,7 @@ interface QueryEditorExecutionOptions {
   executionViewportOwnership: ReturnType<typeof createQueryEditorExecutionViewportOwnership>;
   sqlStatementParameterOptions: () => Parameters<typeof buildExecutionCandidates>[3];
   setPreviewRange: (range: { from: number; to: number } | null) => void;
-  emitExecutionRequest: (source: SqlExecutionOverride, openInNewResultTab?: boolean) => void;
+  emitExecutionRequest: (source: SqlExecutionOverride, openInNewResultTab?: boolean, noClientTimeout?: boolean) => void;
   onExecute: (source: SqlExecutionOverride) => void;
 }
 
@@ -76,7 +78,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     const selection = currentView.state.selection.main;
     if (!options.ignoreSelection && !options.forceExecuteAll && !selection.empty) {
       // Has manual selection → execute directly, skip picker.
-      emitExecutionRequest(sqlExecutionSnapshotFromView(currentView), options.openInNewResultTab);
+      emitExecutionRequest(sqlExecutionSnapshotFromView(currentView), options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
     if (!supportsExecutionTargetPicker(props.databaseType)) {
@@ -87,7 +89,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
             to: currentView.state.doc.length,
           })
         : sqlExecutionSnapshotFromView(currentView);
-      emitExecutionRequest(snapshot, options.openInNewResultTab);
+      emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
     // No selection → resolve the execution target, optionally via the picker.
@@ -98,7 +100,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     if (candidates.length === 0) {
       if (executeMode === "current") toast(t("editor.noExecutableStatementAtCursor"), 3000);
       else if (doc.trim()) {
-        emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, { sql: doc, from: 0, to: doc.length }), options.openInNewResultTab);
+        emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, { sql: doc, from: 0, to: doc.length }), options.openInNewResultTab, options.noClientTimeout);
       }
       return true;
     }
@@ -127,7 +129,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // configured "current" target alone no longer describes them all.
     const hasNestedCandidates = candidates.some((item) => item.kind === "nested");
     if (options.bypassPicker || options.forceExecuteAll || !settingsStore.editorSettings.showExecutionTargetPicker || (!hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions) && !hasNestedCandidates)) {
-      emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab);
+      emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
     closePicker();

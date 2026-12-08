@@ -4282,6 +4282,7 @@ export default withEnglishFallback({
     homeRecentObjects: "最近物件",
     homeRecentCommands: "最近指令",
     homeNoRecentWork: "目前沒有最近工作，請從上方的捷徑開始。",
+    searchingRemote: "正在搜尋資料庫物件…",
   },
   explain: {
     copyRaw: "複製 {format}",

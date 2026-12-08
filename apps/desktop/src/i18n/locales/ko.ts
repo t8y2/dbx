@@ -4258,6 +4258,7 @@ export default withEnglishFallback({
     homeRecentObjects: "최근 객체",
     homeRecentCommands: "최근 명령",
     homeNoRecentWork: "최근 작업이 없습니다. 위의 바로 가기에서 시작하세요",
+    searchingRemote: "데이터베이스 개체를 검색하는 중…",
   },
   explain: {
     copyRaw: "{format} 복사",

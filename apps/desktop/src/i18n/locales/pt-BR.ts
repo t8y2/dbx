@@ -4462,6 +4462,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Objetos recentes",
     homeRecentCommands: "Comandos recentes",
     homeNoRecentWork: "Ainda não há atividade recente. Comece com um dos atalhos acima.",
+    searchingRemote: "Pesquisando objetos do banco de dados…",
   },
   explain: {
     copyRaw: "Copiar {format}",

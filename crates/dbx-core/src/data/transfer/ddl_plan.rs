@@ -45,7 +45,7 @@ pub(super) async fn prepare_table_ddl(
         )
         .await
         .map_err(|error| format!("Cannot read complete MySQL DDL for '{table}': {error}"))?;
-        return mysql_xugu::prepare(&ddl, columns, &request.target_schema, target_table);
+        return mysql_xugu::prepare(&ddl, columns, &request.target_schema, target_table, request.strip_not_null);
     }
     if oracle_xugu::is_pair(source_db_type, target_db_type) {
         let ddl = oracle_xugu::source_ddl(state, request, source_pool_key, table).await?;
@@ -57,6 +57,7 @@ pub(super) async fn prepare_table_ddl(
             &request.target_schema,
             target_table,
             table_comment,
+            request.strip_not_null,
         );
     }
     let source_columns = if request.has_package_selection() {
@@ -119,8 +120,9 @@ pub(super) async fn prepare_table_ddl(
         source_driver_profile.as_deref(),
         target_driver_profile.as_deref(),
         target_table == table && request.preserves_column_names(),
-    ) && (request.quote_target_column_names
-        || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
+    ) && !request.strip_not_null
+        && (request.quote_target_column_names
+            || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
 
     // A rebuild recreates the source structure exactly. When the structure comes from
     // the source DDL (the `can_reuse` path) the column list is only used for data
@@ -310,6 +312,7 @@ pub(super) async fn prepare_table_ddl(
             table_comment,
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
+            request.strip_not_null,
         )
     };
 
@@ -348,6 +351,7 @@ pub(super) async fn prepare_table_ddl(
             "sourceDdl": source_definition,
             "sourceDriverProfile": source_driver_profile,
             "targetDriverProfile": target_driver_profile,
+            "stripNotNull": request.strip_not_null,
         })
     });
     Ok(PreparedTableDdl { ddl, reused_source_ddl, deferred_fk_alters, deferred_fk_names, source_evidence })

@@ -1440,6 +1440,7 @@ async fn live_sqlserver_transfer_table_skips_rowversion_insert_column() {
         target_table_name_case: dbx_core::transfer::TransferTableNameCase::Upper,
         target_column_name_case: dbx_core::transfer::TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
         ownership_policy: dbx_core::transfer::TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };

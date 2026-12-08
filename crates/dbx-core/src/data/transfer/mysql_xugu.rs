@@ -164,6 +164,7 @@ pub(super) fn prepare(
     columns: &[db::ColumnInfo],
     schema: &str,
     table: &str,
+    strip_not_null: bool,
 ) -> Result<ddl_plan::PreparedTableDdl, String> {
     if sql.contains('\0') || schema.contains('\0') || table.contains('\0') {
         return Err("MySQL DDL contains NUL characters; refusing unsafe Xugu SQL text".into());
@@ -198,6 +199,17 @@ pub(super) fn prepare(
         .map(|c| c[1].parse::<i64>().map_err(|_| "MySQL auto-increment seed exceeds Xugu identity range".to_string()))
         .transpose()?
         .unwrap_or(1);
+    let mut primary_key_columns: std::collections::BTreeSet<String> =
+        columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.clone()).collect();
+    for constraint in &create.constraints {
+        if let TableConstraint::PrimaryKey(key) = constraint {
+            for col in &key.columns {
+                if let Expr::Identifier(ident) = &col.column.expr {
+                    primary_key_columns.insert(ident.value.clone());
+                }
+            }
+        }
+    }
     let mut lines = Vec::new();
     let mut post = Vec::new();
     for definition in &create.columns {
@@ -205,6 +217,8 @@ pub(super) fn prepare(
             .iter()
             .find(|c| c.name == definition.name.value)
             .ok_or_else(|| format!("Missing MySQL metadata for column '{}'", definition.name.value))?;
+        let is_primary_key = primary_key_columns.contains(&column.name)
+            || definition.options.iter().any(|option| matches!(option.option, ColumnOption::PrimaryKey(_)));
         let mapped = column_type(column)?;
         let name = quote(&column.name);
         let mut line = format!("  {name} {mapped}");
@@ -218,7 +232,8 @@ pub(super) fn prepare(
         }
         for option in &definition.options {
             match &option.option {
-                ColumnOption::NotNull => line.push_str(" NOT NULL"),
+                ColumnOption::NotNull if !strip_not_null || is_primary_key => line.push_str(" NOT NULL"),
+                ColumnOption::NotNull => {}
                 ColumnOption::Null => line.push_str(" NULL"),
                 ColumnOption::Default(expr) => {
                     line.push_str(&format!(" DEFAULT {}", default_sql(expr, column, &mapped)?))
@@ -698,7 +713,7 @@ pub(crate) fn preflight<'a>(
                 table,
             )
             .await?;
-            prepare(&ddl, &columns, &request.target_schema, table)?;
+            prepare(&ddl, &columns, &request.target_schema, table, request.strip_not_null)?;
             let target_name = request.target_table_name(table);
             let target_tables = crate::schema::list_tables_core(
                 state,
@@ -782,6 +797,15 @@ mod tests {
 
     fn col(name: &str, kind: &str) -> db::ColumnInfo {
         db::ColumnInfo { name: name.into(), data_type: kind.into(), is_nullable: true, ..Default::default() }
+    }
+
+    fn prepare(
+        sql: &str,
+        columns: &[db::ColumnInfo],
+        schema: &str,
+        table: &str,
+    ) -> Result<ddl_plan::PreparedTableDdl, String> {
+        super::prepare(sql, columns, schema, table, false)
     }
 
     #[test]

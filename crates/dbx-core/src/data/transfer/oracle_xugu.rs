@@ -386,6 +386,7 @@ pub(super) fn prepare(
     target_schema: &str,
     target_table: &str,
     table_comment: Option<&str>,
+    strip_not_null: bool,
 ) -> Result<ddl_plan::PreparedTableDdl, String> {
     if [ddl, source_schema, source_table, target_schema, target_table]
         .iter()
@@ -397,10 +398,23 @@ pub(super) fn prepare(
     let (definition, indexes) = parse_source(ddl)?;
     let known: BTreeSet<_> = columns.iter().map(|column| column.name.clone()).collect();
     let full_table = format!("{}.{}", quote(target_schema), quote(target_table));
+    let mut primary_key_columns: BTreeSet<String> =
+        columns.iter().filter(|column| column.is_primary_key).map(|column| column.name.clone()).collect();
+    for constraint in &definition.constraints {
+        if let TableConstraint::PrimaryKey(key) = constraint {
+            for col in &key.columns {
+                if let Expr::Identifier(ident) = &col.column.expr {
+                    primary_key_columns.insert(effective(ident));
+                }
+            }
+        }
+    }
     let mut lines = Vec::new();
     for source in definition.columns {
         let name = effective(&source.name);
         let column = columns.iter().find(|column| column.name == name).ok_or("Missing Oracle column metadata")?;
+        let is_primary_key = primary_key_columns.contains(&name)
+            || source.options.iter().any(|option| matches!(option.option, ColumnOption::PrimaryKey(_)));
         let mapped = column_type(column)?;
         let declared =
             db::ColumnInfo { name: name.clone(), data_type: source.data_type.to_string(), ..Default::default() };
@@ -411,7 +425,8 @@ pub(super) fn prepare(
         for option in source.options {
             match option.option {
                 ColumnOption::Null => line.push_str(" NULL"),
-                ColumnOption::NotNull => line.push_str(" NOT NULL"),
+                ColumnOption::NotNull if !strip_not_null || is_primary_key => line.push_str(" NOT NULL"),
+                ColumnOption::NotNull => {}
                 ColumnOption::Default(expr) => line.push_str(&format!(" DEFAULT {}", default_sql(&expr, column)?)),
                 ColumnOption::Unique(unique) if unique.characteristics.is_none() => line.push_str(" UNIQUE"),
                 ColumnOption::PrimaryKey(key) if key.characteristics.is_none() => line.push_str(" PRIMARY KEY"),
@@ -763,7 +778,16 @@ pub(crate) fn preflight<'a>(
             }
             let ddl = source_ddl(state, request, source_pool, table).await?;
             let target_name = request.target_table_name(table);
-            prepare(&ddl, &columns, &request.source_schema, table, &request.target_schema, &target_name, None)?;
+            prepare(
+                &ddl,
+                &columns,
+                &request.source_schema,
+                table,
+                &request.target_schema,
+                &target_name,
+                None,
+                request.strip_not_null,
+            )?;
             let targets = crate::schema::list_tables_core(
                 state,
                 &request.target_connection_id,
@@ -1060,6 +1084,19 @@ mod tests {
 
     fn column(name: &str, data_type: &str) -> db::ColumnInfo {
         db::ColumnInfo { name: name.into(), data_type: data_type.into(), is_nullable: true, ..Default::default() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        ddl: &str,
+        columns: &[db::ColumnInfo],
+        source_schema: &str,
+        source_table: &str,
+        target_schema: &str,
+        target_table: &str,
+        table_comment: Option<&str>,
+    ) -> Result<ddl_plan::PreparedTableDdl, String> {
+        super::prepare(ddl, columns, source_schema, source_table, target_schema, target_table, table_comment, false)
     }
 
     #[test]

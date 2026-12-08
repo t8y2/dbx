@@ -10427,6 +10427,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Baca pesan Kafka / RabbitMQ",
     mcpToolSendMessage: "Kirim pesan antrean pesan",
     mcpToolAddConnection: "Tambah koneksi",
+    mcpToolUpdateConnection: "Perbarui kredensial koneksi",
     mcpToolDuplicateConnection: "Duplikat koneksi",
     mcpToolRemoveConnection: "Hapus koneksi",
     mcpToolOpenTable: "Buka tabel di DBX",

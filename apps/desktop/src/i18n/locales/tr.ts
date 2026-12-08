@@ -9521,6 +9521,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Kafka / RabbitMQ mesajlarını oku",
     mcpToolSendMessage: "Mesaj kuyruğu mesajı gönder",
     mcpToolAddConnection: "Bağlantı ekle",
+    mcpToolUpdateConnection: "Bağlantı kimlik bilgilerini güncelle",
     mcpToolDuplicateConnection: "Bağlantıyı çoğalt",
     mcpToolRemoveConnection: "Bağlantıyı kaldır",
     mcpToolOpenTable: "Tabloyu DBX'te aç",

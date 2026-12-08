@@ -13129,6 +13129,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "อ่านข้อความ Kafka / RabbitMQ",
     mcpToolSendMessage: "ส่งข้อความคิวข้อความ",
     mcpToolAddConnection: "เพิ่มการเชื่อมต่อ",
+    mcpToolUpdateConnection: "อัปเดตข้อมูลรับรองการเชื่อมต่อ",
     mcpToolDuplicateConnection: "ทำสำเนาการเชื่อมต่อ",
     mcpToolRemoveConnection: "นำการเชื่อมต่อออก",
     mcpToolOpenTable: "เปิดตารางใน DBX",

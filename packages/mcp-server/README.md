@@ -147,6 +147,7 @@ Ask the MCP client to:
 | `dbx_list_connections` | List connections visible to the MCP session, including saved notes |
 | `dbx_list_databases` | List databases available through a connection, respecting its MCP database scope |
 | `dbx_add_connection` | Add a connection to DBX storage |
+| `dbx_update_connection` | Update saved credentials (username and/or password) by connection ID/name, or batch-refresh matching in-scope connections by host |
 | `dbx_duplicate_connection` | Duplicate a DBX connection with its complete settings |
 | `dbx_remove_connection` | Remove a connection from DBX storage |
 | `dbx_list_tables` | List tables, views, collections, or message queue topics |
@@ -555,6 +556,7 @@ MCP 配置：
 | `dbx_list_connections` | 列出当前 MCP 会话可见的连接 |
 | `dbx_list_databases` | 列出连接中可通过 MCP 访问的数据库，并遵守该连接的数据库范围 |
 | `dbx_add_connection` | 添加 DBX 连接配置 |
+| `dbx_update_connection` | 按连接 ID/名称更新账号密码，或按 host 批量刷新范围内匹配的连接凭据 |
 | `dbx_duplicate_connection` | 复制一个连接及其完整配置 |
 | `dbx_remove_connection` | 删除 DBX 连接配置 |
 | `dbx_list_tables` | 列出表、视图、集合或消息队列 Topic |

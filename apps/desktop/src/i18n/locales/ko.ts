@@ -11263,6 +11263,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Kafka / RabbitMQ 메시지 읽기",
     mcpToolSendMessage: "메시지 큐 메시지 전송",
     mcpToolAddConnection: "연결 추가",
+    mcpToolUpdateConnection: "연결 자격 증명 업데이트",
     mcpToolDuplicateConnection: "연결 복제",
     mcpToolRemoveConnection: "연결 삭제",
     mcpToolOpenTable: "DBX에서 테이블 열기",

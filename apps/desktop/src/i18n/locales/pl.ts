@@ -10488,6 +10488,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Odczytaj wiadomości Kafka / RabbitMQ",
     mcpToolSendMessage: "Wyślij wiadomość do kolejki",
     mcpToolAddConnection: "Dodaj połączenie",
+    mcpToolUpdateConnection: "Zaktualizuj dane logowania połączenia",
     mcpToolDuplicateConnection: "Duplikuj połączenie",
     mcpToolRemoveConnection: "Usuń połączenie",
     mcpToolOpenTable: "Otwórz tabelę w DBX",

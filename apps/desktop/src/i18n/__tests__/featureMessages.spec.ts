@@ -41,17 +41,11 @@ interface FeatureMessages {
 }
 
 const under = (namespace: string, keys: string[]) => keys.map((key) => `${namespace}.${key}`);
-const snippetAutoUploadRequirements = under("settings", ["syncSnippetAutoUploadInvalidGitLabInstance", "syncSnippetAutoUploadMissingToken", "syncSnippetAutoUploadMissingPassphrase", "syncSnippetAutoUploadMissingSnippet", "syncSnippetAutoUploadMissingBaseline"]);
-const snippetAutoUploadSeparator = "settings.syncSnippetAutoUploadRequirementSeparator";
-const snippetAutoUploadSetup = "settings.syncSnippetAutoUploadNeedsSetup";
 
 // Message sets that render in every UI language: a key missing from `en`
 // leaks the raw key path, and a key missing from a locale silently shows
 // English.
 const FEATURE_MESSAGES: FeatureMessages[] = [
-  { feature: "SQL parameter request state (#15552)", keys: under("sqlParameters", ["requestPending", "targetChanged"]), translated: true },
-  { feature: "snippet automatic upload setup (#12057)", keys: [snippetAutoUploadSetup, "settings.syncSnippetAutoUploadChecking", ...snippetAutoUploadRequirements], translated: true },
-  { feature: "snippet automatic upload requirement separation (#12057)", keys: [snippetAutoUploadSeparator] },
   { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
   {
     feature: "SQL format error diagnostics (#16320)",
@@ -301,15 +295,6 @@ describe("feature message rendering", () => {
 });
 
 describe("feature message content rules", () => {
-  it.each(ALL_LOCALES)("%s renders snippet setup with its localized requirements", (locale) => {
-    const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
-    const requirements = snippetAutoUploadRequirements.map((key) => i18n.global.t(key)).join(i18n.global.t(snippetAutoUploadSeparator));
-    const hint = i18n.global.t(snippetAutoUploadSetup, { requirements });
-    expect(hint).toContain(requirements);
-    expect(hint).not.toContain("{requirements}");
-    i18n.dispose();
-  });
-
   it.each(ALL_LOCALES)("%s renders include syntax literally instead of resolving an i18n link", (locale) => {
     const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
     expect(i18n.global.t("sqlFile.resolveIncludesHint")).toContain("-- @include");

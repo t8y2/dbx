@@ -48,8 +48,8 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   if (options.databaseType === "mysql") {
     return buildMySqlProcedureExecutionSql(routine, sortedParameters);
   }
-  if (options.databaseType === "xugu") {
-    return buildXuguProcedureExecutionSql(routine, sortedParameters);
+  if (options.databaseType === "xugu" || options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return buildCallWithOutputArguments(options.databaseType, routine, sortedParameters);
   }
   if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle") {
     return buildOracleProcedureExecutionSql(options.databaseType, routine, sortedParameters);
@@ -65,19 +65,19 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   return `CALL ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
 }
 
-function buildXuguProcedureExecutionSql(routine: string, sortedParameters: RoutineParameterValue[]): string {
+function buildCallWithOutputArguments(databaseType: "xugu" | "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
   const callableParameters = sortedParameters.filter((parameter) => parameter.mode !== "RETURN");
-  const useNamedArguments = shouldUseXuguNamedArguments(callableParameters);
+  const useNamedArguments = shouldUseNamedArgumentsWithOutputs(callableParameters);
   const args = callableParameters.flatMap((parameter) => {
     if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) return [];
-    const value = parameter.mode === "OUT" ? "NULL" : routineParameterSqlValue("xugu", parameter);
+    const value = parameter.mode === "OUT" ? "NULL" : routineParameterSqlValue(databaseType, parameter);
     if (!useNamedArguments) return [value];
-    return [`${quoteTableIdentifier("xugu", parameter.name)} => ${value}`];
+    return [`${quoteTableIdentifier(databaseType, parameter.name)} => ${value}`];
   });
   return `CALL ${routine}(${args.join(", ")});`;
 }
 
-function shouldUseXuguNamedArguments(parameters: RoutineParameterValue[]): boolean {
+function shouldUseNamedArgumentsWithOutputs(parameters: RoutineParameterValue[]): boolean {
   let omittedDefault = false;
   for (const parameter of parameters) {
     if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) {

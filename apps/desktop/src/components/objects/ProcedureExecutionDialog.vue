@@ -21,6 +21,7 @@ const props = defineProps<{
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  routineSignature?: string;
   packageProcedure?: OraclePackageProcedureTarget;
 }>();
 
@@ -62,7 +63,7 @@ const outputParameterCount = computed(() => parameters.value.filter((parameter) 
 const isXugu = computed(() => props.databaseType === "xugu");
 
 watch(
-  () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.packageProcedure] as const,
+  () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.routineSignature, props.packageProcedure] as const,
   ([isOpen]) => {
     if (!isOpen || !props.connectionId || !props.database || !props.routineName) {
       loadToken += 1;
@@ -96,6 +97,7 @@ async function refreshParameters() {
       databaseType: props.databaseType,
       schema: props.schema,
       routineName: props.routineName,
+      routineSignature: props.routineSignature,
     };
     const result = props.packageProcedure ? await loadOraclePackageProcedureParameters(props.packageProcedure) : { parameters: await loadRoutineParameters(options) };
     if (token !== loadToken) return;

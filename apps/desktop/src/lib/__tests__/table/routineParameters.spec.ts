@@ -28,6 +28,33 @@ WHERE OWNER = UPPER('DBX_DEBUG')
   AND POSITION > 0
 ORDER BY SEQUENCE;`;
 
+describe("GaussDB procedure parameters", () => {
+  it.each(["gaussdb", "opengauss"] as const)("loads the selected %s signature and supplies OUT arguments", async (databaseType) => {
+    apiMocks.getObjectSource.mockResolvedValueOnce({
+      source: `CREATE OR REPLACE PROCEDURE db_jxh_cust.p_event_data_archive(
+        in_date IN INTEGER, in_param IN VARCHAR, code OUT VARCHAR, OUT msg VARCHAR
+      ) AS
+      BEGIN
+        -- The declaration parser should not tokenize this body.
+        RAISE NOTICE $$customer's archive$$;
+      END;`,
+    });
+    const routineName = "p_event_data_archive";
+    const routineSignature = "in_date integer, in_param character varying, OUT code character varying, OUT msg character varying";
+    const schema = "db_jxh_cust";
+    const parameters = await loadRoutineParameters({ connectionId: "gauss", database: "app", databaseType, schema, routineName, routineSignature });
+    expect(apiMocks.getObjectSource).toHaveBeenLastCalledWith("gauss", "app", schema, routineName, "PROCEDURE", routineSignature);
+    expect(parameters.map(({ name, mode }) => [name, mode])).toEqual([
+      ["in_date", "IN"],
+      ["in_param", "IN"],
+      ["code", "OUT"],
+      ["msg", "OUT"],
+    ]);
+    const sql = buildProcedureExecutionSqlFromValues({ databaseType, schema, routineName, parameters: parameters.map((parameter, index) => ({ ...parameter, value: ["20261208", "archive", "", ""][index] })) });
+    expect(sql).toBe(`CALL "db_jxh_cust"."p_event_data_archive"(20261208, 'archive', NULL, NULL);`);
+  });
+});
+
 describe("Oracle routine parameter SQL", () => {
   it("keeps the standalone Oracle shape unchanged (no PROCEDURE_NAME, no join)", () => {
     expect(

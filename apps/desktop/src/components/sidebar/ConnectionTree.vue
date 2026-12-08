@@ -3749,7 +3749,8 @@ defineExpose({
       :database="sidebarProcedureTarget.database"
       :database-type="effectiveDatabaseTypeForConnection(store.getConfig(sidebarProcedureTarget.connectionId))"
       :schema="sidebarProcedureTarget.schema"
-      :routine-name="sidebarProcedureTarget.label"
+      :routine-name="sidebarProcedureTarget.objectName || sidebarProcedureTarget.label"
+      :routine-signature="sidebarProcedureTarget.signature"
       @open-sql="openSidebarProcedureSql"
       @execute="executeSidebarProcedureSql"
     />

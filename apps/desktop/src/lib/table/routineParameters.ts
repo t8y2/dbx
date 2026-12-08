@@ -9,12 +9,19 @@ export interface LoadRoutineParametersOptions {
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  routineSignature?: string;
 }
 
 export async function loadRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
   if (options.databaseType === "xugu") {
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
     return xuguRoutineMetadataFromDefinition(source.source).parameters;
+  }
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    // The source endpoint already resolves overloads and handles catalog differences
+    // between GaussDB/openGauss versions. Read the parameter list from that definition.
+    const source = await api.getObjectSource(options.connectionId, options.database, options.schema || "public", options.routineName, "PROCEDURE", options.routineSignature);
+    return routineMetadataFromDefinition(source.source, true).parameters;
   }
   const sql = routineParametersQuery(options);
   if (!sql) return [];
@@ -88,6 +95,8 @@ export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): b
     databaseType === "dameng" ||
     databaseType === "oceanbase-oracle" ||
     databaseType === "databend" ||
+    databaseType === "gaussdb" ||
+    databaseType === "opengauss" ||
     databaseType === "xugu"
   );
 }
@@ -275,7 +284,11 @@ interface XuguRoutineToken {
  * is never interpreted and malformed definitions fail closed with no metadata.
  */
 export function xuguRoutineMetadataFromDefinition(definition: string): XuguRoutineMetadata {
-  const tokens = tokenizeXuguRoutineDefinition(definition);
+  return routineMetadataFromDefinition(definition);
+}
+
+function routineMetadataFromDefinition(definition: string, headerOnly = false): RoutineMetadata {
+  const tokens = tokenizeXuguRoutineDefinition(definition, headerOnly);
   if (!tokens) return { parameters: [] };
   const kindIndex = tokens.findIndex((token) => isWord(token, "PROCEDURE") || isWord(token, "FUNCTION"));
   if (kindIndex < 0) return { parameters: [] };
@@ -290,7 +303,7 @@ export function xuguRoutineMetadataFromDefinition(definition: string): XuguRouti
   if (tokens[headerIndex]?.text === "(") {
     parameterCloseIndex = matchingTokenParenIndex(tokens, headerIndex);
     if (parameterCloseIndex < 0) return { kind, parameters: [] };
-    parameters = parseXuguRoutineParameters(definition, tokens, headerIndex + 1, parameterCloseIndex);
+    parameters = parseRoutineDeclarationParameters(definition, tokens, headerIndex + 1, parameterCloseIndex);
     headerIndex = parameterCloseIndex + 1;
   }
 
@@ -298,9 +311,11 @@ export function xuguRoutineMetadataFromDefinition(definition: string): XuguRouti
   return { kind, parameters, returnType };
 }
 
-function tokenizeXuguRoutineDefinition(definition: string): XuguRoutineToken[] | null {
+function tokenizeXuguRoutineDefinition(definition: string, headerOnly: boolean): XuguRoutineToken[] | null {
   const tokens: XuguRoutineToken[] = [];
   let index = 0;
+  let depth = 0;
+  let sawRoutine = false;
   while (index < definition.length) {
     const char = definition[index];
     if (/\s/.test(char)) {
@@ -344,9 +359,17 @@ function tokenizeXuguRoutineDefinition(definition: string): XuguRoutineToken[] |
       const start = index;
       index += 1;
       while (index < definition.length && /[A-Za-z0-9_#$%]/.test(definition[index])) index += 1;
-      tokens.push({ kind: "word", text: definition.slice(start, index), start, end: index });
+      const text = definition.slice(start, index);
+      if (headerOnly && depth === 0) {
+        const keyword = text.toUpperCase();
+        if (sawRoutine && (keyword === "AS" || keyword === "IS" || keyword === "LANGUAGE")) break;
+        sawRoutine ||= keyword === "PROCEDURE" || keyword === "FUNCTION";
+      }
+      tokens.push({ kind: "word", text, start, end: index });
       continue;
     }
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
     const start = index;
     if (char === ":" && definition[index + 1] === "=") index += 2;
     else index += 1;
@@ -383,13 +406,13 @@ function matchingTokenParenIndex(tokens: XuguRoutineToken[], openIndex: number):
   return -1;
 }
 
-function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number): RoutineParameter[] {
+function parseRoutineDeclarationParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number): RoutineParameter[] {
   const ranges: Array<[number, number]> = [];
   let depth = 0;
   let rangeStart = startIndex;
   for (let index = startIndex; index < endIndex; index += 1) {
-    if (tokens[index].text === "(") depth += 1;
-    if (tokens[index].text === ")") depth = Math.max(0, depth - 1);
+    if (tokens[index].text === "(" || tokens[index].text === "[") depth += 1;
+    if (tokens[index].text === ")" || tokens[index].text === "]") depth = Math.max(0, depth - 1);
     if (tokens[index].text === "," && depth === 0) {
       ranges.push([rangeStart, index]);
       rangeStart = index + 1;
@@ -398,31 +421,29 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
   ranges.push([rangeStart, endIndex]);
 
   return ranges.flatMap(([start, end], ordinalIndex) => {
-    const parameter = parseXuguRoutineParameter(definition, tokens, start, end, ordinalIndex + 1);
+    const parameter = parseRoutineDeclarationParameter(definition, tokens, start, end, ordinalIndex + 1);
     return parameter ? [parameter] : [];
   });
 }
 
-function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number): RoutineParameter | null {
-  if (startIndex >= endIndex || !isIdentifierToken(tokens[startIndex])) return null;
-  const name = unquoteXuguIdentifier(tokens[startIndex].text);
-  let typeStartIndex = startIndex + 1;
-  let mode: RoutineParameterMode = "IN";
-  if (isWord(tokens[typeStartIndex], "INOUT")) {
-    mode = "INOUT";
-    typeStartIndex += 1;
-  } else if (isWord(tokens[typeStartIndex], "IN")) {
-    if (isWord(tokens[typeStartIndex + 1], "OUT")) {
-      mode = "INOUT";
-      typeStartIndex += 2;
-    } else {
-      mode = "IN";
-      typeStartIndex += 1;
-    }
-  } else if (isWord(tokens[typeStartIndex], "OUT")) {
-    mode = "OUT";
-    typeStartIndex += 1;
+function routineDeclarationMode(tokens: XuguRoutineToken[], index: number): { mode: RoutineParameterMode; end: number } | undefined {
+  const token = tokens[index];
+  if (isWord(token, "INOUT") || (isWord(token, "IN") && isWord(tokens[index + 1], "OUT"))) {
+    return { mode: "INOUT", end: index + (isWord(token, "IN") ? 2 : 1) };
   }
+  if (isWord(token, "IN")) return { mode: "IN", end: index + 1 };
+  if (isWord(token, "OUT")) return { mode: "OUT", end: index + 1 };
+  return undefined;
+}
+
+function parseRoutineDeclarationParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number): RoutineParameter | null {
+  const leadingMode = routineDeclarationMode(tokens, startIndex);
+  const nameIndex = leadingMode?.end ?? startIndex;
+  if (nameIndex >= endIndex || !isIdentifierToken(tokens[nameIndex])) return null;
+  const name = unquoteXuguIdentifier(tokens[nameIndex].text);
+  const trailingMode = leadingMode ? undefined : routineDeclarationMode(tokens, nameIndex + 1);
+  const mode = leadingMode?.mode ?? trailingMode?.mode ?? "IN";
+  const typeStartIndex = trailingMode?.end ?? nameIndex + 1;
 
   let depth = 0;
   let defaultIndex = -1;

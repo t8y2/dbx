@@ -4924,8 +4924,7 @@ impl DbxMcpServer {
                 let group_path = group_paths.get(id);
                 let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
                 let resolved = access.resolve(group_ids, id, None);
-                dbx_core::mcp_policy::policy_allows_connection(&policy, group_path, id)
-                    && resolved.visible
+                resolved.visible
                     && resolved.level != dbx_core::mcp_access::McpAccessLevel::None
                     && access
                         .toolset_ceiling(id, "admin.connections")

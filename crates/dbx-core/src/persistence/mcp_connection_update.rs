@@ -206,14 +206,10 @@ fn load_group_paths_for_mcp_policies_in_tx(
 }
 
 fn connection_allowed_for_mcp_credential_update(
-    policy: &McpGlobalPolicy,
     access: &crate::mcp_access::McpAccessPolicy,
     group_path: Option<&crate::mcp_policy::McpConnectionGroupPath>,
     connection_id: &str,
 ) -> bool {
-    if !crate::mcp_policy::policy_allows_connection(policy, group_path, connection_id) {
-        return false;
-    }
     let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
     let resolved = access.resolve(group_ids, connection_id, None);
     if !resolved.visible || resolved.level == crate::mcp_access::McpAccessLevel::None {
@@ -462,7 +458,6 @@ impl Storage {
             match target {
                 NormalizedCredentialTarget::ConnectionId(connection_id) => {
                     if !connection_allowed_for_mcp_credential_update(
-                        &policy,
                         &access,
                         group_paths.get(&connection_id),
                         &connection_id,
@@ -489,12 +484,7 @@ impl Storage {
                         let Ok(config) = serde_json::from_str::<ConnectionConfig>(&json) else {
                             continue;
                         };
-                        if !connection_allowed_for_mcp_credential_update(
-                            &policy,
-                            &access,
-                            group_paths.get(&id),
-                            &id,
-                        ) {
+                        if !connection_allowed_for_mcp_credential_update(&access, group_paths.get(&id), &id) {
                             continue;
                         }
                         if db_type.is_some_and(|expected| config.db_type != expected) {
@@ -564,7 +554,6 @@ impl Storage {
                 match target {
                     NormalizedCredentialTarget::ConnectionId(connection_id) => {
                         if !connection_allowed_for_mcp_credential_update(
-                            &policy,
                             &access,
                             group_paths.get(&connection_id),
                             &connection_id,
@@ -631,12 +620,7 @@ impl Storage {
                             let Ok(mut config) = serde_json::from_str::<ConnectionConfig>(&raw_json) else {
                                 continue;
                             };
-                            if !connection_allowed_for_mcp_credential_update(
-                                &policy,
-                                &access,
-                                group_paths.get(&id),
-                                &id,
-                            ) {
+                            if !connection_allowed_for_mcp_credential_update(&access, group_paths.get(&id), &id) {
                                 continue;
                             }
                             if db_type.is_some_and(|expected| config.db_type != expected) {

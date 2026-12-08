@@ -4711,7 +4711,8 @@ export default withEnglishFallback({
     schemaCommentSaving: "Menyimpan...",
     editSchemaCommentSuccess: 'Komentar skema "{name}" diperbarui',
     dropDatabaseCloseConnections: "Hapus setelah memaksa menutup koneksi yang ada",
-    dropDatabaseCloseConnectionsHint: "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

@@ -5636,7 +5636,8 @@ export default withEnglishFallback({
     createCollectionSuccess: 'Collection "{name}" créée',
     objectMutationRefreshFailed: "La modification a été appliquée, mais l'actualisation de la barre latérale a échoué : {message}",
     dropDatabaseCloseConnections: "Supprimer après avoir fermé de force les connexions existantes",
-    dropDatabaseCloseConnectionsHint: "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
   },
   visibleDatabases: {
     title: "Bases de données visibles",

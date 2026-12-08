@@ -456,6 +456,15 @@ export function buildTruncateTableSql(options: TableAdminSqlOptions): Promise<st
   return api.buildTruncateTableSql(options);
 }
 
+/**
+ * TRUNCATE statement for text the frontend assembles itself (data generation).
+ * Mirrors the backend builder: Db2 requires IMMEDIATE for row-organized tables
+ * (the default) and rejects the bare form with SQLCODE=-104.
+ */
+export function truncateTableStatement(databaseType: DatabaseType | undefined, qualifiedTable: string): string {
+  return `TRUNCATE TABLE ${qualifiedTable}${databaseType === "db2" ? " IMMEDIATE" : ""};`;
+}
+
 export function buildVacuumTableSql(options: VacuumTableSqlOptions): Promise<string> {
   return api.buildVacuumTableSql(options);
 }

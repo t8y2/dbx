@@ -743,6 +743,11 @@ pub fn build_truncate_table_sql(options: TableAdminSqlOptions) -> String {
         format!("DELETE FROM {table} WHERE TRUE;")
     } else if matches!(options.database_type, Some(DatabaseType::Sqlite | DatabaseType::DuckDb)) {
         format!("DELETE FROM {table};")
+    } else if options.database_type == Some(DatabaseType::Db2) {
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). Column-organized tables make it
+        // optional, and Db2 accepts it there too. Db2 has no TRUNCATE CASCADE variant.
+        format!("TRUNCATE TABLE {table} IMMEDIATE;")
     } else {
         // TRUNCATE CASCADE is PostgreSQL-family syntax; other dialects keep their existing default.
         let cascade = if options.cascade.unwrap_or(false) && supports_truncate_table_cascade(options.database_type) {
@@ -2351,6 +2356,19 @@ mod tests {
                 identifier_quote: None,
             }),
             "TRUNCATE TABLE `events`;"
+        );
+        // Db2 requires IMMEDIATE and has no CASCADE variant; a bare statement fails with
+        // SQLCODE=-104 (#16239).
+        assert_eq!(
+            build_truncate_table_sql(TableAdminSqlOptions {
+                foreign_table: false,
+                database_type: Some(DatabaseType::Db2),
+                schema: Some("DB2INST1".to_string()),
+                table_name: "WORKFLOW_MATCH_LIST".to_string(),
+                cascade: Some(true),
+                identifier_quote: None,
+            }),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE;"
         );
         assert_eq!(
             build_empty_table_sql(TableAdminSqlOptions {

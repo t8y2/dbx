@@ -3319,6 +3319,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} más",
     columnVisibility: "Columnas",
     autoFitColumnWidths: "Ajustar al contenido",
+    applyWidthToMatchingColumns: "Aplicar a las columnas coincidentes",
     autoFitColumnWidthsHint: "Ajusta cada columna visible al contenido de sus celdas. Después puedes arrastrar el borde de la columna.",
     clearRememberedColumnWidths: "Borrar anchos de columna recordados",
     clearRememberedColumnWidthsHint: "Borra los ajustes manuales y restaura el cálculo automático del ancho de columna.",

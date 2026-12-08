@@ -3446,6 +3446,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " ещё +{count}",
     columnVisibility: "Столбцы",
     autoFitColumnWidths: "Подогнать столбцы по содержимому",
+    applyWidthToMatchingColumns: "Применить к подходящим столбцам",
     autoFitColumnWidthsHint: "Подбирает ширину каждого видимого столбца по его содержимому. После этого границу столбца всё ещё можно перетаскивать.",
     clearRememberedColumnWidths: "Очистить сохраненную ширину столбцов",
     clearRememberedColumnWidthsHint: "Сбросить ручные изменения и вернуть автоматический расчет ширины столбцов.",

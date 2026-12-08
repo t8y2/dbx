@@ -2708,6 +2708,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} lagi",
     columnVisibility: "Kolom",
     autoFitColumnWidths: "Sesuaikan kolom dengan konten",
+    applyWidthToMatchingColumns: "Terapkan ke kolom yang cocok",
     autoFitColumnWidthsHint: "Mengatur ukuran setiap kolom yang terlihat sesuai isi selnya. Anda masih bisa menyeret batas kolom setelahnya.",
     clearRememberedColumnWidths: "Hapus lebar kolom tersimpan",
     clearRememberedColumnWidthsHint: "Hapus penyesuaian manual dan pulihkan perhitungan lebar kolom otomatis.",

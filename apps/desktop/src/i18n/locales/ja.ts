@@ -3475,6 +3475,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count}件以上",
     columnVisibility: "列",
     autoFitColumnWidths: "内容に合わせて調整",
+    applyWidthToMatchingColumns: "一致する列に幅を適用",
     autoFitColumnWidthsHint: "表示中のすべての列をセルの内容に合わせて調整します。その後も列の境界をドラッグできます。",
     clearRememberedColumnWidths: "記憶した列幅をクリア",
     clearRememberedColumnWidthsHint: "手動で調整した幅をクリアし、自動計算に戻します。",

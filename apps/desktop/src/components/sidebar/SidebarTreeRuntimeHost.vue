@@ -15,7 +15,7 @@ import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMut
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
-import { isQuickMenuPresetConnectionColor, normalizeConnectionGroupColor } from "@/lib/sidebar/connectionGroupAppearance";
+import { isQuickMenuPresetConnectionColor, normalizeConnectionGroupColor } from "@/lib/sidebar/connectionGroupMeta";
 import SidebarConnectionGroupEditDialog from "./SidebarConnectionGroupEditDialog.vue";
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
 import { canDropDatabaseNode, notifyDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";

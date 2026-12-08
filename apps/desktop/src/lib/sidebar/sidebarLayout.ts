@@ -1,7 +1,7 @@
 import type { ConnectionConfig, ConnectionGroup, SidebarLayout, SidebarOrderEntry, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { orderPinnedTreeNodes } from "@/lib/app/pinnedItems";
-import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupAppearance";
+import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupMeta";
 
 export function emptyLayout(): SidebarLayout {
   return { groups: [], order: [] };

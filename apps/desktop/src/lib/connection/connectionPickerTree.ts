@@ -1,5 +1,5 @@
 import type { SidebarLayout, SidebarOrderEntry } from "@/types/database";
-import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupAppearance";
+import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupMeta";
 
 export interface ConnectionPickerConnection {
   id: string;

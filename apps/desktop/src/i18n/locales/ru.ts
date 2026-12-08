@@ -2386,6 +2386,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    oraclePasswordExpiredHint: "Срок действия пароля этой учётной записи Oracle истёк (ORA-28001). Задайте новый пароль в диалоговом окне или сбросьте пароль на сервере и повторите попытку.",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

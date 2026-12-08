@@ -2367,6 +2367,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "兩次輸入的密碼不一致。",
     expiredPasswordSubmit: "更新密碼並連線",
     expiredPasswordSubmitting: "正在更新密碼...",
+    oraclePasswordExpiredHint: "該 Oracle 帳號密碼已過期（ORA-28001），請在彈出視窗中設定新密碼，或在伺服器端重設密碼後重試。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

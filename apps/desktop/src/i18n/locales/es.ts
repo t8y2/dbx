@@ -2476,6 +2476,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Las contraseñas introducidas no coinciden.",
     expiredPasswordSubmit: "Actualizar contraseña y conectar",
     expiredPasswordSubmitting: "Actualizando la contraseña...",
+    oraclePasswordExpiredHint: "La contraseña de esta cuenta de Oracle ha caducado (ORA-28001). Establezca una nueva contraseña en el cuadro de diálogo o restablézcala en el servidor y vuelva a intentarlo.",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

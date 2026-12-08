@@ -1841,6 +1841,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    oraclePasswordExpiredHint: "Kata sandi akun Oracle ini telah kedaluwarsa (ORA-28001), silakan atur kata sandi baru di dialog pop-up atau reset kata sandi di server lalu coba lagi.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

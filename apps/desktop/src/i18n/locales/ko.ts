@@ -2314,6 +2314,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
+    oraclePasswordExpiredHint: "해당 Oracle 계정의 비밀번호가 만료되었습니다(ORA-28001). 팝업 창에서 새 비밀번호를 설정하거나 서버에서 비밀번호를 재설정한 후 다시 시도하세요.",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

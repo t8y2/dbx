@@ -2474,6 +2474,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "As senhas digitadas não coincidem.",
     expiredPasswordSubmit: "Atualizar senha e conectar",
     expiredPasswordSubmitting: "Atualizando a senha...",
+    oraclePasswordExpiredHint: "A senha desta conta Oracle expirou (ORA-28001). Defina uma nova senha na janela pop-up ou redefina a senha no servidor e tente novamente.",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",

@@ -1580,6 +1580,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    oraclePasswordExpiredHint: "Bu Oracle hesabının parolu müddəti bitib (ORA-28001). Zəhmət olmasa açılan pəncərədə yeni parol təyin edin və ya serverdə parolu sıfırlayıb yenidən cəhd edin.",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

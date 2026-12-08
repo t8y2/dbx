@@ -1872,6 +1872,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

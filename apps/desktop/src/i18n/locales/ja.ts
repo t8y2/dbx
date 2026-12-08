@@ -2648,6 +2648,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "入力されたパスワードが一致しません。",
     expiredPasswordSubmit: "パスワードを更新して接続",
     expiredPasswordSubmitting: "パスワードを更新しています...",
+    oraclePasswordExpiredHint: "この Oracle アカウントのパスワードは期限切れです（ORA-28001）。ポップアップで新しいパスワードを設定するか、サーバー側でパスワードをリセットしてから再試行してください。",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",

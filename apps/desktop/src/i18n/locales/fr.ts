@@ -2344,6 +2344,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Les mots de passe saisis ne correspondent pas.",
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
+    oraclePasswordExpiredHint: "Le mot de passe de ce compte Oracle a expiré (ORA-28001). Veuillez définir un nouveau mot de passe dans la fenêtre contextuelle ou réinitialiser le mot de passe côté serveur, puis réessayer.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

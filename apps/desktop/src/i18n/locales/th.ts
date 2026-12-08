@@ -2538,6 +2538,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "รหัสผ่านที่กรอกทั้งสองครั้งไม่ตรงกัน",
     expiredPasswordSubmit: "อัปเดตรหัสผ่านและเชื่อมต่อ",
     expiredPasswordSubmitting: "กำลังอัปเดตรหัสผ่าน...",
+    oraclePasswordExpiredHint: "รหัสผ่านของบัญชี Oracle นี้หมดอายุแล้ว (ORA-28001) โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

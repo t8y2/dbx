@@ -5825,6 +5825,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "คัดลอก DDL และละเว้นค่าเริ่มต้น AUTO_INCREMENT",
     closeTabsAbove: "ปิดแท็บด้านบน",
     closeTabsBelow: "ปิดแท็บด้านล่าง",
+    dropDatabaseCloseConnections: "ลบหลังจากบังคับปิดการเชื่อมต่อที่มีอยู่",
+    dropDatabaseCloseConnectionsHint: "SQL Server ไม่อนุญาตให้ลบฐานข้อมูลที่ยังถูกใช้งานโดยเซสชันอื่น ก่อนลบ ระบบจะบังคับตัดการเชื่อมต่อเซสชันเหล่านั้น (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) และคิวรีที่กำลังดำเนินการอยู่กับธุรกรรมที่ยังไม่ได้คอมมิตจะถูกย้อนกลับ",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

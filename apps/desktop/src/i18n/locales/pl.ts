@@ -4757,6 +4757,8 @@ export default withEnglishFallback({
     schemaCommentPlaceholder: "Wprowadź komentarz do schematu...",
     schemaCommentSaving: "Zapisywanie...",
     editSchemaCommentSuccess: "Komentarz do schematu „{name}” został zaktualizowany",
+    dropDatabaseCloseConnections: "Usuń po wymuszeniu zamknięcia istniejących połączeń",
+    dropDatabaseCloseConnectionsHint: "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",

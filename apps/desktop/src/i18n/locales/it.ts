@@ -5523,6 +5523,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "Copia DDL e ometti il valore iniziale di AUTO_INCREMENT",
     closeTabsAbove: "Chiudi schede sopra",
     closeTabsBelow: "Chiudi schede sotto",
+    dropDatabaseCloseConnections: "Elimina dopo aver forzato la chiusura delle connessioni esistenti",
+    dropDatabaseCloseConnectionsHint: "SQL Server non consente di eliminare un database ancora occupato da altre sessioni. Prima dell'eliminazione queste sessioni verranno disconnesse forzatamente (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); le query in esecuzione e le transazioni non confermate verranno annullate.",
   },
   visibleDatabases: {
     title: "Database Visibili",

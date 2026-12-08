@@ -5461,6 +5461,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "DDL 복사 및 AUTO_INCREMENT 초기값 생략",
     closeTabsAbove: "위쪽 탭 닫기",
     closeTabsBelow: "아래쪽 탭 닫기",
+    dropDatabaseCloseConnections: "기존 연결을 강제로 닫은 후 삭제",
+    dropDatabaseCloseConnectionsHint: "SQL Server는 다른 세션에서 아직 사용 중인 데이터베이스를 삭제하는 것을 허용하지 않습니다. 삭제 전에 이러한 세션을 강제로 연결 해제하며(SET SINGLE_USER WITH ROLLBACK IMMEDIATE), 해당 세션에서 실행 중인 쿼리와 커밋되지 않은 트랜잭션은 롤백됩니다.",
   },
   visibleDatabases: {
     title: "표시할 데이터베이스",

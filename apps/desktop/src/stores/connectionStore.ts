@@ -258,6 +258,7 @@ import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
 import i18n, { currentLocale } from "@/i18n";
 import { useToast } from "@/composables/useToast";
 import type { MqAdminConfig } from "@/types/mq";
+import type { MqttSavedTopic } from "@/types/mqtt";
 import { RABBITMQ_MQ_TENANT, resolveMqSystemKindFromConnection } from "@/lib/mq/mqConsoleDefaults";
 import { applySidebarDatabaseStorage, applySidebarTableStorage, sidebarDatabaseNames, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { connectionHasConfiguredSidebarVisibleFilter, nacosVisibleNamespaceSummary, sidebarVisibleFilterSummary } from "@/lib/sidebar/sidebarVisibleFilterSummary";
@@ -5439,6 +5440,19 @@ export const useConnectionStore = defineStore("connection", () => {
     // Edit forms do not own server-derived hints. Retain the previous hint only
     // while its protected URL still refers to the same saved JDBC target.
     config = { ...config, jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined };
+    if (previousConfig.db_type === "mqtt" && config.db_type === "mqtt") {
+      const previousExternal = previousConfig.external_config && typeof previousConfig.external_config === "object" && !Array.isArray(previousConfig.external_config) ? (previousConfig.external_config as Record<string, unknown>) : null;
+      const nextExternal = config.external_config && typeof config.external_config === "object" && !Array.isArray(config.external_config) ? (config.external_config as Record<string, unknown>) : null;
+      if (previousExternal && nextExternal && Array.isArray(previousExternal.savedTopics)) {
+        config = {
+          ...config,
+          external_config: {
+            ...nextExternal,
+            savedTopics: previousExternal.savedTopics,
+          },
+        };
+      }
+    }
     if (mysqlDataCharsetChanged(previousConfig, config)) {
       const { useQueryStore } = await import("@/stores/queryStore");
       if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
@@ -5486,6 +5500,31 @@ export const useConnectionStore = defineStore("connection", () => {
       await reloadConnectionDatabaseChildren(config.id);
     }
     if (shouldReconnectPlugin) await reconnectPluginConnectionAfterConfigUpdate(config);
+  }
+
+  function syncMqttSavedTopics(connectionId: string, topics: MqttSavedTopic[]) {
+    const index = connections.value.findIndex((connection) => connection.id === connectionId);
+    if (index < 0) return;
+    const current = connections.value[index];
+    if (current.db_type !== "mqtt") return;
+    const currentExternal = current.external_config && typeof current.external_config === "object" && !Array.isArray(current.external_config) ? (current.external_config as Record<string, unknown>) : {};
+    const normalizedTopics: MqttSavedTopic[] = topics.map((topic) => ({
+      topic: topic.topic,
+      alias: topic.alias ?? "",
+      qos: topic.qos,
+      noLocal: topic.noLocal === true,
+      enabled: topic.enabled !== false,
+    }));
+    if (JSON.stringify(currentExternal.savedTopics ?? []) === JSON.stringify(normalizedTopics)) return;
+    const nextConnections = [...connections.value];
+    nextConnections[index] = {
+      ...current,
+      external_config: {
+        ...currentExternal,
+        savedTopics: normalizedTopics,
+      },
+    };
+    connections.value = nextConnections;
   }
 
   async function updateRedisKeyGrouping(connectionId: string, grouping: import("@/lib/redis/redisKeyGrouping").RedisKeyGrouping) {
@@ -13133,6 +13172,7 @@ export const useConnectionStore = defineStore("connection", () => {
     pasteConnectionClipboard,
     addEphemeralConnection,
     updateConnection,
+    syncMqttSavedTopics,
     updateRedisKeyGrouping,
     renameConnection,
     applyGlobalTimeouts,

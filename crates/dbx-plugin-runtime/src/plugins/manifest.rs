@@ -2983,8 +2983,9 @@ mod tests {
     }
 
     /// `engines.host_api` is how a plugin states "I need the schema metadata
-    /// API" / "I need clipboard reads" (1.3), "I need data queries" (1.4) or
-    /// "I need connection edit drafts" (1.5). Future floors stay rejected.
+    /// API" / "I need clipboard reads" (1.3), "I need data queries" (1.4),
+    /// "I need connection edit drafts" (1.5), or "I need temporary read-only
+    /// connections" (1.6). Future floors stay rejected.
     #[test]
     fn host_api_advertises_supported_floors() {
         let advertised = semver::Version::parse(SUPPORTED_PLUGIN_HOST_API_VERSION)
@@ -2998,10 +2999,10 @@ mod tests {
             "the host must satisfy the data-query floor it asks plugins to declare"
         );
 
-        for requirement in ["^1.0", "^1.1", "^1.2", "^1.3", "^1.4", "^1.5", ">=1.1.0, <2.0.0"] {
+        for requirement in ["^1.0", "^1.1", "^1.2", "^1.3", "^1.4", "^1.5", "^1.6", ">=1.1.0, <2.0.0"] {
             assert!(host_api_requirement_errors(requirement).is_empty(), "{requirement} must be satisfiable");
         }
-        for requirement in [">=1.6.0", "^2.0"] {
+        for requirement in [">=1.7.0", "^2.0"] {
             assert!(!host_api_requirement_errors(requirement).is_empty(), "{requirement} must be rejected");
         }
     }

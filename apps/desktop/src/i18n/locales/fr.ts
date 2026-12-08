@@ -5092,6 +5092,8 @@ export default withEnglishFallback({
     x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Renommer la fenêtre : {name}",
+    workspaceWindowName: "Nom de la fenêtre",
     customizeCellMenu: "Personnaliser le menu des cellules…",
     customizeCellMenuTitle: "Personnaliser le menu des cellules",
     customizeTabMenu: "Personnaliser le menu des onglets…",

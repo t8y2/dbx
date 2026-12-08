@@ -5894,6 +5894,7 @@ onUnmounted(() => {
           :theme-mode="themeMode"
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
+          :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
           :show-sidebar-expand="!sidebarOpen && !isZenMode"
           :show-ai-panel="showAiPanel"
           :active-ai-run-count="activeAiRunCount"
@@ -5945,6 +5946,7 @@ onUnmounted(() => {
           @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"
           @refresh-workspace-windows="tabWindowTransfer.refreshOtherTabWindows"
           @consolidate-workspace-windows="tabWindowTransfer.consolidateWorkspaceWindows"
+          @rename-workspace-window="tabWindowTransfer.renameWorkspaceWindow"
           @logout="handleWebLogout"
         />
 

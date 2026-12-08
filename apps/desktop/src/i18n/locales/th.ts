@@ -5369,6 +5369,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "เปิดกลุ่มในหน้าต่างใหม่",
     moveTabGroupToAnotherWindow: "ย้ายกลุ่มไปยังหน้าต่างอื่น",
     consolidateWorkspaceWindows: "รวมหน้าต่างรองทั้งหมด",
+    renameWorkspaceWindow: "เปลี่ยนชื่อหน้าต่าง: {name}",
+    workspaceWindowName: "ชื่อหน้าต่าง",
     mainWindow: "หน้าต่างหลัก",
     detachedWindow: "หน้าต่าง {number}",
     setTabSuffix: "ตั้งค่า Suffix ของแท็บ",

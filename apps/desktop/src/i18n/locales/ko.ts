@@ -5047,6 +5047,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "새 창에서 그룹 열기",
     moveTabGroupToAnotherWindow: "그룹을 다른 창으로 이동",
     consolidateWorkspaceWindows: "모든 보조 창 병합",
+    renameWorkspaceWindow: "창 이름 변경: {name}",
+    workspaceWindowName: "창 이름",
     mainWindow: "기본 창",
     detachedWindow: "창 {number}",
     splitRight: "오른쪽으로 분할",

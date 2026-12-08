@@ -259,7 +259,7 @@ import { buildRoutineRenameObjectSourceStatements, executeObjectSourceSave, supp
 import { freezeSourceIdentities } from "@/lib/table/objectSourceIdentity";
 import { buildViewDdl } from "@/lib/table/viewDdl";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
-import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection, transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
@@ -5648,15 +5648,21 @@ async function confirmBatchEmpty() {
 }
 
 const canCreateTable = computed(() => {
-  const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
+  const node = activeNode.value;
+  const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  const databaseType = tableStructureDatabaseTypeForConnection(config);
   const supportsHBaseTableCreation = config?.db_type === "hbase" && !connectionIsEffectivelyReadOnly(config);
   return (
-    (activeNode.value.type === "database" || activeNode.value.type === "schema" || activeNode.value.type === "group-tables") &&
-    !isSqlServerLinkedNode(activeNode.value) &&
-    !!activeNode.value.database &&
-    (supportsHBaseTableCreation || supportsTableStructureEditing(tableStructureDatabaseTypeForConnection(config)))
+    (node.type === "database" || node.type === "schema" || node.type === "group-tables") &&
+    !isSqlServerLinkedNode(node) &&
+    (hasTableStructureDatabaseContext(databaseType, node.database, node.schema) || isSundbDefaultDatabaseForCreate(node, databaseType)) &&
+    (supportsHBaseTableCreation || supportsTableStructureEditing(databaseType))
   );
 });
+
+function isSundbDefaultDatabaseForCreate(node: TreeNode, databaseType?: DatabaseType): boolean {
+  return databaseType === "sundb" && node.type === "database" && node.database === "";
+}
 
 const canCreateDatabase = computed(() => {
   const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
@@ -6918,22 +6924,42 @@ function openPasteTableDialog() {
   showPasteDialog.value = true;
 }
 
-function createTable() {
+async function createTable() {
   const node = activeNode.value;
-  if (!node.connectionId || !node.database) return;
-  if (connectionStore.getConfig(node.connectionId)?.db_type === "hbase") {
-    const tabId = queryStore.createTab(node.connectionId, node.database, node.database, "hbase", undefined, "");
+  const { connectionId, database } = node;
+  if (!connectionId || database == null || !canCreateTable.value) return;
+  const config = connectionStore.getConfig(connectionId);
+  if (config?.db_type === "hbase") {
+    const tabId = queryStore.createTab(connectionId, database, database, "hbase", undefined, "");
     const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
     if (tab) tab.hbaseCreateTableOnOpen = true;
     return;
   }
-  queryStore.openTableStructure(node.connectionId, node.database, node.schema, "");
+  let schema = node.schema;
+  if (isSundbDefaultDatabaseForCreate(node, tableStructureDatabaseTypeForConnection(config)) && !schema?.trim()) {
+    schema = config?.default_schema;
+    if (!schema?.trim()) {
+      try {
+        await connectionStore.ensureConnected(connectionId, { verifyHealth: false });
+        const revision = connectionStore.connectionStateRevision(connectionId);
+        const result = await api.executeQuery(connectionId, database, "SELECT CURRENT_SCHEMA FROM DUAL");
+        if (!connectionStore.isCurrentConnectionStateRevision(connectionId, revision)) return;
+        const currentSchema = result.rows[0]?.[0];
+        if (typeof currentSchema !== "string" || !currentSchema.trim()) throw new Error(t("editor.selectSchema"));
+        schema = currentSchema;
+      } catch (error) {
+        toast(t("contextMenu.tableOperationFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+        return;
+      }
+    }
+  }
+  queryStore.openTableStructure(connectionId, database, schema, "");
 }
 
 function createTableForSelection(node: TreeNode): boolean {
   activateRuntimeNode(node);
   if (!canCreateTable.value || isXuguSyntheticTreeNode(currentDatabaseType(), node.type, node.schema)) return false;
-  createTable();
+  void createTable();
   return true;
 }
 

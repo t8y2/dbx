@@ -1281,16 +1281,18 @@ fn rename_type_similarity(removed_side: &RenameTableFingerprint<'_>, added_side:
 /// the memo never hits anyway (every table a distinct signature).
 const RENAME_SIMILARITY_MEMO_LIMIT: usize = 65_536;
 
+/// One `(side, index, signature)` entry of the interning list: `side` is `0`
+/// for the removed side and `1` for the added side.
+type RenameSignatureEntry<'a> = (u8, usize, &'a [(&'a str, &'a str)]);
+
 fn intern_rename_signatures<'v>(
     removed_side: &'v [Option<RenameTableFingerprint<'v>>],
     added_side: &'v [Option<RenameTableFingerprint<'v>>],
 ) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
-    type IndexedSignature<'a> = (u8, usize, &'a [(&'a str, &'a str)]);
-
     // Sort every signature once and number the distinct ones. Comparing the
     // signatures themselves keeps the grouping exact (no hash collisions) and
     // avoids storing borrowed keys in a map.
-    let mut signatures: Vec<IndexedSignature<'_>> = Vec::with_capacity(removed_side.len() + added_side.len());
+    let mut signatures: Vec<RenameSignatureEntry<'v>> = Vec::with_capacity(removed_side.len() + added_side.len());
     for (index, fingerprint) in removed_side.iter().enumerate() {
         if let Some(fingerprint) = fingerprint {
             signatures.push((0, index, fingerprint.signature.as_slice()));

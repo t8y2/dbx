@@ -1983,7 +1983,10 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
     }
     columnsByReference.set(completionCacheKey(reference), expansionColumns);
   }
-  const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType);
+  const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
+    autoAliasTables: settingsStore.editorSettings.autoAliasTables,
+    qualifyColumnCompletions: settingsStore.editorSettings.qualifyColumnCompletions,
+  });
   if (!expansion) {
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;

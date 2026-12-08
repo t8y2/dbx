@@ -2722,4 +2722,111 @@ describe("useDataGridEditor pending-row cancel and cell revert", () => {
     expect(editor.newRows.value).toHaveLength(2);
     expect(editor.newRowMeta.value[0]?.untouched).toBe(true);
   });
+
+  it("reverts a single dirty cell while keeping other edited cells pending and exits transaction when all edits are reverted", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "alice", "Lovelace"],
+        ["Grace", "bob", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "alice-edited");
+    editor.applyCellValue(1, 1, "bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(2);
+    expect(editor.transactionActive.value).toBe(true);
+    onCellValueChanged.mockClear();
+
+    expect(editor.restoreCellValue(0, 1)).toBe(true);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(editor.transactionActive.value).toBe(true);
+    expect(onCellValueChanged).toHaveBeenCalledWith(0, 1);
+
+    expect(editor.restoreCellValue(1, 1)).toBe(true);
+    expect(editor.dirtyRows.value.size).toBe(0);
+    expect(editor.pendingChangeCount.value).toBe(0);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.transactionActive.value).toBe(false);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.transactionActive.value).toBe(true);
+  });
+
+  it("reverts multiple selected cells in one atomic undoable batch and blocks revert while saving", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "original-1", "Lovelace"],
+        ["Grace", "original-2", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(0, 2, "edited-2");
+    editor.applyCellValue(1, 1, "edited-3");
+    onCellValueChanged.mockClear();
+
+    editor.isSaving.value = true;
+    expect(editor.restoreCellValues([{ rowId: 0, col: 1 }])).toBe(0);
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    editor.isSaving.value = false;
+
+    const reverted = editor.restoreCellValues([
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 2 },
+      { rowId: 1, col: 0 },
+    ]);
+    expect(reverted).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-3");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(onCellValueChanged.mock.calls).toEqual([
+      [0, 1],
+      [0, 2],
+    ]);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    expect(editor.dirtyRows.value.get(0)?.get(2)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+  });
+
+  it("reverts all dirty cells in targeted rows without disturbing other rows", () => {
+    const editor = createEditor(undefined, true, undefined, undefined, [
+      ["Ada", "original-1", "Lovelace"],
+      ["Grace", "original-2", "Hopper"],
+    ]);
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 0, "Ada-new");
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(1, 1, "edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+
+    expect(editor.restoreRowChanges([0])).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.restoreRowChanges([0])).toBe(0);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(0)).toBe("Ada-new");
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+  });
 });

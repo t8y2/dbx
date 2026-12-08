@@ -2990,6 +2990,8 @@ export default withEnglishFallback({
     suffixDuplicateBack: "修改后缀",
     suffixDuplicateUseAnyway: "仍然使用",
     settingsSaveFailed: "无法保存标签设置：{message}",
+    sqlTruncatedOnRestore: "有 {count} 个标签页的 SQL 超出会话恢复上限，因此只恢复了开头部分。完整内容已保存到：\n{detail}",
+    sqlTruncatedNoPath: "（恢复文件不可用，截断的部分未保存）",
   },
   databaseBrowser: {
     search: "搜索数据库...",

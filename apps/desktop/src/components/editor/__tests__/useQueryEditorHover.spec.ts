@@ -140,9 +140,9 @@ describe("QueryEditor hover resolution", () => {
     expect(loadDdl).not.toHaveBeenCalled();
   });
 
-  it("shows the cached table comment when persisted DDL loads successfully", async () => {
+  it.each([{ comment: "Account directory" }, { detail: "public · table  → Account directory" }])("shows the cached table comment when persisted DDL loads successfully (%j)", async (commentMetadata) => {
     const { store, resolve, createHoverDom } = createHarness();
-    store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", schema: "public", comment: "Account directory" }]);
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", schema: "public", ...commentMetadata }]);
 
     const tooltip = await resolve();
     tooltip!.create();

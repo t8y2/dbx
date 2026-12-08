@@ -14,7 +14,7 @@ import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import * as api from "@/lib/backend/api";
-import type { SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
+import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
 import type { ColumnInfo, IndexInfo } from "@/types/database";
 import type { Ref } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -232,7 +232,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           separateIndexes,
         };
         let sqlContent: string | undefined;
-        let tableComment = table.comment?.trim() || undefined;
+        let tableComment = tableCompletionComment(table);
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);
         let metadataLoadFailed = false;
 

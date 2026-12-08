@@ -8560,6 +8560,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standar",
     sqlFormatterIndentStyleTabularLeft: "Tabular rata kiri",
     sqlFormatterIndentStyleTabularRight: "Tabular rata kanan",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular rata kanan (kata kunci pertama)",
     sqlFormatterLayoutStyle: "Gaya tata letak",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klasik",

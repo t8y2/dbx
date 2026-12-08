@@ -10728,6 +10728,7 @@ export default {
     sqlFormatterIndentStyleStandard: "Standard",
     sqlFormatterIndentStyleTabularLeft: "Tabular left",
     sqlFormatterIndentStyleTabularRight: "Tabular right",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular right (first keyword)",
     sqlFormatterLayoutStyle: "Layout style",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classic",

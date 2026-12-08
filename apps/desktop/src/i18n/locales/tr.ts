@@ -7694,6 +7694,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standart",
     sqlFormatterIndentStyleTabularLeft: "Tablo biçiminde sola",
     sqlFormatterIndentStyleTabularRight: "Tablo biçiminde sağa",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tablo biçiminde sağa (ilk anahtar sözcük)",
     sqlFormatterLayoutStyle: "Düzen biçemi",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klasik",

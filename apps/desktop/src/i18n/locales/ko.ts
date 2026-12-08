@@ -9422,6 +9422,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "표준",
     sqlFormatterIndentStyleTabularLeft: "표 왼쪽 정렬",
     sqlFormatterIndentStyleTabularRight: "표 오른쪽 정렬",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "표 오른쪽 정렬(첫 키워드)",
     sqlFormatterLayoutStyle: "레이아웃 스타일",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "클래식",

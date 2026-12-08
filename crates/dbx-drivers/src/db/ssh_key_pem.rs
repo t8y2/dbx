@@ -484,3 +484,308 @@ fn encode_plaintext_pem(label: &str, der: &[u8]) -> Zeroizing<String> {
     pem.push('\n');
     pem
 }
+
+#[cfg(test)]
+mod tests {
+    use openssl::ec::{Asn1Flag, EcGroup, EcKey};
+    use openssl::nid::Nid;
+    use openssl::rsa::Rsa;
+    use openssl::symm::encrypt;
+
+    use super::*;
+
+    fn craft_legacy_pem(
+        label: &str,
+        cipher_name: &str,
+        cipher: Cipher,
+        passphrase: &[u8],
+        iv: &[u8],
+        payload: &[u8],
+    ) -> String {
+        let salt: [u8; EVP_SALT_LEN] = iv[..EVP_SALT_LEN].try_into().unwrap();
+        let key = evp_bytes_to_key_md5(passphrase, &salt, cipher.key_len()).unwrap();
+        let ciphertext = encrypt(cipher, &key, Some(iv), payload).unwrap();
+        let mut iv_hex = String::with_capacity(iv.len() * 2);
+        for byte in iv {
+            use std::fmt::Write as _;
+            let _ = write!(&mut iv_hex, "{byte:02X}");
+        }
+        let encoded = BASE64_STANDARD.encode(&ciphertext);
+        let mut pem = format!("-----BEGIN {label}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: {cipher_name},{iv_hex}\n\n");
+        for chunk in encoded.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(chunk).unwrap());
+            pem.push('\n');
+        }
+        pem.push_str(&format!("-----END {label}-----\n"));
+        pem
+    }
+
+    #[test]
+    fn decrypts_openssl_rsa_pem_for_all_supported_legacy_ciphers() {
+        let rsa = Rsa::generate(2048).expect("generate RSA key");
+        let expected_plain = String::from_utf8(rsa.private_key_to_pem().expect("plain PKCS#1 PEM")).unwrap();
+        let passphrase = "correct-horse-battery-staple";
+
+        let cases = [
+            ("DES-EDE3-CBC", Cipher::des_ede3_cbc()),
+            ("AES-128-CBC", Cipher::aes_128_cbc()),
+            ("AES-192-CBC", Cipher::aes_192_cbc()),
+            ("AES-256-CBC", Cipher::aes_256_cbc()),
+        ];
+
+        for (expected_cipher_name, openssl_cipher) in cases {
+            let encrypted_bytes = rsa
+                .private_key_to_pem_passphrase(openssl_cipher, passphrase.as_bytes())
+                .expect("encrypt RSA PEM with OpenSSL");
+            let encrypted_pem = String::from_utf8(encrypted_bytes).unwrap();
+
+            assert!(
+                encrypted_pem.contains("Proc-Type: 4,ENCRYPTED"),
+                "{expected_cipher_name} PEM should carry Proc-Type: 4,ENCRYPTED"
+            );
+            assert!(
+                encrypted_pem.contains(&format!("DEK-Info: {expected_cipher_name},")),
+                "{expected_cipher_name} PEM should carry DEK-Info for {expected_cipher_name}: {encrypted_pem}"
+            );
+            assert!(is_legacy_encrypted_pem(&encrypted_pem));
+
+            let decrypted = decrypt_legacy_encrypted_pem(&encrypted_pem, Some(passphrase))
+                .expect("legacy PEM decryption should succeed")
+                .expect("legacy PEM should be detected");
+
+            assert_eq!(decrypted.label, "RSA PRIVATE KEY");
+            assert_eq!(decrypted.pem.as_str(), expected_plain, "mismatch for {expected_cipher_name}");
+        }
+    }
+
+    #[test]
+    fn decrypts_openssl_ec_pem_for_3des_and_aes_ciphers() {
+        let mut group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("P-256 group");
+        group.set_asn1_flag(Asn1Flag::NAMED_CURVE);
+        let ec = EcKey::generate(&group).expect("generate EC key");
+        let expected_plain = String::from_utf8(ec.private_key_to_pem().expect("plain SEC1 PEM")).unwrap();
+        let passphrase = "ec-secret-passphrase";
+
+        for (expected_cipher_name, openssl_cipher) in [
+            ("DES-EDE3-CBC", Cipher::des_ede3_cbc()),
+            ("AES-128-CBC", Cipher::aes_128_cbc()),
+            ("AES-192-CBC", Cipher::aes_192_cbc()),
+            ("AES-256-CBC", Cipher::aes_256_cbc()),
+        ] {
+            let encrypted_bytes = ec
+                .private_key_to_pem_passphrase(openssl_cipher, passphrase.as_bytes())
+                .expect("encrypt EC PEM with OpenSSL");
+            let encrypted_pem = String::from_utf8(encrypted_bytes).unwrap();
+            assert!(encrypted_pem.contains("-----BEGIN EC PRIVATE KEY-----"));
+            assert!(encrypted_pem.contains(&format!("DEK-Info: {expected_cipher_name},")));
+
+            let decrypted = decrypt_legacy_encrypted_pem(&encrypted_pem, Some(passphrase))
+                .expect("EC legacy PEM decryption should succeed")
+                .expect("EC legacy PEM should be detected");
+
+            assert_eq!(decrypted.label, "EC PRIVATE KEY");
+            assert_eq!(decrypted.pem.as_str(), expected_plain, "mismatch for {expected_cipher_name}");
+        }
+    }
+
+    #[test]
+    fn rejects_missing_passphrase_and_wrong_passphrase_cleanly() {
+        let rsa = Rsa::generate(2048).expect("generate RSA key");
+        let passphrase = "s3cr3t-passphrase!";
+        let encrypted_pem = String::from_utf8(
+            rsa.private_key_to_pem_passphrase(Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap(),
+        )
+        .unwrap();
+
+        let missing_err = match decrypt_legacy_encrypted_pem(&encrypted_pem, None) {
+            Err(err) => err,
+            Ok(_) => panic!("missing passphrase must fail"),
+        };
+        assert_eq!(missing_err, LegacyPemError::PassphraseRequired);
+        assert!(missing_err.to_string().contains("requires a passphrase"));
+
+        for wrong in ["wrong-passphrase", "", "s3cr3t-passphrase", "S3CR3T-PASSPHRASE!"] {
+            let wrong_err = match decrypt_legacy_encrypted_pem(&encrypted_pem, Some(wrong)) {
+                Err(err) => err,
+                Ok(_) => panic!("wrong passphrase {wrong:?} must fail"),
+            };
+            assert_eq!(wrong_err, LegacyPemError::InvalidPassphrase);
+            let msg = wrong_err.to_string();
+            assert!(msg.contains("Invalid passphrase"), "{msg}");
+            assert!(!msg.contains("ASN.1"), "{msg}");
+            assert!(!msg.contains("DER"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn handles_bom_crlf_case_variations_folded_headers_no_blank_line_and_preceding_blocks() {
+        let mut group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("P-256 group");
+        group.set_asn1_flag(Asn1Flag::NAMED_CURVE);
+        let ec = EcKey::generate(&group).expect("generate EC key");
+        let expected_plain = String::from_utf8(ec.private_key_to_pem().unwrap()).unwrap();
+        let passphrase = "p@ss-with-unicode-密码";
+        let encrypted_pem =
+            String::from_utf8(ec.private_key_to_pem_passphrase(Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap())
+                .unwrap();
+
+        // Extract DEK-Info IV and body to build a quirky-but-valid RFC 1421 PEM variant.
+        let dek_line = encrypted_pem.lines().find(|line| line.starts_with("DEK-Info:")).unwrap();
+        let (_, iv_hex) = dek_line.split_once(',').unwrap();
+        let body: Vec<&str> = encrypted_pem
+            .lines()
+            .skip_while(|line| !line.is_empty())
+            .skip(1)
+            .take_while(|line| !line.starts_with("-----END "))
+            .collect();
+
+        let quirky = format!(
+            "\u{FEFF}Bag Attributes\r\n    friendlyName: legacy\r\n\
+             -----BEGIN EC PARAMETERS-----\r\nBggqhkjOPQMBBw==\r\n-----END EC PARAMETERS-----\r\n\
+             -----BEGIN EC PRIVATE KEY-----\r\n\
+             dek-info: des-ede3-cbc, \r\n\t{}\r\n\
+             proc-type: 4, encrypted\r\n\
+             {}\r\n\
+             -----END EC PRIVATE KEY-----\r\n",
+            iv_hex.to_ascii_lowercase(),
+            body.join("\r\n")
+        );
+
+        let decrypted = decrypt_legacy_encrypted_pem(&quirky, Some(passphrase))
+            .expect("quirky legacy PEM should decrypt")
+            .expect("quirky legacy PEM should be detected");
+        assert_eq!(decrypted.label, "EC PRIVATE KEY");
+        assert_eq!(decrypted.pem.as_str(), expected_plain);
+    }
+
+    #[test]
+    fn passes_through_non_legacy_key_formats_unchanged() {
+        let rsa = Rsa::generate(2048).expect("generate RSA key");
+        let plain_rsa = String::from_utf8(rsa.private_key_to_pem().unwrap()).unwrap();
+        assert!(!is_legacy_encrypted_pem(&plain_rsa));
+        assert!(decrypt_legacy_encrypted_pem(&plain_rsa, None).unwrap().is_none());
+
+        let openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert!(!is_legacy_encrypted_pem(openssh));
+        assert!(decrypt_legacy_encrypted_pem(openssh, Some("pass")).unwrap().is_none());
+
+        let pkcs8_encrypted = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIF\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        assert!(!is_legacy_encrypted_pem(pkcs8_encrypted));
+        assert!(decrypt_legacy_encrypted_pem(pkcs8_encrypted, Some("pass")).unwrap().is_none());
+
+        let ppk = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: aes256-cbc\n";
+        assert!(!is_legacy_encrypted_pem(ppk));
+        assert!(decrypt_legacy_encrypted_pem(ppk, Some("pass")).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_unsupported_cipher_and_malformed_headers_or_body() {
+        let unsupported = "-----BEGIN RSA PRIVATE KEY-----\n\
+            Proc-Type: 4,ENCRYPTED\n\
+            DEK-Info: BF-CBC,0102030405060708\n\n\
+            AAAAAAAAAAAAAAAA\n\
+            -----END RSA PRIVATE KEY-----\n";
+        assert!(is_legacy_encrypted_pem(unsupported));
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(unsupported, Some("pass")),
+            Err(LegacyPemError::UnsupportedCipher(ref c)) if c == "BF-CBC"
+        ));
+
+        let missing_dek = "-----BEGIN RSA PRIVATE KEY-----\n\
+            Proc-Type: 4,ENCRYPTED\n\n\
+            AAAAAAAAAAAAAAAA\n\
+            -----END RSA PRIVATE KEY-----\n";
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(missing_dek, Some("pass")),
+            Err(LegacyPemError::MalformedHeader(_))
+        ));
+
+        let missing_proc = "-----BEGIN RSA PRIVATE KEY-----\n\
+            DEK-Info: DES-EDE3-CBC,0102030405060708\n\n\
+            AAAAAAAAAAAAAAAA\n\
+            -----END RSA PRIVATE KEY-----\n";
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(missing_proc, Some("pass")),
+            Err(LegacyPemError::MalformedHeader(_))
+        ));
+
+        let bad_iv_len = "-----BEGIN RSA PRIVATE KEY-----\n\
+            Proc-Type: 4,ENCRYPTED\n\
+            DEK-Info: DES-EDE3-CBC,01020304\n\n\
+            AAAAAAAAAAAAAAAA\n\
+            -----END RSA PRIVATE KEY-----\n";
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(bad_iv_len, Some("pass")),
+            Err(LegacyPemError::MalformedHeader(_))
+        ));
+
+        let bad_iv_hex = "-----BEGIN RSA PRIVATE KEY-----\n\
+            Proc-Type: 4,ENCRYPTED\n\
+            DEK-Info: DES-EDE3-CBC,01020304050607ZZ\n\n\
+            AAAAAAAAAAAAAAAA\n\
+            -----END RSA PRIVATE KEY-----\n";
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(bad_iv_hex, Some("pass")),
+            Err(LegacyPemError::MalformedHeader(_))
+        ));
+
+        let missing_end = "-----BEGIN RSA PRIVATE KEY-----\n\
+            Proc-Type: 4,ENCRYPTED\n\
+            DEK-Info: DES-EDE3-CBC,0102030405060708\n\n\
+            AAAAAAAAAAAAAAAA\n";
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(missing_end, Some("pass")),
+            Err(LegacyPemError::MalformedBody(_))
+        ));
+
+        let unaligned_body = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n\
+             Proc-Type: 4,ENCRYPTED\n\
+             DEK-Info: DES-EDE3-CBC,0102030405060708\n\n\
+             {}\n\
+             -----END RSA PRIVATE KEY-----\n",
+            BASE64_STANDARD.encode([1u8, 2, 3, 4, 5])
+        );
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(&unaligned_body, Some("pass")),
+            Err(LegacyPemError::MalformedBody(_))
+        ));
+
+        // Simulate the ~1/256 case where CBC+PKCS#7 succeeds on garbage that is not DER SEQUENCE.
+        let non_der_payload = craft_legacy_pem(
+            "RSA PRIVATE KEY",
+            "DES-EDE3-CBC",
+            Cipher::des_ede3_cbc(),
+            b"pass",
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            b"definitely-not-asn1-der-sequence",
+        );
+        assert!(matches!(
+            decrypt_legacy_encrypted_pem(&non_der_payload, Some("pass")),
+            Err(LegacyPemError::InvalidPassphrase)
+        ));
+    }
+
+    #[test]
+    fn der_sequence_validator_checks_canonical_der_lengths() {
+        // Short-form DER SEQUENCE: tag 0x30, len 3, 3 bytes of content.
+        assert!(is_exact_der_sequence(&[0x30, 0x03, 0x02, 0x01, 0x00]));
+        // 1-byte long-form DER SEQUENCE (128 bytes content).
+        let mut len_128 = vec![0x30, 0x81, 0x80];
+        len_128.resize(3 + 128, 0xAA);
+        assert!(is_exact_der_sequence(&len_128));
+        // 2-byte long-form DER SEQUENCE (256 bytes content).
+        let mut len_256 = vec![0x30, 0x82, 0x01, 0x00];
+        len_256.resize(4 + 256, 0xBB);
+        assert!(is_exact_der_sequence(&len_256));
+
+        // Reject invalid tag, indefinite length, non-minimal long form, trailing/truncated bytes.
+        assert!(!is_exact_der_sequence(&[]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x00]));
+        assert!(!is_exact_der_sequence(&[0x31, 0x03, 0x02, 0x01, 0x00]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x80, 0x00, 0x00]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x81, 0x03, 0x02, 0x01, 0x00]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x82, 0x00, 0x80]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x03, 0x02, 0x01, 0x00, 0xFF]));
+        assert!(!is_exact_der_sequence(&[0x30, 0x04, 0x02, 0x01, 0x00]));
+    }
+}

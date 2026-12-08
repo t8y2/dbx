@@ -11997,6 +11997,8 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    tableExportStreamingEnabled: "Export en flux (expérimental)",
+    tableExportStreamingEnabledDescription: "Lors de l'exportation d'un jeu de résultats, une seule requête est exécutée et les données sont récupérées par lots via un curseur côté serveur, ce qui évite d'exécuter SQL de façon répétée page par page et accélère les gros volumes de données. Actuellement, cela ne s'applique qu'à HighGo ; en cas d'anomalie, vous pouvez désactiver cette option pour revenir au mode précédent.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

@@ -16,7 +16,7 @@ export interface TemplateObjectSource {
   objectType: ObjectSourceKind;
 }
 
-export type SidebarObjectTemplate = MysqlObjectTemplate | FirebirdObjectTemplate | { titleKey: "contextMenu.createSequence" | "contextMenu.createProcedure"; sql: string; objectSource: TemplateObjectSource };
+export type SidebarObjectTemplate = MysqlObjectTemplate | FirebirdObjectTemplate | { titleKey: "contextMenu.createSequence" | "contextMenu.createProcedure"; sql: string };
 
 export function sidebarObjectTemplateForGroup(connection: (JdbcDialectConnection & Partial<Pick<ConnectionConfig, "id" | "read_only">>) | undefined, node: Pick<TreeNode, "type" | "database" | "tableName" | "schema" | "linkedServer" | "linkedCatalog" | "linkedSchema">): SidebarObjectTemplate | null {
   if (connection?.db_type === "postgres" && (node.type === "schema" || node.type === "group-sequences") && node.database && node.schema) {
@@ -29,7 +29,6 @@ export function sidebarObjectTemplateForGroup(connection: (JdbcDialectConnection
     START WITH 1
     CACHE 1
     NO CYCLE;`,
-      objectSource: { schema: node.schema, name: "new_sequence", objectType: "SEQUENCE" },
     };
   }
   if (connection?.db_type === "sqlserver" && node.type === "group-procedures" && node.database && !isSqlServerLinkedNode(node) && !connectionIsEffectivelyReadOnly(connection)) {
@@ -42,7 +41,6 @@ BEGIN
   SET NOCOUNT ON;
   SELECT 1;
 END;`,
-      objectSource: { schema: node.schema, name: "new_procedure", objectType: "PROCEDURE" },
     };
   }
   return mysqlObjectTemplateForGroup(connection, node) || firebirdObjectTemplateForGroup(connection, node);
@@ -50,13 +48,17 @@ END;`,
 
 /**
  * 模板自带的名称：MySQL/Firebird 模板把名字写在 SQL 里（`new_procedure` / `new_function` /
- * `new_trigger`），单独的类型分支各自声明自己的名称。
+ * `new_trigger`）。
+ *
+ * SQL Server 与 PostgreSQL 的模板**刻意不在这里**：它们的对象源码执行链路会把
+ * `CREATE` 改写成 `ALTER`（SQL Server 全部非视图对象，`replace_sqlserver_create_with_alter`），
+ * 对尚未创建的新对象会直接报「对象不存在」；PostgreSQL 序列也没有对应的幂等处理。
+ * 要让它们支持 ObjectSource 保存，得先让执行链路区分「新建」与「已有对象」。
  */
 const templateObjectNameByKind = { procedure: "new_procedure", function: "new_function", trigger: "new_trigger" } as const;
 
-/** 模板对应的对象身份；模板没有携带 kind 时返回 null。 */
+/** 模板对应的对象身份；模板没有携带 kind（或尚未接入的方言）时返回 null。 */
 export function templateObjectSource(template: SidebarObjectTemplate, schema?: string): TemplateObjectSource | null {
-  if ("objectSource" in template) return template.objectSource;
   if (!("kind" in template) || !template.kind) return null;
   return { schema, name: templateObjectNameByKind[template.kind], objectType: template.kind.toUpperCase() as ObjectSourceKind };
 }

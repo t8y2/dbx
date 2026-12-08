@@ -147,6 +147,8 @@ export default withEnglishFallback({
     uninstallDependentsBody: "{name} hâlâ bu kayıtlı bağlantılar tarafından kullanılıyor. Bir bağlantıyı silmek, kayıtlı ayarlarını da kaldırır:",
     uninstallDependentsConfirm: "Bağlantıları sil ve kaldır",
     batchUninstallDependentsSkipped: "Bu eklentilerin hâlâ kayıtlı bağlantıları var ve kaldırılmadılar: {names}. Kullandıkları bağlantıları inceleyip kaldırmak için eklentileri tek tek kaldırın.",
+    temporaryConnectionConsentTitle: "Geçici veritabanı erişimi",
+    temporaryConnectionConsent: "「{name}」 eklentisinin geçerli çalışma tezgahında geçici salt okunur bir veritabanı oturumu açmasına izin verilsin mi?",
   },
   cellTransform: {
     title: "Dönüştürme önizlemesi",

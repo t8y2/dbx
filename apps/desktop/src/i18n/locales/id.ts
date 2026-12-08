@@ -398,6 +398,8 @@ export default withEnglishFallback({
     workbenchUnavailableFallback: "Workbench plugin tidak tersedia",
     pluginIncompatible: "Plugin tidak kompatibel",
     loadingTitle: "Memuat {title}",
+    temporaryConnectionConsentTitle: "Akses database sementara",
+    temporaryConnectionConsent: "Izinkan plugin “{name}” membuka sesi database hanya-baca sementara di ruang kerja saat ini?",
   },
   auth: {
     rateLimited: "Silakan coba lagi dalam {seconds} detik",

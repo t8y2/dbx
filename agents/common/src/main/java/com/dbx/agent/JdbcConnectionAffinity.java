@@ -17,8 +17,11 @@ final class JdbcConnectionAffinity {
         "(?is)\\b(?:SET_CONFIG|PG_ADVISORY_(?:XACT_)?LOCK|GET_LOCK|RELEASE_LOCK|SP_GETAPPLOCK|DBMS_LOCK)\\s*\\("
     );
     private static final Pattern USER_VARIABLE_ASSIGNMENT = Pattern.compile("(?is)(?:SET\\s+)?@[A-Z0-9_$]+\\s*(?::=|=)");
+    // DB2 declared global temporary tables live under the reserved SESSION schema and die with
+    // their physical connection, so any SESSION.<name> reference must run on the connection that
+    // holds the instance. #/## prefixes cover SQL Server/Teradata temp tables the same way.
     private static final Pattern TEMPORARY_TABLE_REFERENCE = Pattern.compile(
-        "(?is)(?:^|[^A-Z0-9_$])(?:#{1,2}|\\[#{1,2})[A-Z0-9_$]+"
+        "(?is)(?:^|[^A-Z0-9_$])(?:(?:#{1,2}|\\[#{1,2})[A-Z0-9_$]+|SESSION\\.[A-Z0-9_$#@]+)"
     );
 
     private JdbcConnectionAffinity() {

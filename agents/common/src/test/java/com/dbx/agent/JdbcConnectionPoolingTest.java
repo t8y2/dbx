@@ -2112,6 +2112,20 @@ class JdbcConnectionPoolingTest {
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT '# SET ROLE app_user'"));
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT '#session_rows'"));
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT payload #>> '{path}' FROM events"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionAffinity("SELECT COUNT(*) FROM SESSION.ISN_DATA"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionAffinity(
+            "INSERT INTO SESSION.ISN_DATA SELECT DISTINCT CST_IP_ID FROM SMY.LN_AR_SMY WHERE ACG_DT = '2026-11-30'"
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionAffinity("DELETE FROM SESSION.ISN_DATA"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionAffinity("select count(*) from session.isn_data"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionAffinity("UPDATE SESSION.T1 SET C1 = 2"));
+        assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT * FROM MYSESSION.T1"));
+        assertFalse(JdbcConnectionAffinity.requiresSessionAffinity(
+            "SELECT TABSCHEMA FROM SYSCAT.TABLES WHERE TABSCHEMA = 'SESSION'"
+        ));
+        assertFalse(JdbcConnectionAffinity.requiresSessionAffinity(
+            "SELECT CURRENT SESSION_USER FROM SYSIBM.SYSDUMMY1"
+        ));
     }
 
     private static MultiSessionJsonRpcServer server(String url, AtomicInteger physicalOpens, int maximumPoolSize) {

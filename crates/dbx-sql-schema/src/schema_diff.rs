@@ -1281,6 +1281,10 @@ fn rename_type_similarity(removed_side: &RenameTableFingerprint<'_>, added_side:
 /// the memo never hits anyway (every table a distinct signature).
 const RENAME_SIMILARITY_MEMO_LIMIT: usize = 65_536;
 
+/// One entry of the rename-signature table: the side it came from (0 removed,
+/// 1 added), its index on that side, and the table's sorted column signature.
+type RenameSignatureEntry<'v> = (u8, usize, &'v [(&'v str, &'v str)]);
+
 fn intern_rename_signatures<'v>(
     removed_side: &'v [Option<RenameTableFingerprint<'v>>],
     added_side: &'v [Option<RenameTableFingerprint<'v>>],
@@ -1288,7 +1292,7 @@ fn intern_rename_signatures<'v>(
     // Sort every signature once and number the distinct ones. Comparing the
     // signatures themselves keeps the grouping exact (no hash collisions) and
     // avoids storing borrowed keys in a map.
-    let mut signatures: Vec<(u8, usize, &[(&str, &str)])> = Vec::with_capacity(removed_side.len() + added_side.len());
+    let mut signatures: Vec<RenameSignatureEntry<'_>> = Vec::with_capacity(removed_side.len() + added_side.len());
     for (index, fingerprint) in removed_side.iter().enumerate() {
         if let Some(fingerprint) = fingerprint {
             signatures.push((0, index, fingerprint.signature.as_slice()));
@@ -1344,11 +1348,11 @@ pub fn detect_renames(
     // `removed` names are target-side tables and `added` names source-side ones.
     let removed_side: Vec<Option<RenameTableFingerprint<'_>>> = removed
         .iter()
-        .map(|name| target_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(*detail)))
+        .map(|name| target_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
         .collect();
     let added_side: Vec<Option<RenameTableFingerprint<'_>>> = added
         .iter()
-        .map(|name| source_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(*detail)))
+        .map(|name| source_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
         .collect();
 
     // Tables with identical signatures score every pair the same way, so the
@@ -18318,7 +18322,7 @@ mod dependency_scan_tests {
             })
             .collect();
         let target: Vec<TableSchemaDetail> = (0..count)
-            .map(|index| table(&format!("removed_{index}"), &[("id", "bigint"), ("shared", &format!("text"))]))
+            .map(|index| table(&format!("removed_{index}"), &[("id", "bigint"), ("shared", "text")]))
             .collect();
         let added: Vec<String> = source.iter().map(|detail| detail.name.clone()).collect();
         let removed: Vec<String> = target.iter().map(|detail| detail.name.clone()).collect();

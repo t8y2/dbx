@@ -507,7 +507,7 @@ pub async fn change_expired_password(
     let config = state.resolve_connection_credentials(body.config).await?;
     state
         .app
-        .change_expired_mysql_password(&config, &body.new_password, Some(owner.as_str()))
+        .change_expired_password(&config, &body.new_password, Some(owner.as_str()))
         .await
         .map(Json)
         .map_err(AppError::from)

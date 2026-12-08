@@ -152,7 +152,7 @@ import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEven
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
-import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysqlPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
 import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
@@ -4903,7 +4903,7 @@ async function testConnection() {
   } catch (e: any) {
     if (runId !== testRunId) return;
     const initialRawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
-    if (config && isMysqlPasswordExpiredFailure(config, initialRawMessage)) {
+    if (config && isPasswordExpiredFailure(config, initialRawMessage)) {
       const expiredConfig = config;
       const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
       const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({

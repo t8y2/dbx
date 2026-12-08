@@ -923,6 +923,11 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, errors.New("dedicated PL/SQL runtime cannot open test connections")
 		}
 		return newServer().dispatch(method, params)
+	case "change_expired_password":
+		if r.plDebugRuntime {
+			return nil, false, errors.New("dedicated PL/SQL runtime cannot reset expired passwords")
+		}
+		return newServer().dispatch(method, params)
 	case "shutdown":
 		return map[string]bool{"ok": true}, true, r.closeAllSessions()
 	case "connect":
@@ -1173,6 +1178,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		}
 		defer db.Close()
 		return map[string]bool{"ok": true}, false, nil
+	case "change_expired_password":
+		var cp connectParams
+		if err := decodeParams(params, &cp); err != nil {
+			return nil, false, err
+		}
+		newPassword := stringParam(params, "new_password")
+		if newPassword == "" {
+			newPassword = stringParam(params, "newPassword")
+		}
+		if newPassword == "" {
+			return nil, false, errors.New("new password cannot be empty")
+		}
+		return map[string]bool{"ok": true}, false, changeExpiredPassword(cp, newPassword, 15*time.Second)
 	case "validate_connection":
 		if s.db == nil {
 			return nil, false, errors.New("not connected")

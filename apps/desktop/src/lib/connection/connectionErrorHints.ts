@@ -92,6 +92,16 @@ export function isMysqlPasswordExpiredFailure(config: ConnectionConfig | undefin
   );
 }
 
+export function isOraclePasswordExpiredFailure(config: ConnectionConfig | undefined, message: string): boolean {
+  if (!config || config.db_type !== "oracle") return false;
+  const lower = message.toLowerCase();
+  return lower.includes("ora-28001") || lower.includes("the password has expired") || lower.includes("the account has expired");
+}
+
+export function isPasswordExpiredFailure(config: ConnectionConfig | undefined, message: string): boolean {
+  return isMysqlPasswordExpiredFailure(config, message) || isOraclePasswordExpiredFailure(config, message);
+}
+
 export function isSqliteMissingEncryptionPasswordFailure(config: ConnectionConfig, message: string): boolean {
   if (config.db_type !== "sqlite" || config.password) return false;
   return /Selected file is not a valid SQLite database file/i.test(message);
@@ -129,6 +139,9 @@ function appendDriverErrorHints(config: ConnectionConfig, message: string, t: Tr
   let result = message;
   if (config.db_type === "jdbc" && isJdbcMissingRuntimeDependencyError(message)) {
     result = appendHint(result, t("connection.jdbcMissingRuntimeDependencyHint"));
+  }
+  if (config.db_type === "oracle" && isOraclePasswordExpiredFailure(config, result)) {
+    return appendHint(result, t("connection.oraclePasswordExpiredHint"));
   }
   if (config.db_type !== "mysql") return result;
   if (isMysqlPasswordExpiredFailure(config, result)) {

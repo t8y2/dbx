@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isOraclePasswordExpiredFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -38,6 +38,7 @@ const t = (key: string) => {
   if (key === "connection.mysqlUnsupportedCertVersionHint") return "Replace the certificate or use Required mode.";
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
   if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
+  if (key === "connection.oraclePasswordExpiredHint") return "This Oracle account's password has expired (ORA-28001).";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
   return key;
 };
@@ -131,6 +132,22 @@ describe("appendConnectionErrorHints", () => {
     const hinted = appendConnectionErrorHints(config, err1862, t);
     expect(hinted).toContain(err1862);
     expect(hinted).toContain("This MySQL account's password has expired.");
+  });
+
+  it("recognizes Oracle expired password errors (ORA-28001) and appends a helpful hint", () => {
+    const config: ConnectionConfig = { ...mysqlConfig(undefined), db_type: "oracle", port: 1521, password: "old" };
+    const err28001 = "ORA-28001: the password has expired";
+    const err28001v23 = "ORA-28001: The account has expired. The password must be changed.";
+
+    expect(isOraclePasswordExpiredFailure(config, err28001)).toBe(true);
+    expect(isOraclePasswordExpiredFailure(config, err28001v23)).toBe(true);
+    expect(isPasswordExpiredFailure(config, err28001)).toBe(true);
+    expect(isOraclePasswordExpiredFailure(mysqlConfig(undefined), err28001)).toBe(false);
+    expect(isOraclePasswordExpiredFailure(config, "ORA-01017: invalid username/password; logon denied")).toBe(false);
+
+    const hinted = appendConnectionErrorHints(config, err28001, t);
+    expect(hinted).toContain(err28001);
+    expect(hinted).toContain("This Oracle account's password has expired (ORA-28001).");
   });
 
   it("adds a MySQL TLS hint for non-disabled TLS failures", () => {

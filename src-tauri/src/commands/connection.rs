@@ -1637,7 +1637,7 @@ pub async fn change_expired_password(
     config: ConnectionConfig,
     new_password: String,
 ) -> Result<(), String> {
-    state.change_expired_mysql_password(&config, &new_password, None).await
+    state.change_expired_password(&config, &new_password, None).await
 }
 
 #[tauri::command]

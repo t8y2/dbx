@@ -4832,18 +4832,21 @@ impl AppState {
         result.map(|_| "SSH tunnel connection successful".to_string())
     }
 
-    /// Resets an expired MySQL account password using a single non-pooled sandbox
-    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
-    /// connection's configured transport layers, then cleans up any temporary
-    /// tunnel immediately.
-    pub async fn change_expired_mysql_password(
+    /// Resets an expired database account password (MySQL ERROR 1862/1820 via
+    /// a single non-pooled sandbox connection with `CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`,
+    /// or Oracle ORA-28001 via the Oracle agent's native password-change handshake)
+    /// routed through the connection's configured transport layers, then cleans up
+    /// any temporary tunnel immediately.
+    pub async fn change_expired_password(
         &self,
         config: &ConnectionConfig,
         new_password: &str,
         credential_owner: Option<&str>,
     ) -> Result<(), String> {
-        if config.db_type != DatabaseType::Mysql {
-            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        if !matches!(config.db_type, DatabaseType::Mysql | DatabaseType::Oracle) {
+            return Err(
+                "Expired password reset is currently only supported for MySQL and Oracle connections".to_string()
+            );
         }
         if new_password.is_empty() {
             return Err("New password cannot be empty".to_string());
@@ -4862,20 +4865,62 @@ impl AppState {
         let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
         let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
         let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let agent_env = prepared.stamp.agent_launch_env().to_vec();
         let result = async {
             let endpoint = prepared.endpoint?;
             let (host, port) = (endpoint.host, endpoint.port);
-            let url = connection_url_for_endpoint(&effective_config, &host, port);
-            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
-            let old_password = Some(effective_config.password.as_str());
-            db::mysql::change_expired_password(
-                &url,
-                Some(&effective_config.ca_cert_path),
-                old_password,
-                new_password,
-                connect_timeout,
-            )
-            .await
+            match effective_config.db_type {
+                DatabaseType::Mysql => {
+                    let url = connection_url_for_endpoint(&effective_config, &host, port);
+                    let connect_timeout =
+                        std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+                    let old_password = Some(effective_config.password.as_str());
+                    db::mysql::change_expired_password(
+                        &url,
+                        Some(&effective_config.ca_cert_path),
+                        old_password,
+                        new_password,
+                        connect_timeout,
+                    )
+                    .await
+                }
+                DatabaseType::Oracle => {
+                    let mut params = crate::agent_connection::agent_connect_params(
+                        &effective_config,
+                        &host,
+                        port,
+                        effective_config.database.as_deref().unwrap_or(""),
+                    )?;
+                    let Some(map) = params.as_object_mut() else {
+                        return Err("Failed to prepare Oracle password change parameters".to_string());
+                    };
+                    map.insert("new_password".to_string(), serde_json::Value::String(new_password.to_string()));
+                    self.agent_manager
+                        .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
+                            &effective_config.db_type,
+                            effective_config.driver_profile.as_deref(),
+                            db::agent_driver::AgentMethod::ChangeExpiredPassword,
+                            params,
+                            Some(agent_connect_timeout(&effective_config)),
+                            &agent_env,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| {
+                            let lower = error.to_ascii_lowercase();
+                            if lower.contains("unknown method")
+                                || lower.contains("method not found")
+                                || lower.contains("-32601")
+                            {
+                                "The installed Oracle driver does not support resetting expired passwords yet. Please update the Oracle driver in Driver Manager and try again.".to_string()
+                            } else {
+                                error
+                            }
+                        })
+                }
+                _ => Err("Expired password reset is currently only supported for MySQL and Oracle connections"
+                    .to_string()),
+            }
         }
         .await;
 

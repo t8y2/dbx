@@ -343,4 +343,34 @@ describe("TreeItem table reference dragging", () => {
     expect(detail.payload.columnNames).toEqual(["id", "name"]);
     expect(detail.payload.columnNameSeparator).toBe("comma");
   });
+
+  it("ignores trackpad taps (buttons=0) and sub-threshold click jitter on table rows", async () => {
+    mockEditorDropTarget();
+    const onDrop = listenForTableReferenceDrop();
+    const row = await mountTreeItem({});
+
+    // Tap-to-click with buttons=0 followed by pointer drift must not start a reference drag.
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 40, clientY: 40 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 40, clientY: 40 }));
+    expect(onDrop).not.toHaveBeenCalled();
+
+    // Small jitter below 10px during a pressed click must not start a drag either.
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 16, clientY: 16 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 16, clientY: 16 }));
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("cancels an active table reference drag when the primary button is released outside", async () => {
+    mockEditorDropTarget();
+    const onDrop = listenForTableReferenceDrop();
+    const row = await mountTreeItem({});
+
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 30, clientY: 30 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 35, clientY: 35 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 35, clientY: 35 }));
+    expect(onDrop).not.toHaveBeenCalled();
+  });
 });

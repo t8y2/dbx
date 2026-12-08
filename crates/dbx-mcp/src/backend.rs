@@ -290,6 +290,13 @@ impl DbxBackend for UnavailableBackend {
         Err(self.reason.clone())
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err(self.reason.clone())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -443,6 +450,10 @@ pub trait DbxBackend: Send + Sync {
         dbx_core::sql::sql_execution_plan_for_database(sql, connection.db_type)
     }
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String>;
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String>;
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -1718,6 +1729,30 @@ impl DbxBackend for LocalBackend {
         Ok(config)
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let outcome = self.state.storage.update_connection_credentials_for_mcp(update).await?;
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = self.state.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                self.state.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                self.transaction_owners.invalidate_connection(&config.id);
+                self.state.remove_connection_pools_detached(&config.id).await;
+                self.state.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                self.state.mq_registry.drop_connection(&config.id).await;
+            }
+            self.notify_connections_changed().await;
+        }
+        Ok(outcome.result)
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -2244,6 +2279,25 @@ impl DbxBackend for WebBackend {
             .json()
             .await
             .map_err(|error| format!("Invalid MCP connection response: {error}"))
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let result: dbx_core::storage::McpUpdateConnectionsResult = self
+            .request(reqwest::Method::POST, "/api/connection/mcp/update", Some(json!(update)))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid MCP connection update response: {error}"))?;
+        if !result.updated.is_empty() {
+            let mut connected = self.connected.lock().await;
+            for item in &result.updated {
+                connected.remove(&item.id);
+            }
+        }
+        Ok(result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -5812,6 +5866,12 @@ mod tests {
         }
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
         }
         async fn duplicate_connection_for_mcp(
             &self,

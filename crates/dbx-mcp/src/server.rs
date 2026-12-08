@@ -574,6 +574,60 @@ pub struct AddConnectionRequest {
     pub external_config: Option<serde_json::Value>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct UpdateConnectionRequest {
+    #[schemars(
+        description = "ID of a single saved DBX connection to update. Mutually exclusive with host batch mode.",
+        extend("type" = "string")
+    )]
+    pub connection_id: Option<String>,
+    #[schemars(
+        description = "Name of a single saved DBX connection to update when connection_id is not provided. Mutually exclusive with host batch mode.",
+        extend("type" = "string")
+    )]
+    pub connection_name: Option<String>,
+    #[schemars(
+        description = "Target database server hostname or address for batch credential updates across matching in-scope connections (case-insensitive). Mutually exclusive with connection_id/connection_name.",
+        extend("type" = "string")
+    )]
+    pub host: Option<String>,
+    #[schemars(
+        description = "Optional database server port filter when batch updating by host.",
+        extend("type" = "integer")
+    )]
+    pub port: Option<u16>,
+    #[serde(alias = "db_type")]
+    #[schemars(
+        description = "Optional database type filter (such as mysql, postgres, oracle, jdbc) when batch updating by host.",
+        extend("type" = "string")
+    )]
+    pub database_type: Option<String>,
+    #[schemars(
+        description = "New database username to save; omit to keep the existing username.",
+        extend("type" = "string")
+    )]
+    pub username: Option<String>,
+    #[schemars(
+        description = "New database password or secret to save; omit to keep the existing password.",
+        extend("type" = "string")
+    )]
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateConnectionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateConnectionRequest")
+            .field("connection_id", &self.connection_id)
+            .field("connection_name", &self.connection_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_type", &self.database_type)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DuplicateConnectionRequest {
     #[serde(flatten)]
@@ -1654,6 +1708,7 @@ impl DbxMcpServer {
         let mut tool_router = Self::tool_router();
         if scope.enabled() {
             tool_router.disable_route("dbx_add_connection");
+            tool_router.disable_route("dbx_update_connection");
             tool_router.disable_route("dbx_duplicate_connection");
             tool_router.disable_route("dbx_remove_connection");
         }
@@ -4806,6 +4861,148 @@ impl DbxMcpServer {
     }
 
     #[tool(
+        name = "dbx_update_connection",
+        description = "Update saved credentials (username and/or password) on an existing DBX connection by connection_id/connection_name, or batch-refresh matching in-scope connections by host (with optional port and database_type filters). Preserves connection IDs, names, JDBC URLs, driver paths, tunnels, sidebar groups, and MCP policies.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn update_connection(&self, Parameters(request): Parameters<UpdateConnectionRequest>) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed("dbx_update_connection").await {
+            return error;
+        }
+        if let Err(error) =
+            self.ensure_global_mcp_access(dbx_core::mcp_access::McpAccessLevel::Write, "dbx_update_connection").await
+        {
+            return error;
+        }
+        let policy = match self.load_policy().await {
+            Ok(policy) => policy,
+            Err(error) => return error,
+        };
+        if policy.read_only {
+            return tool_error(
+                "MCP_READ_ONLY",
+                "DBX global MCP read-only mode is enabled. Connection management is not allowed.",
+            );
+        }
+        if request.username.is_none() && request.password.is_none() {
+            return tool_error("INVALID_ARGUMENTS", "At least one of username or password must be provided.");
+        }
+
+        let connection_id = request.connection_id.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        let connection_name = request.connection_name.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        let host = request.host.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        let database_type_raw = request.database_type.as_deref().map(str::trim).filter(|value| !value.is_empty());
+
+        let has_single_selector = connection_id.is_some() || connection_name.is_some();
+        if has_single_selector && host.is_some() {
+            return tool_error("INVALID_ARGUMENTS", "Specify either connection_id/connection_name or host, not both.");
+        }
+        if host.is_none() && (request.port.is_some() || database_type_raw.is_some()) {
+            return tool_error(
+                "INVALID_ARGUMENTS",
+                "port and database_type filters can only be used when batch updating by host.",
+            );
+        }
+        if !has_single_selector && host.is_none() {
+            return tool_error("INVALID_ARGUMENTS", "Either connection_id, connection_name, or host is required.");
+        }
+
+        let (mode, target, host_filter_description) = if has_single_selector {
+            let connections = match self.backend.load_connections().await {
+                Ok(connections) => connections,
+                Err(error) => return tool_error("CONNECTION_LOAD_ERROR", error),
+            };
+            let group_paths = match self.load_group_paths_for_policy(&policy).await {
+                Ok(paths) => paths,
+                Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
+            };
+            let access = match self.backend.load_mcp_access_policy().await {
+                Ok(access) => access,
+                Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
+            };
+            let connection_in_scope = |id: &str| {
+                let group_path = group_paths.get(id);
+                let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
+                let resolved = access.resolve(group_ids, id, None);
+                dbx_core::mcp_policy::policy_allows_connection(&policy, group_path, id)
+                    && resolved.visible
+                    && resolved.level != dbx_core::mcp_access::McpAccessLevel::None
+                    && access
+                        .toolset_ceiling(id, "admin.connections")
+                        .is_none_or(|ceiling| ceiling >= dbx_core::mcp_access::McpAccessLevel::Write)
+            };
+
+            let resolved_id = if let Some(id) = connection_id {
+                if !connection_in_scope(id) {
+                    return tool_error(
+                        "CONNECTION_OUT_OF_SCOPE",
+                        format!("Connection \"{id}\" is not allowed by DBX MCP settings."),
+                    );
+                }
+                if !connections.iter().any(|connection| connection.id == id) {
+                    return tool_error("CONNECTION_NOT_FOUND", format!("Connection with id \"{id}\" not found."));
+                }
+                id.to_string()
+            } else {
+                let name = connection_name.expect("connection_name present when connection_id absent");
+                let matching = connections
+                    .iter()
+                    .filter(|connection| {
+                        connection_in_scope(&connection.id) && connection.name.eq_ignore_ascii_case(name)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if matching.len() > 1 {
+                    return tool_error("AMBIGUOUS_CONNECTION", ambiguous_connections(name, &matching));
+                }
+                let Some(found) = matching.into_iter().next() else {
+                    return tool_error(
+                        "CONNECTION_NOT_FOUND",
+                        format!("Connection \"{name}\" was not found or is outside MCP scope."),
+                    );
+                };
+                found.id
+            };
+            (
+                "connection_id",
+                dbx_core::storage::McpConnectionCredentialTarget::ConnectionId { connection_id: resolved_id },
+                None,
+            )
+        } else {
+            let host = host.expect("host present in batch mode").to_string();
+            let db_type = match database_type_raw {
+                Some(raw) => match parse_database_type(raw) {
+                    Ok(db_type) => Some(db_type),
+                    Err(error) => return tool_error("INVALID_CONNECTION_TYPE", error),
+                },
+                None => None,
+            };
+            let mut filter_desc = format!("host \"{host}\"");
+            if let Some(port) = request.port {
+                filter_desc.push_str(&format!(", port {port}"));
+            }
+            if let Some(db_type) = db_type {
+                filter_desc.push_str(&format!(", database_type {}", db_type.as_str()));
+            }
+            (
+                "host",
+                dbx_core::storage::McpConnectionCredentialTarget::Host { host, port: request.port, db_type },
+                Some(filter_desc),
+            )
+        };
+
+        let update = dbx_core::storage::McpConnectionCredentialUpdate {
+            target,
+            username: request.username,
+            password: request.password,
+        };
+        match self.backend.update_connection_credentials_for_mcp(update).await {
+            Ok(result) => format_credential_update_result(mode, host_filter_description.as_deref(), &result),
+            Err(error) => backend_tool_error("CONNECTION_SAVE_ERROR", error),
+        }
+    }
+
+    #[tool(
         name = "dbx_duplicate_connection",
         description = "Duplicate a DBX connection with its complete settings, credentials, tunnels, and sidebar group",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
@@ -6842,7 +7039,11 @@ fn backend_tool_error(default_code: &str, error: impl Into<String>) -> CallToolR
     for code in [
         "MCP_POLICY_UNAVAILABLE",
         "MCP_READ_ONLY",
+        "TOOL_OUT_OF_SCOPE",
         "CONNECTION_OUT_OF_SCOPE",
+        "CONNECTION_NOT_FOUND",
+        "INVALID_ARGUMENTS",
+        "PASSWORD_SAVE_DISABLED",
         "DATABASE_OUT_OF_SCOPE",
         "DATABASE_EXECUTION_POLICY_OUT_OF_SCOPE",
         "INVALID_DATABASE_SCOPE",
@@ -8162,6 +8363,118 @@ fn ambiguous_connections(name: &str, connections: &[dbx_core::models::connection
     format!("Multiple connections found with name \"{name}\". Please specify connection_id:\n{lines}")
 }
 
+fn format_credential_update_result(
+    mode: &str,
+    host_filter: Option<&str>,
+    result: &dbx_core::storage::McpUpdateConnectionsResult,
+) -> CallToolResult {
+    let updated_rows = result
+        .updated
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "db_type": item.db_type.as_str(),
+                "host": item.host,
+                "port": item.port,
+                "database": item.database.as_deref().unwrap_or_default(),
+                "username": item.username,
+                "username_updated": item.username_updated,
+                "password_updated": item.password_updated,
+            })
+        })
+        .collect::<Vec<_>>();
+    let skipped_rows = result
+        .skipped
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "db_type": item.db_type.as_str(),
+                "host": item.host,
+                "port": item.port,
+                "reason": item.reason,
+            })
+        })
+        .collect::<Vec<_>>();
+    let structured = json!({
+        "mode": mode,
+        "updated_count": result.updated.len(),
+        "updated": updated_rows,
+        "skipped_count": result.skipped.len(),
+        "skipped": skipped_rows,
+    });
+
+    let updated_fields_label =
+        |item: &dbx_core::storage::McpUpdatedConnectionSummary| match (item.username_updated, item.password_updated) {
+            (true, true) => "username, password",
+            (true, false) => "username",
+            (false, true) => "password",
+            (false, false) => "none",
+        };
+
+    let mut message = if mode == "connection_id" {
+        if let Some(item) = result.updated.first() {
+            format!(
+                "Updated credentials for connection \"{}\" (id: {}, db_type: {}, host: {}:{}, username: {}, updated: {}).",
+                item.name,
+                item.id,
+                item.db_type.as_str(),
+                item.host,
+                item.port,
+                item.username,
+                updated_fields_label(item),
+            )
+        } else {
+            "No connection was updated.".to_string()
+        }
+    } else {
+        let filter = host_filter.unwrap_or("the requested host");
+        if result.updated.is_empty() && result.skipped.is_empty() {
+            format!("No in-scope connections matched {filter} (0 connections updated).")
+        } else {
+            let mut lines =
+                vec![format!("Updated credentials for {} connection(s) matching {filter}:", result.updated.len())];
+            if !result.updated.is_empty() {
+                lines.push("| id | name | db_type | endpoint | username | updated_fields |".to_string());
+                lines.push("| --- | --- | --- | --- | --- | --- |".to_string());
+                for item in &result.updated {
+                    lines.push(format!(
+                        "| {} | {} | {} | {}:{} | {} | {} |",
+                        escape_cell(&item.id),
+                        escape_cell(&item.name),
+                        escape_cell(item.db_type.as_str()),
+                        escape_cell(&item.host),
+                        item.port,
+                        escape_cell(&item.username),
+                        updated_fields_label(item),
+                    ));
+                }
+            }
+            lines.join("\n")
+        }
+    };
+
+    if !result.skipped.is_empty() {
+        message.push_str(&format!("\nSkipped {} matching connection(s):", result.skipped.len()));
+        for item in &result.skipped {
+            message.push_str(&format!(
+                "\n- {} (id: {}, db_type: {}, endpoint: {}:{}): {}",
+                item.name,
+                item.id,
+                item.db_type.as_str(),
+                item.host,
+                item.port,
+                item.reason
+            ));
+        }
+    }
+
+    structured_text(structured, message)
+}
+
 fn format_connections(connections: &[ConnectionSummary]) -> String {
     let mut output = String::from(
         "| ID | Name | Group Path | Type | Host | Port | Database | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -9373,6 +9686,54 @@ mod tests {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            let username_updated = update.username.is_some();
+            let password_updated = update.password.is_some();
+            let updated = match update.target {
+                dbx_core::storage::McpConnectionCredentialTarget::ConnectionId { connection_id } => {
+                    let target =
+                        self.connections.iter().find(|connection| connection.id == connection_id).ok_or_else(|| {
+                            format!("CONNECTION_NOT_FOUND: connection '{connection_id}' was not found")
+                        })?;
+                    vec![dbx_core::storage::McpUpdatedConnectionSummary {
+                        id: target.id.clone(),
+                        name: target.name.clone(),
+                        db_type: target.db_type,
+                        host: target.host.clone(),
+                        port: target.port,
+                        database: target.database.clone(),
+                        username: update.username.unwrap_or_else(|| target.username.clone()),
+                        username_updated,
+                        password_updated,
+                    }]
+                }
+                dbx_core::storage::McpConnectionCredentialTarget::Host { host, port, db_type } => self
+                    .connections
+                    .iter()
+                    .filter(|connection| {
+                        connection.host.eq_ignore_ascii_case(host.trim())
+                            && port.is_none_or(|expected| connection.port == expected)
+                            && db_type.is_none_or(|expected| connection.db_type == expected)
+                    })
+                    .map(|connection| dbx_core::storage::McpUpdatedConnectionSummary {
+                        id: connection.id.clone(),
+                        name: connection.name.clone(),
+                        db_type: connection.db_type,
+                        host: connection.host.clone(),
+                        port: connection.port,
+                        database: connection.database.clone(),
+                        username: update.username.clone().unwrap_or_else(|| connection.username.clone()),
+                        username_updated,
+                        password_updated,
+                    })
+                    .collect(),
+            };
+            Ok(dbx_core::storage::McpUpdateConnectionsResult { updated, skipped: Vec::new() })
         }
 
         async fn duplicate_connection_for_mcp(

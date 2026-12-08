@@ -5004,6 +5004,11 @@ export default withEnglishFallback({
     editResend: "Invia di nuovo",
     editCancel: "Annulla",
     testErrorServer: "Il server ha restituito un codice di stato di errore (per lo più 5xx), solitamente proveniente da un gateway o proxy self-hosted: verifica che il gateway inoltri correttamente le richieste, che non restituisca una pagina di errore e che il servizio backend sia disponibile.",
+    deepLinkClipboardEmpty: "Negli appunti non è presente alcuna chiave API. Inseriscila manualmente.",
+    deepLinkClipboardInvalid: "Negli appunti non è presente una chiave API valida su una sola riga. Inseriscila manualmente.",
+    deepLinkClipboardPrompt: "Leggere la chiave API dagli appunti?",
+    deepLinkClipboardReadFailed: "Impossibile leggere gli appunti: {message}",
+    deepLinkClipboardTitle: "Importa chiave API",
   },
   contextMenu: {
     customizeCellMenu: "Personalizza menu delle celle…",

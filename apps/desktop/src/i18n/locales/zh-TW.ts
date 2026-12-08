@@ -4983,6 +4983,11 @@ export default withEnglishFallback({
     searchDatabases: "搜尋資料庫…",
     noDatabasesFound: "未找到資料庫",
     testErrorServer: "伺服器端傳回了錯誤狀態碼（多為 5xx），通常來自自建閘道或代理——請檢查閘道是否正常轉發、是否傳回了錯誤頁面，以及後端服務是否可用。",
+    deepLinkClipboardEmpty: "剪貼簿中沒有 API 金鑰。請手動輸入。",
+    deepLinkClipboardInvalid: "剪貼簿中沒有有效的單行 API 金鑰。請手動輸入。",
+    deepLinkClipboardPrompt: "要從剪貼簿讀取 API 金鑰嗎？",
+    deepLinkClipboardReadFailed: "無法讀取剪貼簿：{message}",
+    deepLinkClipboardTitle: "匯入 API 金鑰",
   },
   contextMenu: {
     splitTab: "分割",

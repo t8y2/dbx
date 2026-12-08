@@ -4957,6 +4957,11 @@ export default withEnglishFallback({
     searchDatabases: "데이터베이스 검색…",
     noDatabasesFound: "데이터베이스를 찾을 수 없습니다",
     testErrorServer: "서버가 오류 상태 코드(대부분 5xx)를 반환했습니다. 일반적으로 자체 구축한 게이트웨이나 프록시에서 발생하며——게이트웨이가 정상적으로 전달하는지, 오류 페이지를 반환하는지, 백엔드 서비스가 사용 가능한지 확인하세요.",
+    deepLinkClipboardEmpty: "클립보드에 API 키가 없습니다. 직접 입력하세요.",
+    deepLinkClipboardInvalid: "클립보드에 유효한 한 줄짜리 API 키가 없습니다. 직접 입력하세요.",
+    deepLinkClipboardPrompt: "클립보드에서 API 키를 읽을까요?",
+    deepLinkClipboardReadFailed: "클립보드를 읽지 못했습니다: {message}",
+    deepLinkClipboardTitle: "API 키 가져오기",
   },
   contextMenu: {
     customizeCellMenu: "셀 메뉴 사용자 지정…",

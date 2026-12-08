@@ -69,7 +69,7 @@ import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEdi
 
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 
-import { resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
+import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql } from "@/lib/sql/contextMenuExportSql";
 import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
@@ -791,11 +791,13 @@ function onEditorGestureEnd(event: Event) {
   zoomCommitScheduler.flush(liveFontSize.value);
 }
 
-function emitExecutionRequest(source: SqlExecutionOverride, openInNewResultTab = false) {
+function emitExecutionRequest(source: SqlExecutionOverride, openInNewResultTab = false, noClientTimeout = false) {
   if (typeof source === "string" || source.editorViewportRequestId === undefined) {
     executionViewportOwnership.cancelPendingRequest();
   }
-  if (openInNewResultTab) {
+  if (noClientTimeout && isSqlExecutionSnapshot(source)) {
+    emit("execute", { ...source, noClientTimeout: true });
+  } else if (openInNewResultTab) {
     emit("executeInNewResultTab", source);
   } else {
     emit("execute", source);
@@ -1098,6 +1100,12 @@ function executeFromContextMenu() {
 function executeAllFromContextMenu() {
   if (!canExecuteContextSql.value) return;
   requestExecuteAll();
+  focusEditor();
+}
+
+function executeAllWithoutClientTimeout() {
+  if (!canExecuteContextSql.value) return;
+  requestExecuteAll({ noClientTimeout: true });
   focusEditor();
 }
 
@@ -1453,6 +1461,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
+  executeAllWithoutClientTimeout,
   executeScriptFromContextPosition,
   executeInNewResultTabFromContextMenu,
   explainFromContextMenu,

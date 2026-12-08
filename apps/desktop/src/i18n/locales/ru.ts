@@ -2557,6 +2557,7 @@ export default withEnglishFallback({
       addSnippet: "Добавить сниппет",
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
       compareWithClipboard: "Сравнить с буфером обмена",
+      executeAllWithoutTimeout: "Выполнить все (на этот раз без клиентского тайм-аута)",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",
@@ -2644,6 +2645,7 @@ export default withEnglishFallback({
       copied: "Скопировано",
       clipboardEmpty: "Буфер обмена пуст.",
     },
+    scriptExecutionNoTimeout: "Выполнение скрипта началось, клиентский тайм-аут не задан; при необходимости нажмите «Стоп», чтобы отменить",
   },
   tabs: {
     sql: "SQL",

@@ -123,7 +123,7 @@ import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSa
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
-import { resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
+import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -1334,6 +1334,18 @@ function requestActiveEditorExecuteAll(_source?: "pointer" | "keyboard", tabId?:
   if (contentAreaRef.value?.requestQueryEditorExecuteAll?.(targetTabId)) return;
   const tab = targetTabId ? queryStore.tabs.find((t) => t.id === targetTabId) : activeTab.value;
   void tryExecute(tab?.sql ?? undefined, targetTabId ? { tabId: targetTabId } : undefined);
+}
+
+/**
+ * Executes the editor request. A snapshot may ask for a run without the
+ * client-side deadline (long PL/SQL scripts); the toast only shows once the run
+ * really started, because it can still be refused or parked on a dialog.
+ */
+function runEditorExecution(tabId: string | undefined, override?: SqlExecutionOverride) {
+  const deadlineOverride = executionDeadlineOverride(override);
+  void tryExecute(override, { tabId, ...(deadlineOverride === undefined ? {} : { timeoutSecsOverride: deadlineOverride }) }).then((outcome) => {
+    if (deadlineOverride === 0 && outcome.status === "started") toast(t("editor.scriptExecutionNoTimeout"));
+  });
 }
 
 const pendingRoutineSaves = new Set<string>();
@@ -6164,7 +6176,7 @@ onUnmounted(() => {
                         if (tabId === queryStore.activeTabId) sendSelectionToAi(tabId, sql);
                       }
                     "
-                    @execute="(tabId: string, override?: SqlExecutionOverride) => tryExecute(override, { tabId })"
+                    @execute="(tabId: string, override?: SqlExecutionOverride) => runEditorExecution(tabId, override)"
                     @execute-in-new-result-tab="(tabId: string, override?: SqlExecutionOverride) => tryExecuteInNewResultTab(override, { tabId })"
                     @cancel="(tabId: string) => cancelActiveExecution(tabId)"
                     @explain="(tabId: string) => tryExplain(undefined, { tabId })"

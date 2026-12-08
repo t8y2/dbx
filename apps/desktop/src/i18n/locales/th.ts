@@ -2709,6 +2709,7 @@ export default withEnglishFallback({
       addSnippet: "เพิ่มสแนปเป็ต",
       executeScriptFromHere: "เรียกใช้สคริปต์ SQL จากที่นี่",
       compareWithClipboard: "เปรียบเทียบกับคลิปบอร์ด",
+      executeAllWithoutTimeout: "เรียกใช้ทั้งหมด (ครั้งนี้ไม่กำหนดเวลาจำกัดฝั่งไคลเอนต์)",
     },
     delimitedList: {
       title: "แปลงเป็นรายการคั่น",
@@ -2795,6 +2796,7 @@ export default withEnglishFallback({
       copied: "คัดลอกแล้ว",
       clipboardEmpty: "คลิปบอร์ดว่างเปล่า",
     },
+    scriptExecutionNoTimeout: "สคริปต์เริ่มทำงานแล้ว ไคลเอนต์จะไม่กำหนดเวลาหมดเวลา; หากต้องการให้คลิก “หยุด” เพื่อยกเลิก",
   },
   tabs: {
     sql: "SQL",

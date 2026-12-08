@@ -2810,6 +2810,7 @@ export default withEnglishFallback({
       addSnippet: "スニペットを追加",
       executeScriptFromHere: "ここから SQL スクリプトを実行",
       compareWithClipboard: "クリップボードと比較",
+      executeAllWithoutTimeout: "すべて実行（今回はクライアント側の時間制限なし）",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",
@@ -2906,6 +2907,7 @@ export default withEnglishFallback({
       copied: "コピーしました",
       clipboardEmpty: "クリップボードは空です。",
     },
+    scriptExecutionNoTimeout: "スクリプトの実行が開始されました。クライアント側ではタイムアウトを設定しません。必要な場合は「停止」をクリックしてキャンセルしてください。",
   },
   tabs: {
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",

@@ -1386,6 +1386,7 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
             let key = rustls_pemfile::private_key(&mut key_reader)
                 .map_err(|e| format!("解析 MQTT 客户端私钥失败: {e}"))?
                 .ok_or("MQTT 客户端私钥文件不包含有效私钥")?;
+            let key = super::tls_key::normalize_client_private_key_for_rustls(key);
             builder.with_client_auth_cert(certs, key).map_err(|e| format!("构建 MQTT 客户端 TLS 配置失败: {e}"))?
         }
     };

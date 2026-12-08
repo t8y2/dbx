@@ -5291,6 +5291,8 @@ export default withEnglishFallback({
     editTabGroup: "Editar grupo de pestañas",
     resetTabGroup: "Restablecer grupo de pestañas",
     closeTabGroup: "Cerrar grupo de pestañas",
+    closeOtherTabGroups: "Cerrar otros grupos de pestañas",
+    closeOtherTabsInGroup: "Cerrar otras pestañas del grupo",
     closeFixedTab: "Cerrar pestaña fijada",
     closeOtherTabs: "Cerrar otras pestañas",
     closeOtherRegularTabs: "Cerrar otras pestañas normales",

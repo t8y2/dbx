@@ -4557,6 +4557,8 @@ export default withEnglishFallback({
     resetTabGroup: "Zresetuj grupę kart",
     saveAllTabs: "Zapisz wszystkie karty",
     closeTabGroup: "Zamknij grupę kart",
+    closeOtherTabGroups: "Zamknij pozostałe grupy kart",
+    closeOtherTabsInGroup: "Zamknij pozostałe karty w grupie",
     closeFixedTab: "Zamknij przypiętą kartę",
     closeLeftTabs: "Zamknij karty po lewej",
     closeRightTabs: "Zamknij karty po prawej",

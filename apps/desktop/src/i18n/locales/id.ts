@@ -4503,6 +4503,8 @@ export default withEnglishFallback({
     editTabGroup: "Edit Grup Tab",
     resetTabGroup: "Atur Ulang Grup Tab",
     closeTabGroup: "Tutup Grup Tab",
+    closeOtherTabGroups: "Tutup Grup Tab Lainnya",
+    closeOtherTabsInGroup: "Tutup Tab Lain di Grup Ini",
     closeFixedTab: "Tutup Tab Tetap",
     closeLeftTabs: "Tutup Tab di Kiri",
     closeRightTabs: "Tutup Tab di Kanan",

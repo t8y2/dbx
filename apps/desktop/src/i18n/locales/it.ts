@@ -5118,6 +5118,8 @@ export default withEnglishFallback({
     editTabGroup: "Modifica gruppo di schede",
     resetTabGroup: "Ripristina gruppo di schede",
     closeTabGroup: "Chiudi Gruppo di Schede",
+    closeOtherTabGroups: "Chiudi Altri Gruppi di Schede",
+    closeOtherTabsInGroup: "Chiudi Altre Schede nel Gruppo",
     closeFixedTab: "Chiudi Scheda Fissa",
     closeOtherTabs: "Chiudi Altre Schede",
     closeOtherRegularTabs: "Chiudi Altre Schede Normali",

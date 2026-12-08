@@ -5501,6 +5501,8 @@ export default withEnglishFallback({
     editTabGroup: "编辑标签分组",
     resetTabGroup: "恢复默认分组",
     closeTabGroup: "关闭本组标签页",
+    closeOtherTabGroups: "关闭其他分组标签",
+    closeOtherTabsInGroup: "关闭本组其他标签页",
     closeFixedTab: "关闭固定标签页",
     closeLeftTabs: "关闭左侧标签页",
     closeRightTabs: "关闭右侧标签页",

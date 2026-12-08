@@ -4189,6 +4189,8 @@ export default withEnglishFallback({
     editTabGroup: "Vərəq qrupunu redaktə et",
     resetTabGroup: "Vərəq qrupunu sıfırla",
     closeTabGroup: "Vərəq qrupunu bağla",
+    closeOtherTabGroups: "Digər vərəq qruplarını bağla",
+    closeOtherTabsInGroup: "Bu qrupdakı digər vərəqləri bağla",
     closeFixedTab: "Sabit vərəqi bağla",
     closeLeftTabs: "Soldakı vərəqləri bağla",
     closeRightTabs: "Sağdakı vərəqləri bağla",

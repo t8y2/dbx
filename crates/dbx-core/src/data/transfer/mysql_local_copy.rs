@@ -45,7 +45,7 @@ pub(super) async fn try_copy(
     order_columns: &[String],
     skip_foreign_key_checks: bool,
 ) -> Result<Option<u64>, String> {
-    let (checkout_timeout, query_timeout) = {
+    let (budget, query_timeout) = {
         let configs = state.configs.read().await;
         let Some(config) = configs.get(&request.source_connection_id) else { return Ok(None) };
         // Session init SQL can create temporary tables that shadow persisted tables.
@@ -57,10 +57,11 @@ pub(super) async fn try_copy(
         {
             return Ok(None);
         }
-        let checkout = crate::query::DbOperationBudget::from_connection_config(config).checkout_timeout;
+        let budget = crate::query::DbOperationBudget::from_connection_config(config);
         let operation_secs = super::effective_transfer_operation_timeout_secs(config.effective_query_timeout_secs());
-        (checkout, crate::query::query_timeout_duration(Some(operation_secs)))
+        (budget, crate::query::query_timeout_duration(Some(operation_secs)))
     };
+    let checkout_timeout = budget.checkout_timeout;
     let normal_pool = |handle| match handle {
         Some(PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal)) if !pool.is_stateless_http_tunnel() => {
             Some(pool)
@@ -133,8 +134,7 @@ pub(super) async fn try_copy(
         _ => return Ok(None),
     };
     if is_cancelled(&request.transfer_id).await {
-        tx.rollback().await.map_err(|error| format!("MySQL transfer rollback failed: {error}"))?;
-        return Err("Cancelled".into());
+        return rollback_with_error(tx, budget.cleanup_timeout, "Cancelled".into()).await;
     }
     let (result, interrupted) = {
         let mut write = std::pin::pin!(tx.query_drop(&sql));
@@ -144,30 +144,48 @@ pub(super) async fn try_copy(
             reason = wait_for_interrupt(&request.transfer_id, query_timeout) => {
                 // A separate physical connection must match the original server
                 // before sending KILL QUERY, even through a load balancer.
-                let _ = tokio::time::timeout(checkout_timeout, async {
-                    if let Ok(mut killer) = Conn::new(kill_opts).await {
-                        if server_identity(&mut killer, checkout_timeout).await.as_ref() == Some(&identity) {
-                            let _ = killer.query_drop(format!("KILL QUERY {thread_id}")).await;
-                        }
+                let _ = tokio::time::timeout(budget.cancel_timeout, async {
+                    let mut killer = Conn::new(kill_opts).await.ok()?;
+                    if server_identity(&mut killer, budget.cancel_timeout).await.as_ref() == Some(&identity) {
+                        let _ = killer.query_drop(format!("KILL QUERY {thread_id}")).await;
                     }
+                    Some(())
                 }).await;
-                (write.await, Some(reason))
+                // Dropping an unfinished mysql_async query discards its socket
+                // instead of returning it to the pool. No COMMIT was sent.
+                let result = tokio::time::timeout(budget.cleanup_timeout, &mut write).await
+                    .map_err(|_| format!("{reason}. MySQL did not acknowledge interruption; the connection was closed"))?;
+                (result, Some(reason))
             }
         }
     };
     let interruption =
         if is_cancelled(&request.transfer_id).await { Some("Cancelled".to_string()) } else { interrupted };
     if let Some(reason) = interruption {
-        tx.rollback().await.map_err(|error| format!("{reason}. MySQL transfer rollback failed: {error}"))?;
-        return Err(reason);
+        return rollback_with_error(tx, budget.cleanup_timeout, reason).await;
     }
     if let Err(error) = result {
-        tx.rollback().await.map_err(|e| format!("MySQL transfer rollback failed after {error}: {e}"))?;
-        return Err(format!("MySQL server-side transfer failed for '{source_table}': {error}"));
+        let reason = format!("MySQL server-side transfer failed for '{source_table}': {error}");
+        return rollback_with_error(tx, budget.cleanup_timeout, reason).await;
     }
     let copied = tx.affected_rows();
-    tx.commit().await.map_err(|error| format!("MySQL could not confirm the transfer commit: {error}"))?;
+    tokio::time::timeout(budget.cleanup_timeout, tx.commit())
+        .await
+        .map_err(|_| "MySQL transfer commit timed out; the commit outcome is unknown".to_owned())?
+        .map_err(|error| format!("MySQL could not confirm the transfer commit: {error}"))?;
     Ok(Some(copied))
+}
+
+async fn rollback_with_error(
+    tx: mysql_async::Transaction<'_>,
+    timeout: Duration,
+    reason: String,
+) -> Result<Option<u64>, String> {
+    match tokio::time::timeout(timeout, tx.rollback()).await {
+        Ok(Ok(())) => Err(reason),
+        Ok(Err(error)) => Err(format!("{reason}. MySQL transfer rollback failed: {error}")),
+        Err(_) => Err(format!("{reason}. MySQL transfer rollback timed out")),
+    }
 }
 
 async fn server_identity(conn: &mut Conn, timeout: Duration) -> Option<(String, String)> {

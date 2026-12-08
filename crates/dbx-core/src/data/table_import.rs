@@ -5663,6 +5663,10 @@ pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String
     let full_table = qualified_table(table, schema, db_type, None);
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). The import truncate always runs as
+        // its own statement, so the "must be the first statement in a transaction" rule holds.
+        DatabaseType::Db2 => format!("TRUNCATE TABLE {full_table} IMMEDIATE"),
         _ => format!("TRUNCATE TABLE {full_table}"),
     }
 }
@@ -14895,6 +14899,16 @@ second</t></si>
             &[vec![serde_json::json!("row1")]],
         )
         .is_some());
+    }
+
+    #[test]
+    fn import_truncate_uses_db2_immediate_and_keeps_other_engines_unchanged() {
+        assert_eq!(
+            truncate_sql("WORKFLOW_MATCH_LIST", "DB2INST1", &DatabaseType::Db2),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE"
+        );
+        assert_eq!(truncate_sql("events", "public", &DatabaseType::Postgres), "TRUNCATE TABLE \"public\".\"events\"");
+        assert_eq!(truncate_sql("events", "main", &DatabaseType::Sqlite), "DELETE FROM \"main\".\"events\"");
     }
 
     #[test]

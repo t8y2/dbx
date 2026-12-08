@@ -118,7 +118,7 @@ import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
+import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
@@ -157,7 +157,7 @@ import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock }
 import { appendIndexedResultCells, remapIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, remapLargeValueCells, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
 import { simpleDataGridOrderByReferencesMissingColumn, sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
-import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached } from "@/lib/dataGrid/queryResultRowLimit";
+import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
@@ -705,7 +705,16 @@ function clearLiveBatchSqlExecution(tab: QueryTab, executionId: string) {
   if (liveBatchSqlExecutions.get(tab)?.executionId === executionId) liveBatchSqlExecutions.delete(tab);
 }
 
-function createBatchSqlExecution(executionId: string, editorSql: string, submittedSql: string, databaseType: DatabaseType | undefined, sourceOffset: number | undefined, executionTarget: MultiDbExecutionTarget, parameterOptions?: SqlParameterOptions): BatchSqlExecution | undefined {
+function createBatchSqlExecution(
+  executionId: string,
+  editorSql: string,
+  submittedSql: string,
+  databaseType: DatabaseType | undefined,
+  sourceOffset: number | undefined,
+  executionTarget: MultiDbExecutionTarget,
+  parameterOptions?: SqlParameterOptions,
+  timeoutSecsOverride?: number,
+): BatchSqlExecution | undefined {
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const statements = databaseType === "mongodb" ? splitMongoCommandRanges(submittedSql).map(({ from, to, text }) => ({ from, to, sql: text })) : splitSqlStatementRanges(submittedSql, databaseType, parameterOptions, mysqlDelimiterCommands);
   if (statements.length === 0) return undefined;
@@ -721,6 +730,7 @@ function createBatchSqlExecution(executionId: string, editorSql: string, submitt
     total: statements.length,
     startedAt: Date.now(),
     executionTarget: { ...executionTarget },
+    ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}),
     items: statements.map((statement, statementIndex) => ({
       statementIndex,
       sql: statement.sql,
@@ -8850,7 +8860,7 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void }) {
+  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number }) {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -10152,6 +10162,8 @@ export const useQueryStore = defineStore("query", () => {
     options?: {
       [explicitSettlement]?: true;
       resultBaseSql?: string;
+      /** Overrides the connection/global query timeout for this execution only; 0 = no client-side limit. */
+      timeoutSecsOverride?: number;
       resultSortedSql?: string | undefined;
       querySort?: {
         resultColumns: string[];
@@ -10518,7 +10530,7 @@ export const useQueryStore = defineStore("query", () => {
         syntaxDialect: options?.syntaxDialect,
       };
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
-      const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
+      const queryTimeoutSecs = options?.timeoutSecsOverride ?? queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
       if (!batchResume) {
         const statementExecution =
           tab.mode === "query"
@@ -10535,6 +10547,7 @@ export const useQueryStore = defineStore("query", () => {
                   schema: executionSchema,
                 },
                 sqlStatementParameterOptions,
+                options?.timeoutSecsOverride,
               )
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;
@@ -11265,7 +11278,10 @@ export const useQueryStore = defineStore("query", () => {
         }
         const requestedPagination = options?.pagination ?? { limit: settingsStore.editorSettings.pageSize, offset: 0 };
         requestedPageLimit = requestedPagination.limit;
-        const pagination = limitQueryPagination(requestedPagination, queryResultMaxRows);
+        // Discrete server-side SQL pages only return `limit` rows per request,
+        // so do not clamp their offset against `queryResultMaxRows` before
+        // planning; append runs and Agent cursor sessions still apply the cap.
+        const pagination = options?.appendResult ? limitQueryPagination(requestedPagination, queryResultMaxRows) : requestedPagination;
         const sqlBeforePagination = sqlToExecute;
         const sqlServerUseScript = effectiveDbType === "sqlserver" && sqlToExecute === queryBaseSql ? sqlServerLeadingUseScript(sqlToExecute) : undefined;
         const plan = await api.prepareQueryPaginationExecutionPlan({
@@ -11281,7 +11297,9 @@ export const useQueryStore = defineStore("query", () => {
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
-        if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && pagination.offset > 0 && !pagination.sessionId) {
+        const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, queryResultMaxRows) : undefined;
+        const effectiveCursorOffset = boundedCursorPagination?.offset ?? pagination.offset;
+        if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && effectiveCursorOffset > 0 && !pagination.sessionId) {
           throw new Error("This query requires an existing result session for offset pagination in a manual transaction");
         }
         if (sqlServerUseScript && !canPaginateSqlServerUseScript) {
@@ -11293,8 +11311,8 @@ export const useQueryStore = defineStore("query", () => {
           sqlToExecute = sqlServerUseScript ? replaceSqlServerLeadingUseQuery(sqlBeforePagination, sqlServerUseScript, plan.sqlToExecute) : (probeSql ?? plan.sqlToExecute);
           pageSql = sqlServerUseScript && plan.pageSql ? replaceSqlServerLeadingUseQuery(sqlBeforePagination, sqlServerUseScript, plan.pageSql) : plan.pageSql;
           pageProbeLimit = probeSql && typeof plan.pageLimit === "number" ? plan.pageLimit + 1 : undefined;
-          pageLimit = plan.pageLimit;
-          pageOffset = plan.pageOffset;
+          pageLimit = boundedCursorPagination?.limit ?? plan.pageLimit;
+          pageOffset = boundedCursorPagination?.offset ?? plan.pageOffset;
           countSql = sqlServerUseScript && plan.countSql ? replaceSqlServerLeadingUseQuery(queryBaseSql, sqlServerUseScript, plan.countSql) : plan.countSql;
           exactQueryRowBound = plan.exactQueryRowBound;
           useAgentResultSession = plan.useAgentResultSession;
@@ -11395,7 +11413,11 @@ export const useQueryStore = defineStore("query", () => {
       // DDL and writes must not be abandoned by the client: a production
       // partition rebuild legitimately outlives any read budget, and giving up
       // halfway leaves the server rolling back while it holds metadata locks.
-      const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
+      // A script run opts out of the client deadline entirely: the user asked for
+      // a job that may outlive any read budget, and cancelling halfway leaves the
+      // server working while the tab has already given up.
+      const frontendDeadline =
+        options?.timeoutSecsOverride === 0 ? { afterSecs: 0, cancelOnTimeout: false } : frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
       // A manual transaction keeps its statement in flight until the database
       // replies, so neither timer can enable settlement while it still runs.
       const frontendTimeoutSecs = tab.autoCommit === false ? 0 : frontendDeadline.afterSecs;
@@ -12087,11 +12109,18 @@ export const useQueryStore = defineStore("query", () => {
         // Appends already include all earlier rows. Measure the merged result
         // from its logical start, not from the offset of the latest tail page.
         const resultStartOffset = shouldAppendResult ? current.resultPageOffset : pageOffset;
-        const resultLimitReached = !!current.result && queryResultLimitReached(resultStartOffset, resultRowCount, queryResultMaxRows);
+        const resultRowLimit = shouldAppendResult
+          ? queryResultMaxRows
+          : resolveDiscreteQueryPaginationMaxRows({
+              isResultsContext: current.mode === "query",
+              maxRows: queryResultMaxRows,
+              hasServerSqlPagination: !useAgentResultSession && pageSql !== undefined && typeof pageLimit === "number",
+            });
+        const resultLimitReached = !!current.result && queryResultLimitReached(resultStartOffset, resultRowCount, resultRowLimit);
         if (resultLimitReached && current.result) {
           current.result.has_more = false;
           current.result.truncated = current.result.page_has_more !== false;
-          current.resultTotalRowCount = queryResultMaxRows;
+          current.resultTotalRowCount = resultRowLimit;
         }
         const paginationPageResult = shouldAppendResult ? results[0] : current.result;
         const exactIncompletePageTotal = paginationPageResult ? exactTotalFromIncompletePage(paginationPageResult, pageLimit, pageOffset, useAgentResultSession) : undefined;
@@ -12430,6 +12459,7 @@ export const useQueryStore = defineStore("query", () => {
     const previousResults = tab.results?.slice() ?? (tab.result ? [tab.result] : []);
     return await executeTabSql(id, resumed.sql, {
       sourceOffset: resumed.sourceOffset,
+      ...(batch.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: batch.timeoutSecsOverride } : {}),
       preserveResultDuringExecution: true,
       batchResume: {
         batch: cloneBatchSqlExecution(batch)!,
@@ -14235,7 +14265,7 @@ export const useQueryStore = defineStore("query", () => {
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
-        nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
+        nullLiteral: options.format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
         executionId: uuid(),
         exportTableName: options.format === "sql" && hasUniqueInsertTarget ? options.exportTableName : undefined,
         exportSchema: options.format === "sql" && hasUniqueInsertTarget && options.exportTableName ? options.exportSchema : undefined,
@@ -14285,7 +14315,7 @@ export const useQueryStore = defineStore("query", () => {
       csvQuoteMode: settings.csvQuoteMode,
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
-      nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
+      nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
       executionId: uuid(),
       numericColumnRightAlign: settings.numericColumnRightAlign,
       columnComments: columnComments ? [...columnComments] : undefined,

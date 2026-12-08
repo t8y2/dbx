@@ -1382,47 +1382,120 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
   }
 
-  // 返回「是否真的回退了内容」。网格焦点下的 Esc（#11634）只有在确有改动被回退时才消费按键。
-  function restoreCellValue(rowId: number, col: number): boolean {
-    if (!canEditColumn(col)) return false;
-    const item = getRowItem(rowId);
-    if (!item || item.isDeleted) return false;
+  // 返回实际回退的单元格数量。多格回滚合并进单次撤销快照，并同步更新待提交状态。
+  function restoreCellValues(cells: readonly { rowId: number; col: number }[]): number {
+    if (isSaving.value || isConditionalUpdateActive.value || cells.length === 0) return 0;
 
-    if (item.isDraft) {
-      ensureQuickEntryDraftRow();
-      if (quickEntryDraftRow.value[col] === null) return false;
-      pushUndoSnapshot();
-      const nextDraftRow = [...quickEntryDraftRow.value];
-      nextDraftRow[col] = null;
-      quickEntryDraftRow.value = draftRowHasValue(nextDraftRow) ? nextDraftRow : emptyDraftRow();
-      touchPendingChanges();
-      return true;
+    type RestoreTarget = { kind: "draft"; rowId: number; col: number } | { kind: "new"; rowId: number; newIndex: number; col: number } | { kind: "existing"; rowId: number; sourceIndex: number; col: number };
+
+    const seen = new Set<string>();
+    const targets: RestoreTarget[] = [];
+    for (const { rowId, col } of cells) {
+      const key = `${rowId}:${col}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!canEditColumn(col)) continue;
+      const item = getRowItem(rowId);
+      if (!item || item.isDeleted) continue;
+
+      if (item.isDraft) {
+        ensureQuickEntryDraftRow();
+        if (quickEntryDraftRow.value[col] === null || quickEntryDraftRow.value[col] === undefined) continue;
+        targets.push({ kind: "draft", rowId, col });
+        continue;
+      }
+
+      if (item.isNew && item.newIndex !== undefined) {
+        if (isSavingNewRow(item)) continue;
+        const row = newRows.value[item.newIndex];
+        if (!row || row[col] === null) continue;
+        targets.push({ kind: "new", rowId, newIndex: item.newIndex, col });
+        continue;
+      }
+
+      if (item.sourceIndex === undefined || !canEditExistingRows.value) continue;
+      const rowChanges = dirtyRows.value.get(item.sourceIndex);
+      if (!rowChanges?.has(col)) continue;
+      targets.push({ kind: "existing", rowId, sourceIndex: item.sourceIndex, col });
     }
 
-    if (item.isNew && item.newIndex !== undefined) {
-      if (isSavingNewRow(item)) return false;
-      const row = newRows.value[item.newIndex];
-      if (!row || row[col] === null) return false;
-      pushUndoSnapshot();
-      row[col] = null;
-      updateNewRowEditedColumns(item.newIndex, col, null);
+    if (targets.length === 0) return 0;
+
+    pushUndoSnapshot();
+
+    let draftMutated = false;
+    let newRowsMutated = false;
+    let dirtyRowsMutated = false;
+    let nextDraftRow: CellValue[] | undefined;
+    const changedExistingCells: Array<{ rowId: number; col: number }> = [];
+
+    for (const target of targets) {
+      if (editingCell.value?.rowId === target.rowId && editingCell.value?.col === target.col) {
+        editingCell.value = null;
+      }
+      if (target.kind === "draft") {
+        nextDraftRow ??= [...quickEntryDraftRow.value];
+        nextDraftRow[target.col] = null;
+        draftMutated = true;
+      } else if (target.kind === "new") {
+        const row = newRows.value[target.newIndex];
+        if (row) {
+          row[target.col] = null;
+          updateNewRowEditedColumns(target.newIndex, target.col, null);
+          newRowsMutated = true;
+        }
+      } else {
+        const rowChanges = dirtyRows.value.get(target.sourceIndex);
+        rowChanges?.delete(target.col);
+        if (rowChanges?.size === 0) dirtyRows.value.delete(target.sourceIndex);
+        queuedAutoSaveChanges.delete(queuedAutoSaveKey(target.sourceIndex, target.col));
+        dirtyRowsMutated = true;
+        changedExistingCells.push({ rowId: target.rowId, col: target.col });
+      }
+    }
+
+    if (draftMutated && nextDraftRow) {
+      quickEntryDraftRow.value = draftRowHasValue(nextDraftRow) ? nextDraftRow : emptyDraftRow();
+    }
+    if (newRowsMutated) {
       newRows.value = [...newRows.value];
       newRowMeta.value = [...newRowMeta.value];
-      touchPendingChanges();
-      return true;
+    }
+    if (dirtyRowsMutated) {
+      dirtyRows.value = new Map(dirtyRows.value);
     }
 
-    if (item.sourceIndex === undefined) return false;
-    if (!canEditExistingRows.value) return false;
-    const rowChanges = dirtyRows.value.get(item.sourceIndex);
-    if (!rowChanges?.has(col)) return false;
-    pushUndoSnapshot();
-    rowChanges.delete(col);
-    if (rowChanges.size === 0) dirtyRows.value.delete(item.sourceIndex);
-    dirtyRows.value = new Map(dirtyRows.value);
     touchPendingChanges();
-    onCellValueChanged?.(rowId, col);
-    return true;
+    if (!hasPendingChanges.value) {
+      manualSaveRequired.value = false;
+      if (newRows.value.length === 0 && !draftRowHasValue()) {
+        exitTransaction();
+      }
+    }
+    for (const { rowId, col } of changedExistingCells) {
+      onCellValueChanged?.(rowId, col);
+    }
+    return targets.length;
+  }
+
+  // 返回「是否真的回退了内容」。网格焦点下的 Esc（#11634）只有在确有改动被回退时才消费按键。
+  function restoreCellValue(rowId: number, col: number): boolean {
+    return restoreCellValues([{ rowId, col }]) > 0;
+  }
+
+  function restoreRowChanges(rowIds: readonly number[]): number {
+    if (isSaving.value || isConditionalUpdateActive.value || rowIds.length === 0) return 0;
+    const targets: Array<{ rowId: number; col: number }> = [];
+    for (const rowId of rowIds) {
+      const item = getRowItem(rowId);
+      if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) continue;
+      const rowChanges = dirtyRows.value.get(item.sourceIndex);
+      if (!rowChanges?.size) continue;
+      for (const col of rowChanges.keys()) {
+        targets.push({ rowId: item.id, col });
+      }
+    }
+    return restoreCellValues(targets);
   }
 
   // #11634：Esc 取消「刚新增且从未写入」的待插入行。这类行不进 INSERT 批次
@@ -3065,6 +3138,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     commitEditFromBlur,
     applyCellValue,
     restoreCellValue,
+    restoreCellValues,
+    restoreRowChanges,
     cancelUntouchedPendingRow,
     cancelEdit,
     onEditKeydown,

@@ -7,6 +7,7 @@ import { tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import { uuid } from "@/lib/common/utils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { useToast } from "@/composables/useToast";
 import { requestAppClose } from "@/lib/backend/api";
 import { canTransferTabDraft } from "@/lib/app/openTabsPersistence";
 import type { QueryTab } from "@/types/database";
@@ -133,6 +134,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   const currentWindowLabel = ref(`dbx-webview-${Math.random().toString(36).slice(2)}`);
   const nativeTabDrag = ref<{ payload: TabWindowTransferPayload } | null>(null);
   const otherTabWindows = ref<TabWindowTarget[]>([]);
+  const workspaceWindowNames = ref<Record<string, string>>({});
   let windowListRevision = 0;
   const geometryUnlisteners: (() => void)[] = [];
   let geometryPersistTimer: number | undefined;
@@ -776,15 +778,27 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   }
 
   function tabWindowTargetLabel(window: TabWindowTarget): string {
-    const detachedWindowIndex = otherTabWindows.value.filter((target) => target.label !== "main").findIndex((target) => target.label === window.label) + 1;
-    const windowName = window.label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedWindowIndex });
+    const detachedLabels = [currentWindowLabel.value, ...otherTabWindows.value.map((target) => target.label)].filter((label) => label !== "main").sort();
+    const defaultName = window.label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedLabels.indexOf(window.label) + 1 });
+    const windowName = workspaceWindowNames.value[window.label] || defaultName;
     return window.title && window.title !== "DBX" ? `${windowName} · ${window.title}` : windowName;
+  }
+
+  async function renameWorkspaceWindow(label: string, name: string) {
+    try {
+      await invoke("rename_workspace_window", { label, name });
+    } catch (error) {
+      console.warn("[DBX][workspace:rename:error]", error);
+      toast(t("common.failed"));
+    }
   }
 
   async function refreshOtherTabWindows() {
     const revision = ++windowListRevision;
-    const windows = await listOtherTabWindows().catch(() => null);
-    if (!windows || tabWindowTransferListenerUnmounted || revision !== windowListRevision) return;
+    const [windows, names] = await Promise.all([listOtherTabWindows().catch(() => null), isTauriRuntime() ? invoke<Record<string, string>>("list_workspace_window_names").catch(() => null) : null]);
+    if (tabWindowTransferListenerUnmounted || revision !== windowListRevision) return;
+    if (names) workspaceWindowNames.value = names;
+    if (!windows) return;
     otherTabWindows.value = windows;
     const titledWindows = await Promise.all(
       windows.map(async (window) => ({
@@ -873,5 +887,23 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     cleanupSourceDrag = undefined;
   }
 
-  return { currentWindowLabel, move, end, cancel, otherTabWindows, refreshOtherTabWindows, focusWorkspaceWindow, consolidateWorkspaceWindows, openTabInNewWindow, openTabsInNewWindow, moveTabToWindow, moveTabsToWindow, tabWindowTargetLabel, visibleTabWindowPreview, visibleTabWindowPreviewTitle };
+  return {
+    currentWindowLabel,
+    move,
+    end,
+    cancel,
+    otherTabWindows,
+    workspaceWindowNames,
+    renameWorkspaceWindow,
+    refreshOtherTabWindows,
+    focusWorkspaceWindow,
+    consolidateWorkspaceWindows,
+    openTabInNewWindow,
+    openTabsInNewWindow,
+    moveTabToWindow,
+    moveTabsToWindow,
+    tabWindowTargetLabel,
+    visibleTabWindowPreview,
+    visibleTabWindowPreviewTitle,
+  };
 }

@@ -182,7 +182,7 @@ Windows 到 Mac 的流程是：
 
 ### 迁移失败
 
-原始数据不会被直接删除。修复向导提示的问题后点击 **重试迁移**。如果需要提交问题报告，只导出向导提供的脱敏诊断，不要上传 `dbx.db`、WAL 文件或迁移备份目录。
+原始数据不会被直接删除。修复向导提示的问题后点击 **重试迁移**。如果需要提交问题报告，只导出向导提供的脱敏诊断，不要上传 `dbx.db`、WAL 文件或迁移备份目录。导出内容中 `state` 为 `failed` 时，`failedStage` 会给出失败的步骤（`preflight`、`backup`、`secret-codec`、`database-legacy-migrations`、`legacy-json-import`、`verify`、`finalize-legacy-json` 或 `mark-succeeded`）；它只是步骤名，不包含数据或配置值。
 
 ## 10. 实现位置
 

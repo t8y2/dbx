@@ -684,6 +684,13 @@ describe("settingsTransfer", () => {
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
   });
 
+  it("preserves tabularRightFirstKeyword indent style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {
     const overrides = { postgres: { substitution: true }, oracle: { substitution: false } };
     const result = parseSettingsTransferFile(fileWith({ sqlVariableSyntaxOverrides: overrides }));

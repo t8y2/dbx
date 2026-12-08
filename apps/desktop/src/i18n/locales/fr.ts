@@ -9944,6 +9944,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standard",
     sqlFormatterIndentStyleTabularLeft: "Tabulaire à gauche",
     sqlFormatterIndentStyleTabularRight: "Tabulaire à droite",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabulaire à droite (premier mot-clé)",
     sqlFormatterLayoutStyle: "Style de mise en page",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classique",

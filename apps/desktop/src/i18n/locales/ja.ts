@@ -9696,6 +9696,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "標準",
     sqlFormatterIndentStyleTabularLeft: "表形式左寄せ",
     sqlFormatterIndentStyleTabularRight: "表形式右寄せ",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "表形式右寄せ（先頭キーワード）",
     sqlFormatterLayoutStyle: "レイアウトスタイル",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "クラシック",

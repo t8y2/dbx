@@ -10698,6 +10698,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "标准",
     sqlFormatterIndentStyleTabularLeft: "表格式左对齐",
     sqlFormatterIndentStyleTabularRight: "表格式右对齐",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "表格式右对齐（首关键字）",
     sqlFormatterLayoutStyle: "排版风格",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "经典",

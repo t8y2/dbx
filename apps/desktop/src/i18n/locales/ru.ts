@@ -10890,6 +10890,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Стандартный",
     sqlFormatterIndentStyleTabularLeft: "Табличный слева",
     sqlFormatterIndentStyleTabularRight: "Табличный справа",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Табличный справа (первое ключевое слово)",
     sqlFormatterLayoutStyle: "Стиль разметки",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Классический",

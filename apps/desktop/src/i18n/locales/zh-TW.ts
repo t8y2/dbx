@@ -8403,6 +8403,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "標準",
     sqlFormatterIndentStyleTabularLeft: "表格式靠左",
     sqlFormatterIndentStyleTabularRight: "表格式靠右",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "表格式靠右（首關鍵字）",
     sqlFormatterLayoutStyle: "排版風格",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "經典",

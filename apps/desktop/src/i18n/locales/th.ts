@@ -11267,6 +11267,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "มาตรฐาน",
     sqlFormatterIndentStyleTabularLeft: "จัดตารางชิดซ้าย",
     sqlFormatterIndentStyleTabularRight: "จัดตารางชิดขวา",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "จัดตารางชิดขวา (คีย์เวิร์ดแรก)",
     sqlFormatterLayoutStyle: "รูปแบบ Layout",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "คลาสสิก",

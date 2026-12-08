@@ -7822,6 +7822,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standart",
     sqlFormatterIndentStyleTabularLeft: "Sola düzülmüş cədvəl",
     sqlFormatterIndentStyleTabularRight: "Sağa düzülmüş cədvəl",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Sağa düzülmüş cədvəl (ilk açar söz)",
     sqlFormatterLayoutStyle: "Düzən üslubu",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klassik",

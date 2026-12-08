@@ -8993,6 +8993,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standardowy",
     sqlFormatterIndentStyleTabularLeft: "Tabelaryczny do lewej",
     sqlFormatterIndentStyleTabularRight: "Tabelaryczny do prawej",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabelaryczny do prawej (pierwsze słowo kluczowe)",
     sqlFormatterLayoutStyle: "Styl formatowania",
     sqlFormatterLayoutStyleDbx: "DBX (domyślny)",
     sqlFormatterLayoutStyleClassic: "Klasyczny",

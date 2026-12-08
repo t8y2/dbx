@@ -6783,6 +6783,14 @@ function syncForeignKeyPairText(foreignKey: EditableStructureForeignKey) {
   foreignKey.refColumn = foreignKey.refColumns?.join(", ") ?? "";
 }
 
+function foreignKeyReferenceSummary(foreignKey: EditableStructureForeignKey): string {
+  const { column, columns, refColumn, refColumns, refSchema, refTable } = foreignKey;
+  const source = isOracleForeignKeyEditor.value && columns?.length ? columns.join(", ") : column;
+  const targetColumns = isOracleForeignKeyEditor.value && refColumns?.length ? refColumns.join(", ") : refColumn;
+  const target = refSchema ? `${refSchema}.${refTable}` : refTable;
+  return `${source} → ${target}.${targetColumns}`;
+}
+
 function foreignKeyReferenceListId(foreignKey: EditableStructureForeignKey) {
   return `${foreignKeyReferenceListPrefix}-${foreignKey.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 }
@@ -10280,9 +10288,9 @@ watch(
                   </div>
                 </div>
                 <div v-if="isOracleForeignKeyEditor" class="mt-1.5 space-y-1">
-                  <div v-for="(column, position) in fk.columns" :key="position" data-oracle-foreign-key-pair class="flex items-center gap-1">
+                  <div v-for="(column, position) in fk.columns" :key="position" data-oracle-foreign-key-pair class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto_auto] items-center gap-1">
                     <Select :model-value="column || undefined" :disabled="!canEditForeignKeyDraft(fk)" @update:model-value="(value) => setOracleForeignKeyPair(fk, position, value, true)">
-                      <SelectTrigger class="min-w-0 flex-1"><SelectValue :placeholder="t('structureEditor.columnName')" /></SelectTrigger>
+                      <SelectTrigger class="w-full min-w-0" :title="column"><SelectValue :placeholder="t('structureEditor.columnName')" /></SelectTrigger>
                       <SelectContent
                         ><SelectItem v-for="source in columns.filter((item) => !item.markedForDrop)" :key="source.id" :value="source.name">{{ source.name }}</SelectItem></SelectContent
                       >
@@ -10291,6 +10299,7 @@ watch(
                       :model-value="fk.refColumns?.[position] ?? ''"
                       :list="foreignKeyReferenceListId(fk)"
                       data-oracle-foreign-key-reference
+                      :title="fk.refColumns?.[position]"
                       :placeholder="t('structureEditor.referencedColumn')"
                       :disabled="!canEditForeignKeyDraft(fk)"
                       @update:model-value="(value) => setOracleForeignKeyPair(fk, position, value, false)"
@@ -10346,7 +10355,7 @@ watch(
                     >
                   </div>
                 </div>
-                <div class="mt-1.5 grid grid-cols-[minmax(110px,0.5fr)_minmax(110px,0.5fr)_1fr] gap-1.5">
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <Select :model-value="fk.onDelete || '__default'" :disabled="!canEditForeignKeyDraft(fk)" @update:model-value="(v: any) => (fk.onDelete = String(v === '__default' ? '' : (v ?? '')))">
                     <SelectTrigger class="h-[var(--structure-control-height)] rounded-[6px] px-[var(--structure-control-px)] text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
                       <SelectValue :placeholder="t('structureEditor.onDelete')" />
@@ -10363,8 +10372,8 @@ watch(
                       <SelectItem v-for="action in foreignKeyActionOptions" :key="`update-${action || 'default'}`" :value="action || '__default'">{{ action || t("structureEditor.defaultAction") }}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <div class="truncate font-mono text-muted-foreground">{{ fk.column }} -> {{ fk.refSchema ? `${fk.refSchema}.` : "" }}{{ fk.refTable }}.{{ fk.refColumn }}</div>
                 </div>
+                <div class="mt-1.5 whitespace-pre-wrap font-mono text-muted-foreground [overflow-wrap:anywhere]">{{ foreignKeyReferenceSummary(fk) }}</div>
               </div>
             </div>
           </TabsContent>

@@ -94,7 +94,7 @@ async function hoverTarget(target: TreeNode, clientY: number, props: { moveToGro
   const targetRow = await mountTreeItem(target, treeItemProps);
   vi.spyOn(targetRow, "getBoundingClientRect").mockReturnValue({ top: 100, height: 30 } as DOMRect);
 
-  sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+  sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
   document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
   targetRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY }));
   await nextTick();

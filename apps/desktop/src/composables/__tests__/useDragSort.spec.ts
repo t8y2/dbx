@@ -78,7 +78,7 @@ describe("drag sort edge auto-scroll", () => {
     vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ left: 100, right: 300, top: 100, bottom: 128, width: 200, height: 28, x: 100, y: 100, toJSON: () => ({}) } as DOMRect);
     vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
 
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     expect(state.active).toBe(true);
@@ -139,7 +139,7 @@ describe("drag sort edge auto-scroll", () => {
     vi.spyOn(validTarget, "getBoundingClientRect").mockReturnValue({ left: 100, right: 300, top: 100, bottom: 128, width: 200, height: 28, x: 100, y: 100, toJSON: () => ({}) } as DOMRect);
     vi.spyOn(document, "elementFromPoint").mockReturnValueOnce(validTarget).mockReturnValue(invalidTarget);
 
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     const firstFrameEntry = [...frames.entries()][0];
@@ -164,7 +164,7 @@ describe("drag sort edge auto-scroll", () => {
 
     const { state, startDrag } = useDragSort(vi.fn());
     source.addEventListener("mousedown", (event) => startDrag(event, "dragged", "connection"));
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     expect(state.active).toBe(true);
@@ -178,7 +178,7 @@ describe("drag sort edge auto-scroll", () => {
 
     const { startDrag } = useDragSort(vi.fn());
     source.addEventListener("mousedown", (event) => startDrag(event, "dragged", "__pinned-tree-node__", { onEnd }));
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 
     expect(onEnd).toHaveBeenCalledOnce();

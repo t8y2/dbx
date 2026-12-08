@@ -77,6 +77,7 @@ export interface QueryEditorContextMenuActions {
   debugPlSqlFromContextMenu?: () => void;
   executeFromContextMenu: () => void;
   executeAllFromContextMenu?: () => void;
+  executeAllWithoutClientTimeout?: () => void;
   executeScriptFromContextPosition?: () => void;
   executeCodeBlockFromContextMenu?: (headerFrom: number) => void;
   defineCodeBlockFromContextMenu?: () => void;
@@ -212,6 +213,17 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
                   disabled: !canExecuteContextSql,
                   icon: FastForward,
                   shortcut: shortcuts.executeAllSql,
+                },
+              ]
+            : []),
+          ...(actions.executeAllWithoutClientTimeout
+            ? [
+                {
+                  sidebarActionId: "toolbar.executeAllSqlNoTimeout",
+                  label: t("editor.contextMenu.executeAllWithoutTimeout"),
+                  action: actions.executeAllWithoutClientTimeout,
+                  disabled: !canExecuteContextSql,
+                  icon: FastForward,
                 },
               ]
             : []),

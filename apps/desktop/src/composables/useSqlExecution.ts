@@ -51,6 +51,12 @@ interface SqlExecutionOptions {
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
   /** Tab that owns this execution request; resolved once, never re-read from the global active tab. */
   tabId?: string;
+  /**
+   * Overrides the per-connection query timeout for this request only. `0` means
+   * the client never gives up, which is what the script runner needs: a long
+   * anonymous block or migration can legitimately run for hours.
+   */
+  timeoutSecsOverride?: number;
 }
 
 /**
@@ -254,6 +260,8 @@ export function useSqlExecution(deps: {
   const pendingDangerSyntaxDialect = ref<SqlExecutionSnapshot["syntaxDialect"]>();
   const pendingSqlParameterTabId = ref<string | undefined>();
   const pendingSqlParameterSyntaxDialect = ref<SqlExecutionSnapshot["syntaxDialect"]>();
+  const pendingDangerTimeoutSecsOverride = ref<number | undefined>();
+  const pendingSqlParameterTimeoutSecsOverride = ref<number | undefined>();
   const pendingSqlParameterTarget = ref<SqlParameterRequestTarget | undefined>();
   let pendingSqlParameterContinuation: ((sql: string, sourceOffset?: number) => Promise<void> | void) | undefined;
 
@@ -453,6 +461,7 @@ export function useSqlExecution(deps: {
         pendingDangerEditorViewportRequestId.value = options.editorViewportRequestId;
         pendingDangerTabId.value = context.tabId;
         pendingDangerSyntaxDialect.value = options.syntaxDialect;
+        pendingDangerTimeoutSecsOverride.value = options.timeoutSecsOverride;
         suppressDangerConfirm.value = false;
         showDangerDialog.value = true;
         // Parked on the Redis confirmation, not finished: `onDangerConfirm` reports
@@ -485,6 +494,7 @@ export function useSqlExecution(deps: {
       pendingDangerEditorViewportRequestId.value = options.editorViewportRequestId;
       pendingDangerTabId.value = context.tabId;
       pendingDangerSyntaxDialect.value = options.syntaxDialect;
+      pendingDangerTimeoutSecsOverride.value = options.timeoutSecsOverride;
       suppressDangerConfirm.value = false;
       showDangerDialog.value = true;
       // Parked on the danger confirmation; `onDangerConfirm` reports the outcome.
@@ -531,6 +541,7 @@ export function useSqlExecution(deps: {
     pendingSqlParameterEditorViewportRequestId.value = options.editorViewportRequestId;
     pendingSqlParameterTabId.value = tab?.id ?? options.tabId;
     pendingSqlParameterSyntaxDialect.value = options.syntaxDialect;
+    pendingSqlParameterTimeoutSecsOverride.value = options.timeoutSecsOverride;
     // Capture the target the request started against; the drift watcher and
     // the resume check keep the captured SQL from ever running elsewhere.
     pendingSqlParameterTarget.value = tab ? { connectionId: tab.connectionId, catalog: tab.catalog, database: tab.database, schema: tab.schema } : undefined;
@@ -664,6 +675,7 @@ export function useSqlExecution(deps: {
       ...(sourceOffset !== undefined ? { sourceOffset } : {}),
       ...(options.openInNewResultTab ? { openInNewResultTab: true } : {}),
       ...(options.syntaxDialect ? { syntaxDialect: options.syntaxDialect } : {}),
+      ...(options.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: options.timeoutSecsOverride } : {}),
       ...(options.editorViewportRequestId !== undefined ? { onExecutionStarted: () => deps.onExecutionStarted?.(options.editorViewportRequestId!) } : {}),
     });
     if (producedResult === false) {
@@ -1072,6 +1084,7 @@ export function useSqlExecution(deps: {
     const tab = resolveExecutionTab(tabId);
     const connection = tab ? connectionStore.getConfig(tab.connectionId) : undefined;
     pendingDangerSyntaxDialect.value = connection ? codeMirrorSqlDialectForConnection(connection) : undefined;
+    pendingDangerTimeoutSecsOverride.value = undefined;
     suppressDangerConfirm.value = false;
     showDangerDialog.value = true;
   }
@@ -1160,6 +1173,7 @@ export function useSqlExecution(deps: {
     const editorViewportRequestId = pendingDangerEditorViewportRequestId.value;
     const syntaxDialect = pendingDangerSyntaxDialect.value;
     const tabId = pendingDangerTabId.value;
+    const timeoutSecsOverride = pendingDangerTimeoutSecsOverride.value;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
     pendingDangerKind.value = "sql";
@@ -1167,6 +1181,7 @@ export function useSqlExecution(deps: {
     pendingDangerEditorViewportRequestId.value = undefined;
     pendingDangerTabId.value = undefined;
     pendingDangerSyntaxDialect.value = undefined;
+    pendingDangerTimeoutSecsOverride.value = undefined;
     if (suppressDangerConfirm.value && kind === "sql") {
       settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: false });
     }
@@ -1183,7 +1198,7 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await doExecute(sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id }));
+      reportDeferredExecution(await doExecute(sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id, ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
     } catch (error) {
       reportDeferredExecutionFailure(error, tab.id);
     }
@@ -1194,6 +1209,7 @@ export function useSqlExecution(deps: {
     const editorViewportRequestId = pendingSqlParameterEditorViewportRequestId.value;
     const syntaxDialect = pendingSqlParameterSyntaxDialect.value;
     const tabId = pendingSqlParameterTabId.value;
+    const timeoutSecsOverride = pendingSqlParameterTimeoutSecsOverride.value;
     // Backstop for the drift watcher below: even if the target change and this
     // Execute click land in the same tick, the captured SQL must not run
     // against a target that differs from the one the request started on. The
@@ -1215,6 +1231,7 @@ export function useSqlExecution(deps: {
     pendingSqlParameterEditorViewportRequestId.value = undefined;
     pendingSqlParameterTabId.value = undefined;
     pendingSqlParameterSyntaxDialect.value = undefined;
+    pendingSqlParameterTimeoutSecsOverride.value = undefined;
     pendingSqlParameterTarget.value = undefined;
     const continuation = pendingSqlParameterContinuation;
     pendingSqlParameterContinuation = undefined;
@@ -1228,7 +1245,7 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await continueExecute(context, sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId }));
+      reportDeferredExecution(await continueExecute(context, sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId, ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
     } catch (error) {
       reportDeferredExecutionFailure(error, context.tabId);
     }
@@ -1251,6 +1268,7 @@ export function useSqlExecution(deps: {
     pendingSqlParameterEditorViewportRequestId.value = undefined;
     pendingSqlParameterTabId.value = undefined;
     pendingSqlParameterSyntaxDialect.value = undefined;
+    pendingSqlParameterTimeoutSecsOverride.value = undefined;
     pendingSqlParameterTarget.value = undefined;
     pendingSqlParameterContinuation = undefined;
     cancelEditorViewportRequest(editorViewportRequestId);

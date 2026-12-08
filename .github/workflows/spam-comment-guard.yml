@@ -1,46 +1,34 @@
 name: Spam Comment Guard
 
+# 评论/Issue 创建或编辑时扫描恶意内容（外链恶意附件、PowerShell/Shell 下载即执行、编码命令、
+# LOLBin 下载等），命中即删除。规则与豁免见 .github/scripts/spam-comment-guard.mjs。
+# 攻击者可能先发正常内容再编辑成恶意内容，因此同时监听 edited。
 on:
   issue_comment:
-    types: [created]
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
 
-# 用 PROJECT_AUTOMATION_TOKEN（owner PAT）调 DELETE，GITHUB_TOKEN 本身无需写权限
+# 用 PROJECT_AUTOMATION_TOKEN（owner PAT）删除，GITHUB_TOKEN 本身无需写权限
 permissions:
   contents: read
 
 jobs:
-  delete-malicious-link:
+  scan:
     runs-on: ubuntu-latest
-    # 跳过机器人与仓库 owner，避免误删维护者的正当评论
-    if: >-
-      ${{ github.event.comment.user.type != 'Bot' && github.event.comment.user.login != github.repository_owner &&
-          (contains(github.event.comment.body, '.zip') ||
-           contains(github.event.comment.body, '.7z') ||
-           contains(github.event.comment.body, '.exe') ||
-           contains(github.event.comment.body, '.scr')) }}
+    # 跳过机器人与仓库 owner；成员/协作者在脚本内豁免
+    if: ${{ github.event.sender.type != 'Bot' && github.event.sender.login != github.repository_owner }}
     env:
-      # owner PAT：GITHUB_TOKEN 非 admin 删不掉别人的评论，必须用 owner 令牌
+      # owner PAT：GITHUB_TOKEN 非 admin 删不掉别人的评论/Issue，必须用 owner 令牌
       GH_TOKEN: ${{ secrets.PROJECT_AUTOMATION_TOKEN }}
-      COMMENT_ID: ${{ github.event.comment.id }}
-      COMMENT_BODY: ${{ github.event.comment.body }}
-      COMMENT_USER: ${{ github.event.comment.user.login }}
-      ISSUE_URL: ${{ github.event.issue.html_url }}
-      REPO: ${{ github.repository }}
     steps:
-      - name: Delete comment containing malicious attachment link
-        run: |
-          set -euo pipefail
+      # 默认分支检出：脚本来自受信代码，正文只经事件文件读取，不做 shell 插值
+      - uses: actions/checkout@v7
 
-          # 命中外部恶意附件链接即删除评论。两条分支：
-          #   1) 外部 http(s) 直链 .zip（排除 GitHub 自有域名的 release/archive/raw/attachments）
-          #   2) markdown 链接文本以 .zip/.exe/.scr/.7z 结尾且指向外部域名——
-          #      规避手法常把 .zip 放链接文本、URL 用 // 协议相对或 %2E 编码域名
-          # 如需扩展扩展名，修改下方两处列表即可。
-          if ! printf '%s' "$COMMENT_BODY" | grep -qiP 'https?://(?!(?:github\.com|[^/]*\.githubusercontent\.com)/)[^[:space:]<>"]+\.zip([?#][^[:space:]<>"]*)?|\[[^\]]*\.(zip|7z|exe|scr)\]\((?!(?:https?:)?//(?:github\.com|[^/]*\.githubusercontent\.com)/)[^)]*\)'; then
-            echo "No malicious attachment link detected, skipping"
-            exit 0
-          fi
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
 
-          echo "Detected malicious attachment link in comment by @$COMMENT_USER on $ISSUE_URL — deleting"
-          # 物理删除评论，内容对所有人不可见。DELETE 返回 204 无响应体。
-          gh api -X DELETE "repos/${REPO}/issues/comments/${COMMENT_ID}"
+      - name: Delete malicious comment or issue
+        run: node .github/scripts/spam-comment-guard.mjs

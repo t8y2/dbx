@@ -2069,7 +2069,7 @@ export default withEnglishFallback({
       currentCommand: "Perintah saat ini",
       allCommands: "Semua perintah",
     },
-    scriptExecutionNoTimeout: "Skrip telah mulai dijalankan, klien tidak menetapkan waktu tunggu; klik \"Hentikan\" untuk membatalkan jika perlu",
+    scriptExecutionNoTimeout: 'Skrip telah mulai dijalankan, klien tidak menetapkan waktu tunggu; klik "Hentikan" untuk membatalkan jika perlu',
   },
   tabs: {
     sql: "SQL",

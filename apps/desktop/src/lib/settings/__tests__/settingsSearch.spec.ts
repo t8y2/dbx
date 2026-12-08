@@ -45,6 +45,7 @@ describe("settings search", () => {
     for (const [id, route] of [
       ["editor-qualify-columns", { editorTheme: "completion" }],
       ["navigation-column-double-click", { navigationTheme: "opening" }],
+      ["navigation-connection-tab-title-format", { navigationTheme: "tabs" }],
       ["navigation-auto-expand-on-database-activation", { navigationTheme: "opening" }],
       ["data-data-grid-order-by-visible", { dataTheme: "results" }],
       ["data-data-grid-where-ratio", { dataTheme: "results" }],
@@ -549,5 +550,10 @@ describe("settings search", () => {
     for (const expectedControl of expectedControls) {
       expect(SETTINGS_SEARCH_DEFINITIONS).toContainEqual(expect.objectContaining(expectedControl));
     }
+  });
+
+  it("indexes the tabularRightFirstKeyword option under the SQL formatter indent style entry", () => {
+    const indentStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-indent-style");
+    expect(indentStyleDef?.keywordKeys).toContain("settings.sqlFormatterIndentStyleTabularRightFirstKeyword");
   });
 });

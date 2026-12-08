@@ -15,7 +15,9 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
   return {
     ...actual,
     loadEditorSettings: async () => backend.saved,
-    saveEditorSettings: async () => undefined,
+    saveEditorSettings: async (settings: unknown) => {
+      backend.saved = settings;
+    },
     loadHistoryRetentionLimit: async () => 5000,
     loadMcpHistoryRetentionLimit: async () => 5000,
     loadMcpGlobalPolicy: async () => null,
@@ -59,7 +61,7 @@ afterEach(() => {
   app = undefined;
 });
 
-async function mountSettings(variant: "page" | "dialog") {
+async function mountSettings(variant: "page" | "dialog", theme: "settings.navigationThemeSidebar" | "settings.navigationThemeTabs") {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -85,16 +87,16 @@ async function mountSettings(variant: "page" | "dialog") {
   app.use(i18n);
   app.mount(host);
   await settle();
-  const display = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t("settings.navigationThemeSidebar"));
-  expect(display).toBeDefined();
-  display!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const themeTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t(theme));
+  expect(themeTab).toBeDefined();
+  themeTab!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await settle();
   return { store };
 }
 
 describe("sidebar hover settings", () => {
   it("applies both controls, preserves delay when disabled, and restores navigation defaults", async () => {
-    const { store } = await mountSettings("page");
+    const { store } = await mountSettings("page", "settings.navigationThemeSidebar");
     const input = () => host.querySelector<HTMLInputElement>("#sidebar-hover-delay")!;
     const toggle = () => host.querySelector<HTMLButtonElement>("#sidebar-hover-enabled")!;
     const clickAction = async (key: string) => {
@@ -130,5 +132,40 @@ describe("sidebar hover settings", () => {
     expect(input().value).toBe("300");
     await clickAction("settings.apply");
     expect(store.editorSettings).toMatchObject({ sidebarHoverEnabled: true, sidebarHoverDelay: 300 });
+  });
+
+  it("switches, persists, and resets connectionTabTitleFormat from Navigation settings", async () => {
+    const { store } = await mountSettings("page", "settings.navigationThemeTabs");
+    const trigger = () => host.querySelector<HTMLElement>("#connection-tab-title-format")!;
+    const clickAction = async (key: string) => {
+      const label = i18n.global.t(key);
+      const button = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-slot="dialog-footer"] button')).find((item) => item.textContent?.trim() === label);
+      expect(button, key).toBeTruthy();
+      button!.click();
+      await settle();
+    };
+
+    expect(trigger()).not.toBeNull();
+    expect(store.editorSettings.connectionTabTitleFormat).toBe("connection");
+    expect(trigger().textContent).toContain(i18n.global.t("settings.connectionTabTitleFormatConnection"));
+
+    trigger().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await settle();
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map((option) => option.textContent?.trim())).toEqual([i18n.global.t("settings.connectionTabTitleFormatConnection"), i18n.global.t("settings.connectionTabTitleFormatUserAtConnection")]);
+    options[1]!.focus();
+    options[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(trigger().textContent).toContain(i18n.global.t("settings.connectionTabTitleFormatUserAtConnection"));
+    expect(store.editorSettings.connectionTabTitleFormat).toBe("connection");
+    await clickAction("settings.apply");
+    expect(store.editorSettings.connectionTabTitleFormat).toBe("user-at-connection");
+    expect((backend.saved as { connectionTabTitleFormat?: string } | null)?.connectionTabTitleFormat).toBe("user-at-connection");
+
+    await clickAction("settings.resetDefaults");
+    expect(trigger().textContent).toContain(i18n.global.t("settings.connectionTabTitleFormatConnection"));
+    await clickAction("settings.apply");
+    expect(store.editorSettings.connectionTabTitleFormat).toBe("connection");
   });
 });

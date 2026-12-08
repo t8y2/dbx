@@ -752,6 +752,16 @@ describe("normalizeEditorSettings", () => {
     }
   });
 
+  it("keeps connection tab titles on connection name by default and accepts user-at-connection", () => {
+    expect(normalizeEditorSettings({}).connectionTabTitleFormat).toBe("connection");
+    expect(DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "connection" }).connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "user-at-connection" }).connectionTabTitleFormat).toBe("user-at-connection");
+    for (const invalid of ["user@connection", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ connectionTabTitleFormat: invalid } as any).connectionTabTitleFormat).toBe("connection");
+    }
+  });
+
   it("remembers connection databases by default and sanitizes the stored map", () => {
     expect(normalizeEditorSettings({}).rememberConnectionDatabaseOnDelete).toBe(true);
     expect(normalizeEditorSettings({ rememberConnectionDatabaseOnDelete: false }).rememberConnectionDatabaseOnDelete).toBe(false);

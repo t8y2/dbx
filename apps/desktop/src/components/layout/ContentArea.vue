@@ -1540,7 +1540,7 @@ watch(
     }
     if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, activeEffectiveDatabaseType.value) : "summary");
       return;
     }
   },

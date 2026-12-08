@@ -687,7 +687,7 @@ export function useSqlExecution(deps: {
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
       if (executionTabStillActive && deps.activeOutputView.value !== "messages") {
-        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result) : "summary";
+        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, executionDatabaseType) : "summary";
       }
     } else if (currentTab.uiState?.autoSwitchedToMessagesDuringExecution) {
       const hasTabularData =

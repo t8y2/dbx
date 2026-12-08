@@ -53,6 +53,12 @@ describe("SQL Server result messages", () => {
     expect(queryResultMessages({ ...messageResult, rows: [[null], []] })).toEqual([]);
   });
 
+  it.each(["oracle", "oceanbase-oracle"] as const)("opens %s PL/SQL output even when the driver reports affected rows", (databaseType) => {
+    const result = { columns: [], rows: [], affected_rows: 1, messages: [{ severity: "INFO", message: "procedure output" }] };
+    expect(defaultViewForResult(result, databaseType)).toBe("messages");
+    expect(defaultViewForResult({ ...result, messages: [] }, databaseType)).toBe("summary");
+  });
+
   it("opens message-only output and preserves other databases' default views", () => {
     expect(defaultViewForResult(messageResult)).toBe("messages");
     expect(defaultViewForResult({ ...messageResult, rows: [] })).toBe("summary");

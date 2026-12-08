@@ -886,4 +886,16 @@ describe("settingsTransfer", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("empty-settings");
   });
+
+  it("round-trips connectionTabTitleFormat under navigation and rejects invalid values", () => {
+    for (const format of ["connection", "user-at-connection"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, connectionTabTitleFormat: format }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.connectionTabTitleFormat).toBe(format);
+      expect(transferCategoryForKey("connectionTabTitleFormat")).toBe("navigation");
+    }
+    for (const invalid of ["user@connection", 1, true, null]) {
+      expect(parseSettingsTransferFile(fileWith({ connectionTabTitleFormat: invalid })).ok).toBe(false);
+    }
+  });
 });

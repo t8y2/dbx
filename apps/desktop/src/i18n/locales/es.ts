@@ -10629,6 +10629,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Abrir selector de esquemas",
     shortcutNavigateTabHistoryBack: "Navegar atrás",
     shortcutTabSwitcher: "Selector de pestañas (mantén pulsado para mostrar, suelta para cambiar)",
+    shortcutTabSwitcherReverseHint: "Inverso: {shortcut}",
     shortcutNavigateTabHistoryForward: "Navegar adelante",
     shortcutSwitchToPreviousTab: "Cambiar a la pestaña anterior",
     shortcutSwitchToNextTab: "Cambiar a la pestaña siguiente",

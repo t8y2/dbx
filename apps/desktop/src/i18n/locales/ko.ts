@@ -10526,6 +10526,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "스키마 선택기 열기",
     shortcutNavigateTabHistoryBack: "전체 뒤로",
     shortcutTabSwitcher: "탭 전환기 (길게 눌러 표시, 놓으면 전환)",
+    shortcutTabSwitcherReverseHint: "역방향: {shortcut}",
     shortcutNavigateTabHistoryForward: "전체 앞으로",
     shortcutSwitchToPreviousTab: "이전 탭으로 전환",
     shortcutSwitchToNextTab: "다음 탭으로 전환",

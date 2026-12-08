@@ -11928,6 +11928,7 @@ export default {
     shortcutOpenSchemaPicker: "Open schema picker",
     shortcutNavigateTabHistoryBack: "Navigate back",
     shortcutTabSwitcher: "Tab switcher (hold to show, release to switch)",
+    shortcutTabSwitcherReverseHint: "Reverse: {shortcut}",
     shortcutNavigateTabHistoryForward: "Navigate forward",
     shortcutSwitchToPreviousTab: "Switch to previous tab",
     shortcutSwitchToNextTab: "Switch to next tab",

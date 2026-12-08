@@ -197,6 +197,7 @@ import {
   saveShortcutSurface,
   switchToTabIndexFromShortcut,
   tabSwitcherDirectionFromShortcut,
+  tabSwitcherReverseShortcut,
 } from "@/lib/editor/keyboardShortcuts";
 import { normalizeShortcutSettings } from "@/lib/editor/shortcutRegistry";
 import { DBX_VIM_ACTION_EVENT, type DbxVimActionEvent } from "@/lib/editor/vimDbxActions";
@@ -4841,13 +4842,18 @@ async function restoreQueryNavigationEntry(entry: GlobalNavigationEntry, isCurre
 }
 
 const tabSwitcherTabs = computed(() => tabSwitcherOrder(queryStore.tabs, queryStore.recentTabIds));
-const tabSwitcherShortcutHint = computed(() => formatShortcutDisplay(settingsStore.editorSettings.shortcuts.tabSwitcher));
+const tabSwitcherShortcut = computed(() => normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).tabSwitcher);
+const tabSwitcherShortcutHint = computed(() => formatShortcutDisplay(tabSwitcherShortcut.value));
+const tabSwitcherReverseShortcutHint = computed(() => {
+  const reverse = tabSwitcherReverseShortcut(tabSwitcherShortcut.value);
+  return reverse ? formatShortcutDisplay(reverse) : "";
+});
 
 function handleTabSwitcherShortcut(direction: -1 | 1, e: KeyboardEvent): boolean {
   if (!queryStore.tabs.length) return false;
   if (!showTabSwitcher.value) {
     tabSwitcherKeyboard.rememberOpeningEvent(e);
-    tabSwitcherIndex.value = initialTabSwitcherSelection(tabSwitcherTabs.value.length);
+    tabSwitcherIndex.value = initialTabSwitcherSelection(tabSwitcherTabs.value.length, direction);
     showTabSwitcher.value = true;
   } else {
     tabSwitcherIndex.value = moveTabSwitcherSelection(tabSwitcherIndex.value, direction, tabSwitcherTabs.value.length);
@@ -4944,7 +4950,9 @@ function handleTabSwitcherOpenChange(open: boolean) {
 
 const tabSwitcherKeyboard = createTabSwitcherKeyboardController({
   isOpen: () => showTabSwitcher.value,
-  shortcut: () => settingsStore.editorSettings.shortcuts.tabSwitcher,
+  shortcut: () => tabSwitcherShortcut.value,
+  canOpen: (e) => !isQuitPrepared.value && !isShortcutEditingKeydown(e),
+  open: (direction, e) => handleTabSwitcherShortcut(direction, e),
   move: (direction) => {
     tabSwitcherIndex.value = moveTabSwitcherSelection(tabSwitcherIndex.value, direction, tabSwitcherTabs.value.length);
   },
@@ -6509,7 +6517,16 @@ onUnmounted(() => {
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
         <RecentClosedTabsDialog v-if="showRecentTables" v-model:open="showRecentTables" tables-only />
-        <TabSwitcherDialog :open="showTabSwitcher" :tabs="tabSwitcherTabs" :selected-index="tabSwitcherIndex" :shortcut-hint="tabSwitcherShortcutHint" @update:open="handleTabSwitcherOpenChange" @update:selected-index="tabSwitcherIndex = $event" @select="handleTabSwitcherSelect" />
+        <TabSwitcherDialog
+          :open="showTabSwitcher"
+          :tabs="tabSwitcherTabs"
+          :selected-index="tabSwitcherIndex"
+          :shortcut-hint="tabSwitcherShortcutHint"
+          :reverse-shortcut-hint="tabSwitcherReverseShortcutHint"
+          @update:open="handleTabSwitcherOpenChange"
+          @update:selected-index="tabSwitcherIndex = $event"
+          @select="handleTabSwitcherSelect"
+        />
       </div>
       <Teleport to="body">
         <FileText

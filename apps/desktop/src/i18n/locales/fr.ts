@@ -10938,6 +10938,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Ouvrir le sélecteur de schéma",
     shortcutNavigateTabHistoryBack: "Naviguer en arrière",
     shortcutTabSwitcher: "Sélecteur d’onglets (maintenir pour afficher, relâcher pour basculer)",
+    shortcutTabSwitcherReverseHint: "Sens inverse : {shortcut}",
     shortcutNavigateTabHistoryForward: "Naviguer en avant",
     shortcutSwitchToPreviousTab: "Basculer vers l’onglet précédent",
     shortcutSwitchToNextTab: "Basculer vers l’onglet suivant",

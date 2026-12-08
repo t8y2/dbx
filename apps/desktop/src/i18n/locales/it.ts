@@ -10357,6 +10357,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Apri il selettore di schema",
     shortcutNavigateTabHistoryBack: "Navigazione indietro",
     shortcutTabSwitcher: "Selettore schede (tieni premuto per mostrare, rilascia per cambiare)",
+    shortcutTabSwitcherReverseHint: "Inverso: {shortcut}",
     shortcutNavigateTabHistoryForward: "Navigazione avanti",
     shortcutSwitchToPreviousTab: "Passa alla scheda precedente",
     shortcutSwitchToNextTab: "Passa alla scheda successiva",

@@ -12377,6 +12377,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "เปิดตัวเลือกสキーマ",
     shortcutNavigateTabHistoryBack: "ย้อนกลับ",
     shortcutTabSwitcher: "ตัวสลับแท็บ (กดค้างเพื่อแสดง ปล่อยเพื่อสลับ)",
+    shortcutTabSwitcherReverseHint: "ย้อนกลับ: {shortcut}",
     shortcutNavigateTabHistoryForward: "ไปข้างหน้า",
     shortcutSwitchToPreviousTab: "สลับไปแท็บก่อนหน้า",
     shortcutSwitchToNextTab: "สลับไปแท็บถัดไป",

@@ -10050,6 +10050,7 @@ export default withEnglishFallback({
     shortcutGlobalSearch: "Globalne wyszukiwanie zawartości plików",
     shortcutNavigateTabHistoryBack: "Nawiguj wstecz",
     shortcutTabSwitcher: "Przełącznik kart (przytrzymaj, aby pokazać, puść, aby przełączyć)",
+    shortcutTabSwitcherReverseHint: "Wstecz: {shortcut}",
     shortcutNavigateTabHistoryForward: "Nawiguj w przód",
     shortcutSwitchToPreviousTab: "Przełącz na poprzednią kartę",
     shortcutSwitchToNextTab: "Przełącz na następną kartę",

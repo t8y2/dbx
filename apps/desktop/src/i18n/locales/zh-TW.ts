@@ -9427,6 +9427,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "開啟 Schema 選擇器",
     shortcutNavigateTabHistoryBack: "全域後退",
     shortcutTabSwitcher: "分頁切換器（按住顯示，放開切換）",
+    shortcutTabSwitcherReverseHint: "反向切換：{shortcut}",
     shortcutNavigateTabHistoryForward: "全域前進",
     shortcutSwitchToPreviousTab: "切換到左側分頁",
     shortcutSwitchToNextTab: "切換到右側分頁",

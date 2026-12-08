@@ -8778,6 +8778,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Şema seçicisini aç",
     shortcutNavigateTabHistoryBack: "Geri git",
     shortcutTabSwitcher: "Sekme değiştirici (göstermek için basılı tutun, geçmek için bırakın)",
+    shortcutTabSwitcherReverseHint: "Ters yön: {shortcut}",
     shortcutNavigateTabHistoryForward: "İleri git",
     shortcutSwitchToPreviousTab: "Önceki sekmeye geç",
     shortcutSwitchToNextTab: "Sonraki sekmeye geç",

@@ -10709,6 +10709,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "スキーマピッカーを開く",
     shortcutNavigateTabHistoryBack: "グローバルに戻る",
     shortcutTabSwitcher: "タブスイッチャー（押し続けて表示、離して切り替え）",
+    shortcutTabSwitcherReverseHint: "逆方向：{shortcut}",
     shortcutNavigateTabHistoryForward: "グローバルに進む",
     shortcutSwitchToPreviousTab: "前のタブに切り替え",
     shortcutSwitchToNextTab: "次のタブに切り替え",

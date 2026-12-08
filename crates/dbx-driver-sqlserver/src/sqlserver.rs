@@ -363,6 +363,32 @@ fn query_result_row_limit(max_rows: Option<usize>) -> usize {
     max_rows.unwrap_or(MAX_ROWS).max(1)
 }
 
+/// Session options every DBX SQL Server connection sends before any statement.
+///
+/// SQL Server inherits these from the database, and most databases (including
+/// the defaults on 2008/2008 R2) leave `ARITHABORT` off. Catalog queries that
+/// touch filtered indexes, computed columns, or indexed views then fail with
+/// error 1934. These are the values SSMS and the JDBC driver set, so sending
+/// them makes DBX behave like the tools the server was configured for.
+pub const SQLSERVER_SESSION_OPTIONS: &str = "SET ANSI_NULLS ON;\n\
+     SET ANSI_PADDING ON;\n\
+     SET ANSI_WARNINGS ON;\n\
+     SET ARITHABORT ON;\n\
+     SET CONCAT_NULL_YIELDS_NULL ON;\n\
+     SET QUOTED_IDENTIFIER ON;\n\
+     SET NUMERIC_ROUNDABORT OFF;";
+
+/// The session options plus the user's connection init script, in that order.
+///
+/// The user script runs last so an explicit override (for example
+/// `SET ARITHABORT OFF`) still wins.
+pub fn sqlserver_session_init_script(user_script: Option<&str>) -> String {
+    match user_script.map(str::trim).filter(|script| !script.is_empty()) {
+        Some(user) => format!("{SQLSERVER_SESSION_OPTIONS}\n{user}"),
+        None => SQLSERVER_SESSION_OPTIONS.to_string(),
+    }
+}
+
 /// Splits a connection init script into the batches DBX executes on a new session.
 ///
 /// SQL Server executes `GO`-separated chunks as independent batches; a module body
@@ -417,7 +443,7 @@ pub async fn connect(
 /// certificate verification by default (unless `trustServerCertificate=true` is explicitly
 /// set to accept a self-signed certificate over TLS), and never falls back to `Off` or
 /// `NotSupported`.
-pub async fn connect_with_port_explicit(
+async fn connect_with_port_explicit_raw(
     host: &str,
     port: u16,
     port_explicit: bool,
@@ -494,6 +520,25 @@ async fn connect_with_transport_host(
                 .map_err(|fallback_errors| sqlserver_connect_failure_message(&encrypted_error, &fallback_errors))
         }
     }
+}
+
+/// Connect and apply [`SQLSERVER_SESSION_OPTIONS`] to the new session.
+pub async fn connect_with_port_explicit(
+    host: &str,
+    port: u16,
+    port_explicit: bool,
+    user: &str,
+    pass: &str,
+    database: Option<&str>,
+    url_params: Option<&str>,
+    timeout: Duration,
+) -> Result<SqlServerClient, String> {
+    let mut client =
+        connect_with_port_explicit_raw(host, port, port_explicit, user, pass, database, url_params, timeout).await?;
+    run_init_script(&mut client, SQLSERVER_SESSION_OPTIONS).await.map_err(|error| {
+        format!("Failed to apply the SQL Server session options required by catalog queries: {error}")
+    })?;
+    Ok(client)
 }
 
 /// Connect and run the connection-level init script on the new session.
@@ -5066,6 +5111,28 @@ mod tests {
     }
 
     #[test]
+    fn session_options_cover_the_1934_set_and_run_before_the_user_script() {
+        let script = super::sqlserver_session_init_script(None);
+        for option in [
+            "SET ANSI_NULLS ON;",
+            "SET ANSI_PADDING ON;",
+            "SET ANSI_WARNINGS ON;",
+            "SET ARITHABORT ON;",
+            "SET CONCAT_NULL_YIELDS_NULL ON;",
+            "SET QUOTED_IDENTIFIER ON;",
+            "SET NUMERIC_ROUNDABORT OFF;",
+        ] {
+            assert!(script.contains(option), "missing {option} in {script}");
+        }
+
+        // The user script runs last so an explicit override still wins.
+        let merged = super::sqlserver_session_init_script(Some("SET ARITHABORT OFF;"));
+        assert!(merged.ends_with("SET ARITHABORT OFF;"), "{merged}");
+        assert!(merged.starts_with("SET ANSI_NULLS ON;"), "{merged}");
+        assert_eq!(super::sqlserver_session_init_script(Some("   ")), script);
+    }
+
+    #[test]
     fn init_script_skips_blank_and_comment_only_input() {
         let batches = super::sqlserver_init_script_batches("-- session options\n;\n\n");
         assert!(batches.iter().all(|batch| !batch.trim().is_empty()), "{batches:?}");
@@ -5817,13 +5884,29 @@ mod tests {
             host_name: Some("certificate.example.com".into()),
         };
         assert_eq!(explicit.clone().with_tunnel_target(Some("db.example.com")), explicit);
-
         let source = include_str!("sqlserver.rs");
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
         let try_connect = try_connect.split("fn row_to_json").next().unwrap();
         let addr = try_connect.find("let addr = config.get_addr();").unwrap();
         assert!(addr < try_connect.find("config.host(host_name)").unwrap());
         assert!(try_connect.contains("TcpStream::connect(addr)"));
+    }
+
+    #[test]
+    fn sqlserver_verified_connections_do_not_fall_back() {
+        let source = include_str!("sqlserver.rs");
+        let (_, connect) = source.split_once("\nasync fn connect_with_transport_host(").unwrap();
+        let (_, policies) = connect.split_once("match tls_policy {").unwrap();
+        let (guarded, _) = policies.split_once("SqlServerTlsPolicy::NotRequired =>").unwrap();
+        let (verified, trust_server_certificate) =
+            guarded.split_once("SqlServerTlsPolicy::RequiredTrustServerCertificate =>").unwrap();
+        assert!(verified.contains("SqlServerTlsPolicy::RequiredVerified(verification)"));
+        assert!(verified.contains("Some(&verification.with_tunnel_target(tls_target_host))"));
+        for policy in [verified, trust_server_certificate] {
+            assert!(policy.contains("tiberius::EncryptionLevel::Required"));
+            assert!(policy.contains("return try_connect("));
+        }
+        assert!(!guarded.contains("try_connect_legacy_sqlserver_encryption"));
     }
 
     #[test]

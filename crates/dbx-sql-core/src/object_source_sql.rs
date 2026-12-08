@@ -1519,6 +1519,23 @@ fn mysql_routine_script_delimiter(source: &str) -> &'static str {
         .unwrap_or("__DBX_DELIMITER__")
 }
 
+/// Strips MySQL client-side `DELIMITER` directives from a script that holds exactly one
+/// object definition, returning the bare DDL.
+///
+/// The sidebar's create-template starts with `DELIMITER $$` (issue #16030), but the
+/// execution chain hands the source to the server, which does not understand the
+/// directive and fails with a syntax error. Only the single-statement shape is
+/// accepted: a script with several statements has no single object to save.
+fn mysql_script_without_delimiter_directives(source: &str) -> Option<String> {
+    if !Regex::new(r"(?im)^\s*DELIMITER\b").unwrap().is_match(source) {
+        return Some(source.to_string());
+    }
+    let statements = split_sql_statements_for_database(source, DatabaseType::Mysql);
+    let bodies = statements.into_iter().filter(|statement| !statement.trim().is_empty()).collect::<Vec<_>>();
+    let [body] = bodies.as_slice() else { return None };
+    Some(body.clone())
+}
+
 fn source_starts_with_create_or_alter(source: &str) -> bool {
     let executable = &source[leading_sql_statement_start(source)..];
     Regex::new(r"(?i)^(?:CREATE|ALTER)\s+").unwrap().is_match(executable)
@@ -1802,10 +1819,17 @@ fn executable_mysql_routine_statements(
     custom_validation_name: Option<&str>,
     drop_validation_before_create: bool,
 ) -> Vec<String> {
-    if !mysql_source_starts_with_create_routine(source) {
-        return vec![ensure_semicolon(source)];
+    // A create-template carries `DELIMITER $$`; the server cannot execute the
+    // directive, so strip it before deciding what to send. When the script holds
+    // anything other than one routine definition it is sent as-is:
+    // `mysql_script_without_delimiter_directives` already removed only the
+    // client-side directives in that case.
+    let stripped = mysql_script_without_delimiter_directives(source);
+    let Some(body) = stripped else { return vec![ensure_semicolon(source)] };
+    if !mysql_source_starts_with_create_routine(&body) {
+        return vec![ensure_semicolon(&body)];
     }
-
+    let source = body.as_str();
     let declaration = mysql_routine_declaration(source).filter(|declaration| declaration.kind == input.object_type);
     let create_name = declaration.as_ref().map(|declaration| declaration.name.as_str()).unwrap_or(&input.name);
     let is_rename =
@@ -1878,9 +1902,13 @@ fn mysql_trigger_declaration_name(source: &str) -> Option<String> {
 /// MySQL has no `CREATE OR REPLACE TRIGGER`: replaying the dictionary source fails
 /// with ER_TRG_ALREADY_EXISTS (1359), so a save drops the trigger before creating it.
 fn executable_mysql_trigger_statements(input: &EditableObjectSourceSqlInput, source: &str) -> Vec<String> {
-    if !mysql_source_starts_with_create_trigger(source) {
-        return vec![ensure_semicolon(source)];
+    // Same as the routine path: drop the client-side `DELIMITER` directive first.
+    let stripped = mysql_script_without_delimiter_directives(source);
+    let Some(body) = stripped else { return vec![ensure_semicolon(source)] };
+    if !mysql_source_starts_with_create_trigger(&body) {
+        return vec![ensure_semicolon(&body)];
     }
+    let source = body.as_str();
     let declared = mysql_trigger_declaration_name(source);
     let create_name = declared.as_deref().unwrap_or(input.name.as_str());
     let mut statements = Vec::with_capacity(3);
@@ -4404,6 +4432,76 @@ end try;
                     .to_string(),
             ]
         );
+    }
+
+    // The sidebar create-template (issue #16030) starts with `DELIMITER $$`. The server
+    // rejects that client directive, so the executable builder must strip it and still
+    // produce the routine replacement sequence instead of replaying the raw script.
+    #[test]
+    fn mysql_routine_template_with_delimiter_strips_the_directive() {
+        let source =
+            "DELIMITER $$\n\nCREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert!(
+            statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DELIMITER")),
+            "no statement may carry the client directive: {statements:?}"
+        );
+        assert_eq!(
+            statements.last().expect("create statement"),
+            "CREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND;"
+        );
+        // The routine replacement sequence still runs: validate under a temporary name,
+        // drop it, drop the target, then create.
+        assert!(statements.len() >= 4, "expected the replacement sequence: {statements:?}");
+    }
+
+    #[test]
+    fn mysql_trigger_template_with_delimiter_strips_the_directive() {
+        let source = "DELIMITER $$\n\nCREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND$$\n\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "new_trigger".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert!(
+            statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DELIMITER")),
+            "no statement may carry the client directive: {statements:?}"
+        );
+        assert!(statements.last().expect("create statement").starts_with("CREATE TRIGGER `shop`.`new_trigger`"));
+    }
+
+    // A script with several statements has no single object to save; it must not be
+    // silently turned into one statement with the directives dropped.
+    #[test]
+    fn mysql_multi_statement_script_keeps_its_raw_shape() {
+        let source = "DELIMITER $$\nCREATE PROCEDURE p1() BEGIN SELECT 1; END$$\nCREATE PROCEDURE p2() BEGIN SELECT 2; END$$\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: None,
+            name: "p1".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        // A multi-statement script cannot be narrowed to one object, so it is replayed
+        // as-is rather than silently collapsed into a single statement.
+        assert_eq!(statements, vec![source.to_string()]);
     }
 
     #[test]

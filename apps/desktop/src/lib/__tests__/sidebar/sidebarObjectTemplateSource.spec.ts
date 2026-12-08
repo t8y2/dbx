@@ -30,16 +30,18 @@ describe("template object source", () => {
     expect(templateObjectSource(procedure!, "app")).toEqual({ schema: "app", name: "new_procedure", objectType: "PROCEDURE" });
   });
 
-  it("marks the SQL Server procedure template as a procedure draft", () => {
+  // SQL Server 的对象源码执行链路会把 CREATE 改写成 ALTER（新对象会报「不存在」），
+  // PostgreSQL 序列也没有幂等处理，因此这两类模板暂不接入对象草稿保存（见模板文件注释）。
+  it("leaves the SQL Server procedure template on the old save path", () => {
     const template = sidebarObjectTemplateForGroup(connection("sqlserver"), node("group-procedures"));
     expect(template?.sql).toContain("CREATE PROCEDURE [app].[new_procedure]");
-    expect(templateObjectSource(template!, "app")).toEqual({ schema: "app", name: "new_procedure", objectType: "PROCEDURE" });
+    expect(templateObjectSource(template!, "app")).toBeNull();
   });
 
-  it("marks the PostgreSQL sequence template as a sequence draft", () => {
+  it("leaves the PostgreSQL sequence template on the old save path", () => {
     const template = sidebarObjectTemplateForGroup(connection("postgres"), node("schema"));
     expect(template?.sql).toContain('CREATE SEQUENCE "app".new_sequence');
-    expect(templateObjectSource(template!, "app")).toEqual({ schema: "app", name: "new_sequence", objectType: "SEQUENCE" });
+    expect(templateObjectSource(template!, "app")).toBeNull();
   });
 
   it("keeps the old behaviour when a template carries no object kind", () => {

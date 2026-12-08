@@ -7916,7 +7916,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (useCachedChildren(node, options, load)) return;
       const config = getConfig(connectionId);
       const database = sqlServerLinkedRuntimeDatabase(config);
-      const linkedServers = await api.listSqlServerLinkedServers(connectionId);
+      const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers");
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(
@@ -7951,7 +7951,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const catalogs = await api.listSqlServerLinkedServerCatalogs(connectionId, server);
+      const catalogs = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServerCatalogs(connectionId, server), `linked server catalogs for ${server}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -7987,7 +7987,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(node.connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const schemas = await api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog);
+      const schemas = await withMetadataLoadTimeout(node.connectionId, api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog), `linked server schemas for ${node.linkedServer}.${node.linkedCatalog}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(node.connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;

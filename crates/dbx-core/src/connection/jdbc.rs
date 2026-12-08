@@ -1768,9 +1768,11 @@ mod tests {
         assert!(legacy.installed && legacy.compatible);
         assert!(legacy.capabilities.is_empty());
 
-        let declared: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../plugins/jdbc/manifest.json")).unwrap();
-        manifest["capabilities"] = declared["capabilities"].clone();
+        manifest["capabilities"] = serde_json::json!([{
+            "id": "jdbc.external-classpath-isolation-v1",
+            "label": "External JDBC classpath isolation",
+            "kind": "runtime"
+        }]);
         std::fs::write(plugin_dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
         let capable = jdbc_plugin_status_from_dir_local(&plugin_dir).unwrap();
         assert!(capable.installed && capable.compatible);

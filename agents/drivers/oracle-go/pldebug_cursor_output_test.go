@@ -103,7 +103,7 @@ func TestPLDebugRetainedCursorPagesAtLimit(t *testing.T) {
 		receipt := sql.NullInt64{Valid: true, Int64: 1}
 		output := newPLDebugCursorOutput(true, &receipt)
 		output.paged, output.oci = true, rows
-		output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+		output.collect(context.Background(), &plDebugAllocation{}, plDebugTypedResultBytes)
 		if !output.released || !rows.closed || output.err != nil || output.preview != nil || output.rows == nil {
 			t.Fatalf("unexpected paged result: %+v", output)
 		}
@@ -164,7 +164,7 @@ func TestPLDebugRetainedCursorKeepsWideCellAndFollowingPages(t *testing.T) {
 	rows := &plDebugTestCursorRows{values: values}
 	output := newPLDebugCursorOutput(true, &sql.NullInt64{Valid: true, Int64: 1})
 	output.paged, output.oci = true, rows
-	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugTypedResultBytes)
 	if output.err != nil || !output.released || rows.closes != 1 {
 		t.Fatalf("capture did not release the cursor once: %+v", output)
 	}
@@ -209,11 +209,68 @@ func TestPLDebugRetainedCursorKeepsWideCellAndFollowingPages(t *testing.T) {
 	}
 }
 
+func TestPLDebugCaptureSharesTypedResultBudgetAcrossRetainedCursors(t *testing.T) {
+	wideText := strings.Repeat("x", 128*1024)
+	for _, test := range []struct {
+		name                  string
+		firstRows, secondRows int
+		secondTruncated       bool
+	}{
+		{name: "both cursors fit", firstRows: 18, secondRows: 18},
+		{name: "second cursor reaches shared limit", firstRows: 55, secondRows: 90, secondTruncated: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allocation := &plDebugAllocation{}
+			refs := &plDebugCaptureReferences{readAttempted: true, releaseAttempted: true, released: true, statementCloseAttempted: true}
+			var sources []*plDebugTestCursorRows
+			for _, size := range []int{test.firstRows, test.secondRows} {
+				source := &plDebugTestCursorRows{values: make([][]driver.Value, size)}
+				for i := range source.values {
+					source.values[i] = []driver.Value{int64(i + 1), wideText}
+				}
+				out := newPLDebugCursorOutput(true, &sql.NullInt64{Valid: true, Int64: 1})
+				out.paged, out.oci = true, source
+				sources = append(sources, source)
+				refs.cursors = append(refs.cursors, out)
+			}
+			capture := &plDebugNativeCapture{references: refs, ReferencesPending: true}
+			capture.finishReferences(context.Background(), allocation)
+			capture.finishReferences(context.Background(), allocation)
+			var cache plDebugResultCache
+			for i, cursor := range refs.cursors {
+				if cursor.err != nil || !cursor.released || sources[i].closes != 1 || capture.ReferencesPending {
+					t.Fatalf("cursor %d was not released exactly once: %v", i, cursor.err)
+				}
+				ref, err := cache.retainCursor(cursor.rows, "OUT.ROWS", cursor.err, cursor.released)
+				want := []int{test.firstRows, test.secondRows}[i]
+				if err != nil || ref["generation"] != cache.generation {
+					t.Fatalf("cursor %d could not be published: %v, %v", i, ref, err)
+				}
+				length := ref["length"].(int)
+				if i == 1 && test.secondTruncated {
+					if length == 0 || length >= want || ref["truncated"] != true || ref["complete"] != false {
+						t.Fatalf("shared cap did not retain a partial second cursor: %v", ref)
+					}
+				} else if length != want || ref["complete"] != true {
+					t.Fatalf("cursor %d ended prematurely: %v", i, ref)
+				}
+				page, err := cache.page(cache.generation, ref["resultId"].(string), length-1, 1)
+				if err != nil || page["nextOffset"] != length || len(page["rows"].([]json.RawMessage)) != 1 {
+					t.Fatalf("cursor %d lost its last retained page: %v, %v", i, page, err)
+				}
+			}
+			if cache.used > plDebugTypedResultBytes {
+				t.Fatalf("combined cached results exceed the shared limit: %d", cache.used)
+			}
+		})
+	}
+}
+
 func TestPLDebugRetainedCursorDistinguishesUnopenedAndReadFailure(t *testing.T) {
 	unopened := sql.NullInt64{Valid: true, Int64: 0}
 	output := newPLDebugCursorOutput(false, &unopened)
 	output.paged = true
-	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugTypedResultBytes)
 	if output.state != "not_open" || !output.released || output.rows != nil || output.err != nil {
 		t.Fatalf("closed cursor looked like a result: %+v", output)
 	}
@@ -223,7 +280,7 @@ func TestPLDebugRetainedCursorDistinguishesUnopenedAndReadFailure(t *testing.T) 
 	opened := sql.NullInt64{Valid: true, Int64: 1}
 	output = newPLDebugCursorOutput(true, &opened)
 	output.paged, output.oci = true, rows
-	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugTypedResultBytes)
 	var cache plDebugResultCache
 	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
 	if err != nil || !output.released || !errors.Is(output.err, errRead) || reference["length"] != 1 ||
@@ -239,7 +296,7 @@ func TestPLDebugRetainedCursorUnknownReleaseKeepsRowsPartial(t *testing.T) {
 	output := newPLDebugCursorOutput(true, &receipt)
 	output.paged, output.oci = true, rows
 	allocation := &plDebugAllocation{}
-	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), allocation, plDebugTypedResultBytes)
 	if !rows.closed || output.released || !allocation.unknown || !errors.Is(output.err, errRelease) {
 		t.Fatalf("uncertain release lost its resource disposition: %+v", output)
 	}
@@ -262,8 +319,8 @@ func TestPLDebugRetainedCursorInexactNumberIsPartialWithoutTruncation(t *testing
 	output := newPLDebugCursorOutput(true, &receipt)
 	output.paged, output.oci = true, rows
 	allocation := &plDebugAllocation{}
-	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
-	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), allocation, plDebugTypedResultBytes)
+	output.collect(context.Background(), allocation, plDebugTypedResultBytes)
 	if !output.released || rows.closes != 1 || output.err != nil {
 		t.Fatalf("numeric cell error changed resource release: %+v, closes=%d", output, rows.closes)
 	}

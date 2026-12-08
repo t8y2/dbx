@@ -23,7 +23,6 @@ const (
 	plDebugCursorRetainedRows   = 1000
 	plDebugCursorPageRows       = 100
 	plDebugCursorPageBytes      = 64 * 1024
-	plDebugCursorRetainedBytes  = 2 * 1024 * 1024
 )
 
 type plDebugCursorPreview struct {

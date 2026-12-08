@@ -257,7 +257,7 @@ func TestPLDebugNativeCursorFunctionReportsAnUnopenedReturn(t *testing.T) {
 		t.Fatal("the returned cursor was not bound")
 	}
 	cursor.paged = true
-	cursor.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	cursor.collect(context.Background(), &plDebugAllocation{}, plDebugTypedResultBytes)
 	result := call.result(plDebugNativeCapture{Code: sql.NullInt64{Int64: 0, Valid: true}}, nil)
 	returned, ok := result["returnValue"].(map[string]interface{})
 	if !ok || returned["state"] != "not_open" || returned["resultRef"] != nil || returned["cursorPreview"] != nil ||

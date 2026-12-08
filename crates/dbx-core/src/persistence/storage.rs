@@ -415,6 +415,11 @@ pub struct MigrationPreflight {
     /// signature failures apart.
     #[serde(default)]
     pub error_detail: Option<String>,
+    /// Stage inside the migration that produced the persisted failure code.
+    /// A fixed stage name only, never error text or configuration values, so
+    /// it can join the redacted diagnostic export.
+    #[serde(default)]
+    pub failed_stage: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -2134,6 +2139,13 @@ impl Storage {
         } else {
             stored.state.clone()
         };
+        let failed_stage = if state == MigrationState::Failed {
+            serde_json::from_str::<serde_json::Value>(&stored.counts_json)
+                .ok()
+                .and_then(|counts| counts.get("failedStage").and_then(serde_json::Value::as_str).map(str::to_string))
+        } else {
+            None
+        };
         let needs_migration = matches!(state, MigrationState::Failed | MigrationState::Running)
             || (has_legacy_data && !matches!(state, MigrationState::Succeeded | MigrationState::NotRequired));
         let key_recovery_required =
@@ -2203,6 +2215,7 @@ impl Storage {
             error_message,
             error_code,
             error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
+            failed_stage,
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -2339,6 +2352,7 @@ impl Storage {
                         );
                     }
                     counts["legacyBakFiles"] = serde_json::Value::Object(files);
+                    counts["failedStage"] = serde_json::Value::Null;
                     counts.to_string()
                 }),
             )
@@ -2370,8 +2384,15 @@ impl Storage {
                         }
                     }
                 }
+                let stage_counts = serde_json::json!({ "failedStage": stage }).to_string();
                 if self
-                    .set_migration_state(MigrationState::Failed, backup_path.as_deref(), Some(&code), Some(&code), None)
+                    .set_migration_state(
+                        MigrationState::Failed,
+                        backup_path.as_deref(),
+                        Some(&code),
+                        Some(&code),
+                        Some(&stage_counts),
+                    )
                     .await
                     .is_err()
                 {
@@ -11597,6 +11618,7 @@ mod tests {
         let record = storage.load_migration_state().await.unwrap();
         assert_eq!(record.state, super::MigrationState::Failed);
         assert!(std::path::Path::new(record.backup_path.as_ref().unwrap()).join("dbx.db").is_file());
+        assert_eq!(storage.inspect_data_migration().await.unwrap().failed_stage.as_deref(), Some("legacy-json-import"));
         storage
             .with_conn(|conn| {
                 let row: (String, Option<String>) = conn
@@ -11623,7 +11645,9 @@ mod tests {
         assert_eq!(reopened.get_secret("legacy", "password").await.unwrap().as_deref(), Some("old-secret"));
         assert!(!legacy_path.exists());
         assert!(directory.path().join("connections.json.bak").exists());
-        assert!(reopened.inspect_data_migration().await.unwrap().is_ready());
+        let status = reopened.inspect_data_migration().await.unwrap();
+        assert!(status.is_ready());
+        assert_eq!(status.failed_stage, None);
     }
 
     #[tokio::test]

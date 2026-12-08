@@ -824,7 +824,12 @@ pub async fn connection_is_open(
 }
 
 /// Serialise one liveness message for the SSE stream, or `None` when serialisation fails.
-fn liveness_sse_event(message: &ConnectionLivenessMessage) -> Option<Event> {
+async fn liveness_sse_event(state: &WebState, message: &ConnectionLivenessMessage) -> Option<Event> {
+    if let ConnectionLivenessMessage::Invalidated { connection_id, eligible_for_web, .. } = message {
+        if !*eligible_for_web || !state.app.storage.has_shared_saved_connection(connection_id).await.unwrap_or(false) {
+            return None;
+        }
+    }
     match serde_json::to_string(message) {
         Ok(payload) => Some(Event::default().data(payload)),
         // The payload is a tagged enum of plain fields, so this is unreachable in practice.
@@ -847,7 +852,7 @@ pub async fn connection_liveness_events(
         loop {
             match events.recv().await {
                 Ok(message) => {
-                    if let Some(event) = liveness_sse_event(&message) {
+                    if let Some(event) = liveness_sse_event(&state, &message).await {
                         yield Ok(event);
                     }
                 }
@@ -857,7 +862,7 @@ pub async fn connection_liveness_events(
                     // silently would leave a sidebar green indefinitely — exactly the state
                     // this stream exists to prevent.
                     log::warn!("Web connection liveness stream skipped {skipped} messages; requesting a resync");
-                    if let Some(event) = liveness_sse_event(&ConnectionLivenessMessage::Resync) {
+                    if let Some(event) = liveness_sse_event(&state, &ConnectionLivenessMessage::Resync).await {
                         yield Ok(event);
                     }
                 }
@@ -1704,6 +1709,29 @@ mod tests {
         let app = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
         let state = Arc::new(WebState::for_tests(app, dir.clone()));
         (state, dir)
+    }
+
+    #[tokio::test]
+    async fn liveness_invalidations_hide_unsaved_or_transient_connections() {
+        let (state, dir) = test_web_state().await;
+        let mut transient = sqlite_config("transient", ":memory:");
+        transient.one_time = true;
+        state.app.storage.save_connections(&[sqlite_config("shared", ":memory:"), transient]).await.unwrap();
+
+        for (id, eligible_for_web, expected) in
+            [("shared", true, true), ("shared", false, false), ("transient", true, false), ("unsaved", true, false)]
+        {
+            let message = super::ConnectionLivenessMessage::Invalidated {
+                connection_id: id.to_string(),
+                generation: "1".to_string(),
+                eligible_for_web,
+            };
+            assert_eq!(super::liveness_sse_event(&state, &message).await.is_some(), expected, "{id}");
+            let payload = serde_json::to_value(&message).unwrap();
+            assert_eq!(payload, serde_json::json!({ "kind": "invalidated", "connectionId": id, "generation": "1" }));
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

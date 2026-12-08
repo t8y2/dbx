@@ -753,8 +753,18 @@ function joinMongoShellLiteralItems(items: string[], pretty: boolean, depth: num
 
 export function serializeMongoDocumentId(value: unknown): string {
   if (typeof value === "string") return `__dbx_mongo_string_id__${JSON.stringify(value)}`;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return JSON.stringify(Number.isSafeInteger(value) ? { $numberLong: String(value) } : { $numberDouble: String(value) });
+  }
   if (isMongoExtendedJsonId(value)) return JSON.stringify(value);
-  return String(value);
+  const numberType = mongoDocumentNumericValueType(value);
+  if (numberType === "double") return JSON.stringify(value);
+  if (numberType === "int32") return JSON.stringify({ $numberLong: (value as { $numberInt: string }).$numberInt });
+  throw new Error("Cannot write a MongoDB document with this _id type.");
+}
+
+export function requireMongoSingleDeleteReceipt(deletedCount: unknown): void {
+  if (deletedCount !== 1) throw new Error("MongoDB did not confirm deleting exactly one document. Refresh before retrying.");
 }
 
 function hasReorderedMongoIdKeys(value: unknown): boolean {
@@ -776,7 +786,7 @@ export function serializeMongoDeleteId(value: unknown, canonicalId: unknown): Mo
     return { bsonDocument: canonicalId };
   }
   if (isEmbeddedMongoId(value)) throw new Error("Cannot delete a MongoDB document without its canonical BSON ID.");
-  return serializeMongoDocumentId(value);
+  return serializeMongoDocumentId(canonicalId === undefined ? value : canonicalId);
 }
 
 export function formatMongoDeleteIdCondition(value: unknown, deleteId?: MongoDeleteId): string {

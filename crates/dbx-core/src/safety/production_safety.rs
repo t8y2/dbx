@@ -1,9 +1,12 @@
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use regex::Regex;
-use sqlparser::ast::{Expr, Function, Query, Select, SetExpr, Statement, TableFactor, Visit, Visitor};
+use sqlparser::ast::{
+    Expr, Function, ObjectName, Query, Select, SetExpr, Statement, TableFactor, TableObject, Visit, Visitor,
+};
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::LazyLock;
@@ -365,20 +368,17 @@ fn sql_database_scope_is_disallowed(
         .map(|database| normalize_database_name(database))
         .filter(|database| !database.is_empty())
         .collect::<HashSet<_>>();
-    let mysql_cte_qualifiers = static_mysql_cte_qualifiers(sql, db_type);
-    if mysql_cte_qualifiers
-        .as_ref()
-        .is_some_and(|qualifiers| qualifiers.iter().any(|qualifier| !allowed_databases.contains(qualifier)))
-    {
+    let Ok(mysql_scope) = mysql_statement_scope(sql, db_type) else {
+        return true;
+    };
+    if mysql_scope.qualifiers.iter().any(|qualifier| !allowed_databases.contains(qualifier)) {
         return true;
     }
-    let assessment = referenced_databases(
-        sql,
-        db_type,
-        active_database,
-        true,
-        static_postgres_query || mysql_cte_qualifiers.is_some(),
-    );
+    if mysql_scope.proven_literal_insert {
+        return mysql_scope.qualifiers.is_empty() && !allowed.contains(&normalize_database_name(active_database));
+    }
+    let assessment =
+        referenced_databases(sql, db_type, active_database, true, static_postgres_query || mysql_scope.proven_cte);
     assessment.uncertain || assessment.databases.into_iter().any(|database| !allowed.contains(&database))
 }
 
@@ -549,65 +549,116 @@ fn has_static_postgres_query_structure(sql: &str) -> bool {
 fn tokenize_scope_query(dialect: &dyn Dialect, sql: &str) -> Option<Vec<Token>> {
     let tokens = Tokenizer::new(dialect, sql).with_unescape(false).tokenize().ok()?;
     // Bound AST traversal and drop on worker stacks before parsing.
-    if tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_))).count() > MAX_SCOPE_QUERY_TOKENS
-        || bracket_nesting_exceeds(&tokens, MAX_SCOPE_QUERY_NESTING_DEPTH)
-    {
+    if scope_ast_token_limit_exceeded(&tokens) || bracket_nesting_exceeds(&tokens, MAX_SCOPE_QUERY_NESTING_DEPTH) {
         return None;
     }
     Some(tokens)
 }
 
-/// The legacy FROM scan can cross a CTE's closing parenthesis and mistake a
-/// comma in the outer projection for another table. For a proven static CTE,
-/// collect the tables directly, including comma joins inside any query block.
-fn static_mysql_cte_qualifiers(sql: &str, db_type: &DatabaseType) -> Option<HashSet<String>> {
-    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Doris)
-        || sql.contains(['\\', '"', '#', '$'])
-        || sql.contains("/*")
-        || sql.contains("--")
-    {
+fn scope_ast_token_limit_exceeded(tokens: &[Token]) -> bool {
+    tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_))).take(MAX_SCOPE_QUERY_TOKENS + 1).count()
+        > MAX_SCOPE_QUERY_TOKENS
+}
+
+#[derive(Default)]
+struct MysqlStatementScope {
+    qualifiers: HashSet<String>,
+    proven_cte: bool,
+    proven_literal_insert: bool,
+}
+
+fn mysql_statement_scope(sql: &str, db_type: &DatabaseType) -> Result<MysqlStatementScope, ()> {
+    let mut result = MysqlStatementScope::default();
+    if *db_type == DatabaseType::Doris {
+        if let Some(qualifiers) = legacy_doris_cte_qualifiers(sql) {
+            result = MysqlStatementScope { qualifiers, proven_cte: true, ..Default::default() };
+        }
+        return Ok(result);
+    }
+    if *db_type != DatabaseType::Mysql {
+        return Ok(result);
+    }
+    let dialect = MySqlDialect {};
+    let cte_proof_allowed = !sql.contains(['\\', '"', '#', '$']) && !sql.contains("/*") && !sql.contains("--");
+    let tokens = mysql_scope_tokens(&dialect, sql);
+    if let Some(tokens) = tokens.as_ref().filter(|tokens| scope_ast_token_limit_exceeded(tokens)) {
+        if let Some(database) = proven_mysql_literal_insert(tokens) {
+            return Ok(MysqlStatementScope {
+                qualifiers: database.into_iter().map(str::to_owned).collect(),
+                proven_literal_insert: true,
+                ..Default::default()
+            });
+        }
+        return if mysql_scope_requires_insert_proof(sql, db_type) { Err(()) } else { Ok(result) };
+    }
+    let statements = tokens
+        .filter(|tokens| !bracket_nesting_exceeds(tokens, MAX_SCOPE_QUERY_NESTING_DEPTH))
+        .and_then(|tokens| Parser::new(&dialect).with_tokens(tokens).parse_statements().ok());
+    let Some(statements) = statements else {
+        return if mysql_scope_requires_insert_proof(sql, db_type) { Err(()) } else { Ok(result) };
+    };
+
+    for statement in &statements {
+        let inner = match statement {
+            Statement::Explain { statement, .. } => statement.as_ref(),
+            _ => statement,
+        };
+        let (is_insert, query) = match inner {
+            Statement::Insert(insert) => (true, insert.source.as_deref()),
+            Statement::Query(query) => (matches!(query.body.as_ref(), SetExpr::Insert(_)), Some(query.as_ref())),
+            _ => continue,
+        };
+        let is_single_cte =
+            cte_proof_allowed && statements.len() == 1 && query.is_some_and(|query| query.with.is_some());
+        if !is_insert && !is_single_cte {
+            continue;
+        }
+        let mut proof = MysqlScopeVisitor { is_insert, is_static_cte: is_single_cte, qualifiers: HashSet::new() };
+        if statement.visit(&mut proof).is_break() {
+            if proof.is_insert {
+                return Err(());
+            }
+            continue;
+        }
+        if proof.is_insert || proof.is_static_cte {
+            result.qualifiers.extend(proof.qualifiers);
+        }
+        result.proven_cte |= proof.is_static_cte;
+    }
+    Ok(result)
+}
+
+/// Doris uses the original, source-only CTE proof and keeps its legacy fallback for other syntax.
+fn legacy_doris_cte_qualifiers(sql: &str) -> Option<HashSet<String>> {
+    if sql.contains(['\\', '"', '#', '$']) || sql.contains("/*") || sql.contains("--") {
         return None;
     }
-    // Quotes, escapes and comments above can depend on engine or session modes.
-    // Those inputs keep the existing conservative scan.
     let dialect = MySqlDialect {};
     let statements = Parser::new(&dialect).with_tokens(tokenize_scope_query(&dialect, sql)?).parse_statements().ok()?;
-    let query = static_mysql_cte_query(statements.as_slice())?;
+    let [statement] = statements.as_slice() else { return None };
+    let inner = match statement {
+        Statement::Explain { statement, .. } => statement.as_ref(),
+        _ => statement,
+    };
+    let query = match inner {
+        Statement::Query(query) => query,
+        Statement::Insert(insert) => insert.source.as_ref()?,
+        _ => return None,
+    };
     query.with.as_ref()?;
-    let mut scope = StaticMysqlCteScope::default();
+    let mut scope = LegacyDorisCteScope::default();
     match query.visit(&mut scope) {
         ControlFlow::Continue(()) => Some(scope.qualifiers),
         ControlFlow::Break(()) => None,
     }
 }
 
-/// Returns the query whose CTE definitions can be trusted for a static scope
-/// proof.
-///
-/// Besides a plain `WITH … SELECT`, MCP callers send `EXPLAIN WITH …` and
-/// `INSERT INTO … WITH … SELECT`. Both keep the same `Query` node, so the
-/// visitor can prove their CTE names instead of falling back to the legacy
-/// FROM scan, which crossed the CTE boundary and rejected these statements
-/// as out of scope (#15288).
-fn static_mysql_cte_query(statements: &[Statement]) -> Option<&Query> {
-    match statements {
-        [Statement::Query(query)] => Some(query),
-        [Statement::Explain { statement, .. }] => match statement.as_ref() {
-            Statement::Query(query) => Some(query),
-            Statement::Insert(insert) => insert.source.as_deref(),
-            _ => None,
-        },
-        [Statement::Insert(insert)] => insert.source.as_deref(),
-        _ => None,
-    }
-}
-
 #[derive(Default)]
-struct StaticMysqlCteScope {
+struct LegacyDorisCteScope {
     qualifiers: HashSet<String>,
 }
 
-impl Visitor for StaticMysqlCteScope {
+impl Visitor for LegacyDorisCteScope {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
@@ -630,13 +681,195 @@ impl Visitor for StaticMysqlCteScope {
                 [table] if table.as_ident().is_some() => {}
                 [database, table] if table.as_ident().is_some() => {
                     let Some(database) = database.as_ident() else { return ControlFlow::Break(()) };
-                    // MySQL database names may be case-sensitive. Require an exact
-                    // allowlist match for qualifiers found by this proof.
                     self.qualifiers.insert(database.value.clone());
                 }
                 _ => return ControlFlow::Break(()),
             },
             TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => {}
+            _ => return ControlFlow::Break(()),
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn mysql_scope_tokens(dialect: &MySqlDialect, sql: &str) -> Option<Vec<Token>> {
+    // SQL modes change backslash and double-quote interpretation. Executable comments depend on the server.
+    if sql.contains('\\') || ["/*!", "/*M!", "/*m!"].iter().any(|&comment| sql.contains(comment)) {
+        return None;
+    }
+    let tokens = Tokenizer::new(dialect, sql).with_unescape(false).tokenize().ok()?;
+    if tokens.iter().any(|token| match token {
+        Token::DoubleQuotedString(_) => true,
+        Token::Word(word) => word.quote_style == Some('"'),
+        _ => false,
+    }) {
+        return None;
+    }
+    Some(tokens)
+}
+
+/// Proves a single flat literal VALUES batch without building or walking an oversized AST.
+/// `Some(None)` represents an unqualified table in the active database.
+fn proven_mysql_literal_insert(tokens: &[Token]) -> Option<Option<&str>> {
+    // Keep optimizer hints in the token stream so the literal grammar rejects them.
+    let mut tokens = tokens
+        .iter()
+        .filter(|token| match token {
+            Token::Whitespace(Whitespace::MultiLineComment(body)) => body.starts_with('+'),
+            Token::Whitespace(_) => false,
+            _ => true,
+        })
+        .peekable();
+    if !matches!(tokens.next()?, Token::Word(word) if word.keyword == Keyword::INSERT)
+        || !matches!(tokens.next()?, Token::Word(word) if word.keyword == Keyword::INTO)
+    {
+        return None;
+    }
+    let first = mysql_literal_insert_ident(tokens.next()?)?;
+    let database = if tokens.next_if(|token| **token == Token::Period).is_some() {
+        mysql_literal_insert_ident(tokens.next()?)?;
+        Some(first)
+    } else {
+        None
+    };
+
+    let mut columns = None;
+    if tokens.next_if(|token| **token == Token::LParen).is_some() {
+        mysql_literal_insert_ident(tokens.next()?)?;
+        let mut count = 1;
+        while tokens.next_if(|token| **token == Token::Comma).is_some() {
+            mysql_literal_insert_ident(tokens.next()?)?;
+            count += 1;
+        }
+        if *tokens.next()? != Token::RParen {
+            return None;
+        }
+        columns = Some(count);
+    }
+    if !matches!(tokens.next()?, Token::Word(word) if word.keyword == Keyword::VALUES) {
+        return None;
+    }
+
+    loop {
+        let width = mysql_literal_values_row(&mut tokens)?;
+        if *columns.get_or_insert(width) != width {
+            return None;
+        }
+        match tokens.next() {
+            Some(Token::Comma) => continue,
+            Some(Token::SemiColon) if tokens.next().is_none() => return Some(database),
+            None => return Some(database),
+            _ => return None,
+        }
+    }
+}
+
+fn mysql_literal_insert_ident(token: &Token) -> Option<&str> {
+    let dialect = MySqlDialect {};
+    match token {
+        Token::Word(word)
+            if (word.quote_style.is_none() && !dialect.is_reserved_for_identifier(word.keyword)
+                || word.quote_style == Some('`'))
+                && !word.value.is_empty()
+                && !word.value.contains('`') =>
+        {
+            Some(word.value.as_str())
+        }
+        _ => None,
+    }
+}
+
+fn mysql_literal_values_row<'a>(tokens: &mut impl Iterator<Item = &'a Token>) -> Option<usize> {
+    if *tokens.next()? != Token::LParen {
+        return None;
+    }
+    let mut width = 0;
+    loop {
+        match tokens.next()? {
+            Token::Number(..) | Token::SingleQuotedString(_) | Token::HexStringLiteral(_) => {}
+            Token::Plus | Token::Minus if matches!(tokens.next(), Some(Token::Number(..))) => {}
+            Token::Word(word)
+                if matches!(word.keyword, Keyword::NULL | Keyword::DEFAULT | Keyword::TRUE | Keyword::FALSE) => {}
+            _ => return None,
+        }
+        width += 1;
+        match tokens.next()? {
+            Token::Comma => continue,
+            Token::RParen => return Some(width),
+            _ => return None,
+        }
+    }
+}
+
+fn mysql_scope_requires_insert_proof(sql: &str, db_type: &DatabaseType) -> bool {
+    static INSERT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\binsert\b").expect("valid INSERT pattern"));
+    let cleaned = sql_target_safety_text(sql, db_type);
+    cleaned.text.split(';').any(|statement| match first_keyword(statement).as_deref() {
+        Some("insert") => true,
+        Some("with" | "explain" | "describe" | "desc") => INSERT.is_match(statement),
+        _ => false,
+    })
+}
+
+struct MysqlScopeVisitor {
+    is_insert: bool,
+    is_static_cte: bool,
+    qualifiers: HashSet<String>,
+}
+
+impl Visitor for MysqlScopeVisitor {
+    type Break = ();
+
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<Self::Break> {
+        match statement {
+            Statement::Insert(insert) => {
+                self.is_insert = true;
+                if matches!(&insert.table, TableObject::TableName(_)) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            }
+            Statement::Query(_) | Statement::Explain { .. } => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        }
+    }
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        self.is_static_cte &=
+            matches!(query.body.as_ref(), SetExpr::Select(select) if select.into.is_none()) && query.locks.is_empty();
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        if let Expr::Function(function) = expr {
+            self.is_static_cte = false;
+            if self.is_insert {
+                return self.pre_visit_relation(&function.name);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, table: &TableFactor) -> ControlFlow<Self::Break> {
+        match table {
+            TableFactor::Table { args: None, .. } | TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => {
+                ControlFlow::Continue(())
+            }
+            _ => ControlFlow::Break(()),
+        }
+    }
+
+    fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<Self::Break> {
+        match name.0.as_slice() {
+            [table] if table.as_ident().is_some_and(|table| !table.value.is_empty()) => {}
+            [database, table] if table.as_ident().is_some_and(|table| !table.value.is_empty()) => {
+                let Some(database) = database.as_ident().filter(|database| !database.value.is_empty()) else {
+                    return ControlFlow::Break(());
+                };
+                // MySQL database names may be case-sensitive.
+                self.qualifiers.insert(database.value.clone());
+            }
             _ => return ControlFlow::Break(()),
         }
         ControlFlow::Continue(())

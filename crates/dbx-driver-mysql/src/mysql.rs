@@ -23,10 +23,7 @@ use crate::models::connection::{
     is_mysql_jdbc_tls_param, mysql_jdbc_tls_mode, ConnectionConfig, DatabaseConnectionInfo, DatabaseType,
     MysqlJdbcTlsMode,
 };
-use crate::sql::{
-    contains_ascii_case_insensitive, starts_with_executable_sql_keyword,
-    starts_with_executable_sql_keyword_for_database,
-};
+use crate::sql::{contains_ascii_case_insensitive, starts_with_executable_sql_keyword_for_database};
 use crate::types::{
     is_opaque_aggregate_state_type, ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate,
     CompletionAssistantCandidateKind, CompletionAssistantMatchMode, CompletionAssistantObjectKind,
@@ -3038,57 +3035,89 @@ pub async fn select_session_database(conn: &mut mysql_async::Conn, database: &st
         .map_err(|error| format!("Failed to select query database: {error}"))
 }
 
-fn should_enable_explicit_timestamp_defaults(sql: &str) -> bool {
-    if !starts_with_executable_sql_keyword(sql, &["CREATE", "ALTER"]) {
-        return false;
-    }
-    let lower = sql.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    lower.contains("timestamp") && lower.contains("default null")
+type MysqlProcessSchema = (String, String, u64, u64, String, String, Option<String>);
+
+/// The server, TCP peer and default schema of a checked-out tab connection.
+#[derive(Clone, Debug)]
+pub struct MysqlSessionSchema {
+    process: MysqlProcessSchema,
+    server_identity: (String, String),
 }
 
-fn explicit_timestamp_defaults_sql(enabled: bool) -> &'static str {
-    if enabled {
-        "SET SESSION explicit_defaults_for_timestamp = ON"
-    } else {
-        "SET SESSION explicit_defaults_for_timestamp = OFF"
-    }
-}
+const MYSQL_SERVER_IDENTITY_SQL: &str = "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('server_uuid', 'server_uid')";
 
-async fn enable_explicit_timestamp_defaults_for_query(conn: &mut mysql_async::Conn, sql: &str) -> Option<bool> {
-    if !should_enable_explicit_timestamp_defaults(sql) {
-        return None;
-    }
+const MYSQL_SESSION_SCHEMA_SQL: &str = concat!(
+    "HEX(@@hostname), @@port, @@GLOBAL.server_id, HEX(USER), HOST, HEX(DB) ",
+    "FROM information_schema.PROCESSLIST WHERE ID = ",
+);
 
-    let previous = match query_first_column::<u8>(conn, "SELECT @@SESSION.explicit_defaults_for_timestamp").await {
-        Ok(Some(value)) => value != 0,
-        Ok(None) => {
-            log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: variable was empty");
-            return None;
-        }
-        Err(err) => {
-            log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: {err}");
-            return None;
-        }
+pub async fn snapshot_session_schema(conn: &mut mysql_async::Conn) -> Result<Option<MysqlSessionSchema>, String> {
+    let identity = match conn.query_first::<mysql_async::Row, _>(MYSQL_SERVER_IDENTITY_SQL).await {
+        Ok(Some(row)) => mysql_async::from_row_opt::<(String, String)>(row)
+            .map_err(|_| "Invalid MySQL server identity metadata".to_string())?,
+        Ok(None) => return Ok(None),
+        Err(mysql_async::Error::Server(error)) if matches!(error.code, 1044 | 1064 | 1142 | 1227) => return Ok(None),
+        Err(error) => return Err(format!("Failed to read MySQL server identity: {error}")),
     };
-
-    if previous {
-        return None;
+    if identity.1.is_empty() || !matches!(identity.0.as_str(), "server_uuid" | "server_uid") {
+        return Ok(None);
     }
-
-    if let Err(err) = conn.query_drop(explicit_timestamp_defaults_sql(true)).await {
-        log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: {err}");
-        return None;
-    }
-
-    Some(previous)
+    let query = format!("SELECT HEX(@@GLOBAL.{}), {MYSQL_SESSION_SCHEMA_SQL}CONNECTION_ID()", identity.0);
+    let row = match conn.query_first::<mysql_async::Row, _>(query).await {
+        Ok(Some(row)) => Some(
+            mysql_async::from_row_opt::<MysqlProcessSchema>(row)
+                .map_err(|_| "Invalid MySQL session database metadata".to_string())?,
+        ),
+        Ok(None) => None,
+        Err(mysql_async::Error::Server(error))
+            if matches!(error.code, 1044 | 1054 | 1064 | 1109 | 1142 | 1193 | 1227) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("Failed to read MySQL session database: {error}")),
+    };
+    // A backend that hides the TCP endpoint does not offer a usable session identity.
+    Ok(row
+        .filter(|row| {
+            row.6.is_some()
+                && row.5.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok_and(|port| port != 0))
+        })
+        .map(|process| MysqlSessionSchema { process, server_identity: identity }))
 }
 
-async fn restore_explicit_timestamp_defaults_for_query(conn: &mut mysql_async::Conn, previous: Option<bool>) {
-    if let Some(previous) = previous {
-        if let Err(err) = conn.query_drop(explicit_timestamp_defaults_sql(previous)).await {
-            log::warn!("Failed to restore MySQL explicit timestamp defaults session setting: {err}");
-        }
+pub async fn session_schema_still_matches(
+    opts: &mysql_async::Opts,
+    connection_id: u32,
+    expected: &MysqlSessionSchema,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let query =
+        format!("SELECT HEX(@@GLOBAL.{}), {MYSQL_SESSION_SCHEMA_SQL}{connection_id}", expected.server_identity.0);
+    let opts = mysql_async::OptsBuilder::from_opts(opts.clone()).db_name(None::<String>).setup(Vec::<String>::new());
+    // Query through a second connection so the tab's diagnostic area is never touched.
+    let observation = tokio::time::timeout(timeout, async {
+        let mut observer = mysql_async::Conn::new(opts).await?;
+        observer.query_first::<mysql_async::Row, _>(query).await
+    })
+    .await;
+    let failure = |reason: &str| {
+        format!(
+        "MYSQL_SESSION_DATABASE_UNVERIFIED: {reason}. This statement was not executed and the session diagnostics were preserved."
+    )
+    };
+    let row = observation
+        .map_err(|_| failure("Database verification timed out"))?
+        .map_err(|error| failure(&format!("Database verification failed: {error}")))?
+        .ok_or_else(|| failure("The original session is not visible to the verification connection"))?;
+    let observed = mysql_async::from_row_opt::<MysqlProcessSchema>(row)
+        .map_err(|_| failure("Invalid database verification metadata"))?;
+    let prior = &expected.process;
+    if (&observed.0, &observed.1, observed.2, observed.3, &observed.4, &observed.5)
+        != (&prior.0, &prior.1, prior.2, prior.3, &prior.4, &prior.5)
+    {
+        return Err(failure("The verification connection reached a different server or session"));
     }
+    Ok(observed.6 == prior.6)
 }
 
 fn mysql_connection_charset(url: &str) -> Option<&str> {
@@ -7288,7 +7317,7 @@ async fn advance_to_result_set_with_columns(
 
 async fn execute_result_set_with_prepared_protocol_on_conn(
     conn: &mut mysql_async::Conn,
-    sql: &str,
+    statement: mysql_async::Statement,
     row_limit: usize,
     max_result_bytes: Option<usize>,
     result_key_columns: &[String],
@@ -7300,7 +7329,7 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
 ) -> Result<MySqlQueryResult, String> {
     let diagnostics_enabled = diagnostic_trace_id.is_some() && log::log_enabled!(log::Level::Info);
     let dispatch_started_at = diagnostics_enabled.then(Instant::now);
-    let mut result = conn.exec_iter(sql, ()).await.map_err(|e| e.to_string())?;
+    let mut result = conn.exec_iter(statement, ()).await.map_err(|e| e.to_string())?;
     let dispatch_ms = dispatch_started_at.map_or(0, |started_at| started_at.elapsed().as_millis());
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
@@ -7672,20 +7701,24 @@ pub async fn stream_query_result_on_conn_with_data_charset(
         )
         .await
     } else {
-        match stream_query_result_prepared(
-            conn,
-            sql,
-            row_limit,
-            cancelled,
-            spatial_as_wkb,
-            &opaque_types,
-            &mut on_item,
-            data_charset,
-        )
-        .await
-        {
-            Ok(rows) => Ok(rows),
-            Err(err) if mysql_error_should_retry_with_text_protocol(&err) => {
+        match conn.prep(sql).await {
+            Ok(statement) => {
+                stream_query_result_prepared(
+                    conn,
+                    statement,
+                    row_limit,
+                    cancelled,
+                    spatial_as_wkb,
+                    &opaque_types,
+                    &mut on_item,
+                    data_charset,
+                )
+                .await
+            }
+            Err(err)
+                if matches!(&err, mysql_async::Error::Server(_))
+                    && mysql_error_should_retry_with_text_protocol(&err.to_string()) =>
+            {
                 stream_query_result_text(
                     conn,
                     sql,
@@ -7698,7 +7731,7 @@ pub async fn stream_query_result_on_conn_with_data_charset(
                 )
                 .await
             }
-            Err(err) => Err(err),
+            Err(err) => Err(err.to_string()),
         }
     }
 }
@@ -7759,7 +7792,7 @@ async fn stream_query_result_text(
 
 async fn stream_query_result_prepared(
     conn: &mut mysql_async::Conn,
-    sql: &str,
+    statement: mysql_async::Statement,
     row_limit: usize,
     cancelled: &AtomicBool,
     spatial_as_wkb: bool,
@@ -7767,7 +7800,7 @@ async fn stream_query_result_prepared(
     on_item: &mut impl FnMut(MySqlQueryStreamItem) -> Result<(), String>,
     data_charset: Option<MySqlDataCharset>,
 ) -> Result<u64, String> {
-    let mut result = conn.exec_iter(sql, ()).await.map_err(|e| e.to_string())?;
+    let mut result = conn.exec_iter(statement, ()).await.map_err(|e| e.to_string())?;
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     if columns.is_empty() {
         return Ok(0);
@@ -8129,22 +8162,27 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
             )
             .await
         } else {
-            match execute_result_set_with_prepared_protocol_on_conn(
-                conn,
-                sql,
-                row_limit,
-                max_result_bytes,
-                result_key_columns,
-                diagnostic_trace_id,
-                start,
-                progress_clock,
-                &opaque_types,
-                data_charset,
-            )
-            .await
-            {
-                Ok(result) => Ok(result),
-                Err(err) if mysql_error_should_retry_with_text_protocol(&err) => {
+            // PREPARE can reject the protocol without executing the SQL.
+            match conn.prep(sql).await {
+                Ok(statement) => {
+                    execute_result_set_with_prepared_protocol_on_conn(
+                        conn,
+                        statement,
+                        row_limit,
+                        max_result_bytes,
+                        result_key_columns,
+                        diagnostic_trace_id,
+                        start,
+                        progress_clock,
+                        &opaque_types,
+                        data_charset,
+                    )
+                    .await
+                }
+                Err(err)
+                    if matches!(&err, mysql_async::Error::Server(_))
+                        && mysql_error_should_retry_with_text_protocol(&err.to_string()) =>
+                {
                     execute_result_set_with_text_protocol_on_conn(
                         conn,
                         sql,
@@ -8159,59 +8197,48 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
                     )
                     .await
                 }
-                Err(err) => Err(err),
+                Err(err) => Err(err.to_string()),
             }
         }
     } else {
         let mut query_sql = sql.to_string();
-        let mut previous_explicit_timestamp_defaults =
-            enable_explicit_timestamp_defaults_for_query(conn, &query_sql).await;
         let result = loop {
             match conn.query_iter(&query_sql).await {
                 Ok(result) => break result,
-                Err(err) => {
-                    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
-                    match mysql_add_column_if_not_exists_fallback(conn, &query_sql, &err).await {
-                        Some(MySqlAddColumnFallback::AlreadyExists) => {
-                            return Ok(MySqlQueryResult::exact(QueryResult {
-                                raw_key_cells: Vec::new(),
-                                columns: vec![],
-                                column_types: Vec::new(),
-                                deferred_large_value_cells: Vec::new(),
-                                column_sortables: vec![],
-                                spatial_columns: vec![],
-                                spatial_values: vec![],
-                                rows: vec![],
-                                affected_rows: 0,
-                                execution_time_ms: start.elapsed().as_millis(),
-                                server_execute_time_us: None,
-                                query_timings_ms: None,
-                                truncated: false,
-                                session_id: None,
-                                has_more: false,
-                                elasticsearch_raw_body: None,
-                                messages: vec![],
-                            }));
-                        }
-                        Some(MySqlAddColumnFallback::Retry(fallback_sql)) => {
-                            query_sql = fallback_sql;
-                            previous_explicit_timestamp_defaults =
-                                enable_explicit_timestamp_defaults_for_query(conn, &query_sql).await;
-                        }
-                        None => return Err(err.to_string()),
+                Err(err) => match mysql_add_column_if_not_exists_fallback(conn, &query_sql, &err).await {
+                    Some(MySqlAddColumnFallback::AlreadyExists) => {
+                        return Ok(MySqlQueryResult::exact(QueryResult {
+                            raw_key_cells: Vec::new(),
+                            columns: vec![],
+                            column_types: Vec::new(),
+                            deferred_large_value_cells: Vec::new(),
+                            column_sortables: vec![],
+                            spatial_columns: vec![],
+                            spatial_values: vec![],
+                            rows: vec![],
+                            affected_rows: 0,
+                            execution_time_ms: start.elapsed().as_millis(),
+                            server_execute_time_us: None,
+                            query_timings_ms: None,
+                            truncated: false,
+                            session_id: None,
+                            has_more: false,
+                            elasticsearch_raw_body: None,
+                            messages: vec![],
+                        }));
                     }
-                }
+                    Some(MySqlAddColumnFallback::Retry(fallback_sql)) => {
+                        query_sql = fallback_sql;
+                    }
+                    None => return Err(err.to_string()),
+                },
             }
         };
         let affected_rows = result.affected_rows();
         let warnings = result.warnings();
         let info = result.info().into_owned();
         let drop_result = result.drop_result().await;
-        // Collect server messages before restoring the timestamp defaults: the
-        // restore issues `SET SESSION explicit_defaults_for_timestamp`, which
-        // clears the diagnostics area and would leave SHOW WARNINGS empty.
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
-        restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
         drop_result.map_err(|e| e.to_string())?;
 
         Ok(MySqlQueryResult::exact(QueryResult {
@@ -8409,11 +8436,9 @@ pub async fn execute_non_result_batch_on_conn(
 
     let start = Instant::now();
     let capture_per_set_messages = conn.opts().deprecate_eof();
-    let previous_explicit_timestamp_defaults = enable_explicit_timestamp_defaults_for_query(conn, sql).await;
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
         Err(error) => {
-            restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
             return Ok(MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(error.to_string()),
@@ -8503,7 +8528,6 @@ pub async fn execute_non_result_batch_on_conn(
             }
         }
     }
-    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
 
     Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected })
 }
@@ -11875,28 +11899,6 @@ mod tests {
         assert!(mysql_error_should_retry_with_text_protocol(
             "Input/output error: can't parse: buf doesn't have enough data"
         ));
-    }
-
-    #[test]
-    fn mysql_timestamp_default_null_ddl_enables_explicit_defaults() {
-        let create_sql = r#"
-            CREATE TABLE `referral_record` (
-                `id` BINARY(16) NOT NULL,
-                `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-                `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-                `deleted_at` TIMESTAMP(6) DEFAULT NULL,
-                PRIMARY KEY (`id`)
-            ) ENGINE = InnoDB
-        "#;
-
-        assert!(should_enable_explicit_timestamp_defaults(create_sql));
-        assert!(should_enable_explicit_timestamp_defaults(
-            "ALTER TABLE referral_record ADD deleted_at TIMESTAMP DEFAULT NULL"
-        ));
-        assert!(!should_enable_explicit_timestamp_defaults("CREATE TABLE t (deleted_at DATETIME(6) DEFAULT NULL)"));
-        assert!(!should_enable_explicit_timestamp_defaults("SELECT 'TIMESTAMP DEFAULT NULL'"));
-        assert_eq!(explicit_timestamp_defaults_sql(true), "SET SESSION explicit_defaults_for_timestamp = ON");
-        assert_eq!(explicit_timestamp_defaults_sql(false), "SET SESSION explicit_defaults_for_timestamp = OFF");
     }
 
     #[test]

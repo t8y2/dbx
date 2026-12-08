@@ -346,6 +346,7 @@ pub async fn find_documents(
     Ok(DocumentQueryResult {
         documents,
         raw_documents: None,
+        mongo_write_source: None,
         extended_documents: None,
         total: result.total,
         total_is_exact: true,

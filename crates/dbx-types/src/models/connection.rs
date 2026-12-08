@@ -36,6 +36,16 @@ pub enum ConnectionLivenessFailureKind {
 pub enum ConnectionLivenessMessage {
     /// The connection has no pools left, so the sidebar must stop showing it as connected.
     Lost { connection_id: String, failure_kind: ConnectionLivenessFailureKind },
+    /// An explicit full-connection drain detached pools from the registry. The sidebar
+    /// can still be open if another window has already reconnected.
+    Invalidated {
+        connection_id: String,
+        /// A decimal string to preserve the registry's `u64` ordering in JavaScript.
+        generation: String,
+        /// Only a non-transient runtime configuration is eligible for Web delivery.
+        #[serde(skip)]
+        eligible_for_web: bool,
+    },
     /// The transport skipped messages and must re-check every connection it currently
     /// shows as connected.
     Resync,

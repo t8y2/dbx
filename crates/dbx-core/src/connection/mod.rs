@@ -181,18 +181,19 @@ impl PoolKind {
 
 #[derive(Clone)]
 struct PoolPublication {
-    identity: Arc<()>,
+    identity: uuid::Uuid,
     pool_identity: Arc<()>,
     transport: Option<ConnectionTransportStamp>,
+    mongo_binding: Option<[u8; 32]>,
 }
 
 impl PoolPublication {
     fn new() -> Self {
-        Self { identity: Arc::new(()), pool_identity: Arc::new(()), transport: None }
+        Self { identity: uuid::Uuid::new_v4(), pool_identity: Arc::new(()), transport: None, mongo_binding: None }
     }
 
     fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.identity, &other.identity)
+        self.identity == other.identity
     }
 
     fn is_same_pool(&self, other: &Self) -> bool {
@@ -210,6 +211,10 @@ struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
     database: String,
+    database_verified: bool,
+    preserve_diagnostics: bool,
+    session_dependent: bool,
+    schema: Option<db::mysql::MysqlSessionSchema>,
 }
 
 pub struct ConnectionPoolReceipt {
@@ -238,25 +243,27 @@ struct StalePoolCleanupBarriers {
 pub struct ConnectionPoolRegistry {
     pools: HashMap<String, PoolKind>,
     publications: HashMap<String, PoolPublication>,
+    full_drain_generation: u64,
 }
 
 impl ConnectionPoolRegistry {
     fn new() -> Self {
-        Self { pools: HashMap::new(), publications: HashMap::new() }
+        Self { pools: HashMap::new(), publications: HashMap::new(), full_drain_generation: 0 }
     }
 
     pub fn insert(&mut self, pool_key: String, pool: PoolKind) -> Option<PoolKind> {
-        self.insert_with_transport(pool_key, pool, None)
+        self.insert_with_binding(pool_key, pool, None, None)
     }
 
-    fn insert_with_transport(
+    fn insert_with_binding(
         &mut self,
         pool_key: String,
         pool: PoolKind,
         transport: Option<ConnectionTransportStamp>,
+        mongo_binding: Option<[u8; 32]>,
     ) -> Option<PoolKind> {
-        self.publications.insert(pool_key.clone(), PoolPublication::new());
-        self.publications.get_mut(&pool_key).unwrap().transport = transport;
+        self.publications
+            .insert(pool_key.clone(), PoolPublication { transport, mongo_binding, ..PoolPublication::new() });
         self.pools.insert(pool_key, pool)
     }
 
@@ -286,6 +293,21 @@ impl ConnectionPoolRegistry {
     fn remove_if_publication(&mut self, pool_key: &str, expected: &PoolPublication) -> Option<PoolKind> {
         let is_current = self.publications.get(pool_key).is_some_and(|current| current.is_same(expected));
         is_current.then(|| self.remove(pool_key)).flatten()
+    }
+
+    fn publish_connection_drain(
+        &mut self,
+        liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+        connection_id: &str,
+        eligible_for_web: bool,
+    ) {
+        // Allocate the generation under the registry lock so replacements cannot overtake it.
+        self.full_drain_generation = self.full_drain_generation.wrapping_add(1);
+        let _ = liveness.send(ConnectionLivenessMessage::Invalidated {
+            connection_id: connection_id.to_owned(),
+            generation: self.full_drain_generation.to_string(),
+            eligible_for_web,
+        });
     }
 }
 
@@ -559,6 +581,7 @@ pub struct AppState {
     shared_resource_budgets: std::sync::Mutex<HashMap<String, SharedResourceBudget>>,
     pub configs: RwLock<HashMap<String, ConnectionConfig>>,
     pub running_queries: RunningQueries,
+    pub(crate) table_import_tasks: RunningQueries,
     pub routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry,
     pub tunnels: Arc<TunnelManager>,
     pub proxy_tunnels: Arc<ProxyTunnelManager>,
@@ -1203,23 +1226,25 @@ impl PoolRoutingControl {
         expected_client: &Arc<db::agent_driver::PooledAgentClient>,
         expected_publication: Option<&PoolPublication>,
         replace_agent_runtime: bool,
+        keepalive_drain: Option<&KeepaliveDrain<'_>>,
     ) -> bool {
         let removed = {
             let mut connections = self.connections.write().await;
             let publication_is_current = expected_publication.is_none_or(|expected| {
                 connections.publications.get(pool_key).is_some_and(|current| current.is_same(expected))
             });
-            if !publication_is_current {
+            if !publication_is_current || keepalive_drain.is_some_and(|drain| !drain.is_current(&connections, pool_key))
+            {
                 return false;
             }
             let is_current = matches!(
                 connections.get(pool_key),
                 Some(PoolKind::Agent(current)) if Arc::ptr_eq(current, expected_client)
             );
-            if !is_current && !replace_agent_runtime {
+            if !is_current && (!replace_agent_runtime || keepalive_drain.is_some()) {
                 return false;
             }
-            if replace_agent_runtime {
+            let removed = if replace_agent_runtime {
                 // `shares_runtime_with` is false for every client without a shared runtime, the
                 // failed one included. A dedicated Agent process is its own runtime, so its route
                 // has to match too: `fail_stop()` below kills the process either way, and a route
@@ -1261,7 +1286,11 @@ impl PoolRoutingControl {
             } else {
                 let pool = connections.remove(pool_key).expect("current Agent pool must still exist");
                 vec![(pool_key.to_string(), pool)]
+            };
+            if let Some(drain) = keepalive_drain.filter(|_| !removed.is_empty()) {
+                drain.publish_if_last(&mut connections);
             }
+            removed
         };
 
         let detached = !removed.is_empty();
@@ -1965,6 +1994,108 @@ impl AppState {
         self.connections.read().await.get(pool_key).cloned()
     }
 
+    /// Capture the read handle and its opaque MongoDB write source together.
+    /// The source identifies this publication, target and credential owner.
+    pub(crate) async fn document_pool_with_mongo_source(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        self.document_pool_for_scope(connection_id, database, collection, None).await
+    }
+
+    pub(crate) async fn get_or_create_document_write_pool(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        let receipt = self
+            .get_or_create_pool_for_session_inner_with_receipt(
+                connection_id,
+                None,
+                None,
+                None,
+                AgentSessionRole::Workload,
+                None,
+            )
+            .await?;
+        self.document_pool_for_scope(connection_id, database, collection, Some(&receipt)).await
+    }
+
+    async fn document_pool_for_scope(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+        receipt: Option<&ConnectionPoolReceipt>,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        use sha2::{Digest, Sha256};
+
+        const CHANGED: &str = "The MongoDB connection changed. Refresh the results before writing.";
+        let pool_key = receipt.map_or(connection_id, |receipt| receipt.pool_key.as_str());
+        let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("Not found")?;
+        if receipt.is_some_and(|receipt| !snapshot.publication.is_same(&receipt.publication)) {
+            return Err(CHANGED.into());
+        }
+        let owner = crate::session_credentials::current_credential_owner();
+        let Some(expected) = snapshot.publication.mongo_binding else {
+            if receipt.is_some()
+                && owner.is_some()
+                && (matches!(&snapshot.pool, PoolKind::MongoDb(_))
+                    || self
+                        .configs
+                        .read()
+                        .await
+                        .get(connection_id)
+                        .is_some_and(|config| config.db_type == DatabaseType::MongoDb))
+            {
+                return Err(CHANGED.into());
+            }
+            return Ok((snapshot.pool, None));
+        };
+        let transport = if let Some(published) = &snapshot.publication.transport {
+            let stored = self.configs.read().await.get(connection_id).cloned().ok_or(CHANGED)?;
+            let mut config = metadata_connection_config(&stored);
+            self.apply_session_credential(&stored, &mut config, connection_id);
+            if mongo_pool_binding(&config, owner.as_deref())? != expected {
+                return Err(CHANGED.into());
+            }
+            let current_plan = self.prepare_connection_transport(connection_id, &config).await.map_err(|_| CHANGED)?;
+            if !published.same_plan(&current_plan) {
+                return Err(CHANGED.into());
+            }
+            crate::query::pl_debug::transport_publication_guard(self, connection_id, published)
+                .await
+                .map_err(|_| CHANGED)?
+        } else {
+            None
+        };
+        // The configuration and the publication must still agree after any
+        // transport/profile lookup. Return the original handle with its identity.
+        let configs = self.configs.read().await;
+        let stored =
+            configs.get(connection_id).filter(|config| config.db_type == DatabaseType::MongoDb).ok_or(CHANGED)?;
+        let mut current_config = metadata_connection_config(stored);
+        self.apply_session_credential(stored, &mut current_config, connection_id);
+        if mongo_pool_binding(&current_config, owner.as_deref())? != expected
+            || !snapshot.pool.is_available_for_routing()
+            || !self
+                .pool_publication_snapshot(pool_key)
+                .await
+                .is_some_and(|current| current.publication.is_same(&snapshot.publication))
+        {
+            return Err(CHANGED.into());
+        }
+        drop(configs);
+        drop(transport);
+
+        let binding = serde_json::to_vec(&(snapshot.publication.identity.as_bytes(), database, collection, owner))
+            .map_err(|_| "Could not identify the MongoDB read connection".to_string())?;
+        Ok((snapshot.pool, Some(format!("{:x}", Sha256::digest(binding)))))
+    }
+
     async fn pool_publication_snapshot(&self, pool_key: &str) -> Option<PoolPublicationSnapshot> {
         self.connections.read().await.snapshot(pool_key)
     }
@@ -2294,6 +2425,7 @@ impl AppState {
             shared_resource_budgets: std::sync::Mutex::new(HashMap::new()),
             configs: RwLock::new(HashMap::new()),
             running_queries: RunningQueries::default(),
+            table_import_tasks: RunningQueries::default(),
             routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry::default(),
             tunnels: Arc::new(TunnelManager::new(data_dir)),
             proxy_tunnels: Arc::new(ProxyTunnelManager::new()),
@@ -2795,6 +2927,19 @@ impl AppState {
             None
         };
         let routing = self.pool_routing_control();
+        let owner = crate::session_credentials::current_credential_owner();
+        let mongo_binding =
+            if config.db_type == DatabaseType::MongoDb && matches!(&pool, PoolKind::MongoDb(_) | PoolKind::Agent(_)) {
+                match mongo_pool_binding(config, owner.as_deref()) {
+                    Ok(binding) => Some(binding),
+                    Err(error) => {
+                        routing.close_pool_with_timeout(pool_key, pool).await;
+                        return Err(error);
+                    }
+                }
+            } else {
+                None
+            };
         let transport_guard = if let Some(stamp) = transport {
             match crate::query::pl_debug::transport_publication_guard(self, &config.id, stamp).await {
                 Ok(guard) => Some(guard),
@@ -2842,6 +2987,10 @@ impl AppState {
             });
             if keep_existing
                 && same_transport
+                && connections
+                    .publications
+                    .get(&pool_key)
+                    .is_some_and(|published| published.mongo_binding == mongo_binding)
                 && connections.get(&pool_key).is_some_and(PoolKind::is_available_for_routing)
             {
                 // A concurrent request published this key while our candidate was connecting.
@@ -2849,7 +2998,7 @@ impl AppState {
                 if let Some(publication) = connections.publications.get_mut(&pool_key) {
                     if let Some(stamp) = transport.filter(|_| publication.transport.is_some()) {
                         crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
-                        publication.identity = Arc::new(());
+                        publication.identity = uuid::Uuid::new_v4();
                         publication.transport = Some(stamp.clone());
                     }
                 }
@@ -2877,20 +3026,28 @@ impl AppState {
             // detach on these pools was able to tear down the shared agent runtime
             // (and any open TX) when close timed out — skip probes for them.
             let skip_keepalive = pool_key.contains(":session:manual-txn-");
+            if let Some(stamp) = transport {
+                crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
+            }
+            let previous = connections.insert_with_binding(pool_key.clone(), pool, transport.cloned(), mongo_binding);
+            // Publish the owner before releasing the routing lock. Closing the
+            // previous handle must never overwrite the new owner's mark.
+            if let Some(owner) = owner.as_deref().filter(|owner| !owner.is_empty() && !config.save_password) {
+                self.session_credentials.record_pool_owner(&pool_key, owner);
+            } else {
+                self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));
+            }
+            let publication = connections.publications[&pool_key].clone();
             if !skip_keepalive {
                 self.start_keepalive_task(
                     &pool_key,
-                    &pool,
+                    &connections[&pool_key],
                     config,
+                    &publication,
                     #[cfg(feature = "mq-admin")]
                     mq_keepalive_adapter.clone(),
                 );
             }
-            if let Some(stamp) = transport {
-                crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
-            }
-            let previous = connections.insert_with_transport(pool_key.clone(), pool, transport.cloned());
-            let publication = connections.publications[&pool_key].clone();
             break Ok((previous, publication, false));
         };
         drop(transport_guard);
@@ -2927,14 +3084,6 @@ impl AppState {
             self.touch_pool_activity(&pool_key).await;
             return Ok(ConnectionPoolReceipt { pool_key, publication });
         }
-        // 记录 no-save 池由哪个 owner 会话创建，供多会话复用判定使用
-        // （见 pool_credential_owner_mismatch）。已保存密码连接始终共享池，不记录。
-        if !config.save_password {
-            let owner = crate::session_credentials::current_credential_owner().unwrap_or_default();
-            if !owner.is_empty() {
-                self.session_credentials.record_pool_owner(&pool_key, &owner);
-            }
-        }
         Ok(ConnectionPoolReceipt { pool_key, publication })
     }
 
@@ -2969,8 +3118,7 @@ impl AppState {
         transport: &ConnectionTransportStamp,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
-        // A no-save pool records its credential owner only after publication, so an existing
-        // pool cannot be proven to belong to the current session here. Keep replacing it.
+        // A no-save pool may have been created with another owner's credentials.
         let keep_existing = config.save_password;
         self.insert_connection_pool_inner(
             pool_key,
@@ -3103,6 +3251,7 @@ impl AppState {
         pool_key: &str,
         pool: &PoolKind,
         config: &ConnectionConfig,
+        publication: &PoolPublication,
         #[cfg(feature = "mq-admin")] mq_adapter: Option<std::sync::Arc<dyn crate::mq::port::MessageQueueAdmin>>,
     ) {
         let interval_secs = config.keepalive_interval_secs;
@@ -3139,9 +3288,11 @@ impl AppState {
         #[cfg(not(feature = "mq-admin"))]
         let timeout = Duration::from_secs(config.effective_connect_timeout_secs().max(1));
         let routing = self.pool_routing_control();
-        let connections = self.connections.clone();
         let running_queries = self.running_queries.clone();
         let liveness = self.connection_liveness.clone();
+        let publication = publication.clone();
+        let storage = self.storage.clone();
+        let one_time = config.one_time;
         // Liveness is keyed by connection, not by pool: pool keys are per session/role/
         // database derived, so only the connection id identifies "this connection is gone".
         let connection_id = config.id.clone();
@@ -3164,8 +3315,8 @@ impl AppState {
 
                 if let Some(target) = target.as_mut() {
                     let result = tokio::time::timeout(timeout, ping_keepalive_target(target, timeout)).await;
-                    match result {
-                        Ok(Ok(())) => {}
+                    let (failure_kind, replace_runtime) = match result {
+                        Ok(Ok(())) => continue,
                         Ok(Err(err)) => {
                             if !keepalive_failure_proves_pool_dead(&err.to_string()) {
                                 log::debug!(
@@ -3174,77 +3325,39 @@ impl AppState {
                                 continue;
                             }
                             log::warn!("Connection keepalive failed for '{key}': {err}; invalidating pool");
-                            let replace_runtime =
-                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime);
-                            // PoolKind::MessageQueue is a unit marker, so matches_pool cannot
-                            // Arc::ptr_eq. Identity-check the registry adapter before teardown.
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // Only a pool we actually detached may report liveness loss; a
-                            // probe failure on an already-replaced pool must not.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
+                            (
                                 ConnectionLivenessFailureKind::ProbeFailed,
-                                replace_runtime,
+                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime),
                             )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
-                            break;
                         }
                         Err(_) => {
                             log::warn!(
                                 "Connection keepalive timed out for '{key}' after {}s; invalidating pool",
                                 timeout.as_secs()
                             );
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive timeout for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // The pool is torn down either way, so a timed-out probe is reported
-                            // too: staying silent would keep the sidebar claiming the connection
-                            // is usable.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
-                                ConnectionLivenessFailureKind::TimedOut,
-                                false,
-                            )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
+                            (ConnectionLivenessFailureKind::TimedOut, false)
+                        }
+                    };
+                    let eligible_for_web = !one_time && storage.has_shared_saved_connection(&connection_id).await.unwrap_or(false);
+                    let drain = KeepaliveDrain { connection_id: &connection_id, publication: &publication, liveness: &liveness, eligible_for_web };
+                    // PoolKind::MessageQueue is a unit marker; also check the live adapter before teardown.
+                    #[cfg(feature = "mq-admin")]
+                    if let KeepaliveTarget::MessageQueue(adapter) = target {
+                        if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
+                            log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
                             break;
                         }
                     }
+                    #[cfg(feature = "mq-admin")]
+                    let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
+                    let detached = detach_and_report_keepalive_loss(&routing, &key, target, &drain, failure_kind, replace_runtime).await;
+                    #[cfg(feature = "mq-admin")]
+                    if detached && drop_mq {
+                        mq_registry.drop_connection(&mq_connection_id).await;
+                    }
+                    #[cfg(not(feature = "mq-admin"))]
+                    let _ = detached;
+                    break;
                 }
             }
         });
@@ -6313,7 +6426,7 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true)
+                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true, None)
                                 .await;
                         }
                         Err(err) => {
@@ -6321,7 +6434,13 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), false)
+                                .detach_agent_pool_if_current(
+                                    pool_key,
+                                    &client,
+                                    Some(&checked.publication),
+                                    false,
+                                    None,
+                                )
                                 .await;
                         }
                     }
@@ -6694,7 +6813,7 @@ impl AppState {
         replace_agent_runtime: bool,
     ) -> bool {
         self.pool_routing_control()
-            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime)
+            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime, None)
             .await
     }
 
@@ -6724,7 +6843,12 @@ impl AppState {
         self.greenplum_capabilities.write().await.remove(&pool_key);
         self.mysql_preserved_transactions.write().await.remove(&pool_key);
         self.mysql_client_sessions.write().await.remove(&pool_key);
-        let removed = self.update_connection_pools(|connections| connections.remove(&pool_key)).await;
+        let removed = self
+            .update_connection_pools(|connections| {
+                self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));
+                connections.remove(&pool_key)
+            })
+            .await;
         Ok(removed.map(|pool| (pool_key, pool)))
     }
 
@@ -6746,8 +6870,54 @@ impl AppState {
         }
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
-        (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
+        (session.publication.is_same_pool(&snapshot.publication)
+            && session.database_verified
+            && session.database == database)
             .then_some(session.physical_connection_id)
+    }
+
+    pub(crate) async fn mysql_client_session_is_detached(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+        physical_connection_id: u32,
+        proven_sessionless: bool,
+    ) -> Result<bool, String> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await;
+        let sessions = self.mysql_client_sessions.read().await;
+        let detached = sessions.get(pool_key).is_some_and(|session| {
+            session.session_dependent
+                && (session.physical_connection_id != physical_connection_id
+                    || !snapshot.as_ref().is_some_and(|snapshot| {
+                        session.publication.is_same_pool(&snapshot.publication)
+                            && matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+                    }))
+        });
+        if detached && !proven_sessionless {
+            return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session contained state that may affect this SQL. This statement was not executed. Reconnect the tab to start a new session.".to_string());
+        }
+        Ok(detached)
+    }
+
+    pub(crate) async fn mark_mysql_client_session_dependent(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+        physical_connection_id: u32,
+    ) -> Result<(), String> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await;
+        let mut sessions = self.mysql_client_sessions.write().await;
+        if let Some(session) = sessions.get_mut(pool_key).filter(|session| {
+            session.physical_connection_id == physical_connection_id
+                && snapshot.as_ref().is_some_and(|snapshot| {
+                    session.publication.is_same_pool(&snapshot.publication)
+                        && matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+                })
+        }) {
+            session.session_dependent = true;
+            return Ok(());
+        }
+        Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session changed. This statement was not executed.".to_string())
     }
 
     pub(crate) async fn mysql_client_session_database_change(
@@ -6756,7 +6926,7 @@ impl AppState {
         pool: &db::mysql::MySqlPool,
         physical_connection_id: u32,
         database: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, Option<db::mysql::MysqlSessionSchema>), String> {
         let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("MYSQL_CLIENT_SESSION_LOST: The original MySQL session pool is no longer available. Session state and the transaction outcome cannot be assumed to have survived.")?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session pool was replaced. Session variables, temporary tables and the original transaction are no longer available on this connection.".to_string());
@@ -6764,7 +6934,10 @@ impl AppState {
         let mut sessions = self.mysql_client_sessions.write().await;
         if let Some(previous) = sessions.get(pool_key) {
             if !previous.publication.is_same_pool(&snapshot.publication) {
-                if self.mysql_preserved_transactions.read().await.contains(pool_key) {
+                if previous.session_dependent {
+                    return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was replaced. This statement was not executed.".to_string());
+                }
+                if previous.preserve_diagnostics || self.mysql_preserved_transactions.read().await.contains(pool_key) {
                     sessions.remove(pool_key);
                     drop(sessions);
                     self.clear_preserved_explicit_transaction(pool_key).await;
@@ -6786,13 +6959,20 @@ impl AppState {
                         publication: snapshot.publication,
                         physical_connection_id,
                         database: String::new(),
+                        database_verified: false,
+                        preserve_diagnostics: false,
+                        session_dependent: false,
+                        schema: None,
                     },
                 );
-                return Ok(!database.is_empty());
+                return Ok((!database.is_empty(), None));
             }
             if previous.physical_connection_id != physical_connection_id {
+                if previous.session_dependent {
+                    return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL connection was replaced. This statement was not executed.".to_string());
+                }
                 let has_transaction = self.mysql_preserved_transactions.read().await.contains(pool_key);
-                if !has_transaction {
+                if !has_transaction && !previous.preserve_diagnostics {
                     // The pool recycled the idle connection. Without an open
                     // transaction there is nothing that cannot be recovered:
                     // the caller re-issues USE to restore the database
@@ -6806,16 +6986,30 @@ impl AppState {
                             publication: snapshot.publication,
                             physical_connection_id,
                             database: String::new(),
+                            database_verified: false,
+                            preserve_diagnostics: false,
+                            session_dependent: false,
+                            schema: None,
                         },
                     );
-                    return Ok(!database.is_empty());
+                    return Ok((!database.is_empty(), None));
                 }
                 sessions.remove(pool_key);
                 drop(sessions);
                 self.clear_preserved_explicit_transaction(pool_key).await;
                 return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. The previous transaction outcome is unknown. This statement was not executed.".to_string());
             }
-            return Ok(previous.database != database && !database.is_empty());
+            let same_target = previous.database == database;
+            if same_target && !database.is_empty() && previous.preserve_diagnostics && previous.schema.is_none() {
+                return Err("MYSQL_SESSION_DATABASE_UNVERIFIED: Cannot verify the database after the previous SQL. This statement was not executed and the session diagnostics were preserved.".to_string());
+            }
+            let needs_selection = !database.is_empty() && (!same_target || !previous.database_verified);
+            let schema = if needs_selection && same_target && previous.preserve_diagnostics {
+                previous.schema.clone()
+            } else {
+                None
+            };
+            return Ok((needs_selection, schema));
         }
         sessions.insert(
             pool_key.to_string(),
@@ -6826,16 +7020,22 @@ impl AppState {
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
                 database: String::new(),
+                database_verified: false,
+                preserve_diagnostics: false,
+                session_dependent: false,
+                schema: None,
             },
         );
-        Ok(!database.is_empty())
+        Ok((!database.is_empty(), None))
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
+        selection: Option<(&str, Option<db::mysql::MysqlSessionSchema>)>,
+        may_change_database: bool,
+        preserve_diagnostics: bool,
     ) {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
@@ -6843,7 +7043,12 @@ impl AppState {
         }
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
             if session.publication.is_same_pool(&snapshot.publication) {
-                session.database = database.to_string();
+                if let Some((database, schema)) = selection {
+                    session.database = database.to_string();
+                    session.schema = schema;
+                }
+                session.database_verified = !may_change_database;
+                session.preserve_diagnostics = preserve_diagnostics;
             }
         }
     }
@@ -6937,14 +7142,13 @@ impl AppState {
                 _ => false,
             };
             if exclusively_idle {
-                let transport =
-                    connections.publications.get(pool_key).and_then(|publication| publication.transport.clone());
-                connections.remove(pool_key).map(|pool| (pool, transport))
+                let publication = connections.publications.get(pool_key).cloned();
+                connections.remove(pool_key).map(|pool| (pool, publication))
             } else {
                 None
             }
         };
-        let Some((pool, transport)) = removed else {
+        let Some((pool, publication)) = removed else {
             self.restart_agent_keepalive(pool_key).await;
             return false;
         };
@@ -6961,7 +7165,9 @@ impl AppState {
             }
             Err((pool, error)) => {
                 log::warn!("Failed to close reclaimed Agent pool '{pool_key}': {error}; restoring the pool");
-                self.restore_reclaimed_agent_pool(pool_key, pool, transport).await;
+                let transport = publication.as_ref().and_then(|publication| publication.transport.clone());
+                let mongo_binding = publication.and_then(|publication| publication.mongo_binding);
+                self.restore_reclaimed_agent_pool(pool_key, pool, transport, mongo_binding).await;
                 false
             }
         }
@@ -6972,17 +7178,15 @@ impl AppState {
             let configs = self.configs.read().await;
             config_for_pool_key(pool_key, &configs).cloned()
         };
-        let client = {
-            match self.pool_handle(pool_key).await.as_ref() {
-                Some(PoolKind::Agent(client)) => Some(client.clone()),
-                _ => None,
+        if let (Some(config), Some(snapshot)) = (config, self.pool_publication_snapshot(pool_key).await) {
+            if !matches!(&snapshot.pool, PoolKind::Agent(_)) {
+                return;
             }
-        };
-        if let (Some(config), Some(client)) = (config, client) {
             self.start_keepalive_task(
                 pool_key,
-                &PoolKind::Agent(client),
+                &snapshot.pool,
                 &config,
+                &snapshot.publication,
                 #[cfg(feature = "mq-admin")]
                 None,
             );
@@ -6994,6 +7198,7 @@ impl AppState {
         pool_key: &str,
         pool: PoolKind,
         transport: Option<ConnectionTransportStamp>,
+        mongo_binding: Option<[u8; 32]>,
     ) {
         let config = {
             let configs = self.configs.read().await;
@@ -7025,21 +7230,22 @@ impl AppState {
                 continue;
             };
             routing.stop_keepalive(pool_key);
+            if let Some(stamp) = &transport {
+                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
+            }
+            connections.insert_with_binding(pool_key.to_string(), pool, transport.clone(), mongo_binding);
             if let Some(config) = &config {
                 if !pool_key.contains(":session:manual-txn-") {
                     self.start_keepalive_task(
                         pool_key,
-                        &pool,
+                        &connections[pool_key],
                         config,
+                        &connections.publications[pool_key],
                         #[cfg(feature = "mq-admin")]
                         None,
                     );
                 }
             }
-            if let Some(stamp) = &transport {
-                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
-            }
-            connections.insert_with_transport(pool_key.to_string(), pool, transport.clone());
             activity.insert(pool_key.to_string(), PoolActivity::now());
             break;
         }
@@ -7977,7 +8183,7 @@ impl AppState {
         for (key, client, publication, replace_runtime) in failed_agent_checks {
             if self
                 .pool_routing_control()
-                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime)
+                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime, None)
                 .await
             {
                 if let Some(stamp) = publication.transport {
@@ -8282,6 +8488,9 @@ impl AppState {
 
     async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
+        let has_shared_config = self.configs.read().await.get(connection_id).is_some_and(|config| !config.one_time);
+        let eligible_for_web =
+            has_shared_config && self.storage.has_shared_saved_connection(connection_id).await.unwrap_or(false);
         let keys_to_remove: Vec<String> = self
             .connections
             .read()
@@ -8310,7 +8519,9 @@ impl AppState {
                 removed.push((key, pool));
             }
         }
-        drop(conns);
+        if !removed.is_empty() {
+            conns.publish_connection_drain(&self.connection_liveness, connection_id, eligible_for_web);
+        }
         removed
     }
 
@@ -8501,6 +8712,25 @@ fn keepalive_failure_proves_pool_dead(error: &str) -> bool {
     !crate::query::is_pool_saturation_error(error)
 }
 
+struct KeepaliveDrain<'a> {
+    connection_id: &'a str,
+    publication: &'a PoolPublication,
+    liveness: &'a tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+    eligible_for_web: bool,
+}
+
+impl KeepaliveDrain<'_> {
+    fn is_current(&self, pools: &ConnectionPoolRegistry, pool_key: &str) -> bool {
+        pools.publications.get(pool_key).is_some_and(|current| current.is_same_pool(self.publication))
+    }
+
+    fn publish_if_last(&self, pools: &mut ConnectionPoolRegistry) {
+        if !pools.keys().any(|key| pool_key_belongs_to_connection(key, self.connection_id)) {
+            pools.publish_connection_drain(self.liveness, self.connection_id, self.eligible_for_web);
+        }
+    }
+}
+
 /// Tells the shells that `connection_id` has no pools left, so the frontend can stop
 /// claiming the connection is connected (#4339).
 ///
@@ -8529,19 +8759,17 @@ async fn report_connection_liveness_lost(
 /// pool was already replaced) reports nothing: its result says nothing about the connection.
 async fn detach_and_report_keepalive_loss(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
-    liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
     pool_key: &str,
     target: &KeepaliveTarget,
-    connection_id: &str,
+    drain: &KeepaliveDrain<'_>,
     failure_kind: ConnectionLivenessFailureKind,
     replace_agent_runtime: bool,
 ) -> bool {
-    if !detach_keepalive_target_if_current(routing, connections, pool_key, target, replace_agent_runtime).await {
+    if !detach_keepalive_target_if_current(routing, pool_key, target, drain, replace_agent_runtime).await {
         log::debug!("Skipping stale keepalive {failure_kind:?} result for replaced pool '{pool_key}'");
         return false;
     }
-    report_connection_liveness_lost(connections, liveness, connection_id, failure_kind).await;
+    report_connection_liveness_lost(&routing.connections, drain.liveness, drain.connection_id, failure_kind).await;
     true
 }
 
@@ -8572,26 +8800,30 @@ async fn remove_keepalive_pool_if_current(
     connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
 ) -> Option<PoolKind> {
     let mut pools = connections.write().await;
-    if pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
-        pools.remove(pool_key)
-    } else {
-        None
+    if !drain.is_current(&pools, pool_key) || !pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
+        return None;
     }
+    let removed = pools.remove(pool_key)?;
+    drain.publish_if_last(&mut pools);
+    Some(removed)
 }
 
 async fn detach_keepalive_target_if_current(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
     replace_agent_runtime: bool,
 ) -> bool {
     if let KeepaliveTarget::Agent(expected) = target {
-        return routing.detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime).await;
+        return routing
+            .detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime, Some(drain))
+            .await;
     }
-    let Some(pool) = remove_keepalive_pool_if_current(connections, pool_key, target).await else {
+    let Some(pool) = remove_keepalive_pool_if_current(&routing.connections, pool_key, target, drain).await else {
         return false;
     };
     routing.finish_detach(vec![(pool_key.to_string(), pool)]).await;
@@ -9168,57 +9400,72 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
 /// scope and therefore do not change which account a transient password
 /// belongs to.
 pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
-    fn normalize(mut config: ConnectionConfig) -> ConnectionConfig {
-        normalize_rocketmq_runtime_credentials(&mut config);
-        config.name.clear();
-        config.note.clear();
-        config.driver_label = None;
-        config.default_schema = None;
-        config.visible_databases = None;
-        config.visible_schemas = None;
-        config.show_system_schemas = false;
-        config.sidebar_auto_load_all_tables = false;
-        config.show_database_links = None;
-        config.show_native_jobs = None;
-        config.show_user_admin = None;
-        config.color = None;
-        config.watermark = None;
-        config.docs_notes_path = None;
-        config.connect_timeout_secs = 0;
-        config.query_timeout_secs = 0;
-        config.idle_timeout_secs = 0;
-        config.keepalive_interval_secs = 0;
-        config.redis_key_filter = None;
-        config.redis_key_separator.clear();
-        config.redis_scan_page_size = None;
-        config.redis_database_aliases.clear();
-        config.one_time = false;
-        config.read_only = false;
-        config.is_production = false;
-        config.production_databases.clear();
-        config.database_info = None;
+    normalize_connection_session_credentials_config(a.clone())
+        == normalize_connection_session_credentials_config(b.clone())
+}
 
-        strip_mqtt_saved_topics(&mut config);
-        if config.db_type == DatabaseType::Nacos {
-            if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
-                external.remove("managedNamespaces");
-                external.remove("managed_namespaces");
-                if !config.save_password {
-                    for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
-                        if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
-                            auth.insert("password".to_string(), serde_json::Value::String(String::new()));
-                        }
+fn normalize_connection_session_credentials_config(mut config: ConnectionConfig) -> ConnectionConfig {
+    normalize_rocketmq_runtime_credentials(&mut config);
+    config.name.clear();
+    config.note.clear();
+    config.driver_label = None;
+    config.default_schema = None;
+    config.visible_databases = None;
+    config.visible_schemas = None;
+    config.show_system_schemas = false;
+    config.sidebar_auto_load_all_tables = false;
+    config.show_database_links = None;
+    config.show_native_jobs = None;
+    config.show_user_admin = None;
+    config.color = None;
+    config.watermark = None;
+    config.docs_notes_path = None;
+    config.connect_timeout_secs = 0;
+    config.query_timeout_secs = 0;
+    config.idle_timeout_secs = 0;
+    config.keepalive_interval_secs = 0;
+    config.redis_key_filter = None;
+    config.redis_key_separator.clear();
+    config.redis_scan_page_size = None;
+    config.redis_database_aliases.clear();
+    config.one_time = false;
+    config.read_only = false;
+    config.is_production = false;
+    config.production_databases.clear();
+    config.database_info = None;
+
+    strip_mqtt_saved_topics(&mut config);
+    if config.db_type == DatabaseType::Nacos {
+        if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external.remove("managedNamespaces");
+            external.remove("managed_namespaces");
+            if !config.save_password {
+                for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
+                    if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
+                        auth.insert("password".to_string(), serde_json::Value::String(String::new()));
                     }
                 }
             }
         }
-        if !config.save_password {
-            config.password.clear();
-        }
-        config
     }
+    if !config.save_password {
+        config.password.clear();
+    }
+    config
+}
 
-    normalize(a.clone()) == normalize(b.clone())
+fn mongo_pool_binding(config: &ConnectionConfig, owner: Option<&str>) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+
+    let config = metadata_connection_config(config);
+    let read_only = config.read_only;
+    let password = &config.password;
+    let owner = if config.save_password { None } else { owner };
+    let normalized = normalize_connection_session_credentials_config(config.clone());
+    let binding = serde_json::to_value((normalized, password, read_only, owner))
+        .and_then(|value| serde_json::to_vec(&value))
+        .map_err(|_| "Could not identify the MongoDB connection".to_string())?;
+    Ok(Sha256::digest(binding).into())
 }
 
 fn pool_key_for_session_role(
@@ -11283,6 +11530,111 @@ mod tests {
 
     fn agent_pool_stub() -> PoolKind {
         PoolKind::agent(crate::db::agent_driver::AgentDriverClient::test_stub())
+    }
+
+    #[tokio::test]
+    async fn receiptless_mongo_write_cannot_pin_a_replacement_owned_by_another_session() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.db_type = DatabaseType::MongoDb;
+        config.driver_profile = Some("mongodb-legacy".into());
+        config.save_password = false;
+        config.password.clear();
+        let id = config.id.as_str();
+        state.configs.write().await.insert(id.into(), config.clone());
+        for owner in ["owner-a", "owner-b"] {
+            state.session_credentials.set(owner, id, "same-password");
+        }
+
+        // Reuse the busy pool without sending a health RPC to the transportless stub.
+        let execution_id = "mongo-active-query";
+        let _running_query = state.running_queries.register(execution_id.to_string());
+        state.running_queries.set_pool_key(execution_id, id);
+
+        let publish = |owner: &'static str| {
+            let state = &state;
+            let config = &config;
+            with_credential_owner(Some(owner.into()), async move {
+                let mut runtime = config.clone();
+                state.apply_session_credential(config, &mut runtime, id);
+                state.insert_connection_pool(id.into(), agent_pool_stub(), &runtime).await.unwrap();
+                assert!(state.get_or_create_document_write_pool(id, "app", "items").await.unwrap().1.is_some());
+                state
+                    .get_or_create_pool_for_session_inner_with_receipt(
+                        id,
+                        None,
+                        None,
+                        None,
+                        crate::agent_connection::AgentSessionRole::Workload,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+            })
+        };
+        let original = publish("owner-a").await;
+        let replacement = publish("owner-b").await;
+
+        with_credential_owner(Some("owner-a".into()), async {
+            // A concurrent publication may occur after the pool was selected,
+            // or before the selector captures its generation. Neither may route A to B.
+            for receipt in [&original, &replacement] {
+                let result = state.document_pool_for_scope(id, "app", "items", Some(receipt)).await;
+                assert!(result.is_err());
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mongo_receipt_requires_the_published_route_and_temporary_credential_owner() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.db_type = DatabaseType::MongoDb;
+        config.driver_profile = Some("mongodb-legacy".into());
+        config.host = "mongo-a.test".into();
+        config.port = 27017;
+        config.save_password = false;
+        config.password.clear();
+        let id = config.id.as_str();
+        state.configs.write().await.insert(id.into(), config.clone());
+        state.session_credentials.set("owner-a", id, "example-password");
+        state.session_credentials.set("owner-b", id, "example-password");
+
+        let source = with_credential_owner(Some("owner-a".into()), async {
+            let mut runtime = config.clone();
+            state.apply_session_credential(&config, &mut runtime, id);
+            let transport = state.connection_endpoint_attempt(id, &runtime).await.unwrap();
+            assert_eq!(transport.endpoint.unwrap().port, 27017);
+            state
+                .publish_created_pool_with_transport(id.into(), agent_pool_stub(), &runtime, &transport.stamp, None)
+                .await
+                .unwrap();
+            state.document_pool_with_mongo_source(id, "app", "items").await.unwrap().1.unwrap()
+        })
+        .await;
+
+        with_credential_owner(Some("owner-b".into()), async {
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+        })
+        .await;
+        with_credential_owner(Some("owner-a".into()), async {
+            assert_eq!(
+                state.document_pool_with_mongo_source(id, "app", "items").await.unwrap().1.as_deref(),
+                Some(source.as_str())
+            );
+            state.session_credentials.set("owner-a", id, "updated-password");
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+            state.session_credentials.set("owner-a", id, "example-password");
+            state.configs.write().await.get_mut(id).unwrap().port = 27018;
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+            assert!(state.pool_handle(id).await.is_some(), "the previous handle still exists during save");
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -13727,34 +14079,34 @@ sleep 30
         let key = "conn:session:tab-1";
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "first").await;
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("first", None)), false, false).await;
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
-        state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
+        state.connections.write().await.publications.get_mut(key).unwrap().identity = uuid::Uuid::new_v4();
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("second", None)), false, false).await;
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap().0);
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("second", None)), false, false).await;
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
             .mysql_client_session_database_change(key, &pool, 12, "second")
             .await
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
-        assert!(state.mysql_client_session_database_change(key, &pool, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 12, "second").await.unwrap().0);
         // A replaced pool (network switch, reconnect) is adopted without a
         // preserved transaction: the caller re-issues USE and the query
         // succeeds instead of failing its first refresh (#15169/#15191).
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "second").await;
+        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &replacement, Some(("second", None)), false, false).await;
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
         state.mark_preserved_explicit_transaction(key).await;
@@ -13766,7 +14118,7 @@ sleep 30
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
         // The failed gate cleared the preserved transaction; the next query re-records.
-        assert!(state.mysql_client_session_database_change(key, &replacement_two, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &replacement_two, 12, "second").await.unwrap().0);
     }
 
     #[tokio::test]
@@ -13776,17 +14128,38 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &replacement, Some(("app", None)), false, false).await;
         // Steady state afterwards.
-        assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
+        assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap().0);
+    }
+
+    #[tokio::test]
+    async fn mysql_session_dependency_cannot_be_adopted_on_a_recycled_or_replaced_connection() {
+        let (state, _dir) = test_app_state().await;
+        let key = "conn:session:tab-temp-table";
+        let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap();
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
+        state.mark_mysql_client_session_dependent(key, &pool, 10).await.unwrap();
+        assert!(!state.mysql_client_session_is_detached(key, &pool, 10, false).await.unwrap());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, false).await.is_err());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, true).await.unwrap());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, false).await.is_err());
+
+        let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+        // A different server can reuse the same connection identifier.
+        assert!(state.mysql_client_session_is_detached(key, &replacement, 10, false).await.is_err());
+        assert!(state.mysql_client_session_database_change(key, &replacement, 10, "app").await.is_err());
     }
 
     #[tokio::test]
@@ -13796,11 +14169,11 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap().0);
     }
 
     #[test]
@@ -13893,6 +14266,7 @@ sleep 30
             pool_key,
             &PoolKind::Mysql(checked, MysqlMode::Normal),
             &config,
+            &checked_publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14339,7 +14713,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn keepalive_probe_failure_reports_a_lost_connection() {
         let (state, dir) = test_app_state().await;
-        let config = keepalive_test_config("conn", 1);
+        let mut config = keepalive_test_config("conn", 1);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
         state.configs.write().await.insert(config.id.clone(), config.clone());
         let client = spawn_keepalive_agent(&dir, "failing-keepalive-agent.py").await;
         state.connections.write().await.insert("conn".to_string(), PoolKind::Agent(std::sync::Arc::clone(&client)));
@@ -14350,10 +14726,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, true).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a failing probe must report a liveness loss")
@@ -14367,6 +14745,21 @@ for line in sys.stdin:
         );
         state.stop_keepalive_task("conn").await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn expect_keepalive_invalidation(
+        events: &mut tokio::sync::broadcast::Receiver<ConnectionLivenessMessage>,
+        eligible_for_web: bool,
+    ) {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            event,
+            ConnectionLivenessMessage::Invalidated {
+                connection_id: "conn".to_string(),
+                generation: "1".to_string(),
+                eligible_for_web,
+            },
+        );
     }
 
     /// A pool that is busy with a running query is not evidence of a dead connection: the probe
@@ -14390,6 +14783,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14421,6 +14815,7 @@ for line in sys.stdin:
             "conn",
             &PoolKind::Agent(stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14448,6 +14843,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14616,10 +15012,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a connection reported invalid must report liveness loss")
@@ -14686,6 +15084,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14694,6 +15093,7 @@ for line in sys.stdin:
         assert!(early.is_err(), "a pool that is serving a request must not be probed: {early:?}");
         in_flight.await.unwrap().expect("the in-flight request must survive the keepalive ticks");
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("keepalive must resume probing once the request finished")
@@ -14730,10 +15130,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a probe that hangs on an idle plugin must report liveness loss")
@@ -14767,6 +15169,7 @@ for line in sys.stdin:
             "conn",
             &jdbc_keepalive_pool(&config, &stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14918,6 +15321,122 @@ for line in sys.stdin:
             matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)),
             "one outage publishes exactly one message"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn full_pool_drains_publish_ordered_liveness_invalidations() {
+        let (state, dir) = test_app_state().await;
+        let mut config = keepalive_test_config("conn", 0);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let sibling = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+        state.connections.write().await.insert("conn-2".to_string(), PoolKind::Sqlite(sibling));
+        let mut events = state.subscribe_connection_liveness();
+
+        for generation in 1..=2 {
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            state.connections.write().await.insert("conn:app:session:tab".to_string(), PoolKind::Sqlite(pool));
+            state.remove_connection_pools_checked("conn").await.unwrap();
+            assert!(!state.has_connection_pools("conn").await);
+            assert!(state.has_connection_pools("conn-2").await);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ConnectionLivenessMessage::Invalidated {
+                    connection_id: "conn".to_string(),
+                    generation: generation.to_string(),
+                    eligible_for_web: true,
+                }
+            );
+        }
+
+        state.remove_connection_pools_checked("conn").await.unwrap();
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn keepalive_publishes_last_pool_drain_before_cleanup_can_be_overtaken_by_reopen() {
+        let (state, dir) = test_app_state().await;
+        let routing = state.pool_routing_control();
+        let mut events = state.subscribe_connection_liveness();
+        let connection_id = "conn";
+        let derived_key = "conn:db:session:tab";
+        let postgres_pool = || {
+            let manager = deadpool_postgres::Manager::new(tokio_postgres::Config::new(), tokio_postgres::NoTls);
+            deadpool_postgres::Pool::builder(manager).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap()
+        };
+        let target = super::KeepaliveTarget::Postgres(postgres_pool());
+        let (old_publication, derived_publication, base_publication) = {
+            let mut pools = state.connections.write().await;
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            let old = pools.publications[derived_key].clone();
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert("conn-2".to_string(), PoolKind::Postgres(postgres_pool()));
+            (old, pools.publications[derived_key].clone(), pools.publications[connection_id].clone())
+        };
+        let drain = super::KeepaliveDrain {
+            connection_id,
+            publication: &old_publication,
+            liveness: &state.connection_liveness,
+            eligible_for_web: false,
+        };
+        assert!(
+            !super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        let current = super::KeepaliveDrain { publication: &derived_publication, ..drain };
+        assert!(
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &current,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(state.is_connection_open(connection_id).await);
+
+        let activity = state.pool_activity.write().await;
+        let liveness = state.connection_liveness.clone();
+        let detach = tokio::spawn(async move {
+            let drain = super::KeepaliveDrain {
+                connection_id,
+                publication: &base_publication,
+                liveness: &liveness,
+                eligible_for_web: false,
+            };
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                connection_id,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::TimedOut,
+                false,
+            )
+            .await
+        });
+        expect_keepalive_invalidation(&mut events, false).await;
+        assert!(!state.has_connection_pools(connection_id).await);
+        state.connections.write().await.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+        drop(activity);
+        assert!(detach.await.unwrap());
+        assert!(state.is_connection_open(connection_id).await);
+        assert!(state.has_connection_pools("conn-2").await);
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -15389,6 +15908,7 @@ for line in sys.stdin:
             pool_key,
             &pool,
             &config,
+            &state.pool_publication_snapshot(pool_key).await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -15433,10 +15953,12 @@ for line in sys.stdin:
         let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
         state.connections.write().await.insert(pool_key.to_string(), PoolKind::Sqlite(pool));
         state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+        state.session_credentials.record_pool_owner(pool_key, "import-owner");
 
         assert!(state.detach_client_session_pool("conn", None, "import-1").await.unwrap());
         assert!(!state.connections.read().await.contains_key(pool_key));
         assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        assert!(!state.session_credentials.has_pool_owner(pool_key));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -16084,7 +16606,7 @@ for line in sys.stdin:
             let attempt = state.connection_endpoint_attempt(&config.id, &config).await.unwrap();
             assert!(attempt.endpoint.is_ok());
 
-            state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone())).await;
+            state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()), None).await;
 
             let current = state.pool_publication_snapshot("conn").await.unwrap();
             assert!(current.publication.transport.as_ref().unwrap().same_token(&attempt.stamp));
@@ -16164,7 +16686,7 @@ for line in sys.stdin:
         let latest = state.connection_endpoint_attempt(&config.id, &config).await.unwrap();
         assert!(!original.stamp.same_token(&latest.stamp));
 
-        state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(original.stamp)).await;
+        state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(original.stamp), None).await;
 
         assert!(state.pool_publication_snapshot("conn").await.is_none());
         assert!(crate::query::pl_debug::current_transport(&state, "conn").unwrap().same_token(&latest.stamp));
@@ -16182,7 +16704,8 @@ for line in sys.stdin:
             if has_config {
                 configs.insert(config.id.clone(), config.clone());
             }
-            let restoring = state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()));
+            let restoring =
+                state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()), None);
             tokio::pin!(restoring);
             assert!(futures::poll!(restoring.as_mut()).is_pending());
             state

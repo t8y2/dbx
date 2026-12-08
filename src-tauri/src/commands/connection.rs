@@ -2403,6 +2403,7 @@ async fn connect_db_inner(
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
     let mut config = config.canonicalized();
+    state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
     if config.db_type == DatabaseType::SqlServer {
         state.validate_connection_runtime_options(&config)?;
     }

@@ -128,6 +128,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       targetTableNameCase: config.targetTableNameCase ?? "preserve",
       targetColumnNameCase: config.targetColumnNameCase ?? "preserve",
       quoteTargetColumnNames: config.quoteTargetColumnNames ?? true,
+      stripNotNull: config.stripNotNull === true,
       batchSize: typeof config.batchSize === "number" && config.batchSize > 0 ? config.batchSize : 1000,
       operationTimeoutSecs: normalizeTransferOperationTimeoutSecs(config.operationTimeoutSecs),
       tableFilters: normalizeTransferTableFilters(config.tableFilters),
@@ -326,6 +327,7 @@ export const useTransferTaskStore = defineStore("transferTasks", () => {
     const config: TransferTaskConfig = {
       ...input.config,
       ...transferStrategyOptions(resolveTransferStrategy(input.config)),
+      stripNotNull: input.config.stripNotNull === true,
       operationTimeoutSecs: normalizeTransferOperationTimeoutSecs(input.config.operationTimeoutSecs),
       oraclePackageDrafts: normalizePackageDrafts(input.config.oraclePackageDrafts),
       dropTargetConfirmed: false,

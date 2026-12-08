@@ -21,6 +21,7 @@ export const TAB_MENU_ACTIONS = {
   closeBefore: ["contextMenu.closeLeftTabs", "group"],
   closeAfter: ["contextMenu.closeRightTabs", "group"],
   closeAll: ["contextMenu.closeAllTabs", "group"],
+  closeGroupOthers: ["contextMenu.closeOtherTabsInGroup", "group"],
   closeGroup: ["contextMenu.closeTabGroup", "group"],
   compactTitle: ["contextMenu.compactTabTitle", "top"],
   procedureSignature: ["contextMenu.hideProcedureTabSignatures", "top"],

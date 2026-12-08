@@ -11091,6 +11091,11 @@ pub async fn list_partitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+                return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
+            }
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client.list_partitions(database, schema, table, agent_metadata_timeout(db_config.as_ref())).await;
@@ -11498,6 +11503,45 @@ fn goldendb_table_partitioning_from_query_result(
         partitions: nodes,
         server_version_num: None,
     }
+}
+
+/// Read-only Doris partition listing used by the "Partitions & Buckets" tab.
+///
+/// Doris `SHOW PARTITIONS` works for internal-catalog tables. External catalogs
+/// need a session-level `SET CATALOG`, which must not leak into a pooled
+/// connection, so they are reported as unsupported instead of returning an
+/// empty list that would look like "no partitions".
+pub async fn list_doris_partitions_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    catalog: Option<&str>,
+) -> Result<db::DorisPartitionsResult, String> {
+    if catalog.is_some_and(|value| !value.trim().is_empty() && !value.eq_ignore_ascii_case("internal")) {
+        return Ok(db::doris::unsupported_partitions("external_catalog"));
+    }
+    let config = connection_config(state, connection_id).await;
+    if !config.as_ref().is_some_and(db::doris::is_config) {
+        return Ok(db::doris::unsupported_partitions("not_doris"));
+    }
+    // MySQL-family connections carry the database in either field depending on
+    // the caller; Doris has no separate schema namespace.
+    let effective_database = if schema.trim().is_empty() { database } else { schema };
+    retry_metadata_connection(state, connection_id, Some(effective_database), || async {
+        let pool_key =
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(effective_database), None).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        match pool_handle.as_ref() {
+            Some(PoolKind::Mysql(pool, _)) => {
+                let partitions = db::doris::list_table_partitions(pool, effective_database, table).await?;
+                Ok(db::DorisPartitionsResult { supported: true, reason: None, partitions })
+            }
+            _ => Ok(db::doris::unsupported_partitions("not_doris")),
+        }
+    })
+    .await
 }
 
 /// Same-table index names whose `pg_index.indisvalid` is `false` (left behind
@@ -12055,16 +12099,31 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
     client_session_id: Option<&str>,
+    separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
+    if let Some(tables) = separately_exported_or_excluded_tables {
+        if let Some(ddl) = get_postgres_selected_partition_ddl(
+            state,
+            connection_id,
+            database,
+            schema,
+            table,
+            tables,
+            client_session_id,
+        )
+        .await?
+        {
+            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+        }
+    }
     let ddl = get_table_ddl_core_with_options(
         state,
         connection_id,
         database,
         schema,
         table,
-        object_type,
+        None,
         TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
@@ -12904,6 +12963,105 @@ pub(crate) fn is_oracle_external_driver_config(config: &ConnectionConfig) -> boo
         (None, Some(driver_matches)) => driver_matches,
         (None, None) => false,
     }
+}
+
+/// ClickHouse over a generic JDBC connection uses the ClickHouse statement
+/// profile so line comments and nested block comments are preserved while
+/// splitting scripts.
+pub(crate) fn is_clickhouse_external_driver_config(config: &ConnectionConfig) -> bool {
+    if config.db_type != DatabaseType::Jdbc {
+        return false;
+    }
+
+    let identity = [
+        config.driver_profile.as_deref(),
+        config.driver_label.as_deref(),
+        config.connection_string.as_deref(),
+        config.jdbc_driver_class.as_deref(),
+        config.database_info.as_ref().and_then(|info| info.product_name.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.server_comment.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.driver_name.as_deref()),
+    ];
+    identity.into_iter().flatten().any(|value| value.to_ascii_lowercase().contains("clickhouse"))
+        || config.jdbc_driver_paths.iter().any(|path| path.to_ascii_lowercase().contains("clickhouse"))
+}
+
+/// Maps common generic JDBC connections to the SQL splitter profile that matches
+/// the vendor lexer using standard JDBC URL prefixes and driver classes.
+/// Vendor-specific profiles (e.g. Doris, StarRocks, GaussDB, openGauss, Kingbase)
+/// keep their own handling instead of being forced into generic MySQL/PostgreSQL.
+/// The transport remains `DatabaseType::Jdbc`.
+pub(crate) fn jdbc_common_external_driver_database_type(config: &ConnectionConfig) -> Option<DatabaseType> {
+    if config.db_type != DatabaseType::Jdbc {
+        return None;
+    }
+
+    let profile = config.driver_profile.as_deref().map(|value| value.trim().to_ascii_lowercase());
+    if let Some(profile) = profile.as_deref() {
+        if matches!(
+            profile,
+            "doris"
+                | "starrocks"
+                | "gaussdb"
+                | "gaussdb-m"
+                | "opengauss"
+                | "kingbase"
+                | "dameng"
+                | "databend"
+                | "gbase"
+                | "gbase8s"
+                | "gbase8c"
+                | "goldendb"
+                | "hive"
+                | "kyuubi"
+                | "tdengine"
+                | "impala"
+                | "spark"
+        ) {
+            return None;
+        }
+    }
+
+    let url = config
+        .connection_string
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+        .map(str::to_ascii_lowercase);
+    let driver = config
+        .jdbc_driver_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let matches_vendor = |url_prefixes: &[&str], driver_classes: &[&str]| -> bool {
+        let url_match = url.as_deref().map(|value| url_prefixes.iter().any(|prefix| value.starts_with(prefix)));
+        let driver_match = driver.as_deref().map(|value| driver_classes.contains(&value));
+        match (url_match, driver_match) {
+            (Some(u), Some(d)) => u && d,
+            (Some(u), None) => u,
+            (None, Some(d)) => d,
+            (None, None) => false,
+        }
+    };
+
+    if matches_vendor(&["jdbc:postgresql:"], &["org.postgresql.driver"]) {
+        return Some(DatabaseType::Postgres);
+    }
+    if matches_vendor(
+        &["jdbc:mysql:", "jdbc:mariadb:"],
+        &["com.mysql.cj.jdbc.driver", "com.mysql.jdbc.driver", "org.mariadb.jdbc.driver"],
+    ) {
+        return Some(DatabaseType::Mysql);
+    }
+    if matches_vendor(&["jdbc:db2:"], &["com.ibm.db2.jcc.db2driver"]) {
+        return Some(DatabaseType::Db2);
+    }
+    if matches_vendor(&["jdbc:firebird:", "jdbc:firebirdsql:"], &["org.firebirdsql.jdbc.fbdriver"]) {
+        return Some(DatabaseType::Firebird);
+    }
+    None
 }
 
 /// SQL Server over a generic JDBC connection runs T-SQL through the JDBC
@@ -18811,6 +18969,46 @@ pub async fn pg_ddl_with_partitions(
     table: &str,
 ) -> Result<String, String> {
     let tree = db::postgres::fetch_postgres_partition_tree(pool, schema, table).await?;
+    render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
+}
+
+/// A selected parent already supplies the rows of its partitions. Include their
+/// definitions together when the caller is not handling any of them separately.
+pub(crate) async fn get_postgres_selected_partition_ddl(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    separately_handled_tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
+        return Ok(None);
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+    let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else { return Ok(None) };
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let tree = db::postgres::fetch_postgres_partition_tree(&pool, schema, table).await?;
+    if tree.len() < 2
+        || tree.iter().any(|node| {
+            node.schema != schema
+                || node.partition_info.is_foreign
+                || (node.table != table && separately_handled_tables.contains(&node.table))
+        })
+    {
+        return Ok(None);
+    }
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+}
+
+async fn render_fetched_postgres_partition_tree_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    tree: Vec<db::postgres::PostgresPartitionTreeNode>,
+) -> Result<String, String> {
     let tree_oids: HashSet<i64> = tree.iter().map(|node| node.oid).collect();
     // The requested relation is the tree root: it's the only node whose parent
     // (if it has one at all — it may itself be a partition of a table outside

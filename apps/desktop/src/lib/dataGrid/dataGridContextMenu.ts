@@ -270,6 +270,7 @@ export function createDataGridCellContextMenuItems(options: {
   foreignKeyItem?: DataGridContextMenuItem | null;
   copySubmenu: DataGridContextMenuItem;
   pasteCellItem?: DataGridContextMenuItem | null;
+  revertCellItem?: DataGridContextMenuItem | null;
   clearSelectionItem?: DataGridContextMenuItem;
   generateSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
@@ -293,6 +294,7 @@ export function createDataGridCellContextMenuItems(options: {
     items.push({ cellMenuActionId: "bulkEdit", label: options.labels.bulkEdit, action: options.actions.bulkEdit, disabled: !options.hasEditableSelection, icon: options.icons.bulkEdit });
     if (options.generateSubmenu) items.push(options.generateSubmenu);
   }
+  if (options.editable && options.revertCellItem) items.push({ ...options.revertCellItem, cellMenuActionId: "revertCell" });
   if (options.hasCell) items.push({ cellMenuActionId: "transpose", label: options.labels.transpose, action: options.actions.transpose, icon: options.icons.transpose });
   if (options.hasSelection && options.clearSelectionItem) items.push(options.clearSelectionItem);
   return items;
@@ -304,6 +306,7 @@ export function createDataGridRowContextMenuItems(options: {
   canClone: boolean;
   deleted: boolean;
   canDelete: boolean;
+  revertRowItem?: DataGridContextMenuItem | null;
   deferDeleteToDangerousMenu?: boolean;
   labels: Record<"clone" | "restore" | "delete", string>;
   icons: Pick<DataGridContextMenuIcons, "clone" | "restore" | "delete">;
@@ -312,6 +315,7 @@ export function createDataGridRowContextMenuItems(options: {
   if (!options.editable || !options.hasRow) return [];
   const items: DataGridContextMenuItem[] = [{ label: "", separator: true }];
   if (options.canClone) items.push({ cellMenuActionId: "cloneRow", label: options.labels.clone, action: options.actions.clone, icon: options.icons.clone });
+  if (options.revertRowItem) items.push({ ...options.revertRowItem, cellMenuActionId: "revertRowChanges" });
   if (options.deleted) items.push({ cellMenuActionId: "restoreRow", label: options.labels.restore, action: options.actions.restore, icon: options.icons.restore });
   else if (options.canDelete && !options.deferDeleteToDangerousMenu) items.push({ cellMenuActionId: "destructive", label: options.labels.delete, action: options.actions.delete, icon: options.icons.delete, variant: "destructive" });
   items.push({ label: "", separator: true });

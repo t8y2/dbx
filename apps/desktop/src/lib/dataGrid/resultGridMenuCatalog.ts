@@ -42,10 +42,12 @@ const organize = {
 };
 const edit = {
   cloneRow: "grid.cloneRow",
+  revertRowChanges: "grid.revertRowChanges",
   restoreRow: "grid.restoreRow",
   bulkEdit: "grid.bulkEditSelection",
   generate: "grid.generateValue",
   setNull: "grid.setNull",
+  revertCell: "grid.revertCell",
   destructive: "common.delete",
 };
 const transfer = {

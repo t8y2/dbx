@@ -1129,6 +1129,7 @@ export interface EditorSettings {
   infiniteScrollMaxRows: number;
   flatteningMultiLineText: boolean;
   dataGridShowWhitespace: boolean;
+  dataGridShowZeroWidthChars: boolean;
   regexMaxMatchCount: number;
   autoCalculateTotalRows: boolean;
   mongoViewMode: "document" | "table";
@@ -1604,6 +1605,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   infiniteScrollMaxRows: 5000,
   flatteningMultiLineText: false,
   dataGridShowWhitespace: false,
+  dataGridShowZeroWidthChars: false,
   regexMaxMatchCount: 1000,
   autoCalculateTotalRows: false,
   mongoViewMode: "document",
@@ -2452,6 +2454,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     infiniteScrollMaxRows: typeof settings.infiniteScrollMaxRows === "number" && settings.infiniteScrollMaxRows >= 1000 && settings.infiniteScrollMaxRows <= 50000 ? Math.round(settings.infiniteScrollMaxRows) : DEFAULT_EDITOR_SETTINGS.infiniteScrollMaxRows,
     flatteningMultiLineText: settings.flatteningMultiLineText ?? DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText,
     dataGridShowWhitespace: settings.dataGridShowWhitespace ?? DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace,
+    dataGridShowZeroWidthChars: settings.dataGridShowZeroWidthChars ?? DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars,
     regexMaxMatchCount: typeof settings.regexMaxMatchCount === "number" && Number.isFinite(settings.regexMaxMatchCount) && settings.regexMaxMatchCount >= 100 && settings.regexMaxMatchCount <= 10000 ? Math.round(settings.regexMaxMatchCount) : DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount,
     autoCalculateTotalRows: settings.autoCalculateTotalRows ?? DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows,
     mongoViewMode: settings.mongoViewMode === "table" ? "table" : DEFAULT_EDITOR_SETTINGS.mongoViewMode,
@@ -3733,6 +3736,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.keepExplicitTransactionInAutoCommit !== undefined) editorSettings.value.keepExplicitTransactionInAutoCommit = partial.keepExplicitTransactionInAutoCommit === true;
     if (partial.flatteningMultiLineText !== undefined) editorSettings.value.flatteningMultiLineText = partial.flatteningMultiLineText;
     if (partial.dataGridShowWhitespace !== undefined) editorSettings.value.dataGridShowWhitespace = partial.dataGridShowWhitespace;
+    if (partial.dataGridShowZeroWidthChars !== undefined) editorSettings.value.dataGridShowZeroWidthChars = partial.dataGridShowZeroWidthChars === true;
   }
 
   function updateEditorSettings(partial: Partial<EditorSettings>) {

@@ -35,6 +35,9 @@ export interface DataGridPaintTheme {
   rowNumberTextNew: string;
   rowNumberTextEdited: string;
   rowNumberTextDeleted: string;
+  zeroWidthBadgeBg: string;
+  zeroWidthBadgeBorder: string;
+  zeroWidthBadgeText: string;
   typeForegrounds: DataGridTypeForegrounds;
 }
 
@@ -339,6 +342,9 @@ export function resolveDataGridPaintTheme(options: { getVar: (name: string) => s
     rowNumberTextNew: isDark ? "rgb(94, 233, 181)" : "rgb(0, 122, 85)",
     rowNumberTextEdited: isDark ? "rgb(255, 210, 48)" : "rgb(187, 77, 0)",
     rowNumberTextDeleted: destructive,
+    zeroWidthBadgeBg: isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.16)",
+    zeroWidthBadgeBorder: isDark ? "rgba(251, 191, 36, 0.55)" : "rgba(217, 119, 6, 0.55)",
+    zeroWidthBadgeText: isDark ? "rgb(253, 224, 71)" : "rgb(180, 83, 9)",
     typeForegrounds,
   };
 }

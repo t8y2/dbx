@@ -1,4 +1,5 @@
 import { gridCellDisplayValue, type CellValue } from "@/lib/dataGrid/cellValue";
+import { hasZeroWidthCharacters, tokenizeZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
 import { BOOLEAN_CHECKBOX_SIZE, isBooleanCellValue, normalizeBooleanCellValue } from "@/lib/dataGrid/dataGridBooleanColumn";
 import { resolveDataGridCellTextRole } from "@/lib/dataGrid/dataGridCellTextVisual";
 import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
@@ -159,6 +160,7 @@ export interface DrawCanvasDataGridOptions {
   booleanDisplayMode?: "checkbox" | "dropdown";
   flatteningMultiLineEnabled: boolean;
   showWhitespace?: boolean;
+  showZeroWidthChars?: boolean;
   stripedRows?: boolean;
   zebraStriping?: boolean;
   zebraRowBg?: string;
@@ -172,10 +174,12 @@ type NumericCanvasContext = CanvasRenderingContext2D & {
 
 interface CanvasRenderState {
   cacheKey: string;
+  fontSize: number;
   normalFont: string;
   tabularFont: string;
   semiboldFont: string;
   italicFont: string;
+  zeroWidthBadgeFont: string;
   baselineOffsets: ReadonlyMap<string, number | null>;
   theme: DataGridPaintTheme;
   searchFill: string;
@@ -382,6 +386,131 @@ function fillCanvasText(ctx: CanvasRenderingContext2D, text: string, x: number, 
   ctx.fillText(text, x, alignCanvasPixel(centerY + (offset ?? 0), scaleY));
 }
 
+const ZERO_WIDTH_PILL_PAD_X = 3;
+const ZERO_WIDTH_PILL_MARGIN_X = 1.5;
+const ZERO_WIDTH_PILL_RADIUS = 3;
+
+function drawCanvasRoundedPill(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
+  const innerW = Math.max(1, width - 1);
+  const innerH = Math.max(1, height - 1);
+  if (typeof ctx.roundRect === "function") {
+    ctx.beginPath();
+    ctx.roundRect(x + 0.5, y + 0.5, innerW, innerH, radius);
+    ctx.fill();
+    ctx.stroke();
+    return;
+  }
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeRect(x + 0.5, y + 0.5, innerW, innerH);
+}
+
+function drawCanvasTextWithZeroWidthMarkers(
+  ctx: CanvasRenderingContext2D,
+  options: {
+    displayText: string;
+    cellFont: string;
+    badgeFont: string;
+    fontSize: number;
+    cellTextColor: string;
+    theme: DataGridPaintTheme;
+    textAnchorX: number;
+    maxWidth: number;
+    isRightAlign: boolean;
+    rowY: number;
+    rowHeight: number;
+    textY: number;
+    scaleX: number;
+    scaleY: number;
+    baselineOffsets: ReadonlyMap<string, number | null>;
+  },
+): { startX: number; endX: number } {
+  const { displayText, cellFont, badgeFont, fontSize, cellTextColor, theme, textAnchorX, maxWidth, isRightAlign, rowY, rowHeight, textY, scaleX, scaleY, baselineOffsets } = options;
+  if (maxWidth <= 0) return { startX: textAnchorX, endX: textAnchorX };
+
+  const segments = tokenizeZeroWidthCharacters(displayText);
+  const measured = segments.map((segment) => {
+    if (segment.kind === "text") {
+      ctx.font = cellFont;
+      return { kind: "text" as const, text: segment.text, width: ctx.measureText(segment.text).width };
+    }
+    ctx.font = badgeFont;
+    const labelWidth = ctx.measureText(segment.info.codePointHex).width;
+    const boxWidth = labelWidth + ZERO_WIDTH_PILL_PAD_X * 2;
+    return {
+      kind: "zero-width" as const,
+      label: segment.info.codePointHex,
+      boxWidth,
+      width: boxWidth + ZERO_WIDTH_PILL_MARGIN_X * 2,
+    };
+  });
+
+  const totalWidth = measured.reduce((sum, segment) => sum + segment.width, 0);
+  const overflow = totalWidth > maxWidth;
+  const startX = isRightAlign ? textAnchorX - (overflow ? maxWidth : totalWidth) : textAnchorX;
+  const ellipsis = "...";
+  ctx.font = cellFont;
+  const ellipsisWidth = ctx.measureText(ellipsis).width;
+  const limitX = startX + (overflow ? Math.max(0, maxWidth - ellipsisWidth) : maxWidth);
+  const pillHeight = Math.min(rowHeight - 6, Math.max(14, Math.round(fontSize * 1.25)));
+  const pillY = alignCanvasPixel(rowY + (rowHeight - pillHeight) / 2, scaleY);
+
+  let cursorX = startX;
+  ctx.textAlign = "left";
+
+  for (const segment of measured) {
+    if (segment.kind === "text") {
+      ctx.font = cellFont;
+      ctx.fillStyle = cellTextColor;
+      if (!overflow || cursorX + segment.width <= limitX) {
+        fillCanvasText(ctx, segment.text, alignCanvasPixel(cursorX, scaleX), textY, scaleY, baselineOffsets);
+        cursorX += segment.width;
+      } else {
+        const remaining = Math.max(0, limitX - cursorX);
+        let low = 0;
+        let high = segment.text.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          if (ctx.measureText(segment.text.slice(0, mid)).width <= remaining) low = mid;
+          else high = mid - 1;
+        }
+        if (low > 0) {
+          const prefix = segment.text.slice(0, low);
+          fillCanvasText(ctx, prefix, alignCanvasPixel(cursorX, scaleX), textY, scaleY, baselineOffsets);
+          cursorX += ctx.measureText(prefix).width;
+        }
+        fillCanvasText(ctx, ellipsis, alignCanvasPixel(cursorX, scaleX), textY, scaleY, baselineOffsets);
+        cursorX += ellipsisWidth;
+        break;
+      }
+      continue;
+    }
+
+    if (overflow && cursorX + segment.width > limitX) {
+      ctx.font = cellFont;
+      ctx.fillStyle = cellTextColor;
+      fillCanvasText(ctx, ellipsis, alignCanvasPixel(cursorX, scaleX), textY, scaleY, baselineOffsets);
+      cursorX += ellipsisWidth;
+      break;
+    }
+
+    const boxX = alignCanvasPixel(cursorX + ZERO_WIDTH_PILL_MARGIN_X, scaleX);
+    const boxW = alignCanvasPixel(segment.boxWidth, scaleX);
+    ctx.fillStyle = theme.zeroWidthBadgeBg;
+    ctx.strokeStyle = theme.zeroWidthBadgeBorder;
+    ctx.lineWidth = 1;
+    drawCanvasRoundedPill(ctx, boxX, pillY, boxW, pillHeight, ZERO_WIDTH_PILL_RADIUS);
+
+    ctx.font = badgeFont;
+    ctx.fillStyle = theme.zeroWidthBadgeText;
+    fillCanvasText(ctx, segment.label, alignCanvasPixel(boxX + ZERO_WIDTH_PILL_PAD_X, scaleX), textY, scaleY, baselineOffsets);
+    cursorX += segment.width;
+  }
+
+  ctx.font = cellFont;
+  ctx.fillStyle = cellTextColor;
+  return { startX, endX: cursorX };
+}
+
 function resolveCanvasRenderState(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, isDark: boolean, styleKey?: string): CanvasRenderState {
   const canvasStyle = getComputedStyle(canvas);
   const cacheKey = `${styleKey ?? "default"}:${isDark ? "dark" : "light"}:${canvasStyle.fontFamily}:${canvasStyle.fontSize}`;
@@ -411,8 +540,13 @@ function resolveCanvasRenderState(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     weight: canvasStyle.fontWeight,
     lineHeight,
   });
+  const zeroWidthBadgeFont = canvasFont({
+    family: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    sizePx: Math.max(9, Math.round(fontSize * 0.78)),
+    weight: 500,
+  });
   const baselineOffsets = new Map<string, number | null>();
-  for (const font of [normalFont, tabularFont, semiboldFont, italicFont]) {
+  for (const font of [normalFont, tabularFont, semiboldFont, italicFont, zeroWidthBadgeFont]) {
     const offset = canvasBaselineOffset(ctx, font);
     // Canvas normalizes accepted font shorthands; use the getter's value as the
     // key so line-height/weight serialization differences do not miss the cache.
@@ -424,10 +558,12 @@ function resolveCanvasRenderState(canvas: HTMLCanvasElement, ctx: CanvasRenderin
   });
   const state = {
     cacheKey,
+    fontSize,
     normalFont,
     tabularFont,
     semiboldFont,
     italicFont,
+    zeroWidthBadgeFont,
     baselineOffsets,
     theme,
     searchFill: isDark ? DATA_GRID_DARK_SEARCH_COLORS.match : theme.cellSearch,
@@ -487,6 +623,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     booleanDisplayMode = "dropdown",
     flatteningMultiLineEnabled,
     showWhitespace = false,
+    showZeroWidthChars = false,
     stripedRows: rawStripedRows,
     zebraStriping,
     zebraRowBg,
@@ -519,7 +656,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, width, height);
 
-  const { normalFont, tabularFont, semiboldFont, italicFont, baselineOffsets, theme, searchFill, currentSearchFill, currentSearchBorder, duplicateHighlightFill, nullHighlightFill } = resolveCanvasRenderState(canvas, ctx, isDark, styleKey);
+  const { fontSize, normalFont, tabularFont, semiboldFont, italicFont, zeroWidthBadgeFont, baselineOffsets, theme, searchFill, currentSearchFill, currentSearchBorder, duplicateHighlightFill, nullHighlightFill } = resolveCanvasRenderState(canvas, ctx, isDark, styleKey);
   const crosshairRowBg = rawCrosshairRowBg?.trim() || theme.cellCrosshairRow;
   const crosshairColBg = rawCrosshairColBg?.trim() || theme.cellCrosshairCol;
 
@@ -758,18 +895,46 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         }
       } else {
         const rawDisplayText = (value === null ? newRowCellPlaceholder?.(item, actualColIdx) : null) ?? formatCell(value, actualColIdx, item);
-        const displayText = isEditingThisCell ? "" : gridCellDisplayValue(rawDisplayText, flatteningMultiLineEnabled, showWhitespace && value !== null);
-        const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, cellMaxWidth, isBooleanNullCell ? "left" : isRightAlign ? "right" : "left");
-        const anchorX = isBooleanNullCell ? alignCanvasPixel(drawX + colWidth / 2, scaleX) : textAnchorX;
-        fillCanvasText(ctx, text, anchorX, textY, scaleY, baselineOffsets);
-        if (item.isDeleted && text) {
-          const textWidth = ctx.measureText(text).width;
-          const lineStartX = isBooleanNullCell ? anchorX - textWidth / 2 : isRightAlign ? textAnchorX - textWidth : textAnchorX;
-          ctx.strokeStyle = cellTextColor;
-          ctx.beginPath();
-          ctx.moveTo(lineStartX, textY);
-          ctx.lineTo(alignCanvasPixel(lineStartX + textWidth, scaleX), textY);
-          ctx.stroke();
+        const renderZeroWidthMarkers = showZeroWidthChars && value !== null && !isEditingThisCell;
+        const displayText = isEditingThisCell ? "" : gridCellDisplayValue(rawDisplayText, flatteningMultiLineEnabled, showWhitespace && value !== null, renderZeroWidthMarkers);
+        if (renderZeroWidthMarkers && hasZeroWidthCharacters(displayText)) {
+          const { startX, endX } = drawCanvasTextWithZeroWidthMarkers(ctx, {
+            displayText,
+            cellFont: isNullCell ? italicFont : tabularFont,
+            badgeFont: zeroWidthBadgeFont,
+            fontSize,
+            cellTextColor,
+            theme,
+            textAnchorX,
+            maxWidth: cellMaxWidth,
+            isRightAlign,
+            rowY: y,
+            rowHeight,
+            textY,
+            scaleX,
+            scaleY,
+            baselineOffsets,
+          });
+          if (item.isDeleted && endX > startX) {
+            ctx.strokeStyle = cellTextColor;
+            ctx.beginPath();
+            ctx.moveTo(startX, textY);
+            ctx.lineTo(alignCanvasPixel(endX, scaleX), textY);
+            ctx.stroke();
+          }
+        } else {
+          const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, cellMaxWidth, isBooleanNullCell ? "left" : isRightAlign ? "right" : "left");
+          const anchorX = isBooleanNullCell ? alignCanvasPixel(drawX + colWidth / 2, scaleX) : textAnchorX;
+          fillCanvasText(ctx, text, anchorX, textY, scaleY, baselineOffsets);
+          if (item.isDeleted && text) {
+            const textWidth = ctx.measureText(text).width;
+            const lineStartX = isBooleanNullCell ? anchorX - textWidth / 2 : isRightAlign ? textAnchorX - textWidth : textAnchorX;
+            ctx.strokeStyle = cellTextColor;
+            ctx.beginPath();
+            ctx.moveTo(lineStartX, textY);
+            ctx.lineTo(alignCanvasPixel(lineStartX + textWidth, scaleX), textY);
+            ctx.stroke();
+          }
         }
       }
       ctx.restore();

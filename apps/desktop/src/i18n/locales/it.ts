@@ -7575,6 +7575,7 @@ export default withEnglishFallback({
     copyOptions: "Opzioni di copia",
     copyKeyName: "Copia nome chiave",
     copyKeyPath: "Copia percorso chiave",
+    searchKeyPrefix: "Cerca questo prefisso",
     deleteGroupKeys: "Elimina chiavi caricate",
     copied: "Copiato",
     copyInsertStatement: "Copia Istruzione di Inserimento",

@@ -6806,6 +6806,7 @@ export default withEnglishFallback({
     copyOptions: "Opsi salin",
     copyKeyName: "Salin nama key",
     copyKeyPath: "Salin path key",
+    searchKeyPrefix: "Cari prefiks key ini",
     deleteGroupKeys: "Hapus key yang dimuat",
     copied: "Disalin",
     copyInsertStatement: "Salin Statement Insert",

@@ -6678,6 +6678,7 @@ export default withEnglishFallback({
     copyOptions: "複製選項",
     copyKeyName: "複製鍵名",
     copyKeyPath: "複製路徑",
+    searchKeyPrefix: "搜尋此目錄下的鍵",
     deleteGroupKeys: "批量刪除 key",
     copied: "已複製",
     copyInsertStatement: "複製為 INSERT 語句",

@@ -1526,7 +1526,7 @@ async function requestMultiDbExecute() {
 }
 
 const dialogs = useDialogSources();
-const { getDatabaseOptions } = useDatabaseOptions();
+const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab);
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
@@ -3988,11 +3988,10 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
   try {
-    await connectionStore.ensureConnected(connectionId);
+    await connectionStore.ensureConnected(connectionId, { activate: false });
     if (!isCurrentTarget()) return;
-    const options = await getDatabaseOptions(connectionId);
+    const database = connection.database?.trim() ? initialDatabase : resolveDefaultDatabase(connection, await getDatabaseOptions(connectionId));
     if (!isCurrentTarget()) return;
-    const database = resolveDefaultDatabase(connection, options);
     queryStore.updateDatabase(tab.id, database);
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });

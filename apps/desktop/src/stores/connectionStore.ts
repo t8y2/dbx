@@ -615,6 +615,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const databaseCompatibilityModes = ref<Record<string, string>>({});
   const databaseCompatibilityRefreshes = new Map<string, Promise<void>>();
   const lastConnectionHealthCheckAt = ref<Record<string, number>>({});
+  const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
   /** Per pool-target timestamp of the last successful driver/pool warm-up (see
    * `warmConnection`). Fire-and-forget: a skipped warm-up only means the pool is
    * created by the first real request instead. */
@@ -1688,20 +1689,17 @@ export const useConnectionStore = defineStore("connection", () => {
     return metadataLoadBudgetMs(config?.query_timeout_secs);
   }
 
-  async function withConnectionHealthTimeout(connectionId: string, promise: Promise<void>): Promise<void> {
+  async function checkConnectionHealthWithTimeout(connectionId: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        promise,
+        api.checkConnectionHealth(connectionId),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`Connection health check timed out after ${Math.ceil(CONNECTION_HEALTH_CHECK_TIMEOUT_MS / 1000)}s.`));
           }, CONNECTION_HEALTH_CHECK_TIMEOUT_MS);
         }),
       ]);
-    } catch (error) {
-      clearConnectionNodeLoading(connectionId);
-      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -6534,6 +6532,39 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateConnectionMetadataLifetime(connectionId, database);
   }
 
+  function checkConnectedPool(connectionId: string, revision: number): Promise<boolean> {
+    const pending = connectionHealthChecks.get(connectionId);
+    if (pending?.revision === revision) return pending.promise;
+
+    const promise = (async () => {
+      const healthy = await checkConnectionHealthWithTimeout(connectionId).then(
+        () => true,
+        () => false,
+      );
+      // A late probe must not undo an explicit disconnect or a newer reconnect.
+      if (!isCurrentConnectionStateRevision(connectionId, revision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+      if (healthy) {
+        markConnectionHealthChecked(connectionId);
+      } else {
+        clearConnectionNodeLoading(connectionId);
+        cancelObjectDdlLoadsForConnection(connectionId);
+        cancelObjectMetadataLoadsForConnection(connectionId);
+        clearMetadataRuntimeCacheForConnection(connectionId);
+        connectedIds.value.delete(connectionId);
+        clearEtcdAccessCapabilities(connectionId);
+        clearPrimaryVisibleObjectNames(connectionId);
+        clearConnectionHealthCheck(connectionId);
+        // A replacement pool must not reuse metadata from the dead pool (#6623).
+        invalidateConnectionMetadataLifetime(connectionId);
+      }
+      return healthy;
+    })().finally(() => {
+      if (connectionHealthChecks.get(connectionId)?.promise === promise) connectionHealthChecks.delete(connectionId);
+    });
+    connectionHealthChecks.set(connectionId, { revision, promise });
+    return promise;
+  }
+
   /**
    * 确保连接可用。默认语义是"需要就建连"，用户主动入口（点侧栏连接、按 Run、打开表数据）
    * 保持该语义。
@@ -6553,29 +6584,13 @@ export const useConnectionStore = defineStore("connection", () => {
       if (options.verifyHealth === false) return;
       if (hasRecentConnectionHealthCheck(connectionId)) return;
       const stateRevision = connectionStateRevision(connectionId);
-      // Optimistic: verify backend pool is actually healthy
-      try {
-        await withConnectionHealthTimeout(connectionId, api.checkConnectionHealth(connectionId));
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        markConnectionHealthChecked(connectionId);
-        return;
-      } catch {
-        // A late probe must not undo an explicit disconnect or a newer reconnect.
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        // Backend pool is dead — remove from connectedIds and reconnect.
-        // 死池重连同样跨越了连接生命周期：shared 表元数据缓存与数据标签页的
-        // 元数据 freshness 都必须作废，否则自动重连后仍可能复用断链前的旧
-        // 字段结构（issue #6623）。
-        cancelObjectDdlLoadsForConnection(connectionId);
-        cancelObjectMetadataLoadsForConnection(connectionId);
-        clearMetadataRuntimeCacheForConnection(connectionId);
-        connectedIds.value.delete(connectionId);
-        clearEtcdAccessCapabilities(connectionId);
-        clearPrimaryVisibleObjectNames(connectionId);
-        clearConnectionHealthCheck(connectionId);
-        if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-        invalidateConnectionMetadataLifetime(connectionId);
+      const healthy = await checkConnectedPool(connectionId, stateRevision);
+      if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) {
+        // Another waiter may already be reconnecting after the shared failure.
+        if (healthy || !connectInFlight.has(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (healthy) return;
+      if (options.activate !== false && activeConnectionId.value === connectionId) activeConnectionId.value = null;
     }
     let config = getConfig(connectionId);
     if (!config) {

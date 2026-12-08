@@ -5370,6 +5370,8 @@ const {
   applyCellValue,
   stageCellReplacements,
   restoreCellValue,
+  restoreCellValues,
+  restoreRowChanges,
   cancelUntouchedPendingRow,
   cancelEdit,
   onEditKeydown,
@@ -8288,6 +8290,12 @@ function cellDetailFor(rowIndex: number, columnIndex: number): DataGridCellDetai
 const activeCellDetail = computed(() => {
   const cell = detailCell.value;
   return cell ? cellDetailFor(cell.rowIndex, cell.col) : null;
+});
+
+const activeCellDetailCanRevert = computed(() => {
+  const detail = activeCellDetail.value;
+  if (!detail?.isEditable) return false;
+  return canRevertCellItem(getRowItem(detail.rowId), detail.colIndex);
 });
 
 function columnSourceText(actualColIdx: number): string | undefined {
@@ -11904,6 +11912,114 @@ function selectionHasEditableCells(): boolean {
 function setSelectionNull() {
   if (!effectiveEditable.value || !selectionHasEditableCells()) return;
   fillSelectionWithValue(null);
+}
+
+interface RevertibleCellTarget {
+  rowId: number;
+  col: number;
+}
+
+function canRevertCellItem(item: RowItem | undefined, columnIndex: number): boolean {
+  if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) return false;
+  if (!item.isDirtyCol[columnIndex]) return false;
+  return canEditCellItem(item, columnIndex);
+}
+
+function revertibleSelectionCells(): RevertibleCellTarget[] {
+  if (!effectiveEditable.value) return [];
+  const seen = new Set<string>();
+  const targets: RevertibleCellTarget[] = [];
+  const pushIfRevertible = (item: RowItem | undefined, actualCol: number) => {
+    if (!item || actualCol < 0 || !canRevertCellItem(item, actualCol)) return;
+    const key = `${item.id}:${actualCol}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push({ rowId: item.id, col: actualCol });
+  };
+
+  if (selectedCellKeys.value.size > 0) {
+    for (const key of selectedCellKeys.value) {
+      const [rStr, cStr] = key.split(":");
+      const rowIndex = Number(rStr);
+      const visibleCol = Number(cStr);
+      if (Number.isNaN(rowIndex) || Number.isNaN(visibleCol)) continue;
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id) || !cellIsSelected(rowIndex, visibleCol)) continue;
+      pushIfRevertible(item, actualColumnIndex(visibleCol));
+    }
+  } else if (selectedRange.value) {
+    const range = selectedRange.value;
+    for (let rowIndex = range.startRow; rowIndex <= range.endRow; rowIndex++) {
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id)) continue;
+      for (let visibleCol = range.startCol; visibleCol <= range.endCol; visibleCol++) {
+        if (cellIsSelected(rowIndex, visibleCol)) pushIfRevertible(item, actualColumnIndex(visibleCol));
+      }
+    }
+  } else if (hasColumnSelection.value) {
+    const visibleCols = selectedVisibleColumnIndexes();
+    for (let rowIndex = 0; rowIndex < displayRowCount.value; rowIndex++) {
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id)) continue;
+      for (const visibleCol of visibleCols) {
+        pushIfRevertible(item, actualColumnIndex(visibleCol));
+      }
+    }
+  }
+
+  // Right-clicking a cell while rows are selected (or in transpose mode) may
+  // leave cell selection empty while still targeting contextCell.
+  if (targets.length === 0 && !contextHeaderColumn.value && contextCell.value && contextCell.value.col >= 0) {
+    pushIfRevertible(getRowItem(contextCell.value.rowId), contextCell.value.col);
+  }
+  return targets;
+}
+
+function revertibleRowIds(rowIds: readonly number[]): number[] {
+  if (!effectiveEditable.value) return [];
+  const seen = new Set<number>();
+  const targets: number[] = [];
+  for (const rowId of rowIds) {
+    if (seen.has(rowId)) continue;
+    seen.add(rowId);
+    const item = getRowItem(rowId);
+    if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) continue;
+    const rowChanges = dirtyRows.value.get(item.sourceIndex);
+    if (!rowChanges?.size) continue;
+    if ([...rowChanges.keys()].some((col) => canEditCellItem(item, col))) {
+      targets.push(rowId);
+    }
+  }
+  return targets;
+}
+
+function syncCellDetailAfterRevert(revertedCellMatcher: (rowId: number, col: number) => boolean) {
+  const detail = activeCellDetail.value;
+  if (!detail || !revertedCellMatcher(detail.rowId, detail.colIndex)) return;
+  if (activeCellDetailTab.value === "valueEditor") {
+    if (isEditingDetail.value) cancelValueEditorEdit();
+  } else {
+    cancelDetailEdit();
+  }
+  if (detailCell.value) detailCell.value = { ...detailCell.value };
+}
+
+function revertCells(targets: readonly RevertibleCellTarget[]) {
+  if (!effectiveEditable.value || isSaving.value || isConditionalUpdateActive.value || targets.length === 0) return;
+  const revertedCount = restoreCellValues(targets);
+  if (revertedCount > 0) {
+    const targetKeys = new Set(targets.map(({ rowId, col }) => `${rowId}:${col}`));
+    syncCellDetailAfterRevert((rowId, col) => targetKeys.has(`${rowId}:${col}`));
+  }
+}
+
+function revertDirtyRows(rowIds: readonly number[]) {
+  if (!effectiveEditable.value || isSaving.value || isConditionalUpdateActive.value || rowIds.length === 0) return;
+  const revertedCount = restoreRowChanges(rowIds);
+  if (revertedCount > 0) {
+    const revertedRowSet = new Set(rowIds);
+    syncCellDetailAfterRevert((rowId) => revertedRowSet.has(rowId));
+  }
 }
 
 function openBulkEditDialog() {
@@ -16411,6 +16527,10 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const rowLabels = rowActionLabels();
   const rowIdsForDelete = isMultiRow.value ? affectedRowIds() : row ? [row.id] : [];
   const deletableContextRowIds = deletableRowIds(rowIdsForDelete);
+  const revertibleCells = revertibleSelectionCells();
+  const revertibleContextRowIds = revertibleRowIds(rowIdsForDelete);
+  const canEscapeRevertSingleCell = revertibleCells.length === 1 && !isTransposeMode.value && !hasRowSelection.value && !hasColumnSelection.value && selectedCellCount.value === 1;
+  const revertDisabled = isSaving.value || isConditionalUpdateActive.value;
   const hasEditableSelection = selectionHasEditableCells();
   const selectedColumnCount = selectedVisibleColumnIndexes().length;
   const canShowContextDeleteColumn = !!contextHeaderColumn.value && deleteColumnToolbarCapability.value.visible;
@@ -16601,6 +16721,16 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
               disabled: isSaving.value || !!rowPreparationProgress.value,
             }
           : null,
+      revertCellItem:
+        revertibleCells.length > 0
+          ? {
+              label: revertibleCells.length > 1 ? t("grid.revertSelectedCells", { count: revertibleCells.length }) : t("grid.revertCell"),
+              icon: RotateCcw,
+              shortcut: canEscapeRevertSingleCell ? "Escape" : undefined,
+              disabled: revertDisabled,
+              action: () => revertCells(revertibleCells),
+            }
+          : null,
       clearSelectionItem: {
         label: t("grid.clearSelection"),
         action: clearCellSelection,
@@ -16629,6 +16759,15 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canClone: !!row && canInsertRows.value && !row.isDraft,
       deleted: !!row?.isDeleted,
       canDelete: deletableContextRowIds.length > 0,
+      revertRowItem:
+        revertibleContextRowIds.length > 0
+          ? {
+              label: revertibleContextRowIds.length > 1 ? t("grid.revertRowsChanges", { count: revertibleContextRowIds.length }) : t("grid.revertRowChanges"),
+              icon: RotateCcw,
+              disabled: revertDisabled,
+              action: () => revertDirtyRows(revertibleContextRowIds),
+            }
+          : null,
       labels: rowLabels,
       icons: { clone: CopyPlus, restore: Undo2, delete: Trash2 },
       actions: {
@@ -18811,6 +18950,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 :import-binary-value="importDetailBinaryValue"
                 :open-image-preview="openImagePreview"
                 :can-copy-sql-condition="canCopyPreparedDetailSqlCondition"
+                :can-revert="activeCellDetailCanRevert"
+                :revert-disabled="isSaving || isConditionalUpdateActive"
                 :database-type="resolvedDatabaseType"
                 @start-edit="startDetailEdit"
                 @format-json="formatDetailJsonDraft"
@@ -18823,6 +18964,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 @close="escapeCellDetails"
                 @save="onTemporalCellEditorSave"
                 @set-null="setDetailNull"
+                @revert-cell="restoreDetailOriginalValue"
                 @copy-column-name="copyDetailColumnName"
                 @copy-sql-condition="copyDetailSqlCondition"
               />

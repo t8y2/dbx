@@ -1107,6 +1107,75 @@ pub async fn mcp_add_connection(
         .await
 }
 
+pub async fn mcp_update_connection(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<dbx_core::storage::McpConnectionCredentialUpdate>,
+) -> Result<Json<dbx_core::storage::McpUpdateConnectionsResult>, AppError> {
+    async fn finish_update(
+        state: &WebState,
+        outcome: dbx_core::storage::McpCredentialUpdateOutcome,
+    ) -> Result<Json<dbx_core::storage::McpUpdateConnectionsResult>, AppError> {
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = state.app.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                state.app.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                state.app.remove_connection_pools_detached_checked(&config.id).await.map_err(AppError::from)?;
+                state.app.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                state.app.mq_registry.drop_connection(&config.id).await;
+            }
+        }
+        Ok(Json(outcome.result))
+    }
+
+    match &body.target {
+        dbx_core::storage::McpConnectionCredentialTarget::ConnectionId { connection_id } => {
+            let target_id = connection_id.trim().to_string();
+            let scope = if target_id.is_empty() { Vec::new() } else { vec![target_id] };
+            let permit = super::pl_debug::claim_mutation(
+                &state,
+                &headers,
+                dbx_core::query::pl_debug::PlDebugMutationScope::Connections(scope),
+            )
+            .await?;
+            let outcome =
+                state.app.storage.update_connection_credentials_for_mcp(body).await.map_err(AppError::from)?;
+            permit.after_debug_cleanup_with_error(finish_update(&state, outcome)).await
+        }
+        dbx_core::storage::McpConnectionCredentialTarget::Host { .. } => {
+            for _ in 0..3 {
+                let candidate_ids =
+                    state.app.storage.preview_mcp_credential_update_ids(&body).await.map_err(AppError::from)?;
+                let permit = super::pl_debug::claim_mutation(
+                    &state,
+                    &headers,
+                    dbx_core::query::pl_debug::PlDebugMutationScope::Connections(candidate_ids.clone()),
+                )
+                .await?;
+                let allowed_set: HashSet<String> = candidate_ids.into_iter().collect();
+                match state
+                    .app
+                    .storage
+                    .update_connection_credentials_for_mcp_guarded(body.clone(), Some(allowed_set))
+                    .await
+                    .map_err(AppError::from)?
+                {
+                    dbx_core::storage::McpCredentialUpdateAttempt::Applied(outcome) => {
+                        return permit.after_debug_cleanup_with_error(finish_update(&state, outcome)).await;
+                    }
+                    dbx_core::storage::McpCredentialUpdateAttempt::NeedsReplan => continue,
+                }
+            }
+            Err(AppError::conflict("Connection configuration changed while updating credentials; retry the request"))
+        }
+    }
+}
+
 pub async fn mcp_duplicate_connection(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

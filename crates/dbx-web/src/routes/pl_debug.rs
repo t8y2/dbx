@@ -279,6 +279,7 @@ mod tests {
             .route("/connection/list", get(crate::routes::connection::load_connections))
             .route("/connection/mcp/remove", post(crate::routes::connection::mcp_remove_connection))
             .route("/connection/mcp/add", post(crate::routes::connection::mcp_add_connection))
+            .route("/connection/mcp/update", post(crate::routes::connection::mcp_update_connection))
             .route("/connection/mcp/duplicate", post(crate::routes::connection::mcp_duplicate_connection))
             .route("/connection/write-unlock", post(crate::routes::connection::unlock_connection_writes))
             .route("/connection/write-unlock/lock", post(crate::routes::connection::lock_connection_writes))

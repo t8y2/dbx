@@ -49,6 +49,7 @@ const BLOCKED_EXACT: &[&str] = &[
     // 演示连接清单只读：整表覆盖会互删，新增等于 SSRF
     "connection/save",
     "connection/mcp/add",
+    "connection/mcp/update",
     "connection/mcp/duplicate",
     "connection/mcp/remove",
     "tunnel-profiles/save",

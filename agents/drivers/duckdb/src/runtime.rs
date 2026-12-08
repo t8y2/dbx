@@ -886,4 +886,79 @@ mod tests {
         assert!(!response.ok);
         assert_eq!(response.error.expect("error").code, "duckdb_worker_busy");
     }
+
+    #[test]
+    fn worker_session_syncs_schema_in_normal_and_preserved_insertion_order_paths() {
+        let mut session = DuckDbWorkerSession::default();
+        session
+            .connect(DuckDbWorkerConnectParams {
+                path: ":memory:".to_string(),
+                attached_databases: Vec::new(),
+                init_script: Some("SET preserve_insertion_order = false".to_string()),
+            })
+            .expect("connect");
+
+        session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "CREATE SCHEMA a; CREATE TABLE a.items (val VARCHAR); INSERT INTO a.items VALUES ('alpha');"
+                    .to_string(),
+                database: Some("main".to_string()),
+                schema: None,
+                max_rows: None,
+                preserve_insertion_order: false,
+            })
+            .expect("seed schema a");
+
+        let normal = session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "SELECT current_schema(), val FROM items".to_string(),
+                database: Some("main".to_string()),
+                schema: Some("a".to_string()),
+                max_rows: None,
+                preserve_insertion_order: false,
+            })
+            .expect("execute in schema a");
+        assert_eq!(normal.rows, vec![vec![serde_json::json!("a"), serde_json::json!("alpha")]]);
+
+        let preserved = session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "SELECT current_schema(), current_setting('preserve_insertion_order'), val FROM items".to_string(),
+                database: Some("main".to_string()),
+                schema: Some("a".to_string()),
+                max_rows: None,
+                preserve_insertion_order: true,
+            })
+            .expect("execute with preserved insertion order in schema a");
+        assert_eq!(
+            preserved.rows,
+            vec![vec![serde_json::json!("a"), serde_json::json!(true), serde_json::json!("alpha")]]
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_connect_advertises_supports_execute_schema() {
+        let runtime = DuckDbWorkerRuntime::default();
+        let stdout = Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
+        let result = runtime
+            .handle_request(
+                DuckDbWorkerRequest::new(
+                    "req-connect",
+                    DuckDbWorkerMethod::Connect,
+                    DuckDbWorkerConnectParams {
+                        path: ":memory:".to_string(),
+                        attached_databases: Vec::new(),
+                        init_script: None,
+                    },
+                )
+                .expect("request"),
+                stdout,
+            )
+            .await;
+
+        let response = result.response.expect("response");
+        assert!(response.ok);
+        let payload = response.result.expect("connect result");
+        assert_eq!(payload.get("connected"), Some(&serde_json::json!(true)));
+        assert_eq!(payload.get("supportsExecuteSchema"), Some(&serde_json::json!(true)));
+    }
 }

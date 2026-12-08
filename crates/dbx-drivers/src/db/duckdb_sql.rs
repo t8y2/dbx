@@ -333,4 +333,34 @@ mod tests {
         let script = "INSTALL httpfs; LOAD httpfs;\nCREATE SECRET (TYPE s3, KEY_ID 'k', SECRET 's');\nATTACH 'ducklake:postgres:dbname=lake' AS lake;\nATTACH 'sales.duckdb' AS \"sales db\";";
         assert_eq!(init_script_attached_names(script), vec!["lake".to_string(), "sales db".to_string()]);
     }
+
+    #[test]
+    fn use_catalog_schema_sql_quotes_identifiers() {
+        assert_eq!(quote_duckdb_ident("a"), r#""a""#);
+        assert_eq!(quote_duckdb_ident(r#"a"b"#), r#""a""b""#);
+        assert_eq!(use_catalog_schema_sql("1", Some("a")), r#"USE "1"."a""#);
+        assert_eq!(use_catalog_schema_sql("1", None), r#"USE "1""#);
+        assert_eq!(use_catalog_schema_sql("1", Some("   ")), r#"USE "1""#);
+        assert_eq!(
+            use_catalog_schema_sql("my db", Some(r#"sales "2026".a; DROP TABLE x; --"#)),
+            r#"USE "my db"."sales ""2026"".a; DROP TABLE x; --""#
+        );
+    }
+
+    #[test]
+    fn statement_changes_duckdb_session_namespace_detects_use_and_set_schema() {
+        assert!(statement_changes_duckdb_session_namespace("USE a"));
+        assert!(statement_changes_duckdb_session_namespace(r#"USE "1"."a";"#));
+        assert!(statement_changes_duckdb_session_namespace("-- comment\nSET schema = 'b'"));
+        assert!(statement_changes_duckdb_session_namespace("/* note */ SET LOCAL schema TO 'b'"));
+        assert!(statement_changes_duckdb_session_namespace("SET SESSION search_path = 'a,main'"));
+        assert!(statement_changes_duckdb_session_namespace("SET GLOBAL schema='b'"));
+        assert!(statement_changes_duckdb_session_namespace("RESET schema"));
+        assert!(statement_changes_duckdb_session_namespace("RESET LOCAL search_path"));
+
+        assert!(!statement_changes_duckdb_session_namespace("SELECT current_schema()"));
+        assert!(!statement_changes_duckdb_session_namespace("SET memory_limit = '1GB'"));
+        assert!(!statement_changes_duckdb_session_namespace("USE"));
+        assert!(!statement_changes_duckdb_session_namespace("CREATE SCHEMA a"));
+    }
 }

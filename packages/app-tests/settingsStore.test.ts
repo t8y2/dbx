@@ -1339,7 +1339,7 @@ test("does not leak migrated SQL formatter mutations into defaults", async () =>
     const formatterDefaultKeywordCase = DEFAULT_SQL_FORMATTER_SETTINGS.keywordCase;
 
     try {
-      assert.equal(store.editorSettings.fontSize, DEFAULT_EDITOR_SETTINGS.fontSize);
+      assert.equal(store.editorSettings.fontSize, 18);
       store.editorSettings.sqlFormatter.keywordCase = "lower";
 
       assert.notEqual(store.editorSettings.sqlFormatter, DEFAULT_EDITOR_SETTINGS.sqlFormatter);

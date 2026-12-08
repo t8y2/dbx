@@ -10,7 +10,7 @@ export function createSqlSignatureTooltipDom(signature: SqlFunctionSignatureHelp
     row.className = overloadIndex > 0 ? "mt-1 flex items-center gap-2 font-mono" : "flex items-center gap-2 font-mono";
     if (signature.overloads.length > 1) {
       const count = document.createElement("span");
-      count.className = "text-px-10 text-muted-foreground";
+      count.className = "text-[10px] text-muted-foreground";
       count.textContent = `${overloadIndex + 1}/${signature.overloads.length}`;
       row.appendChild(count);
     }

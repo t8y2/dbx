@@ -25,9 +25,9 @@ watch(() => props.fields, resetCollapsedPaths);
 </script>
 
 <template>
-  <div class="min-w-0 p-3 font-mono text-px-13 leading-6 text-foreground">
+  <div class="min-w-0 p-3 font-mono text-[13px] leading-6 text-foreground">
     <div v-for="line in previewLines" :key="line.key" class="flex min-w-0 min-h-6 items-start">
-      <span class="w-10 shrink-0 select-none pr-3 text-right text-px-11 leading-6 tabular-nums text-muted-foreground/60">{{ line.lineNumber }}</span>
+      <span class="w-10 shrink-0 select-none pr-3 text-right text-[11px] leading-6 tabular-nums text-muted-foreground/60">{{ line.lineNumber }}</span>
       <button
         v-if="line.togglePath"
         type="button"
@@ -45,7 +45,7 @@ watch(() => props.fields, resetCollapsedPaths);
       <div class="min-w-0 whitespace-pre-wrap break-words">
         <span>{{ line.text }}</span
         ><span v-if="line.comment" class="text-muted-foreground/85">{{ DATA_GRID_JSON_COMMENT_GAP }}{{ line.comment }}</span>
-        <div v-if="line.previewLength !== undefined" class="pl-2 text-px-11 leading-5 text-muted-foreground">{{ previewHint(line.previewLength) }}</div>
+        <div v-if="line.previewLength !== undefined" class="pl-2 text-[11px] leading-5 text-muted-foreground">{{ previewHint(line.previewLength) }}</div>
       </div>
     </div>
   </div>

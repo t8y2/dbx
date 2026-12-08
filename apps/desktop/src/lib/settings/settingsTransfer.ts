@@ -154,27 +154,7 @@ export function serializeSettingsTransfer(settings: EditorSettings, meta: Settin
 const SETTINGS_TRANSFER_CATEGORY_ORDER: readonly SettingsTransferCategoryId[] = ["appearance", "editor", "formatter", "navigation", "data", "shortcuts", "snippets", "other"];
 
 const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readonly EditorSettingsDraftKey[]> = {
-  appearance: [
-    "uiFontFamily",
-    "sidebarFontSize",
-    "aiFontFamily",
-    "aiFontSize",
-    "fontFamily",
-    "fontSize",
-    "tableFontFamily",
-    "tableFontSize",
-    "uiScale",
-    "fontSmoothing",
-    "theme",
-    "customThemes",
-    "activeCustomThemeId",
-    "backgroundImage",
-    "toolbarItems",
-    "toolbarItemOrder",
-    "welcomePageMode",
-    "webLogoPosition",
-    "sidebarConnectionIconStyle",
-  ],
+  appearance: ["fontFamily", "fontSize", "tableFontFamily", "uiFontFamily", "uiScale", "fontSmoothing", "theme", "customThemes", "activeCustomThemeId", "backgroundImage", "toolbarItems", "toolbarItemOrder", "welcomePageMode", "webLogoPosition", "sidebarConnectionIconStyle"],
   editor: [
     "sqlLineHeight",
     "executeMode",
@@ -276,6 +256,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarHoverDelay",
     "sidebarShowTooltips",
     "sidebarIndent",
+    "sidebarFontSize",
     "sidebarDensity",
     "sidebarHiddenTablePrefixes",
     "sidebarCopyTableNameSeparator",
@@ -366,8 +347,6 @@ const KEY_TO_CATEGORY = new Map<string, SettingsTransferCategoryId>();
 for (const [category, keys] of Object.entries(SETTINGS_TRANSFER_CATEGORY_KEYS) as [SettingsTransferCategoryId, readonly EditorSettingsDraftKey[]][]) {
   for (const key of keys) KEY_TO_CATEGORY.set(key, category);
 }
-// Cloud snapshots store the migration marker with the values it describes.
-KEY_TO_CATEGORY.set("typographyVersion", "appearance");
 
 export function transferCategoryForKey(key: string): SettingsTransferCategoryId | undefined {
   return KEY_TO_CATEGORY.get(key);

@@ -448,7 +448,7 @@ watch(
 
 .dialog-header h3 {
   margin: 0;
-  font-size: calc(18px * var(--dbx-text-scale, 1));
+  font-size: 18px;
 }
 
 .dialog-body {
@@ -464,7 +464,7 @@ watch(
 .detail-section h4,
 .section-heading h4 {
   margin: 0 0 10px;
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
 }
 
 .section-heading {
@@ -479,7 +479,7 @@ watch(
   display: grid;
   grid-template-columns: 140px 1fr;
   gap: 8px 12px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .consume-detail-list {
@@ -496,7 +496,7 @@ watch(
   display: flex;
   flex-wrap: wrap;
   gap: 12px 20px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   color: var(--color-text);
 }
 
@@ -518,7 +518,7 @@ watch(
   padding: 8px 10px;
   border-bottom: 1px solid var(--color-border-light);
   text-align: left;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   white-space: nowrap;
 }
 
@@ -534,7 +534,7 @@ watch(
 .form-group label {
   display: block;
   margin-bottom: 6px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -564,7 +564,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .panel-loading,
@@ -572,7 +572,7 @@ watch(
   padding: 16px;
   text-align: center;
   color: var(--color-text-secondary);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .panel-placeholder-compact {
@@ -585,7 +585,7 @@ watch(
   background: var(--color-error-bg);
   color: var(--color-error);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 button:disabled {

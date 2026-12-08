@@ -4,9 +4,6 @@ import { Copy, KeyRound, Hash, Highlighter, Filter } from "@lucide/vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { columnIndexColorClass, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 
-// Give invisible metadata a line box at the selected font size.
-const emptyMetadataLine = "\u00a0";
-
 const props = defineProps<{
   name: string;
   actualColumnIndex: number;
@@ -92,7 +89,7 @@ const emit = defineEmits<{
       <KeyRound v-if="columnIndexKind === 'primary'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <Hash v-else-if="columnIndexKind && columnIndexKind !== 'none'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <LightTooltip :text="name" side="bottom" :side-offset="4" :disabled="tooltipDisabled" surface="popover" content-class="border border-border shadow-md">
-        <span data-column-tooltip-trigger class="min-w-0 flex-1 truncate leading-[1.25]">{{ name }}</span>
+        <span data-column-tooltip-trigger class="min-w-0 flex-1 truncate leading-4">{{ name }}</span>
         <template #content>
           <div class="dbx-column-info-tooltip grid min-w-56 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 px-3 py-2">
             <span class="text-muted-foreground">{{ columnNameLabel }}</span>
@@ -134,7 +131,7 @@ const emit = defineEmits<{
           </div>
         </template>
       </LightTooltip>
-      <span v-if="formatterActive" data-column-formatter-indicator class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-violet-600 text-px-10 font-bold leading-none text-white shadow-sm dark:bg-violet-500" :title="formatterLabel" :aria-label="formatterLabel">F</span>
+      <span v-if="formatterActive" data-column-formatter-indicator class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm bg-violet-600 text-[10px] font-bold leading-none text-white shadow-sm dark:bg-violet-500" :title="formatterLabel" :aria-label="formatterLabel">F</span>
       <span v-if="highlightActive" data-column-highlight-indicator class="inline-flex h-4 w-4 shrink-0 items-center justify-center text-amber-500 dark:text-amber-400" :title="highlightLabel" :aria-label="highlightLabel">
         <Highlighter class="h-3 w-3" />
       </span>
@@ -144,10 +141,8 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType || emptyMetadataLine }}</span>
-    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata block truncate font-normal text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
-      columnComment || emptyMetadataLine
-    }}</span>
+    <span v-if="showTypeLine" data-grid-header-type-line class="block h-3 truncate text-[10px] font-normal leading-3" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
+    <span v-if="showCommentLine" data-grid-header-comment-line class="block h-3 truncate text-[10px] font-normal leading-3 text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{ columnComment }}</span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
   </div>
 </template>
@@ -155,11 +150,6 @@ const emit = defineEmits<{
 <style scoped>
 .data-grid-header-cell {
   background-color: rgb(239, 239, 239);
-}
-
-.data-grid-header-metadata {
-  font-size: calc(var(--dbx-table-font-size, 13px) * 10 / 13);
-  line-height: 1.25;
 }
 
 .data-grid-header-cell--dark {

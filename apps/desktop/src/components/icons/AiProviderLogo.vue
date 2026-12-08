@@ -39,7 +39,7 @@ const fallbackText = computed(() => {
   <span class="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden rounded-sm">
     <Settings2 v-if="provider === 'custom'" class="h-4 w-4 text-muted-foreground" />
     <img v-else-if="localIconUrl && !failed" :src="localIconUrl" :alt="label" class="h-4 w-4 object-contain" :class="{ 'dark:invert': isDark && usesWhiteDarkIcon }" @error="failed = true" />
-    <span v-else class="flex h-4 w-4 items-center justify-center rounded-sm bg-muted text-px-8 font-semibold">
+    <span v-else class="flex h-4 w-4 items-center justify-center rounded-sm bg-muted text-[8px] font-semibold">
       {{ fallbackText }}
     </span>
   </span>

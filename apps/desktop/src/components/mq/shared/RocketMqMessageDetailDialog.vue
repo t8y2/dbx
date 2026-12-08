@@ -123,7 +123,7 @@ const { t } = useI18n();
 
 .detail-section h4 {
   margin: 0;
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -138,7 +138,7 @@ const { t } = useI18n();
   display: grid;
   grid-template-columns: minmax(120px, 160px) 1fr;
   gap: 8px 16px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .detail-grid > span:nth-child(odd) {
@@ -156,7 +156,7 @@ const { t } = useI18n();
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background-secondary);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 320px;
@@ -168,7 +168,7 @@ const { t } = useI18n();
   border-radius: var(--dbx-radius-fixed-6);
   background: color-mix(in srgb, var(--color-error) 12%, transparent);
   color: var(--color-error);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .panel-success {
@@ -176,7 +176,7 @@ const { t } = useI18n();
   border-radius: var(--dbx-radius-fixed-6);
   background: color-mix(in srgb, var(--color-success, #22c55e) 12%, transparent);
   color: var(--color-success, #16a34a);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .dialog-overlay {
@@ -222,7 +222,7 @@ const { t } = useI18n();
 
 .dialog-header h3 {
   margin: 0;
-  font-size: calc(16px * var(--dbx-text-scale, 1));
+  font-size: 16px;
   font-weight: 600;
 }
 

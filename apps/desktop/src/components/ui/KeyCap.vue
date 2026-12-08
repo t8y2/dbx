@@ -9,7 +9,7 @@ defineProps<{ label: string }>();
 </script>
 
 <template>
-  <kbd aria-hidden="true" :data-key="label" class="dbx-key-cap shrink-0 rounded-[3px] border border-current/25 bg-current/8 px-1 py-px font-mono text-px-10 leading-none font-medium opacity-70" />
+  <kbd aria-hidden="true" :data-key="label" class="dbx-key-cap shrink-0 rounded-[3px] border border-current/25 bg-current/8 px-1 py-px font-mono text-[10px] leading-none font-medium opacity-70" />
 </template>
 
 <style scoped>

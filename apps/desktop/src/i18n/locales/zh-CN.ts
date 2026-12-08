@@ -10635,15 +10635,6 @@ export default withEnglishFallback({
     exportDiffSuccess: "差异导出成功：{path}",
   },
   settings: {
-    typographyFontFamily: "字体",
-    typographyResetAll: "恢复全部字体默认值",
-    typographyCategories: { operation: "操作文字", reading: "阅读文字", code: "代码内容", data: "数据内容" },
-    typographySamples: {
-      operation: "新建查询 · 对象树 · 设置",
-      reading: "选择对象后，可以查看结构和数据。",
-      code: "SELECT * FROM users;",
-      data: "订单号 1042 · 12,345.67 · 上海",
-    },
     toolbarGroup_primary: "主操作栏",
     toolbarGroup_left: "主操作栏和更多菜单",
     toolbarGroup_menu: "更多菜单",

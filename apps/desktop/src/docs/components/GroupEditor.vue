@@ -46,12 +46,12 @@ function swatchTitle(hue: number): string {
 <template>
   <div class="flex flex-col gap-3">
     <label class="flex flex-col gap-1">
-      <span class="text-px-10 uppercase tracking-wide text-muted-foreground">{{ translate("docs.groupName") }}</span>
+      <span class="text-[10px] uppercase tracking-wide text-muted-foreground">{{ translate("docs.groupName") }}</span>
       <input type="text" :value="group.name" :placeholder="translate('docs.groupName')" class="rounded border border-border bg-background px-2 py-1 text-sm text-foreground outline-none focus:border-ring" @input="rename($event)" />
     </label>
 
     <div class="flex flex-col gap-2">
-      <span class="text-px-10 uppercase tracking-wide text-muted-foreground">{{ translate("docs.groupColour") }}</span>
+      <span class="text-[10px] uppercase tracking-wide text-muted-foreground">{{ translate("docs.groupColour") }}</span>
 
       <!-- `docs-group` and the hue go on the SAME element: the class brings in
            the theme's lightness and chroma, groupStyle only supplies --h. A
@@ -78,11 +78,11 @@ function swatchTitle(hue: number): string {
       <div class="grid grid-cols-2 gap-2">
         <div class="docs-ground-light flex items-center gap-2 overflow-hidden rounded border border-border bg-white p-2">
           <span class="docs-group h-4 w-4 shrink-0 rounded-full" style="background-color: var(--group-c)" :style="groupStyle(group.hue)"></span>
-          <span class="docs-group truncate rounded px-1.5 py-0.5 text-px-11 font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">{{ group.name }}</span>
+          <span class="docs-group truncate rounded px-1.5 py-0.5 text-[11px] font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">{{ group.name }}</span>
         </div>
         <div class="dark flex items-center gap-2 overflow-hidden rounded border border-border bg-neutral-900 p-2">
           <span class="docs-group h-4 w-4 shrink-0 rounded-full" style="background-color: var(--group-c)" :style="groupStyle(group.hue)"></span>
-          <span class="docs-group truncate rounded px-1.5 py-0.5 text-px-11 font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">{{ group.name }}</span>
+          <span class="docs-group truncate rounded px-1.5 py-0.5 text-[11px] font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">{{ group.name }}</span>
         </div>
       </div>
     </div>

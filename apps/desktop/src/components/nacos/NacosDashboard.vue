@@ -349,13 +349,13 @@ onUnmounted(() => {
     <!-- Header toolbar: server identity on the left, refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
       <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
-      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-px-11" :title="connectionName">{{ connectionName }}</Badge>
-      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-px-11" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
-      <Badge variant="outline" class="h-5 rounded-md px-1.5 text-px-11">{{ namespaceLabel }}</Badge>
-      <Badge v-if="metrics?.status" :variant="metrics.status.toUpperCase() === 'UP' ? 'secondary' : 'destructive'" class="h-5 rounded-md px-1.5 text-px-11">
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <Badge variant="outline" class="h-5 rounded-md px-1.5 text-[11px]">{{ namespaceLabel }}</Badge>
+      <Badge v-if="metrics?.status" :variant="metrics.status.toUpperCase() === 'UP' ? 'secondary' : 'destructive'" class="h-5 rounded-md px-1.5 text-[11px]">
         {{ metrics.status }}
       </Badge>
-      <Badge variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-px-11" :title="prometheus?.source.endpoint">
+      <Badge variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="prometheus?.source.endpoint">
         {{ prometheus ? "OpenAPI + Prometheus" : "OpenAPI" }}
       </Badge>
       <div class="ml-auto flex items-center gap-2">
@@ -444,7 +444,7 @@ onUnmounted(() => {
           <div class="flex items-center gap-2 border-b px-3 py-2 text-xs font-medium">
             <Activity class="h-3.5 w-3.5 text-muted-foreground" />
             {{ t("nacos.dashboardClusterNodes") }}
-            <Badge variant="secondary" class="h-4 rounded px-1 text-px-10">{{ snapshot?.nodes.length ?? 0 }}</Badge>
+            <Badge variant="secondary" class="h-4 rounded px-1 text-[10px]">{{ snapshot?.nodes.length ?? 0 }}</Badge>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full border-collapse text-xs">
@@ -461,7 +461,7 @@ onUnmounted(() => {
                 <tr v-for="node in snapshot?.nodes ?? []" :key="node.address" class="border-t hover:bg-accent/40">
                   <td class="px-3 py-2 font-mono">{{ node.address }}</td>
                   <td class="px-3 py-2">
-                    <Badge :variant="isHealthyNacosNode(node) ? 'secondary' : 'destructive'" class="h-5 rounded-md px-1.5 text-px-10">{{ nodeState(node) }}</Badge>
+                    <Badge :variant="isHealthyNacosNode(node) ? 'secondary' : 'destructive'" class="h-5 rounded-md px-1.5 text-[10px]">{{ nodeState(node) }}</Badge>
                   </td>
                   <td class="px-3 py-2 text-muted-foreground">{{ node.site || "—" }}</td>
                   <td class="px-3 py-2 tabular-nums text-muted-foreground">{{ node.weight ?? "—" }}</td>

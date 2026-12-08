@@ -58,7 +58,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mountPage(initialTab: "editor" | "appearance" = "editor") {
+async function mountPage() {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -77,7 +77,7 @@ async function mountPage(initialTab: "editor" | "appearance" = "editor") {
               ref: page,
               variant: "page",
               open: true,
-              initialTab,
+              initialTab: "editor",
               "onUpdate:open": (value: boolean) => {
                 open.value = value;
               },
@@ -90,9 +90,9 @@ async function mountPage(initialTab: "editor" | "appearance" = "editor") {
   app.mount(host);
   await settle();
   const changeFontSize = async () => {
-    const input = host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')!;
+    const input = host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')!;
     input.value = "19";
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
   };
   return { page, open, store, changeFontSize };
@@ -103,7 +103,7 @@ describe("Ctrl+S on the settings page (exposed apply entrypoint)", () => {
   // while the settings page owns the window, so a dirty draft must be persisted
   // without closing the page (#13020).
   it("persists a dirty draft without closing the page", async () => {
-    const { page, open, store, changeFontSize } = await mountPage("appearance");
+    const { page, open, store, changeFontSize } = await mountPage();
     const originalFontSize = store.editorSettings.fontSize;
     expect(originalFontSize).not.toBe(19);
     await changeFontSize();
@@ -114,22 +114,7 @@ describe("Ctrl+S on the settings page (exposed apply entrypoint)", () => {
     expect(store.editorSettings.fontSize).toBe(19);
     expect(backend.saves).toHaveBeenCalled();
     expect(open.value).toBe(true);
-    expect(host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')?.value).toBe("19");
-  });
-
-  it("resets one typography category without changing the others", async () => {
-    const { page, store, changeFontSize } = await mountPage("appearance");
-    await changeFontSize();
-    const reading = host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-reading"] input[type="number"]')!;
-    reading.value = "17";
-    reading.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    const section = reading.closest("fieldset")!;
-    section.querySelector<HTMLButtonElement>("button[aria-label]")!.click();
-    await settle();
-    await page.value!.applySettingsFromShortcut();
-    await settle();
-    expect(store.editorSettings).toMatchObject({ fontSize: 19, aiFontSize: 12, tableFontSize: 13, sidebarFontSize: 14 });
+    expect(host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')?.value).toBe("19");
   });
 
   it("does nothing at all when there is no draft change", async () => {

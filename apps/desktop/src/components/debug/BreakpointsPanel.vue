@@ -196,8 +196,8 @@ function changeNativeRules(row: BreakpointRow, patch: Parameters<typeof store.up
           <tr v-for="row in rows" :key="row.key" class="border-t" :class="row.enabled ? (row.warning ? 'bg-amber-50/60 dark:bg-amber-950/20' : '') : 'text-muted-foreground opacity-60'">
             <td class="whitespace-pre-wrap break-all px-2 py-1 align-top font-mono">
               {{ row.name || "—" }}
-              <span v-if="!row.enabled" class="ml-1 rounded bg-muted px-1 text-px-10 uppercase">{{ t("plDebug.breakpoints.disabled") }}</span>
-              <p v-if="row.warning" class="mt-0.5 flex items-start gap-1 font-sans text-px-11 text-amber-600 dark:text-amber-400">
+              <span v-if="!row.enabled" class="ml-1 rounded bg-muted px-1 text-[10px] uppercase">{{ t("plDebug.breakpoints.disabled") }}</span>
+              <p v-if="row.warning" class="mt-0.5 flex items-start gap-1 font-sans text-[11px] text-amber-600 dark:text-amber-400">
                 <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0" />
                 <span class="whitespace-pre-wrap break-all">WARN {{ row.warning }}</span>
               </p>

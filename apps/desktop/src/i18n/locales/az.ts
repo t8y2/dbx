@@ -7768,20 +7768,6 @@ export default withEnglishFallback({
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
   },
   settings: {
-    typographyFontFamily: "Şrift ailəsi",
-    typographyResetAll: "Bütün standart şriftləri bərpa et",
-    typographyCategories: {
-      operation: "İnterfeys mətni",
-      reading: "Oxu mətni",
-      code: "Kod",
-      data: "Məlumatlar",
-    },
-    typographySamples: {
-      operation: "Yeni sorğu · Obyekt ağacı · Parametrlər",
-      reading: "Quruluşunu və məlumatlarını görmək üçün obyekt seçin.",
-      code: "SELECT * FROM users;",
-      data: "Sifariş 1042 · 12 345,67 · Şanxay",
-    },
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionLimit: "MCP tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionDescription: "MCP çağırış tarixçəsinin sayını SQL tarixçəsindən müstəqil idarə edir.",

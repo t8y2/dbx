@@ -30,7 +30,7 @@ import {
 } from "@/stores/settingsStore";
 import type { AiConfigItem } from "@/types/ai";
 import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION, DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION } from "@/lib/dataGrid/dataGridCopyExtractor";
-import { DEFAULT_MONO_FONT_FAMILY, TYPOGRAPHY_VERSION, typographyDefaults, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY } from "@/lib/app/appFonts";
+import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 
 describe("normalizeEditorSettings", () => {
   it("defaults sidebar hover to enabled with a 300ms delay and validates saved values", () => {
@@ -243,7 +243,7 @@ describe("normalizeEditorSettings", () => {
   });
 
   it("defaults and sanitizes AI conversation typography independently", () => {
-    expect(normalizeEditorSettings({})).toMatchObject({ aiFontFamily: DEFAULT_UI_FONT_FAMILY, aiFontSize: 12 });
+    expect(normalizeEditorSettings({})).toMatchObject({ aiFontFamily: "", aiFontSize: 12 });
     expect(
       normalizeEditorSettings({
         fontFamily: "SQL editor font",
@@ -257,7 +257,7 @@ describe("normalizeEditorSettings", () => {
       aiFontFamily: "'Atkinson Hyperlegible', sans-serif",
       aiFontSize: 18,
     });
-    expect(normalizeEditorSettings({ aiFontFamily: null, aiFontSize: 999 } as any)).toMatchObject({ aiFontFamily: DEFAULT_UI_FONT_FAMILY, aiFontSize: 24 });
+    expect(normalizeEditorSettings({ aiFontFamily: null, aiFontSize: 999 } as any)).toMatchObject({ aiFontFamily: "", aiFontSize: 24 });
     expect(normalizeEditorSettings({ aiFontSize: "18" } as any).aiFontSize).toBe(12);
   });
 
@@ -2001,7 +2001,6 @@ describe("settingsStore persisted settings initialization", () => {
 
   it("can retry editor settings initialization without losing saved values", async () => {
     const loadEditorSettings = vi.fn().mockRejectedValueOnce(new Error("storage temporarily unavailable")).mockResolvedValueOnce({
-      typographyVersion: TYPOGRAPHY_VERSION,
       fontSize: 17,
       theme: "xcode-dark",
       executeMode: "all",
@@ -2191,59 +2190,8 @@ describe("settingsStore persisted settings initialization", () => {
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ tableCompletionSchemaQualification: "always" }));
   });
 
-  it("initializes the four typography defaults once and preserves independent changes after reload", async () => {
-    const chosenFonts = {
-      uiFontFamily: `'Arial', "Microsoft YaHei", sans-serif`,
-      aiFontFamily: "Georgia, serif",
-      fontFamily: "'Cascadia Code', Consolas, monospace",
-      tableFontFamily: "'Arial', 'Noto Sans CJK SC', sans-serif",
-    };
-    let saved: Record<string, unknown> = { ...chosenFonts, sidebarFontSize: 20, aiFontSize: 18, fontSize: 22, tableFontSize: 15, uiScale: 1.25 };
-    const loadEditorSettings = vi.fn(async () => ({ ...saved }));
-    const saveEditorSettings = vi.fn(async (settings: Record<string, unknown>) => {
-      saved = JSON.parse(JSON.stringify(settings));
-    });
-    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(store.editorSettings).toMatchObject({ ...typographyDefaults(), ...chosenFonts, typographyVersion: TYPOGRAPHY_VERSION, uiScale: 1.25 });
-    await store.updateEditorSettingsAndPersist({ sidebarFontSize: 19, aiFontSize: 17, fontSize: 16.5, tableFontSize: 41 });
-    const saves = saveEditorSettings.mock.calls.length;
-    setActivePinia(createPinia());
-    const restarted = useSettingsStore();
-    await restarted.initEditorSettings();
-    expect(restarted.editorSettings).toMatchObject({ ...chosenFonts, sidebarFontSize: 19, aiFontSize: 17, fontSize: 16.5, tableFontSize: 41 });
-    expect(saveEditorSettings).toHaveBeenCalledTimes(saves);
-  });
-
-  it("preserves the migration marker and selected sizes from a newer typography version", async () => {
-    const settings = { typographyVersion: TYPOGRAPHY_VERSION + 1, sidebarFontSize: 19, aiFontSize: 21, fontSize: 14.75, tableFontSize: 45 };
-    const loadEditorSettings = vi.fn().mockResolvedValue(settings);
-    const saveEditorSettings = vi.fn();
-    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(store.editorSettings).toMatchObject(settings);
-    expect(saveEditorSettings).toHaveBeenCalledWith(expect.objectContaining(settings));
-  });
-
-  it("keeps sizes when an Appearance-only snapshot is the first settings record on disk", async () => {
-    const restored = { typographyVersion: TYPOGRAPHY_VERSION, sidebarFontSize: 19, aiFontSize: 21, fontSize: 18.5, tableFontSize: 32 };
-    const loadEditorSettings = vi.fn().mockResolvedValue(restored);
-    const saveEditorSettings = vi.fn();
-    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(store.editorSettings).toMatchObject(restored);
-    expect(saveEditorSettings).toHaveBeenCalledWith(expect.objectContaining(restored));
-  });
-
   it("persists and resets AI typography without changing editor or interface fonts", async () => {
     const loadEditorSettings = vi.fn().mockResolvedValue({
-      typographyVersion: TYPOGRAPHY_VERSION,
       fontFamily: "SQL editor font",
       uiFontFamily: "Interface font",
     });
@@ -2280,7 +2228,7 @@ describe("settingsStore persisted settings initialization", () => {
     expect(store.editorSettings).toMatchObject({
       fontFamily: "SQL editor font",
       uiFontFamily: "Interface font",
-      aiFontFamily: DEFAULT_EDITOR_SETTINGS.aiFontFamily,
+      aiFontFamily: "",
       aiFontSize: 12,
     });
   });
@@ -2669,7 +2617,6 @@ describe("settingsStore editor settings persistence", () => {
 
   it("rolls back a failed atomic update and allows retry", async () => {
     const loadEditorSettings = vi.fn().mockResolvedValue({
-      typographyVersion: TYPOGRAPHY_VERSION,
       ignoredUpdateVersion: "",
       updateChannel: "stable",
       executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
@@ -2721,7 +2668,6 @@ describe("settingsStore editor settings persistence", () => {
   it("serializes overlapping saves so an older snapshot cannot finish last", async () => {
     let resolveFirstSave!: () => void;
     const loadEditorSettings = vi.fn().mockResolvedValue({
-      typographyVersion: TYPOGRAPHY_VERSION,
       ignoredUpdateVersion: "",
       updateChannel: "stable",
       executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
@@ -2761,7 +2707,6 @@ describe("settingsStore editor settings persistence", () => {
   it("does not carry a failed atomic value into an already queued unrelated save", async () => {
     let rejectFirstSave!: (error: Error) => void;
     const loadEditorSettings = vi.fn().mockResolvedValue({
-      typographyVersion: TYPOGRAPHY_VERSION,
       ignoredUpdateVersion: "",
       updateChannel: "stable",
       theme: "system",

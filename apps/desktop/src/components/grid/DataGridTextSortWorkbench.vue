@@ -155,8 +155,8 @@ watch(
         <TooltipContent side="top">Shift+Enter</TooltipContent>
       </Tooltip>
       <div class="flex min-w-0 flex-1 items-center gap-1.5 border-l pl-2">
-        <span class="shrink-0 text-px-11 text-muted-foreground">{{ previewLabel ?? t("grid.sortSqlPreview") }}</span>
-        <code class="min-w-0 flex-1 truncate px-1 text-px-11" :class="sqlPreview ? 'text-foreground' : 'text-muted-foreground'" :title="previewText">{{ previewText }}</code>
+        <span class="shrink-0 text-[11px] text-muted-foreground">{{ previewLabel ?? t("grid.sortSqlPreview") }}</span>
+        <code class="min-w-0 flex-1 truncate px-1 text-[11px]" :class="sqlPreview ? 'text-foreground' : 'text-muted-foreground'" :title="previewText">{{ previewText }}</code>
         <Button variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="!sqlPreview" :aria-label="previewLabel ? `${t('grid.copy')} ${previewLabel}` : t('grid.copySortSql')" @click="emit('copySql')"><Copy class="h-3 w-3" /></Button>
       </div>
       <Button variant="outline" size="sm" class="h-6 shrink-0 px-1.5 text-xs" @click="emit('reset')"><RotateCcw class="mr-1 h-3 w-3" />{{ t("grid.sortBuilderReset") }}</Button>

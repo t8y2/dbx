@@ -740,7 +740,7 @@ watch(selectedIndex, async () => {
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <div class="text-xs font-semibold text-foreground">{{ previewItem.label }}</div>
-              <div class="mt-1 truncate text-px-11 text-muted-foreground">{{ getResultContext(previewItem) || previewItem.description }}</div>
+              <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ getResultContext(previewItem) || previewItem.description }}</div>
             </div>
             <button class="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background" @click="handleSelect(previewItem)">{{ getPrimaryAction(previewItem) }}</button>
           </div>

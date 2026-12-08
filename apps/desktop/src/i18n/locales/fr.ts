@@ -9890,10 +9890,6 @@ export default withEnglishFallback({
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
   },
   settings: {
-    typographyFontFamily: "Police",
-    typographyResetAll: "Rétablir toutes les polices par défaut",
-    typographyCategories: { operation: "Texte de l’interface", reading: "Texte de lecture", code: "Code", data: "Données" },
-    typographySamples: { operation: "Connexion et requête", reading: "Le texte suit la police et la taille de lecture.", code: "SELECT * FROM users;", data: "42 · Paris · 2026-01-01" },
     historyRetentionLimit: "Conservation de l'historique des requêtes",
     mcpHistoryRetentionLimit: "Conservation de l'historique MCP",
     mcpHistoryRetentionDescription: "Contrôle l'historique des appels MCP indépendamment de l'historique SQL.",

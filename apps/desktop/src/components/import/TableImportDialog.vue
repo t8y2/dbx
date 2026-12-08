@@ -2148,7 +2148,7 @@ watch(rawProgressPercent, (percent) => {
                 :aria-current="isWizardStepActive(step.value) ? 'step' : undefined"
                 @click="wizardStep = step.value"
               >
-                <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-px-11 font-semibold" :class="wizardStepCircleClass(step.value)">
+                <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold" :class="wizardStepCircleClass(step.value)">
                   <Check v-if="isWizardStepComplete(step.value)" class="h-3.5 w-3.5" />
                   <span v-else>{{ index + 1 }}</span>
                 </span>
@@ -2187,7 +2187,7 @@ watch(rawProgressPercent, (percent) => {
             >
               <component :is="format.icon" class="mb-2 h-4 w-4 text-muted-foreground" />
               <div class="text-xs font-medium">{{ t(format.labelKey) }}</div>
-              <div class="mt-1 text-px-11 leading-snug text-muted-foreground">{{ t(format.descriptionKey) }}</div>
+              <div class="mt-1 text-[11px] leading-snug text-muted-foreground">{{ t(format.descriptionKey) }}</div>
             </button>
           </div>
         </div>
@@ -2225,11 +2225,11 @@ watch(rawProgressPercent, (percent) => {
               <div class="grid grid-cols-2 gap-2">
                 <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'existing' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" :disabled="!hasExistingTarget" @click="targetMode = 'existing'">
                   <div class="font-medium">{{ t("tableImport.existingTable") }}</div>
-                  <div class="mt-1 truncate text-px-11 text-muted-foreground">{{ selectedExistingTable || t("tableImport.noExistingTarget") }}</div>
+                  <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ selectedExistingTable || t("tableImport.noExistingTarget") }}</div>
                 </button>
                 <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'create' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" @click="targetMode = 'create'">
                   <div class="font-medium">{{ t("tableImport.createTable") }}</div>
-                  <div class="mt-1 text-px-11 text-muted-foreground">{{ t("tableImport.createTableHint") }}</div>
+                  <div class="mt-1 text-[11px] text-muted-foreground">{{ t("tableImport.createTableHint") }}</div>
                 </button>
               </div>
             </div>
@@ -2294,7 +2294,7 @@ watch(rawProgressPercent, (percent) => {
                   </SelectItem>
                 </SelectContent>
               </Select>
-              <div v-if="textEncoding === 'auto' && preview?.effectiveEncoding" class="truncate text-px-11 text-muted-foreground" :title="t('tableImport.encodingDetected', { encoding: encodingLabel(preview.effectiveEncoding) })">
+              <div v-if="textEncoding === 'auto' && preview?.effectiveEncoding" class="truncate text-[11px] text-muted-foreground" :title="t('tableImport.encodingDetected', { encoding: encodingLabel(preview.effectiveEncoding) })">
                 {{ t("tableImport.encodingDetected", { encoding: encodingLabel(preview.effectiveEncoding) }) }}
               </div>
             </div>
@@ -2335,7 +2335,7 @@ watch(rawProgressPercent, (percent) => {
                 <input v-model="emptyStringAsNull" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
                 {{ t("tableImport.emptyStringAsNull") }}
               </label>
-              <p class="text-px-11 text-muted-foreground">{{ t("tableImport.emptyStringAsNullHint") }}</p>
+              <p class="text-[11px] text-muted-foreground">{{ t("tableImport.emptyStringAsNullHint") }}</p>
             </div>
           </div>
 
@@ -2352,7 +2352,7 @@ watch(rawProgressPercent, (percent) => {
                   </SelectItem>
                 </SelectContent>
               </Select>
-              <div v-if="textEncoding === 'auto' && preview?.effectiveEncoding" class="truncate text-px-11 text-muted-foreground" :title="t('tableImport.encodingDetected', { encoding: encodingLabel(preview.effectiveEncoding) })">
+              <div v-if="textEncoding === 'auto' && preview?.effectiveEncoding" class="truncate text-[11px] text-muted-foreground" :title="t('tableImport.encodingDetected', { encoding: encodingLabel(preview.effectiveEncoding) })">
                 {{ t("tableImport.encodingDetected", { encoding: encodingLabel(preview.effectiveEncoding) }) }}
               </div>
             </div>
@@ -2404,7 +2404,7 @@ watch(rawProgressPercent, (percent) => {
                 <input v-model="emptyStringAsNull" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
                 {{ t("tableImport.emptyStringAsNull") }}
               </label>
-              <p class="text-px-11 text-muted-foreground">{{ t("tableImport.emptyStringAsNullExcelHint") }}</p>
+              <p class="text-[11px] text-muted-foreground">{{ t("tableImport.emptyStringAsNullExcelHint") }}</p>
             </div>
           </div>
 
@@ -2417,7 +2417,7 @@ watch(rawProgressPercent, (percent) => {
                 {{ t("tableImport.updateExistingRows") }}
               </option>
             </select>
-            <p v-if="targetMode === 'existing' && !canSelectUpdateExisting" class="text-px-11 text-muted-foreground">
+            <p v-if="targetMode === 'existing' && !canSelectUpdateExisting" class="text-[11px] text-muted-foreground">
               {{ updateExistingDisabledReason }}
             </p>
           </div>
@@ -2427,7 +2427,7 @@ watch(rawProgressPercent, (percent) => {
               <input v-model="continueOnError" type="checkbox" data-testid="table-import-continue-on-error" class="h-3.5 w-3.5 accent-primary" />
               {{ t("tableImport.continueOnError") }}
             </label>
-            <p class="text-px-11 text-muted-foreground">{{ t("tableImport.continueOnErrorHint") }}</p>
+            <p class="text-[11px] text-muted-foreground">{{ t("tableImport.continueOnErrorHint") }}</p>
           </div>
 
           <div class="flex items-center gap-2">
@@ -2511,12 +2511,12 @@ watch(rawProgressPercent, (percent) => {
                 <Button size="sm" class="h-7 text-xs" :disabled="!mappingTemplateNameDraft.trim()" @click="saveMappingTemplate">{{ t("tableImport.templateSave") }}</Button>
                 <Button variant="outline" size="sm" class="h-7 text-xs" @click="savingMappingTemplate = false">{{ t("common.cancel") }}</Button>
               </div>
-              <div v-if="targetMode === 'existing' && appliedMappingTemplate && mappingTemplates.some((template) => template.name === appliedMappingTemplate)" class="flex items-center justify-between gap-2 border-b px-3 py-1 text-px-11 text-muted-foreground" data-template-applied>
+              <div v-if="targetMode === 'existing' && appliedMappingTemplate && mappingTemplates.some((template) => template.name === appliedMappingTemplate)" class="flex items-center justify-between gap-2 border-b px-3 py-1 text-[11px] text-muted-foreground" data-template-applied>
                 <span class="truncate">{{ t("tableImport.templateInUse", { name: appliedMappingTemplate }) }}</span>
                 <button type="button" data-action="delete-template" class="shrink-0 hover:text-destructive hover:underline" @click="deleteMappingTemplate(appliedMappingTemplate)">{{ t("tableImport.templateDelete") }}</button>
               </div>
               <div class="max-h-[320px] overflow-auto p-2">
-                <div class="grid items-center gap-2 border-b px-1 pb-1 text-px-11 font-medium text-muted-foreground" :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)]'">
+                <div class="grid items-center gap-2 border-b px-1 pb-1 text-[11px] font-medium text-muted-foreground" :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)]'">
                   <span>{{ t("tableImport.sourceColumn") }}</span>
                   <span>{{ t("tableImport.targetColumn") }}</span>
                   <span>{{ t("tableImport.generator") }}</span>
@@ -2575,7 +2575,7 @@ watch(rawProgressPercent, (percent) => {
 
                 <!-- 自定义生成列列表 -->
                 <div v-if="generatedColumns.length" class="mt-2 border-t pt-2 space-y-1">
-                  <div class="px-1 pb-1 text-px-11 font-medium text-muted-foreground">
+                  <div class="px-1 pb-1 text-[11px] font-medium text-muted-foreground">
                     {{ t("tableImport.generatedColumns") }}
                   </div>
                   <div
@@ -2641,13 +2641,13 @@ watch(rawProgressPercent, (percent) => {
                           :title="isSourceColumnSkipped(column) ? `${column} (${t('tableImport.skipColumn')})` : column"
                         >
                           {{ column }}
-                          <span v-if="columnGenerators[column]" class="ml-1 text-px-10 text-primary not-italic font-normal"> [{{ generatorBadgeLabel(columnGenerators[column]) }}] </span>
+                          <span v-if="columnGenerators[column]" class="ml-1 text-[10px] text-primary not-italic font-normal"> [{{ generatorBadgeLabel(columnGenerators[column]) }}] </span>
                         </span>
                       </th>
                       <th v-for="genCol in activeGeneratedColumns" :key="genCol.id" class="border-b border-r px-2 py-1.5 text-left font-medium transition-colors bg-muted/10">
                         <span class="block max-w-[140px] truncate text-primary font-medium" :title="`${genCol.targetColumn} (${generatorBadgeLabel(genCol.generator)})`">
                           {{ genCol.targetColumn }}
-                          <span class="ml-1 text-px-10 text-muted-foreground">[{{ generatorBadgeLabel(genCol.generator) }}]</span>
+                          <span class="ml-1 text-[10px] text-muted-foreground">[{{ generatorBadgeLabel(genCol.generator) }}]</span>
                         </span>
                       </th>
                     </tr>
@@ -2817,14 +2817,14 @@ watch(rawProgressPercent, (percent) => {
               </Button>
             </div>
             <div class="max-h-40 overflow-auto p-2" data-testid="table-import-failures">
-              <div v-for="(failure, index) in importFailures" :key="`${failure.table}-${failure.row}-${index}`" class="flex gap-2 rounded px-1 py-0.5 text-px-11 font-mono">
+              <div v-for="(failure, index) in importFailures" :key="`${failure.table}-${failure.row}-${index}`" class="flex gap-2 rounded px-1 py-0.5 text-[11px] font-mono">
                 <span class="shrink-0 text-amber-700 dark:text-amber-300">
                   <template v-if="failure.table">{{ t("tableImport.failureTable", { table: failure.table }) }} · </template>{{ t("tableImport.failureRow", { row: failure.row }) }}:
                 </span>
                 <span class="min-w-0 break-all text-foreground">{{ failure.error }}</span>
               </div>
             </div>
-            <p v-if="progress?.failuresTruncated" class="px-3 pb-2 text-px-11 text-amber-800 dark:text-amber-300">
+            <p v-if="progress?.failuresTruncated" class="px-3 pb-2 text-[11px] text-amber-800 dark:text-amber-300">
               {{ t("tableImport.failureListTruncated", { count: importFailures.length }) }}
             </p>
           </div>
@@ -2873,7 +2873,7 @@ watch(rawProgressPercent, (percent) => {
         <!-- FocusScope 压入全局焦点栈并暂停 Dialog 的焦点陷阱：否则 modal Dialog 会把焦点抢回对话框内，固定值输入框无法点击输入 -->
         <FocusScope v-if="generatorPickerOpen" :trapped="false" :loop="false">
           <div id="table-import-generator-options" role="listbox" :style="generatorPickerStyle" class="pointer-events-auto z-[9999] max-h-60 overflow-auto rounded-md border bg-popover p-1 shadow-md">
-            <div class="px-2 py-1 text-px-11 font-semibold text-muted-foreground">
+            <div class="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
               {{ t("tableImport.valueSource") }}
             </div>
             <button v-if="activeGeneratorColumn?.type === 'source'" type="button" role="option" class="flex h-7 w-full items-center rounded-sm px-2 text-left text-xs font-mono hover:bg-accent hover:text-accent-foreground" @click="selectGeneratorOption('')">

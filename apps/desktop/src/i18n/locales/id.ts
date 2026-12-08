@@ -8520,20 +8520,6 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
   },
   settings: {
-    typographyFontFamily: "Jenis huruf",
-    typographyResetAll: "Kembalikan semua font ke setelan bawaan",
-    typographyCategories: {
-      operation: "Teks antarmuka",
-      reading: "Teks bacaan",
-      code: "Kode",
-      data: "Data",
-    },
-    typographySamples: {
-      operation: "Kueri baru · Pohon objek · Pengaturan",
-      reading: "Pilih objek untuk melihat struktur dan data.",
-      code: "SELECT * FROM users;",
-      data: "Pesanan 1042 · 12.345,67 · Shanghai",
-    },
     historyRetentionLimit: "Retensi riwayat kueri",
     mcpHistoryRetentionLimit: "Retensi riwayat MCP",
     mcpHistoryRetentionDescription: "Mengontrol riwayat panggilan MCP secara independen dari riwayat SQL.",

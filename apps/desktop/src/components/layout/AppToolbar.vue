@@ -1209,13 +1209,13 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
               <Bot class="toolbar-action-icon h-4 w-4" :class="{ 'toolbar-action-icon--active': showAiPanel }" />
               <span
                 v-if="awaitingAiRunCount > 0"
-                class="absolute right-0.5 top-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-amber-500 px-0.5 text-px-8 font-semibold leading-none text-white"
+                class="absolute right-0.5 top-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-amber-500 px-0.5 text-[8px] font-semibold leading-none text-white"
                 :aria-label="t('ai.toolbarAwaitingConfirmation', { count: awaitingAiRunCount })"
                 :title="t('ai.toolbarAwaitingConfirmation', { count: awaitingAiRunCount })"
               >
                 {{ awaitingAiRunCount > 9 ? "9+" : awaitingAiRunCount }}
               </span>
-              <span v-else-if="activeAiRunCount > 0" class="absolute right-0.5 top-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-primary px-0.5 text-px-8 font-semibold leading-none text-primary-foreground">
+              <span v-else-if="activeAiRunCount > 0" class="absolute right-0.5 top-0.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-primary px-0.5 text-[8px] font-semibold leading-none text-primary-foreground">
                 {{ activeAiRunCount > 9 ? "9+" : activeAiRunCount }}
               </span>
               <span v-if="showAiPanel" class="toolbar-panel-status" aria-hidden="true" />

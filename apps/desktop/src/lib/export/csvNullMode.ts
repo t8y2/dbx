@@ -34,3 +34,14 @@ export function csvNullLiteralForMode(mode: CsvNullMode): string {
 export function queryResultCsvNullLiteral(): string {
   return "";
 }
+
+/**
+ * 网格导出时的 NULL 字面量（#16284）：查询结果一律写空字段，只有表数据导出
+ * 仍按 `csvNullMode` 决定是否写 `\N`。
+ *
+ * `context` 是 `DataGrid` 的可选 prop，查询标签页里的结果网格不传它，所以
+ * `undefined` 必须按「查询结果」处理；只有显式传 `table-data` 才走往返标记。
+ */
+export function csvNullLiteralForExportContext(context: "results" | "table-data" | undefined, mode: CsvNullMode): string {
+  return context === "table-data" ? csvNullLiteralForMode(mode) : queryResultCsvNullLiteral();
+}

@@ -382,6 +382,7 @@ async fn worker_process_exits_when_stdin_closes_during_active_query() {
             DuckDbWorkerExecuteParams {
                 sql: "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
                 database: None,
+                schema: None,
                 max_rows: Some(10),
                 preserve_insertion_order: false,
             },

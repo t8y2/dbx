@@ -148,6 +148,49 @@ pub fn init_script_attached_names(script: &str) -> Vec<String> {
     split_sql_statements(script).iter().filter_map(|statement| attached_name_from_attach_sql(statement)).collect()
 }
 
+/// Quotes a DuckDB SQL identifier by wrapping it in double quotes and doubling
+/// embedded double quotes.
+pub fn quote_duckdb_ident(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+/// Builds a `USE` statement for a DuckDB catalog and optional schema with safe
+/// identifier quoting.
+pub fn use_catalog_schema_sql(catalog: &str, schema: Option<&str>) -> String {
+    match schema.filter(|schema| !schema.trim().is_empty()) {
+        Some(schema) => format!("USE {}.{}", quote_duckdb_ident(catalog), quote_duckdb_ident(schema)),
+        None => format!("USE {}", quote_duckdb_ident(catalog)),
+    }
+}
+
+/// Returns true when a DuckDB statement explicitly changes the session's active
+/// database or schema (`USE ...`, `SET [LOCAL|SESSION|GLOBAL] schema|search_path ...`,
+/// `RESET [LOCAL|SESSION|GLOBAL] schema|search_path`).
+pub fn statement_changes_duckdb_session_namespace(sql: &str) -> bool {
+    let trimmed = strip_leading_comments(sql);
+    let mut words =
+        trimmed.split(|ch: char| ch.is_whitespace() || matches!(ch, ';' | '=')).filter(|token| !token.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if first.eq_ignore_ascii_case("USE") {
+        return words.next().is_some();
+    }
+    if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("RESET") {
+        let mut next = words.next();
+        if next.is_some_and(|word| {
+            word.eq_ignore_ascii_case("LOCAL")
+                || word.eq_ignore_ascii_case("SESSION")
+                || word.eq_ignore_ascii_case("GLOBAL")
+        }) {
+            next = words.next();
+        }
+        return next
+            .is_some_and(|word| word.eq_ignore_ascii_case("schema") || word.eq_ignore_ascii_case("search_path"));
+    }
+    false
+}
+
 /// Attached-database names for a connection: the configured attach list plus
 /// aliases attached by the connection init script (case-insensitive dedup).
 pub fn config_attached_names(config: &ConnectionConfig) -> Vec<String> {

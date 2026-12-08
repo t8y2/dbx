@@ -10238,6 +10238,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "Создать",
     newDatabaseCreated: "Создана база данных «{name}»",
     newDatabaseFailed: "Не удалось создать базу данных: {message}",
+    mysqlDisableAutocommit: "Отключить автокоммит",
+    mysqlDisableAutocommitHint: "Ускоряет массовую запись. После завершения выполнения DBX фиксирует незафиксированные изменения. DDL и COMMIT в файле по-прежнему могут выполнить фиксацию досрочно.",
   },
   sqlFileTree: {
     moveDockLeft: "Переместить панель SQL-файлов влево",

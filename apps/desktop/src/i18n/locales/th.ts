@@ -10578,6 +10578,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "สร้าง",
     newDatabaseCreated: "สร้างฐานข้อมูล «{name}» แล้ว",
     newDatabaseFailed: "ไม่สามารถสร้างฐานข้อมูล: {message}",
+    mysqlDisableAutocommit: "ปิดการคอมมิทอัตโนมัติ",
+    mysqlDisableAutocommitHint: "ช่วยให้การเขียนข้อมูลจำนวนมากเร็วขึ้น หลังจากดำเนินการเสร็จสิ้น DBX จะคอมมิทการเปลี่ยนแปลงที่ยังไม่ได้คอมมิท DDL และ COMMIT ในไฟล์ยังอาจถูกคอมมิทล่วงหน้าได้",
   },
   sqlFileTree: {
     moveDockLeft: "ย้ายแผงไฟล์ SQL ไปด้านซ้าย",

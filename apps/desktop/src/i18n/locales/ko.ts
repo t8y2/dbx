@@ -8783,6 +8783,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "만들기",
     newDatabaseCreated: "데이터베이스 '{name}'이(가) 생성되었습니다",
     newDatabaseFailed: "데이터베이스를 생성할 수 없습니다: {message}",
+    mysqlDisableAutocommit: "자동 커밋 비활성화",
+    mysqlDisableAutocommitHint: "대량 쓰기 속도를 높입니다. 실행이 끝나면 DBX가 아직 커밋되지 않은 변경 사항을 커밋합니다. 파일의 DDL 및 COMMIT은 여전히 조기에 커밋될 수 있습니다.",
   },
   sqlFileTree: {
     moveDockLeft: "SQL 파일 패널을 왼쪽으로 이동",

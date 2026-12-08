@@ -7173,6 +7173,8 @@ export default withEnglishFallback({
     totalFiles: "{count} dosya",
     executeSuccess: "SQL dosyası başarıyla çalıştırıldı",
     completedWithErrors: "Çalıştırma tamamlandı: {succeeded} başarılı, {failed} başarısız",
+    mysqlDisableAutocommit: "Otomatik commit'i kapat",
+    mysqlDisableAutocommitHint: "Toplu yazma işlemlerini hızlandırır. Yürütme sona erdiğinde DBX, henüz commit edilmemiş değişiklikleri commit eder. Dosyadaki DDL ve COMMIT ifadeleri yine de erken commit edilebilir.",
   },
   sqlFileTree: {
     moveDockLeft: "SQL dosyaları panelini sola taşı",

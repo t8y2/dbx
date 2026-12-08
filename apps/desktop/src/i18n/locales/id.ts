@@ -7995,6 +7995,8 @@ export default withEnglishFallback({
     totalFiles: "{count} file",
     executeSuccess: "File SQL berhasil dijalankan",
     completedWithErrors: "Eksekusi selesai: {succeeded} berhasil, {failed} gagal",
+    mysqlDisableAutocommit: "Nonaktifkan autocommit",
+    mysqlDisableAutocommitHint: "Mempercepat penulisan massal. Setelah eksekusi selesai, DBX melakukan commit atas perubahan yang belum di-commit. DDL dan COMMIT dalam file masih dapat melakukan commit lebih awal.",
   },
   sqlFileTree: {
     moveDockLeft: "Pindahkan panel file SQL ke kiri",

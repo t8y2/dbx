@@ -9084,6 +9084,8 @@ export default withEnglishFallback({
       reading: "Lendo o arquivo SQL",
       executing: "Executando SQL",
     },
+    mysqlDisableAutocommit: "Desativar autocommit",
+    mysqlDisableAutocommitHint: "Acelera gravações em massa. Após a execução, o DBX confirma as alterações ainda não confirmadas. DDL e COMMIT no arquivo ainda podem ser confirmados antecipadamente.",
   },
   marketplace: {
     viewGrid: "Ver em grade",

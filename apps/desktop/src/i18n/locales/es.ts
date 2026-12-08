@@ -8994,6 +8994,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "Crear",
     newDatabaseCreated: "Se ha creado la base de datos «{name}»",
     newDatabaseFailed: "No se pudo crear la base de datos: {message}",
+    mysqlDisableAutocommit: "Desactivar autocommit",
+    mysqlDisableAutocommitHint: "Acelera las escrituras masivas. Al finalizar la ejecución, DBX confirma los cambios pendientes. Las sentencias DDL y COMMIT del archivo aún podrían confirmarse antes de tiempo.",
   },
   diff: {
     additionalSchemas: "Comparar también estos esquemas",

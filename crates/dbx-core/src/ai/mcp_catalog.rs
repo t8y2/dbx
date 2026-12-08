@@ -218,6 +218,7 @@ pub const TOOLS: &[McpToolDescriptor] = &[
         McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: &[] },
     ),
     tool("dbx_add_connection", "admin.connections", Write, McpCoverage::None),
+    tool("dbx_update_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_duplicate_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_remove_connection", "admin.connections", Full, McpCoverage::None),
     tool("dbx_plugin_list", "plugin.router", Read, McpCoverage::None),

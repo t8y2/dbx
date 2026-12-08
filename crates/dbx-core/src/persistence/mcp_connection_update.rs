@@ -1,0 +1,715 @@
+//! Transactional MCP credential updates for saved connections.
+//!
+//! Supports updating `username` and/or `password` on a single connection by ID
+//! or batch-refreshing matching in-scope connections by host (with optional
+//! port and database type filters). Every mutation re-validates the live MCP
+//! policy, tool allowlist, and connection/group scope inside the SQLite
+//! `IMMEDIATE` transaction, preserves all non-credential fields and unrelated
+//! secrets (JDBC URLs, driver JAR paths, SSH/proxy tunnels, sidebar groups,
+//! and MCP policies), and never echoes raw passwords in outputs or `Debug` logs.
+use std::fmt;
+
+use super::*;
+
+const MCP_UPDATE_CONNECTION_TOOL: &str = "dbx_update_connection";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum McpConnectionCredentialTarget {
+    #[serde(rename_all = "camelCase")]
+    ConnectionId { connection_id: String },
+    #[serde(rename_all = "camelCase")]
+    Host {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        db_type: Option<DatabaseType>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConnectionCredentialUpdate {
+    pub target: McpConnectionCredentialTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for McpConnectionCredentialUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpConnectionCredentialUpdate")
+            .field("target", &self.target)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUpdatedConnectionSummary {
+    pub id: String,
+    pub name: String,
+    pub db_type: DatabaseType,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    pub username: String,
+    pub username_updated: bool,
+    pub password_updated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSkippedConnectionSummary {
+    pub id: String,
+    pub name: String,
+    pub db_type: DatabaseType,
+    pub host: String,
+    pub port: u16,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUpdateConnectionsResult {
+    pub updated: Vec<McpUpdatedConnectionSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<McpSkippedConnectionSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpCredentialUpdateOutcome {
+    pub result: McpUpdateConnectionsResult,
+    pub updated_configs: Vec<ConnectionConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub enum McpCredentialUpdateAttempt {
+    Applied(McpCredentialUpdateOutcome),
+    NeedsReplan,
+}
+
+#[derive(Debug, Clone)]
+enum NormalizedCredentialTarget {
+    ConnectionId(String),
+    Host { host: String, port: Option<u16>, db_type: Option<DatabaseType> },
+}
+
+fn validate_and_normalize_update(
+    update: &McpConnectionCredentialUpdate,
+) -> Result<(NormalizedCredentialTarget, Option<String>, Option<String>), String> {
+    if update.username.is_none() && update.password.is_none() {
+        return Err("INVALID_ARGUMENTS: at least one of username or password must be provided".to_string());
+    }
+    let target = match &update.target {
+        McpConnectionCredentialTarget::ConnectionId { connection_id } => {
+            let trimmed = connection_id.trim();
+            if trimmed.is_empty() {
+                return Err("INVALID_ARGUMENTS: connection_id must not be empty".to_string());
+            }
+            NormalizedCredentialTarget::ConnectionId(trimmed.to_string())
+        }
+        McpConnectionCredentialTarget::Host { host, port, db_type } => {
+            let trimmed = host.trim();
+            if trimmed.is_empty() {
+                return Err("INVALID_ARGUMENTS: host must not be empty".to_string());
+            }
+            NormalizedCredentialTarget::Host { host: trimmed.to_string(), port: *port, db_type: *db_type }
+        }
+    };
+    Ok((target, update.username.clone(), update.password.clone()))
+}
+
+fn load_mcp_policies_for_update_in_tx(
+    tx: &Transaction<'_>,
+) -> Result<(McpGlobalPolicy, crate::mcp_access::McpAccessPolicy), String> {
+    let settings_json: Option<String> = tx
+        .query_row("SELECT settings_json FROM app_settings WHERE id = 1", [], |row| row.get(0))
+        .optional()
+        .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: {error}"))?;
+    let settings = match settings_json {
+        Some(json) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&json)
+            .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: invalid app settings JSON: {error}"))?,
+        None => serde_json::Map::new(),
+    };
+    let policy = match settings.get(MCP_GLOBAL_POLICY_KEY) {
+        Some(value) => serde_json::from_value::<McpGlobalPolicy>(value.clone())
+            .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: invalid MCP policy: {error}"))?
+            .normalized(),
+        None => McpGlobalPolicy::default(),
+    };
+    let access = match saved_mcp_access_policy(&settings).map_err(|error| format!("MCP_POLICY_UNAVAILABLE: {error}"))? {
+        Some(access) => access,
+        None => crate::mcp_access::McpAccessPolicy::from_v1(&policy),
+    };
+    Ok((policy, access))
+}
+
+fn ensure_mcp_credential_update_policy_in_tx(
+    policy: &McpGlobalPolicy,
+    access: &crate::mcp_access::McpAccessPolicy,
+) -> Result<(), String> {
+    if policy.read_only {
+        return Err(
+            "MCP_READ_ONLY: DBX global MCP read-only mode is enabled. Connection changes are blocked.".to_string()
+        );
+    }
+    if access.default_access < crate::mcp_access::McpAccessLevel::Write {
+        return Err(format!(
+            "MCP_READ_ONLY: Tool \"{MCP_UPDATE_CONNECTION_TOOL}\" is above the effective global DBX MCP access level."
+        ));
+    }
+    let tool_allowed_v1 = policy
+        .allowed_tool_names
+        .as_ref()
+        .is_none_or(|allowed| allowed.iter().any(|name| name == MCP_UPDATE_CONNECTION_TOOL));
+    let tool_allowed_v2 = access
+        .allowed_tool_names
+        .as_ref()
+        .is_none_or(|allowed| allowed.iter().any(|name| name == MCP_UPDATE_CONNECTION_TOOL));
+    if !tool_allowed_v1 || !tool_allowed_v2 {
+        return Err(format!(
+            "TOOL_OUT_OF_SCOPE: Tool \"{MCP_UPDATE_CONNECTION_TOOL}\" is not allowed by DBX MCP settings."
+        ));
+    }
+    Ok(())
+}
+
+fn load_group_paths_for_mcp_policies_in_tx(
+    tx: &Transaction<'_>,
+    policy: &McpGlobalPolicy,
+    access: &crate::mcp_access::McpAccessPolicy,
+) -> Result<HashMap<String, crate::mcp_policy::McpConnectionGroupPath>, String> {
+    let uses_groups = crate::mcp_policy::policy_uses_connection_groups(policy)
+        || access.rules.keys().any(|target| matches!(target, crate::mcp_access::McpRuleTarget::Group { .. }));
+    if !uses_groups {
+        return Ok(HashMap::new());
+    }
+    let layout_json: Option<String> = tx
+        .query_row("SELECT layout_json FROM sidebar_layout WHERE id = 1", [], |row| row.get(0))
+        .optional()
+        .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: {error}"))?;
+    layout_json
+        .map(|json| {
+            let layout = serde_json::from_str(&json)
+                .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: invalid sidebar layout JSON: {error}"))?;
+            crate::mcp_policy::connection_group_paths(&layout)
+                .map_err(|error| format!("MCP_POLICY_UNAVAILABLE: {error}"))
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn connection_allowed_for_mcp_credential_update(
+    policy: &McpGlobalPolicy,
+    access: &crate::mcp_access::McpAccessPolicy,
+    group_path: Option<&crate::mcp_policy::McpConnectionGroupPath>,
+    connection_id: &str,
+) -> bool {
+    if !crate::mcp_policy::policy_allows_connection(policy, group_path, connection_id) {
+        return false;
+    }
+    let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
+    let resolved = access.resolve(group_ids, connection_id, None);
+    if !resolved.visible || resolved.level == crate::mcp_access::McpAccessLevel::None {
+        return false;
+    }
+    access
+        .toolset_ceiling(connection_id, "admin.connections")
+        .is_none_or(|ceiling| ceiling >= crate::mcp_access::McpAccessLevel::Write)
+}
+
+fn normalize_host_for_match(host: &str) -> String {
+    host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+}
+
+fn parse_jdbc_endpoint_for_matching(url: &str) -> Option<(String, Option<u16>)> {
+    if let Some((host, port)) = dbx_types::models::connection::parse_jdbc_host_port(url) {
+        return Some((host, Some(port)));
+    }
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("jdbc:") {
+        &trimmed["jdbc:".len()..]
+    } else if lower.starts_with("jdbcx:") {
+        &trimmed["jdbcx:".len()..]
+    } else {
+        return None;
+    };
+    let scheme_end = rest.find("://")?;
+    let after_scheme = &rest[scheme_end + 3..];
+    let authority = after_scheme.split(&['/', '?', ';'][..]).next().unwrap_or(after_scheme);
+    let host_port = match authority.rfind('@') {
+        Some(index) => &authority[index + 1..],
+        None => authority,
+    };
+    if host_port.is_empty() || host_port.contains(',') {
+        return None;
+    }
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        let close = bracketed.find(']')?;
+        let host = &bracketed[..close];
+        if host.is_empty() {
+            return None;
+        }
+        let port = bracketed[close + 1..].strip_prefix(':').and_then(|value| value.parse::<u16>().ok());
+        return Some((host.to_string(), port));
+    }
+    if let Some((host, port_str)) = host_port.rsplit_once(':') {
+        if let Ok(port) = port_str.parse::<u16>() {
+            return (!host.is_empty()).then(|| (host.to_string(), Some(port)));
+        }
+    }
+    (!host_port.contains(':')).then(|| (host_port.to_string(), None))
+}
+
+fn parse_external_url_host_port(
+    external_config: Option<&serde_json::Value>,
+    keys: &[&str],
+) -> Option<(String, Option<u16>)> {
+    let external = external_config?;
+    let raw = keys.iter().find_map(|key| external.get(*key).and_then(serde_json::Value::as_str))?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?.to_string();
+    Some((host, parsed.port_or_known_default()))
+}
+
+fn resolve_connection_endpoint_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    config: &ConnectionConfig,
+) -> Result<Option<(String, Option<u16>)>, String> {
+    if config.db_type == DatabaseType::Jdbc {
+        let connection_string =
+            get_secret_in_tx(tx, codec, &config.id, "connection_string")?.or_else(|| config.connection_string.clone());
+        if let Some(url) = connection_string.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            if let Some((host, port)) = parse_jdbc_endpoint_for_matching(url) {
+                let port = port.or((config.port != 0).then_some(config.port));
+                return Ok(Some((host, port)));
+            }
+        }
+        let host = config.host.trim();
+        return Ok((!host.is_empty()).then(|| (host.to_string(), (config.port != 0).then_some(config.port))));
+    }
+
+    if config.db_type == DatabaseType::SqlServer && !config.host.trim().is_empty() {
+        let (host, parsed_port) = dbx_types::models::connection::normalize_sqlserver_host_port(&config.host);
+        if !host.is_empty() {
+            return Ok(Some((host, parsed_port.or(Some(config.port)))));
+        }
+    }
+
+    let trimmed_host = config.host.trim();
+    if !trimmed_host.is_empty() {
+        return Ok(Some((trimmed_host.to_string(), Some(config.port))));
+    }
+
+    match config.db_type {
+        DatabaseType::MongoDb => {
+            let connection_string = get_secret_in_tx(tx, codec, &config.id, "connection_string")?
+                .or_else(|| config.connection_string.clone());
+            Ok(connection_string
+                .as_deref()
+                .and_then(dbx_types::models::connection::parse_mongo_first_host)
+                .map(|(host, port)| (host, Some(port))))
+        }
+        DatabaseType::Nacos | DatabaseType::Consul => {
+            Ok(parse_external_url_host_port(config.external_config.as_ref(), &["serverAddr", "server_addr"]))
+        }
+        DatabaseType::MessageQueue => {
+            Ok(parse_external_url_host_port(config.external_config.as_ref(), &["adminUrl", "admin_url"]))
+        }
+        DatabaseType::Mqtt => {
+            let Some(external) = config.external_config.as_ref() else {
+                return Ok(None);
+            };
+            let Some(host) = external.get("host").and_then(serde_json::Value::as_str).map(str::trim) else {
+                return Ok(None);
+            };
+            if host.is_empty() {
+                return Ok(None);
+            }
+            let port =
+                external.get("port").and_then(serde_json::Value::as_u64).and_then(|value| u16::try_from(value).ok());
+            Ok(Some((host.to_string(), port.or(Some(1883)))))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn effective_username_for_summary(config: &ConnectionConfig) -> String {
+    if !config.username.is_empty() {
+        return config.username.clone();
+    }
+    match config.db_type {
+        DatabaseType::Nacos => nacos_auth_object(config.external_config.as_ref())
+            .filter(|auth| auth.get("kind").and_then(serde_json::Value::as_str) == Some("usernamePassword"))
+            .and_then(|auth| auth.get("username").and_then(serde_json::Value::as_str))
+            .unwrap_or_default()
+            .to_string(),
+        DatabaseType::Mqtt => config
+            .external_config
+            .as_ref()
+            .and_then(|external| external.get("auth"))
+            .and_then(serde_json::Value::as_object)
+            .filter(|auth| mqtt_auth_kind_carries_password(auth))
+            .and_then(|auth| auth.get("username").and_then(serde_json::Value::as_str))
+            .unwrap_or_default()
+            .to_string(),
+        DatabaseType::MessageQueue => mq_auth_object(config.external_config.as_ref())
+            .filter(|auth| mq_auth_kind(auth) == Some("basic"))
+            .and_then(|auth| auth.get("username").and_then(serde_json::Value::as_str))
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn apply_credential_update_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    config: &mut ConnectionConfig,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> Result<(), String> {
+    let mut config_json_dirty = false;
+    let is_mq_basic_auth = config.db_type == DatabaseType::MessageQueue
+        && mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("basic");
+    let is_nacos_password_auth = config.db_type == DatabaseType::Nacos
+        && nacos_auth_object(config.external_config.as_ref())
+            .and_then(|auth| auth.get("kind").and_then(serde_json::Value::as_str))
+            == Some("usernamePassword");
+    let is_mqtt_password_auth = config.db_type == DatabaseType::Mqtt
+        && config
+            .external_config
+            .as_ref()
+            .and_then(|external| external.get("auth"))
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(mqtt_auth_kind_carries_password);
+
+    if let Some(new_username) = username {
+        if is_mq_basic_auth {
+            if let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) {
+                auth.insert("username".to_string(), serde_json::Value::String(new_username.to_string()));
+            }
+        } else {
+            config.username = new_username.to_string();
+            if is_nacos_password_auth {
+                if let Some(auth) = nacos_auth_object_mut(config.external_config.as_mut()) {
+                    auth.insert("username".to_string(), serde_json::Value::String(new_username.to_string()));
+                }
+            } else if is_mqtt_password_auth {
+                if let Some(auth) = config
+                    .external_config
+                    .as_mut()
+                    .and_then(|external| external.get_mut("auth"))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    auth.insert("username".to_string(), serde_json::Value::String(new_username.to_string()));
+                }
+            }
+        }
+        config_json_dirty = true;
+    }
+
+    if config_json_dirty {
+        let sanitized = sanitized_connection_config(config);
+        let updated_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
+        tx.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![updated_json, config.id])
+            .map_err(|error| error.to_string())?;
+    }
+
+    if let Some(new_password) = password {
+        if is_mq_basic_auth {
+            persist_secret_in_tx(tx, codec, &config.id, MQ_AUTH_PASSWORD_KEY, new_password)?;
+        } else {
+            persist_secret_in_tx(tx, codec, &config.id, "password", new_password)?;
+            if is_nacos_password_auth {
+                persist_secret_in_tx(tx, codec, &config.id, NACOS_AUTH_PASSWORD_KEY, new_password)?;
+            } else if is_mqtt_password_auth {
+                persist_secret_in_tx(tx, codec, &config.id, MQTT_AUTH_PASSWORD_KEY, new_password)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+impl Storage {
+    /// Preview the in-scope saved connection IDs that would be mutated by an
+    /// MCP credential update. Used by `dbx-web` before acquiring a PL/SQL debug
+    /// mutation permit for batch host updates.
+    pub async fn preview_mcp_credential_update_ids(
+        &self,
+        update: &McpConnectionCredentialUpdate,
+    ) -> Result<Vec<String>, String> {
+        let (target, _, password) = validate_and_normalize_update(update)?;
+        let writes_password = password.as_deref().is_some_and(|value| !value.is_empty());
+        let codec = self.secret_codec_for_write(false).await?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
+            let (policy, access) = load_mcp_policies_for_update_in_tx(&tx)?;
+            ensure_mcp_credential_update_policy_in_tx(&policy, &access)?;
+            let group_paths = load_group_paths_for_mcp_policies_in_tx(&tx, &policy, &access)?;
+            match target {
+                NormalizedCredentialTarget::ConnectionId(connection_id) => {
+                    if !connection_allowed_for_mcp_credential_update(
+                        &policy,
+                        &access,
+                        group_paths.get(&connection_id),
+                        &connection_id,
+                    ) {
+                        return Err(format!(
+                            "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by the current DBX MCP policy"
+                        ));
+                    }
+                    Ok(vec![connection_id])
+                }
+                NormalizedCredentialTarget::Host { host, port, db_type } => {
+                    let normalized_host = normalize_host_for_match(&host);
+                    let rows = {
+                        let mut stmt = tx
+                            .prepare("SELECT id, config_json FROM connections ORDER BY rowid ASC")
+                            .map_err(|error| error.to_string())?;
+                        let rows = stmt
+                            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                            .map_err(|error| error.to_string())?;
+                        rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?
+                    };
+                    let mut ids = Vec::new();
+                    for (id, json) in rows {
+                        let Ok(config) = serde_json::from_str::<ConnectionConfig>(&json) else {
+                            continue;
+                        };
+                        if !connection_allowed_for_mcp_credential_update(
+                            &policy,
+                            &access,
+                            group_paths.get(&id),
+                            &id,
+                        ) {
+                            continue;
+                        }
+                        if db_type.is_some_and(|expected| config.db_type != expected) {
+                            continue;
+                        }
+                        let Some((resolved_host, resolved_port)) =
+                            resolve_connection_endpoint_in_tx(&tx, &codec, &config)?
+                        else {
+                            continue;
+                        };
+                        if normalize_host_for_match(&resolved_host) != normalized_host {
+                            continue;
+                        }
+                        if port.is_some_and(|expected| resolved_port != Some(expected)) {
+                            continue;
+                        }
+                        if writes_password && !config.save_password {
+                            continue;
+                        }
+                        ids.push(id);
+                    }
+                    Ok(ids)
+                }
+            }
+        })
+        .await
+    }
+
+    pub async fn update_connection_credentials_for_mcp(
+        &self,
+        update: McpConnectionCredentialUpdate,
+    ) -> Result<McpCredentialUpdateOutcome, String> {
+        match self.update_connection_credentials_for_mcp_guarded(update, None).await? {
+            McpCredentialUpdateAttempt::Applied(outcome) => Ok(outcome),
+            McpCredentialUpdateAttempt::NeedsReplan => {
+                Err("CONNECTION_SAVE_ERROR: unguarded credential update unexpectedly requested replan".to_string())
+            }
+        }
+    }
+
+    /// Update saved credentials for one connection or a host-matched batch in a
+    /// single SQLite `IMMEDIATE` transaction. When `allowed_target_ids` is
+    /// provided (used by `dbx-web` after claiming a PL/SQL debug permit), any
+    /// newly matching connection ID outside that set rolls back cleanly and
+    /// returns `NeedsReplan`.
+    pub async fn update_connection_credentials_for_mcp_guarded(
+        &self,
+        update: McpConnectionCredentialUpdate,
+        allowed_target_ids: Option<HashSet<String>>,
+    ) -> Result<McpCredentialUpdateAttempt, String> {
+        let (target, username, password) = validate_and_normalize_update(&update)?;
+        let writes_password = password.as_deref().is_some_and(|value| !value.is_empty());
+        let codec = self.secret_codec_for_write(writes_password).await?;
+
+        let tx_outcome = self
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                let (policy, access) = load_mcp_policies_for_update_in_tx(&tx)?;
+                ensure_mcp_credential_update_policy_in_tx(&policy, &access)?;
+                let group_paths = load_group_paths_for_mcp_policies_in_tx(&tx, &policy, &access)?;
+
+                let mut updated = Vec::new();
+                let mut skipped = Vec::new();
+
+                match target {
+                    NormalizedCredentialTarget::ConnectionId(connection_id) => {
+                        if !connection_allowed_for_mcp_credential_update(
+                            &policy,
+                            &access,
+                            group_paths.get(&connection_id),
+                            &connection_id,
+                        ) {
+                            return Err(format!(
+                                "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by the current DBX MCP policy"
+                            ));
+                        }
+                        if allowed_target_ids.as_ref().is_some_and(|allowed| !allowed.contains(&connection_id)) {
+                            return Ok(None);
+                        }
+                        let raw_json = tx
+                            .query_row("SELECT config_json FROM connections WHERE id = ?1", [&connection_id], |row| {
+                                row.get::<_, String>(0)
+                            })
+                            .optional()
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| {
+                                format!("CONNECTION_NOT_FOUND: connection '{connection_id}' was not found")
+                            })?;
+                        let mut config: ConnectionConfig =
+                            serde_json::from_str(&raw_json).map_err(|error| error.to_string())?;
+                        if writes_password && !config.save_password {
+                            return Err(format!(
+                                "PASSWORD_SAVE_DISABLED: connection '{}' has save_password disabled; password cannot be persisted",
+                                config.name
+                            ));
+                        }
+                        let (display_host, display_port) =
+                            resolve_connection_endpoint_in_tx(&tx, &codec, &config)?
+                                .map(|(h, p)| (h, p.unwrap_or(config.port)))
+                                .unwrap_or_else(|| (config.host.clone(), config.port));
+                        apply_credential_update_in_tx(
+                            &tx,
+                            &codec,
+                            &mut config,
+                            username.as_deref(),
+                            password.as_deref(),
+                        )?;
+                        updated.push(McpUpdatedConnectionSummary {
+                            id: config.id.clone(),
+                            name: config.name.clone(),
+                            db_type: config.db_type,
+                            host: display_host,
+                            port: display_port,
+                            database: config.database.clone(),
+                            username: effective_username_for_summary(&config),
+                            username_updated: username.is_some(),
+                            password_updated: password.is_some(),
+                        });
+                    }
+                    NormalizedCredentialTarget::Host { host, port, db_type } => {
+                        let normalized_host = normalize_host_for_match(&host);
+                        let rows = {
+                            let mut stmt = tx
+                                .prepare("SELECT id, config_json FROM connections ORDER BY rowid ASC")
+                                .map_err(|error| error.to_string())?;
+                            let rows = stmt
+                                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                                .map_err(|error| error.to_string())?;
+                            rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?
+                        };
+                        for (id, raw_json) in rows {
+                            let Ok(mut config) = serde_json::from_str::<ConnectionConfig>(&raw_json) else {
+                                continue;
+                            };
+                            if !connection_allowed_for_mcp_credential_update(
+                                &policy,
+                                &access,
+                                group_paths.get(&id),
+                                &id,
+                            ) {
+                                continue;
+                            }
+                            if db_type.is_some_and(|expected| config.db_type != expected) {
+                                continue;
+                            }
+                            let Some((resolved_host, resolved_port)) =
+                                resolve_connection_endpoint_in_tx(&tx, &codec, &config)?
+                            else {
+                                continue;
+                            };
+                            if normalize_host_for_match(&resolved_host) != normalized_host {
+                                continue;
+                            }
+                            if port.is_some_and(|expected| resolved_port != Some(expected)) {
+                                continue;
+                            }
+                            let display_port = resolved_port.unwrap_or(config.port);
+                            if writes_password && !config.save_password {
+                                skipped.push(McpSkippedConnectionSummary {
+                                    id: config.id.clone(),
+                                    name: config.name.clone(),
+                                    db_type: config.db_type,
+                                    host: resolved_host,
+                                    port: display_port,
+                                    reason: "save_password is disabled".to_string(),
+                                });
+                                continue;
+                            }
+                            if allowed_target_ids.as_ref().is_some_and(|allowed| !allowed.contains(&id)) {
+                                return Ok(None);
+                            }
+                            apply_credential_update_in_tx(
+                                &tx,
+                                &codec,
+                                &mut config,
+                                username.as_deref(),
+                                password.as_deref(),
+                            )?;
+                            updated.push(McpUpdatedConnectionSummary {
+                                id: config.id.clone(),
+                                name: config.name.clone(),
+                                db_type: config.db_type,
+                                host: resolved_host,
+                                port: display_port,
+                                database: config.database.clone(),
+                                username: effective_username_for_summary(&config),
+                                username_updated: username.is_some(),
+                                password_updated: password.is_some(),
+                            });
+                        }
+                    }
+                }
+
+                tx.commit().map_err(|error| error.to_string())?;
+                Ok(Some(McpUpdateConnectionsResult { updated, skipped }))
+            })
+            .await?;
+
+        let Some(result) = tx_outcome else {
+            return Ok(McpCredentialUpdateAttempt::NeedsReplan);
+        };
+
+        let updated_configs = if result.updated.is_empty() {
+            Vec::new()
+        } else {
+            let updated_ids: HashSet<&str> = result.updated.iter().map(|item| item.id.as_str()).collect();
+            self.load_connections()
+                .await?
+                .into_iter()
+                .filter(|connection| updated_ids.contains(connection.id.as_str()))
+                .collect()
+        };
+
+        Ok(McpCredentialUpdateAttempt::Applied(McpCredentialUpdateOutcome { result, updated_configs }))
+    }
+}

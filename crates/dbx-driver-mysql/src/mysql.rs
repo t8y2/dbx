@@ -2306,6 +2306,12 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             Err(err) => err,
         };
 
+        // An expired password rejection (1862 / 1820) cannot be resolved by charset or
+        // setup-statement fallbacks; fail fast so the caller can prompt for a password reset.
+        if is_mysql_password_expired_error(&error) {
+            return Err(error);
+        }
+
         if let Some(charset_url) = mysql_legacy_charset_fallback_url(&retry_url, &error) {
             log::info!("MySQL server does not support the built-in utf8mb4 charset; retrying with charset=utf8");
             let charset_pool = create_pool(
@@ -3496,6 +3502,254 @@ fn mysql_error_should_retry_with_legacy_eof(error: &str) -> bool {
 fn mysql_error_should_retry_without_tcp_keepalive(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("bad file descriptor") && error.contains("os error 9")
+}
+
+/// Returns `true` when `error` reports that the MySQL account's password has expired
+/// (`ERROR 1862` on handshake or `ERROR 1820` in sandbox mode).
+pub fn is_mysql_password_expired_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("error 1862")
+        || lower.contains("(1862)")
+        || lower.contains("er_must_change_password_login")
+        || lower.contains("your password has expired")
+        || lower.contains("error 1820")
+        || lower.contains("(1820)")
+        || lower.contains("er_must_change_password")
+        || lower.contains("you must reset your password using alter user")
+        || lower.contains("you must set password before executing this statement")
+}
+
+fn mysql_error_requires_current_password(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("error 3892")
+        || lower.contains("(3892)")
+        || lower.contains("er_missing_current_password")
+        || lower.contains("current password needs to be specified in the replace clause")
+}
+
+fn mysql_error_should_fallback_set_password(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("error 1064")
+        || lower.contains("(1064)")
+        || lower.contains("you have an error in your sql syntax")
+        || lower.contains("unknown command")
+}
+
+fn mysql_error_should_fallback_plain_set_password(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("error 1064")
+        || lower.contains("(1064)")
+        || lower.contains("error 1305")
+        || lower.contains("(1305)")
+        || lower.contains("does not exist")
+        || lower.contains("you have an error in your sql syntax")
+}
+
+fn quote_mysql_password_literal(password: &str) -> Result<String, String> {
+    if password.contains('\0') {
+        return Err("MySQL password cannot contain NUL characters".to_string());
+    }
+    let mut escaped = String::with_capacity(password.len() + 2);
+    escaped.push('\'');
+    for ch in password.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' => escaped.push_str("\\'"),
+            '\r' => escaped.push_str("\\r"),
+            '\n' => escaped.push_str("\\n"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped.push('\'');
+    Ok(escaped)
+}
+
+const EXPIRED_PASSWORD_SANDBOX_MAX_ALLOWED_PACKET: usize = 4 * 1024 * 1024;
+const EXPIRED_PASSWORD_SANDBOX_WAIT_TIMEOUT_SECS: usize = 30;
+
+fn build_expired_password_sandbox_opts(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    eof_mode: MySqlEofMode,
+    tcp_keepalive_mode: MySqlTcpKeepaliveMode,
+) -> Result<(mysql_async::OptsBuilder, Option<String>), String> {
+    let tls_url = mysql_tls_url(url)?;
+    let opts =
+        mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
+    let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
+    let base_ssl_opts = opts.ssl_opts().cloned();
+    let url_password = opts.pass().map(ToOwned::to_owned);
+    // Pre-seed max_allowed_packet and wait_timeout with prefer_socket=false and empty
+    // init/setup so mysql_async::Conn::new sends zero post-auth queries in sandbox mode
+    // (any SELECT/SET/USE in sandbox mode fails with ERROR 1820).
+    let mut builder = mysql_async::OptsBuilder::from_opts(opts)
+        .ip_or_hostname(tcp_host)
+        .db_name(None::<String>)
+        .stmt_cache_size(0)
+        .prefer_socket(false)
+        .max_allowed_packet(Some(EXPIRED_PASSWORD_SANDBOX_MAX_ALLOWED_PACKET))
+        .wait_timeout(Some(EXPIRED_PASSWORD_SANDBOX_WAIT_TIMEOUT_SECS))
+        .init(Vec::<String>::new())
+        .setup(Vec::<String>::new())
+        .tcp_keepalive(tcp_keepalive_mode.duration())
+        .deprecate_eof(eof_mode.deprecate_eof())
+        .can_handle_expired_passwords(true);
+    if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.files)? {
+        builder = builder.ssl_opts(ssl_opts);
+    }
+    Ok((builder, url_password))
+}
+
+async fn connect_expired_password_sandbox_attempt(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    timeout: Duration,
+    eof_mode: MySqlEofMode,
+    tcp_keepalive_mode: MySqlTcpKeepaliveMode,
+) -> Result<(mysql_async::Conn, Option<String>), String> {
+    let (builder, url_password) = build_expired_password_sandbox_opts(url, ca_cert_path, eof_mode, tcp_keepalive_mode)?;
+    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(builder))
+        .await
+        .map_err(|_| format!("MySQL connection timed out after {} seconds", timeout.as_secs()))?
+        .map_err(|error| format!("MySQL connection failed: {error}"))?;
+    Ok((conn, url_password))
+}
+
+async fn connect_expired_password_sandbox_with_keepalive(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    timeout: Duration,
+    eof_mode: MySqlEofMode,
+) -> Result<(mysql_async::Conn, Option<String>), String> {
+    let result =
+        connect_expired_password_sandbox_attempt(url, ca_cert_path, timeout, eof_mode, MySqlTcpKeepaliveMode::Enabled)
+            .await;
+    if result.as_ref().err().is_some_and(|error| mysql_error_should_retry_without_tcp_keepalive(error)) {
+        log::info!("MySQL expired-password sandbox connection returned EBADF; retrying with TCP keepalive disabled");
+        return connect_expired_password_sandbox_attempt(
+            url,
+            ca_cert_path,
+            timeout,
+            eof_mode,
+            MySqlTcpKeepaliveMode::Disabled,
+        )
+        .await;
+    }
+    result
+}
+
+async fn connect_expired_password_sandbox_conn(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    timeout: Duration,
+) -> Result<(mysql_async::Conn, Option<String>), String> {
+    let mut retry_url = url.to_string();
+    let mut retry_ca_cert_path = ca_cert_path;
+    let mut tls_error = None;
+    let mut result =
+        connect_expired_password_sandbox_with_keepalive(url, ca_cert_path, timeout, MySqlEofMode::Deprecate).await;
+
+    if result.as_ref().err().is_some_and(|error| mysql_error_should_retry_without_ssl(error)) {
+        if let Some(fallback_url) = ssl_fallback_url(url) {
+            log::info!("MySQL expired-password sandbox SSL handshake failed; retrying with ssl-mode=disabled");
+            tls_error = result.as_ref().err().cloned();
+            retry_url = fallback_url;
+            retry_ca_cert_path = None;
+            result =
+                connect_expired_password_sandbox_with_keepalive(&retry_url, None, timeout, MySqlEofMode::Deprecate)
+                    .await;
+        }
+    }
+
+    if result.as_ref().err().is_some_and(|error| mysql_error_should_retry_with_legacy_eof(error)) {
+        log::info!(
+            "MySQL proxy returned legacy EOF packets in sandbox mode; retrying with CLIENT_DEPRECATE_EOF disabled"
+        );
+        result = connect_expired_password_sandbox_with_keepalive(
+            &retry_url,
+            retry_ca_cert_path,
+            timeout,
+            MySqlEofMode::Legacy,
+        )
+        .await;
+    }
+
+    result.map_err(|error| match tls_error {
+        Some(tls_error) => format!("MySQL TLS attempt failed: {tls_error}\n\nMySQL plaintext fallback failed: {error}"),
+        None => error,
+    })
+}
+
+/// Opens a single non-pooled MySQL sandbox connection with
+/// `CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`, resets the expired account password,
+/// and disconnects immediately so normal connections start fresh with the new
+/// credentials.
+pub async fn change_expired_password(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    old_password: Option<&str>,
+    new_password: &str,
+    fallback_timeout: Duration,
+) -> Result<(), String> {
+    if new_password.is_empty() {
+        return Err("New password cannot be empty".to_string());
+    }
+    let quoted_new = quote_mysql_password_literal(new_password)?;
+    let timeout = super::parse_connect_timeout_with_fallback(url, fallback_timeout);
+    let (mut conn, url_password) = connect_expired_password_sandbox_conn(url, ca_cert_path, timeout).await?;
+
+    let effective_old = old_password.filter(|value| !value.is_empty()).or(url_password.as_deref()).or(old_password);
+
+    match tokio::time::timeout(timeout, async {
+        let alter_sql = format!("ALTER USER USER() IDENTIFIED BY {quoted_new}");
+        let alter_err = match conn.query_drop(alter_sql).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error.to_string(),
+        };
+
+        if mysql_error_requires_current_password(&alter_err) {
+            let Some(current_password) = effective_old else {
+                return Err(format!("Failed to change expired MySQL password: {alter_err}"));
+            };
+            let quoted_old = quote_mysql_password_literal(current_password)?;
+            let replace_sql = format!("ALTER USER USER() IDENTIFIED BY {quoted_new} REPLACE {quoted_old}");
+            return conn
+                .query_drop(replace_sql)
+                .await
+                .map_err(|error| format!("Failed to change expired MySQL password: {error}"));
+        }
+
+        if mysql_error_should_fallback_set_password(&alter_err) {
+            let legacy_sql = format!("SET PASSWORD = PASSWORD({quoted_new})");
+            match conn.query_drop(legacy_sql).await {
+                Ok(()) => return Ok(()),
+                Err(legacy_err) => {
+                    let legacy_msg = legacy_err.to_string();
+                    if mysql_error_should_fallback_plain_set_password(&legacy_msg) {
+                        let plain_sql = format!("SET PASSWORD = {quoted_new}");
+                        return conn
+                            .query_drop(plain_sql)
+                            .await
+                            .map_err(|error| format!("Failed to change expired MySQL password: {error}"));
+                    }
+                    return Err(format!("Failed to change expired MySQL password: {legacy_msg}"));
+                }
+            }
+        }
+
+        Err(format!("Failed to change expired MySQL password: {alter_err}"))
+    })
+    .await
+    {
+        Ok(result) => {
+            disconnect_conn_best_effort(conn).await;
+            result
+        }
+        Err(_) => {
+            drop(conn);
+            Err(format!("MySQL password change timed out after {} seconds", timeout.as_secs()))
+        }
+    }
 }
 
 fn mysql_error_should_retry_with_text_protocol(error: &str) -> bool {
@@ -15264,6 +15518,276 @@ mod tests {
 
         drop(conn);
         pool.disconnect().await.unwrap();
+        let _ = server.await.unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockExpiredPasswordMode {
+        RejectHandshake1862,
+        SandboxAlterUserOk,
+        SandboxRequireReplace3892,
+        SandboxLegacySetPassword1064,
+        SandboxPolicyError1819,
+    }
+
+    struct MockExpiredPasswordTrace {
+        accept_count: usize,
+        client_caps: Vec<mysql_async::consts::CapabilityFlags>,
+        queries: Vec<String>,
+    }
+
+    async fn mysql_expired_password_test_server(
+        listener: tokio::net::TcpListener,
+        mode: MockExpiredPasswordMode,
+        max_accepts: usize,
+    ) -> MockExpiredPasswordTrace {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let mut trace = MockExpiredPasswordTrace { accept_count: 0, client_caps: Vec::new(), queries: Vec::new() };
+
+        while trace.accept_count < max_accepts {
+            let Ok(Ok((mut socket, _))) = tokio::time::timeout(Duration::from_millis(400), listener.accept()).await
+            else {
+                break;
+            };
+            trace.accept_count += 1;
+
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"8.0.36"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+
+            let auth = mysql_tls_test_packet(&mut socket).await;
+            let caps = if auth.len() >= 4 {
+                Caps::from_bits_truncate(u32::from_le_bytes([auth[0], auth[1], auth[2], auth[3]]))
+            } else {
+                Caps::empty()
+            };
+            trace.client_caps.push(caps);
+
+            let can_handle_expired = caps.contains(Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS);
+            if matches!(mode, MockExpiredPasswordMode::RejectHandshake1862) || !can_handle_expired {
+                let err = mysql_test_err_packet(
+                    1862,
+                    "HY000",
+                    "Your password has expired. To log in you must change it using a client that supports expired passwords.",
+                );
+                mysql_tls_test_write(&mut socket, 2, &err).await;
+                continue;
+            }
+
+            // Auth succeeded into sandbox mode.
+            mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+            let mut sandbox_active = true;
+            loop {
+                let command = mysql_tls_test_packet(&mut socket).await;
+                match command.as_slice().first().copied() {
+                    None | Some(0x01) => break, // COM_QUIT
+                    Some(0x03) => {
+                        let sql = String::from_utf8_lossy(&command[1..]).to_string();
+                        trace.queries.push(sql.clone());
+                        let upper = sql.to_ascii_uppercase();
+                        let is_password_reset = upper.starts_with("ALTER USER ") || upper.starts_with("SET PASSWORD");
+                        if sandbox_active && !is_password_reset {
+                            let err = mysql_test_err_packet(
+                                1820,
+                                "HY000",
+                                "You must reset your password using ALTER USER statement before executing this statement.",
+                            );
+                            mysql_tls_test_write(&mut socket, 1, &err).await;
+                            continue;
+                        }
+                        match mode {
+                            MockExpiredPasswordMode::SandboxAlterUserOk => {
+                                sandbox_active = false;
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                            }
+                            MockExpiredPasswordMode::SandboxRequireReplace3892 => {
+                                if upper.contains(" REPLACE ") {
+                                    sandbox_active = false;
+                                    mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                                } else {
+                                    let err = mysql_test_err_packet(
+                                        3892,
+                                        "HY000",
+                                        "Current password needs to be specified in the REPLACE clause in order to change it.",
+                                    );
+                                    mysql_tls_test_write(&mut socket, 1, &err).await;
+                                }
+                            }
+                            MockExpiredPasswordMode::SandboxLegacySetPassword1064 => {
+                                if upper.starts_with("SET PASSWORD = PASSWORD(") {
+                                    sandbox_active = false;
+                                    mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                                } else {
+                                    let err = mysql_test_err_packet(
+                                        1064,
+                                        "42000",
+                                        "You have an error in your SQL syntax near 'USER() IDENTIFIED BY'",
+                                    );
+                                    mysql_tls_test_write(&mut socket, 1, &err).await;
+                                }
+                            }
+                            MockExpiredPasswordMode::SandboxPolicyError1819 => {
+                                let err = mysql_test_err_packet(
+                                    1819,
+                                    "HY000",
+                                    "Your password does not satisfy the current policy requirements",
+                                );
+                                mysql_tls_test_write(&mut socket, 1, &err).await;
+                            }
+                            MockExpiredPasswordMode::RejectHandshake1862 => unreachable!(),
+                        }
+                    }
+                    _ => {
+                        mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    }
+                }
+            }
+        }
+
+        trace
+    }
+
+    #[test]
+    fn mysql_password_expired_error_detector_matches_1862_and_1820_only() {
+        assert!(is_mysql_password_expired_error(
+            "MySQL connection failed: Server error: `ERROR 1862 (HY000): Your password has expired. To log in you must change it using a client that supports expired passwords.'"
+        ));
+        assert!(is_mysql_password_expired_error(
+            "MySQL connection failed: Server error: `ERROR 1820 (HY000): You must reset your password using ALTER USER statement before executing this statement.'"
+        ));
+        assert!(is_mysql_password_expired_error("Server error: `ERROR HY000 (1862): ER_MUST_CHANGE_PASSWORD_LOGIN'"));
+        assert!(!is_mysql_password_expired_error(
+            "MySQL connection failed: Server error: `ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)'"
+        ));
+    }
+
+    #[test]
+    fn quote_mysql_password_literal_escapes_special_characters_and_rejects_nul() {
+        assert_eq!(quote_mysql_password_literal("New'Pass\\1!\r\n").unwrap(), r"'New\'Pass\\1!\r\n'");
+        assert!(quote_mysql_password_literal("bad\0pass").is_err());
+    }
+
+    #[tokio::test]
+    async fn connect_fails_fast_on_expired_password_without_retrying_setup_ladder() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server =
+            tokio::spawn(mysql_expired_password_test_server(listener, MockExpiredPasswordMode::RejectHandshake1862, 3));
+
+        let url = format!("mysql://expired_user:OldPass@127.0.0.1:{port}/app?ssl-mode=disabled");
+        let err = connect(&url, Duration::from_secs(2)).await.unwrap_err();
+        assert!(is_mysql_password_expired_error(&err), "unexpected error: {err}");
+
+        let trace = server.await.unwrap();
+        assert_eq!(trace.accept_count, 1, "expired password handshake must fail fast without fallback retries");
+        assert!(!trace.client_caps[0].contains(Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS));
+    }
+
+    #[tokio::test]
+    async fn change_expired_password_sends_sandbox_flag_skips_init_queries_and_escapes_password() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server =
+            tokio::spawn(mysql_expired_password_test_server(listener, MockExpiredPasswordMode::SandboxAlterUserOk, 1));
+
+        let url = format!("mysql://expired_user:OldPass@127.0.0.1:{port}/app?ssl-mode=disabled");
+        change_expired_password(&url, None, Some("OldPass"), "New'Pass\\1!", Duration::from_secs(2))
+            .await
+            .expect("sandbox password reset should succeed");
+
+        let trace = server.await.unwrap();
+        assert_eq!(trace.accept_count, 1);
+        assert!(trace.client_caps[0].contains(Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS));
+        assert_eq!(trace.queries, vec![r"ALTER USER USER() IDENTIFIED BY 'New\'Pass\\1!'"]);
+    }
+
+    #[tokio::test]
+    async fn change_expired_password_retries_with_replace_clause_on_error_3892() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_expired_password_test_server(
+            listener,
+            MockExpiredPasswordMode::SandboxRequireReplace3892,
+            1,
+        ));
+
+        let url = format!("mysql://expired_user:Old'Pass@127.0.0.1:{port}/?ssl-mode=disabled");
+        change_expired_password(&url, None, Some("Old'Pass"), "NewStrong1!", Duration::from_secs(2))
+            .await
+            .expect("REPLACE retry should succeed on error 3892");
+
+        let trace = server.await.unwrap();
+        assert_eq!(
+            trace.queries,
+            vec![
+                "ALTER USER USER() IDENTIFIED BY 'NewStrong1!'",
+                r"ALTER USER USER() IDENTIFIED BY 'NewStrong1!' REPLACE 'Old\'Pass'",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn change_expired_password_falls_back_to_set_password_on_legacy_1064() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_expired_password_test_server(
+            listener,
+            MockExpiredPasswordMode::SandboxLegacySetPassword1064,
+            1,
+        ));
+
+        let url = format!("mysql://expired_user:OldPass@127.0.0.1:{port}/?ssl-mode=disabled");
+        change_expired_password(&url, None, Some("OldPass"), "LegacyPass1!", Duration::from_secs(2))
+            .await
+            .expect("legacy SET PASSWORD fallback should succeed");
+
+        let trace = server.await.unwrap();
+        assert_eq!(
+            trace.queries,
+            vec!["ALTER USER USER() IDENTIFIED BY 'LegacyPass1!'", "SET PASSWORD = PASSWORD('LegacyPass1!')",]
+        );
+    }
+
+    #[tokio::test]
+    async fn change_expired_password_surfaces_policy_error_1819_without_leaking_password() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_expired_password_test_server(
+            listener,
+            MockExpiredPasswordMode::SandboxPolicyError1819,
+            1,
+        ));
+
+        let url = format!("mysql://expired_user:OldPass@127.0.0.1:{port}/?ssl-mode=disabled");
+        let err = change_expired_password(&url, None, Some("OldPass"), "weak_secret_123", Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(err.contains("1819") || err.contains("policy requirements"), "unexpected error: {err}");
+        assert!(!err.contains("weak_secret_123"), "error must never leak new password");
+        assert!(!err.contains("OldPass"), "error must never leak old password");
+
         let _ = server.await.unwrap();
     }
 }

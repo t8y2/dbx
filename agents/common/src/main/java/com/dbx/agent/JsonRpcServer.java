@@ -1025,10 +1025,18 @@ public final class JsonRpcServer {
                 }
                 enabled = params.get("enabled").getAsBoolean();
             }
+            PlDebugBreakpointMutation.Source logicalSource = null;
+            if (params.has("logicalSource") && !params.get("logicalSource").isJsonNull()) {
+                if (!params.get("logicalSource").isJsonObject()) throw new IllegalArgumentException("logicalSource must be an object");
+                JsonObject input = params.getAsJsonObject("logicalSource");
+                logicalSource = new PlDebugBreakpointMutation.Source(debugString(input, "owner"), debugString(input, "name"),
+                    debugString(input, "objectId"), debugString(input, "objectType"), debugString(input, "source"),
+                    nullableDebugInt(input, "namespace"), debugString(input, "program"));
+            }
             return new PlDebugBreakpointMutation(debugString(params, "operationId"), debugString(params, "sourceRefId"),
                 nullableDebugInteger(params, "sourceRevision"), nullableDebugInteger(params, "stopRevision"),
                 nullableDebugInt(params, "nativeFrameId"), nullableDebugInt(params, "line"), nullableDebugInt(params, "breakpointNumber"),
-                debugString(params, "registrationId"), enabled, rules);
+                debugString(params, "registrationId"), enabled, rules, logicalSource);
         } catch (RuntimeException error) {
             throw AgentRpcError.requestRejected("Invalid breakpoint identity, integer, enabled value or rules");
         }

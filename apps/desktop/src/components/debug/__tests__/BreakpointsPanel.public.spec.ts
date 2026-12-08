@@ -176,6 +176,8 @@ beforeEach(() => {
       } else if (path === "read" && body.kind === "breakpoints") {
         if (failInventory) throw new TypeError("inventory response lost");
         result = { breakpoints: inventory };
+      } else if (path === "read" && body.kind === "stack") {
+        result = { frames: [], stopRevision: snapshot.stopRevision };
       } else throw new Error(`Unexpected boundary ${path}`);
       return new Response(JSON.stringify(result), { status: 200 });
     }),
@@ -215,7 +217,7 @@ it("restores verified same-source breakpoint settings against the new native ses
   expect(store.nativeBreakpointLines).toEqual([2, 3]);
 });
 
-it("restores a different verified routine with its rules before the first resume", async () => {
+it.each([true, false])("restores a saved callee before the first resume (current source available: %s)", async (currentSourceAvailable) => {
   snapshot = { ...snapshot, logicalBreakpointRestore: true };
   store.publicSnapshot = snapshot;
   store.status = { ...store.status!, logicalBreakpointRestore: true };
@@ -224,6 +226,12 @@ it("restores a different verified routine with its rules before the first resume
   await store.updateOwnedBreakpointRules(store.breakpoints[0]!, rules);
 
   await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
+  if (!currentSourceAvailable) {
+    snapshot = { ...snapshot, sourceRef: undefined, sourceMappingState: "unavailable" };
+    store.publicSnapshot = snapshot;
+    store.status = { ...store.status!, sourceRef: undefined, sourceMappingState: "unavailable" };
+    expect(store.currentSourceRef).toBeNull();
+  }
   await store.resume();
 
   const operations = writes().filter((call) => call.body.sessionId === "reopened");

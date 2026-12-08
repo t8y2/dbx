@@ -1193,7 +1193,8 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     if (!source || !source.id || source.sourceRevision <= 0 || source.stopRevision !== publicSnapshot.value?.stopRevision || (frame ? frame.sourceState !== "resolved" || frame.nativeFrameId !== source.nativeFrameId : status.value?.sourceMappingState !== "verified")) return null;
     return source;
   });
-  const canChangeNativeBreakpoints = computed(() => hasSession.value && !busy.value && !recoveryRequired.value && publicSnapshot.value?.state === "paused" && currentSourceRef.value !== null && (currentSourceRef.value.objectType !== "ANONYMOUS" || currentFrame.value === 0));
+  const canChangeBreakpointsAtStop = computed(() => hasSession.value && !busy.value && !recoveryRequired.value && publicSnapshot.value?.state === "paused");
+  const canChangeNativeBreakpoints = computed(() => canChangeBreakpointsAtStop.value && currentSourceRef.value !== null && (currentSourceRef.value.objectType !== "ANONYMOUS" || currentFrame.value === 0));
   const savedBreakpointSource = computed<SavedNativeBreakpointSource | null>(() => {
     const reference = sessionRef.value;
     const snapshot = publicSnapshot.value;
@@ -1321,20 +1322,23 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     const source = savedBreakpointSource.value;
     const reference = sessionRef.value;
     const snapshot = publicSnapshot.value;
-    if (!source || !reference || !snapshot || !canChangeNativeBreakpoints.value || !hasCurrentBreakpointInventory()) return;
+    if (!reference || !snapshot || !canChangeBreakpointsAtStop.value || !hasCurrentBreakpointInventory()) return;
     const sameStop = () => sameDebugReference(sessionRef.value, reference) && publicSnapshot.value?.generation === snapshot.generation && publicSnapshot.value.stopRevision === snapshot.stopRevision;
-    const pending = savedNativeBreakpoints.value.filter((saved) => saved.enabled && sameSavedBreakpointUnit(saved, source) && saved.version === source.version && !hasBreakpointOnCurrentSource(saved.line));
-    for (const saved of pending) {
-      const latest = savedBreakpointSource.value;
-      if (!sameStop() || !latest || !sameSavedBreakpointUnit(latest, source) || latest.version !== source.version || !canChangeNativeBreakpoints.value) return;
-      await restoreNativeBreakpoint(saved);
-      if (sameStop() && !currentSourceRef.value) await refreshStack();
+    if (source && canChangeNativeBreakpoints.value) {
+      const pending = savedNativeBreakpoints.value.filter((saved) => saved.enabled && sameSavedBreakpointUnit(saved, source) && saved.version === source.version && !hasBreakpointOnCurrentSource(saved.line));
+      for (const saved of pending) {
+        const latest = savedBreakpointSource.value;
+        if (!sameStop() || !latest || !sameSavedBreakpointUnit(latest, source) || latest.version !== source.version || !canChangeNativeBreakpoints.value) return;
+        await restoreNativeBreakpoint(saved);
+        if (sameStop() && !currentSourceRef.value) await refreshStack();
+      }
     }
-    if (status.value?.logicalBreakpointRestore !== true) return;
+    if (status.value?.logicalBreakpointRestore !== true || status.value.breakpointRulesOwner !== "agent") return;
+    const scope = nativeBreakpointScope(reference, snapshot.database);
     for (const saved of savedNativeBreakpoints.value) {
-      if (!saved.logicalSource || !saved.enabled || saved.scope !== source.scope || sameSavedBreakpointUnit(saved, source)) continue;
-      const isCurrent = () => sameStop() && savedBreakpointSource.value?.scope === saved.scope && savedNativeBreakpoints.value.includes(saved);
-      if (!isCurrent() || !canChangeNativeBreakpoints.value || !hasCurrentBreakpointInventory()) return;
+      if (!saved.logicalSource || !saved.enabled || saved.scope !== scope || (source && sameSavedBreakpointUnit(saved, source))) continue;
+      const isCurrent = () => sameStop() && nativeBreakpointScope(reference, snapshot.database) === saved.scope && savedNativeBreakpoints.value.includes(saved);
+      if (!isCurrent() || !canChangeBreakpointsAtStop.value || !hasCurrentBreakpointInventory()) return;
       if (breakpoints.value.some((entry) => entry.line === saved.line && isBreakpointForSavedSource(entry, reference, snapshot.generation, saved))) continue;
       const attempt = JSON.stringify([reference.sessionId, snapshot.generation, "logical", saved.unit, saved.version, saved.line]);
       if (attemptedBreakpointRestores.has(attempt)) continue;

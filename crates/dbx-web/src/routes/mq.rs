@@ -677,7 +677,7 @@ pub async fn get_topic_stats(
     Ok(Json(result))
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicMessageCountsReq {
     connection_id: String,

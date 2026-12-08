@@ -8,7 +8,6 @@ import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
-import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
 import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, type DataGridCopyExtractorId, type DataGridCopyPreference, type DataGridExtractRequest, type DataGridExtractorOptions, type DataGridPrimaryKeyMode, type DataGridSmartSingleColumnFormat } from "@/lib/dataGrid/dataGridCopyExtractor";
@@ -2567,7 +2566,6 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       orderBy: orderBy.value,
       skipCount: false,
       batchSize: exportBatchSize.value,
-      streamingCursor: editorSettings.tableExportStreamingEnabled && supportsStreamingTableExport(databaseType.value),
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
       dateTimeFormat: editorSettings.globalDateTimeExportFormat || undefined,
       numericColumnRightAlign: editorSettings.numericColumnRightAlign ?? true,

@@ -638,7 +638,6 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         primaryKeys,
         primaryKeyMode: target.primaryKeyMode,
         batchSize: target.batchSize,
-        streamingCursor: settingsStore.editorSettings.tableExportStreamingEnabled && supportsStreamingTableExport(target.databaseType),
         skipCount: format === "sql",
         rowLimit: target.rowLimit,
       };

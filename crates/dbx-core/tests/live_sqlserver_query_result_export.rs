@@ -137,7 +137,6 @@ async fn live_sqlserver_xlsx_export_can_outlive_query_timeout_while_rows_keep_ar
         total_rows: Some(130_000),
         timeout_secs: Some(1),
         keyset_optimization_enabled: true,
-        streaming_cursor: false,
         client_session_id: None,
         txn_session_id: None,
         execution_id: Some(format!("live-sqlserver-xlsx-{suffix}")),

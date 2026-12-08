@@ -1884,7 +1884,7 @@ describe("EditorGroupTabBar group close actions (#16437)", () => {
     const menu = await openContextMenuOn(tabEl);
     const batchClose = Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Close multiple tabs"));
     expect(batchClose).toBeDefined();
-    batchClose!.click();
+    batchClose!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await settle();
     return Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button"));
   }

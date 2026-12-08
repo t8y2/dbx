@@ -2315,6 +2315,35 @@ SELECT @value AS Message;`;
     expect(executeCurrentSql).toHaveBeenCalledWith(sql, { tabId: "tab-1", openInNewResultTab: true });
   });
 
+  it("keeps the script timeout override through danger confirmation", async () => {
+    const activeTab = ref<QueryTab | undefined>(queryTab("app"));
+    const activeConnection = ref<ConnectionConfig | undefined>(connection("mysql"));
+    const activeOutputView = ref<"result" | "summary" | "explain" | "chart">("result");
+    const queryStore = useQueryStore();
+    const sql = "DELETE FROM users WHERE id = 1";
+    activeTab.value!.sql = sql;
+    const executeCurrentSql = vi.spyOn(queryStore, "executeCurrentSql").mockResolvedValue(undefined);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+
+    const execution = useSqlExecution({
+      activeTab: computed(() => activeTab.value),
+      activeConnection: computed(() => activeConnection.value),
+      executableSql: computed(() => sql),
+      activeOutputView,
+    });
+
+    await execution.tryExecute(sql, { tabId: "tab-1", timeoutSecsOverride: 0 });
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(executeCurrentSql).not.toHaveBeenCalled();
+
+    await execution.onDangerConfirm();
+
+    // A migration script hits the danger dialog almost every time; the deadline
+    // opt-out has to survive that confirmation, otherwise the run silently
+    // falls back to the connection timeout.
+    expect(executeCurrentSql).toHaveBeenCalledWith(sql, expect.objectContaining({ tabId: "tab-1", timeoutSecsOverride: 0 }));
+  });
+
   it("settles a failed execution after accepting a dangerous-SQL dialog", async () => {
     const sql = "DELETE FROM users WHERE id = 7";
     const activeTab = ref<QueryTab | undefined>({ ...queryTab("app"), sql });

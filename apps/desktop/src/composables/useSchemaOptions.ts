@@ -47,7 +47,7 @@ export function useSchemaOptions() {
     const request = (async () => {
       loadingSchemaOptions.value[key] = true;
       try {
-        await connectionStore.ensureConnected(connectionId);
+        await connectionStore.ensureConnected(connectionId, { activate: false });
         schemaOptions.value[key] = schemaOptionsForConnection(await api.listSchemas(connectionId, database), connection, database);
       } catch (e) {
         schemaOptions.value[key] = [];

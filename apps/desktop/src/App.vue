@@ -123,7 +123,7 @@ import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSa
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
-import { resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
+import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -197,6 +197,7 @@ import {
   saveShortcutSurface,
   switchToTabIndexFromShortcut,
   tabSwitcherDirectionFromShortcut,
+  tabSwitcherReverseShortcut,
 } from "@/lib/editor/keyboardShortcuts";
 import { normalizeShortcutSettings } from "@/lib/editor/shortcutRegistry";
 import { DBX_VIM_ACTION_EVENT, type DbxVimActionEvent } from "@/lib/editor/vimDbxActions";
@@ -1335,6 +1336,18 @@ function requestActiveEditorExecuteAll(_source?: "pointer" | "keyboard", tabId?:
   void tryExecute(tab?.sql ?? undefined, targetTabId ? { tabId: targetTabId } : undefined);
 }
 
+/**
+ * Executes the editor request. A snapshot may ask for a run without the
+ * client-side deadline (long PL/SQL scripts); the toast only shows once the run
+ * really started, because it can still be refused or parked on a dialog.
+ */
+function runEditorExecution(tabId: string | undefined, override?: SqlExecutionOverride) {
+  const deadlineOverride = executionDeadlineOverride(override);
+  void tryExecute(override, { tabId, ...(deadlineOverride === undefined ? {} : { timeoutSecsOverride: deadlineOverride }) }).then((outcome) => {
+    if (deadlineOverride === 0 && outcome.status === "started") toast(t("editor.scriptExecutionNoTimeout"));
+  });
+}
+
 const pendingRoutineSaves = new Set<string>();
 async function saveRoutineToDatabase(tabId: string) {
   const tab = queryStore.tabs.find((item) => item.id === tabId);
@@ -1526,7 +1539,7 @@ async function requestMultiDbExecute() {
 }
 
 const dialogs = useDialogSources();
-const { getDatabaseOptions } = useDatabaseOptions();
+const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab);
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
@@ -1786,8 +1799,9 @@ async function checkAllUpdates() {
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
   try {
-    // A user-triggered check must replace any in-flight background snapshot that may predate the update.
-    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ silent: true }), componentUpdates.refresh({ force: true })]);
+    // A user-triggered check must replace any in-flight background snapshot that may predate the update,
+    // and must keep running even when the toolbar update entry is hidden (without forcing the modal open).
+    const [, componentRefresh] = await Promise.allSettled([checkUpdates({ openDialog: false }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -3995,11 +4009,10 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
   try {
-    await connectionStore.ensureConnected(connectionId);
+    await connectionStore.ensureConnected(connectionId, { activate: false });
     if (!isCurrentTarget()) return;
-    const options = await getDatabaseOptions(connectionId);
+    const database = connection.database?.trim() ? initialDatabase : resolveDefaultDatabase(connection, await getDatabaseOptions(connectionId));
     if (!isCurrentTarget()) return;
-    const database = resolveDefaultDatabase(connection, options);
     queryStore.updateDatabase(tab.id, database);
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });
@@ -4849,13 +4862,18 @@ async function restoreQueryNavigationEntry(entry: GlobalNavigationEntry, isCurre
 }
 
 const tabSwitcherTabs = computed(() => tabSwitcherOrder(queryStore.tabs, queryStore.recentTabIds));
-const tabSwitcherShortcutHint = computed(() => formatShortcutDisplay(settingsStore.editorSettings.shortcuts.tabSwitcher));
+const tabSwitcherShortcut = computed(() => normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).tabSwitcher);
+const tabSwitcherShortcutHint = computed(() => formatShortcutDisplay(tabSwitcherShortcut.value));
+const tabSwitcherReverseShortcutHint = computed(() => {
+  const reverse = tabSwitcherReverseShortcut(tabSwitcherShortcut.value);
+  return reverse ? formatShortcutDisplay(reverse) : "";
+});
 
 function handleTabSwitcherShortcut(direction: -1 | 1, e: KeyboardEvent): boolean {
   if (!queryStore.tabs.length) return false;
   if (!showTabSwitcher.value) {
     tabSwitcherKeyboard.rememberOpeningEvent(e);
-    tabSwitcherIndex.value = initialTabSwitcherSelection(tabSwitcherTabs.value.length);
+    tabSwitcherIndex.value = initialTabSwitcherSelection(tabSwitcherTabs.value.length, direction);
     showTabSwitcher.value = true;
   } else {
     tabSwitcherIndex.value = moveTabSwitcherSelection(tabSwitcherIndex.value, direction, tabSwitcherTabs.value.length);
@@ -4952,7 +4970,9 @@ function handleTabSwitcherOpenChange(open: boolean) {
 
 const tabSwitcherKeyboard = createTabSwitcherKeyboardController({
   isOpen: () => showTabSwitcher.value,
-  shortcut: () => settingsStore.editorSettings.shortcuts.tabSwitcher,
+  shortcut: () => tabSwitcherShortcut.value,
+  canOpen: (e) => !isQuitPrepared.value && !isShortcutEditingKeydown(e),
+  open: (direction, e) => handleTabSwitcherShortcut(direction, e),
   move: (direction) => {
     tabSwitcherIndex.value = moveTabSwitcherSelection(tabSwitcherIndex.value, direction, tabSwitcherTabs.value.length);
   },
@@ -5901,6 +5921,7 @@ onUnmounted(() => {
           :theme-mode="themeMode"
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
+          :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
           :show-sidebar-expand="!sidebarOpen && !isZenMode"
           :show-ai-panel="showAiPanel"
           :active-ai-run-count="activeAiRunCount"
@@ -5952,6 +5973,7 @@ onUnmounted(() => {
           @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"
           @refresh-workspace-windows="tabWindowTransfer.refreshOtherTabWindows"
           @consolidate-workspace-windows="tabWindowTransfer.consolidateWorkspaceWindows"
+          @rename-workspace-window="tabWindowTransfer.renameWorkspaceWindow"
           @logout="handleWebLogout"
         />
 
@@ -6162,7 +6184,7 @@ onUnmounted(() => {
                         if (tabId === queryStore.activeTabId) sendSelectionToAi(tabId, sql);
                       }
                     "
-                    @execute="(tabId: string, override?: SqlExecutionOverride) => tryExecute(override, { tabId })"
+                    @execute="(tabId: string, override?: SqlExecutionOverride) => runEditorExecution(tabId, override)"
                     @execute-in-new-result-tab="(tabId: string, override?: SqlExecutionOverride) => tryExecuteInNewResultTab(override, { tabId })"
                     @cancel="(tabId: string) => cancelActiveExecution(tabId)"
                     @explain="(tabId: string) => tryExplain(undefined, { tabId })"
@@ -6517,7 +6539,16 @@ onUnmounted(() => {
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
         <RecentClosedTabsDialog v-if="showRecentTables" v-model:open="showRecentTables" tables-only />
-        <TabSwitcherDialog :open="showTabSwitcher" :tabs="tabSwitcherTabs" :selected-index="tabSwitcherIndex" :shortcut-hint="tabSwitcherShortcutHint" @update:open="handleTabSwitcherOpenChange" @update:selected-index="tabSwitcherIndex = $event" @select="handleTabSwitcherSelect" />
+        <TabSwitcherDialog
+          :open="showTabSwitcher"
+          :tabs="tabSwitcherTabs"
+          :selected-index="tabSwitcherIndex"
+          :shortcut-hint="tabSwitcherShortcutHint"
+          :reverse-shortcut-hint="tabSwitcherReverseShortcutHint"
+          @update:open="handleTabSwitcherOpenChange"
+          @update:selected-index="tabSwitcherIndex = $event"
+          @select="handleTabSwitcherSelect"
+        />
       </div>
       <Teleport to="body">
         <FileText

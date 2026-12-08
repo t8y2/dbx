@@ -22,6 +22,11 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
   function createHoverDom(title: string, detail: string, sqlContent?: string, rows: string[] = [], onPin?: () => void): { dom: HTMLElement; mount?: () => void; destroy?: () => void } {
     const dom = document.createElement("div");
     dom.className = "rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md";
+    if (!sqlContent) {
+      // CodeMirror positions the tooltip absolutely. Use the text's natural width
+      // before positioning so the shrink-to-fit width cannot force early wraps.
+      dom.className += " w-max max-w-[min(24rem,calc(100vw-1rem))] whitespace-pre-wrap wrap-anywhere";
+    }
 
     const heading = document.createElement("div");
     heading.className = "font-medium";
@@ -29,7 +34,7 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
     dom.appendChild(heading);
 
     const detailNode = document.createElement("div");
-    detailNode.className = "mt-1 text-muted-foreground";
+    detailNode.className = "mt-1 max-h-24 max-w-sm overflow-auto whitespace-pre-wrap wrap-break-word text-muted-foreground";
     detailNode.textContent = detail;
     dom.appendChild(detailNode);
 

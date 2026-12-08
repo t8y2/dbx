@@ -434,6 +434,15 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableIdentifier("highgo", "from")).toBe('"from"');
   });
 
+  it("applies the same HighGo folding rule to column identifiers (data grid filters and ORDER BY)", () => {
+    // Column names reach the same quoteTableIdentifier gate through
+    // quoteTableDataIdentifier, so a lowercase column stays bare while a
+    // reserved word keeps its quotes.
+    expect(quoteTableDataIdentifier("highgo", "rms_site")).toBe("rms_site");
+    expect(quoteTableDataIdentifier("highgo", "order")).toBe('"order"');
+    expect(quoteTableDataIdentifier("highgo", "MixedCase")).toBe('"MixedCase"');
+  });
+
   it("uses the connection-reported quote for Kingbase table-data identifiers", () => {
     expect(quoteTableDataIdentifier("kingbase", "order", "`")).toBe("`order`");
     expect(quoteTableDataIdentifier("kingbase", "MixedCase", '"')).toBe('"MixedCase"');

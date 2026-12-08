@@ -52,4 +52,26 @@ class HighgoAgentTest extends JdbcFakeExecutionBehaviorTest {
             JdbcMetadataSqlFake.statements
         );
     }
+
+    @Test
+    void formatsArgumentSignatures() {
+        Assertions.assertEquals("V_ID IN OUT NUMBER", HighgoAgent.formatArgumentSignature("V_ID", "IN/OUT", "NUMBER"));
+        Assertions.assertEquals("V_NAME VARCHAR2(64)", HighgoAgent.formatArgumentSignature("V_NAME", null, "VARCHAR2(64)"));
+        Assertions.assertEquals("IN NUMBER", HighgoAgent.formatArgumentSignature(null, "IN", "NUMBER"));
+        Assertions.assertEquals("", HighgoAgent.formatArgumentSignature(null, null, null));
+    }
+
+    @Test
+    void formatsUserDefinedArgumentTypes() {
+        Assertions.assertEquals("APP.MY_TYPE.SUB", HighgoAgent.formatArgumentType("MY_TYPE", "APP", "SUB", null, null, null, null));
+        Assertions.assertEquals("MY_TYPE", HighgoAgent.formatArgumentType("MY_TYPE", null, null, null, null, null, null));
+    }
+
+    @Test
+    void formatsNumericAndCharacterArgumentTypes() {
+        Assertions.assertEquals("NUMBER(10, 2)", HighgoAgent.formatArgumentType(null, null, null, "NUMBER", "10", "2", null));
+        Assertions.assertEquals("NUMBER(10)", HighgoAgent.formatArgumentType(null, null, null, "NUMBER", "10", null, null));
+        Assertions.assertEquals("VARCHAR2(64)", HighgoAgent.formatArgumentType(null, null, null, "VARCHAR2", null, null, "64"));
+        Assertions.assertEquals("DATE", HighgoAgent.formatArgumentType(null, null, null, "DATE", null, null, null));
+    }
 }

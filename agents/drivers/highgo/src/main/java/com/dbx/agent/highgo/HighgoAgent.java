@@ -51,6 +51,11 @@ public final class HighgoAgent extends PostgresLikeAgent {
 
     private Connection dictionaryProbeConnection;
     private Boolean dictionaryProbeResult;
+    /**
+     * Cache is scoped to this agent instance. Each connection owns its own agent
+     * process (the pool is keyed per connection), so the key deliberately omits
+     * connection/database identity and cannot be shared across databases.
+     */
     private final Map<String, CachedObjectList> objectListCache = new HashMap<>();
 
     @Override
@@ -258,6 +263,15 @@ public final class HighgoAgent extends PostgresLikeAgent {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
+    /**
+     * Dictionary lookups compare owner/name case-insensitively because Oracle-compat
+     * clients pass bare identifiers that the server resolves with its own folding
+     * rules. Trade-off: two objects that differ only by case (created quoted, e.g.
+     * "Foo" vs "FOO") would match the same row; such pairs are not distinguishable
+     * through these sys.* views, so the first row wins. This mirrors how the
+     * compatibility mode exposes the dictionary and is documented here instead of
+     * silently changing match semantics.
+     */
     private String packageSource(String schema, String name, String dictionaryType) {
         Connection conn = getConnection();
         if (conn == null) {
@@ -630,52 +644,82 @@ public final class HighgoAgent extends PostgresLikeAgent {
     }
 
     private static String argumentSignature(ResultSet rs, String dataType) throws Exception {
+        return formatArgumentSignature(safeGet(rs, "argument_name"), safeGet(rs, "in_out"), dataType);
+    }
+
+    /** Pure formatter for one routine argument: "name direction type", empty parts skipped. */
+    static String formatArgumentSignature(String name, String inOut, String dataType) {
         List<String> parts = new ArrayList<>();
-        String name = nullToEmpty(safeGet(rs, "argument_name")).trim();
-        if (!name.isEmpty()) {
-            parts.add(name);
+        String normalizedName = nullToEmpty(name).trim();
+        if (!normalizedName.isEmpty()) {
+            parts.add(normalizedName);
         }
-        String direction = nullToEmpty(safeGet(rs, "in_out")).replace('/', ' ').trim().replaceAll("\\s+", " ");
+        String direction = nullToEmpty(inOut).replace('/', ' ').trim().replaceAll("\\s+", " ");
         if (!direction.isEmpty()) {
             parts.add(direction);
         }
-        if (!dataType.isEmpty()) {
-            parts.add(dataType);
+        String normalizedType = nullToEmpty(dataType).trim();
+        if (!normalizedType.isEmpty()) {
+            parts.add(normalizedType);
         }
         return String.join(" ", parts);
     }
 
     private static String argumentType(ResultSet rs) throws Exception {
-        String typeName = nullToEmpty(safeGet(rs, "type_name")).trim();
-        if (!typeName.isEmpty()) {
-            String owner = nullToEmpty(safeGet(rs, "type_owner")).trim();
-            String subName = nullToEmpty(safeGet(rs, "type_subname")).trim();
+        return formatArgumentType(
+            safeGet(rs, "type_name"),
+            safeGet(rs, "type_owner"),
+            safeGet(rs, "type_subname"),
+            safeGet(rs, "data_type"),
+            safeGet(rs, "data_precision"),
+            safeGet(rs, "data_scale"),
+            safeGet(rs, "data_length"));
+    }
+
+    /**
+     * Pure formatter for an argument type. User-defined types use
+     * owner.type.subtype, NUMBER-like types append (precision[, scale]) and
+     * character types append (length); everything else is returned untouched.
+     */
+    static String formatArgumentType(
+        String typeName,
+        String typeOwner,
+        String typeSubname,
+        String dataType,
+        String precision,
+        String scale,
+        String length
+    ) {
+        String normalizedTypeName = nullToEmpty(typeName).trim();
+        if (!normalizedTypeName.isEmpty()) {
+            String owner = nullToEmpty(typeOwner).trim();
+            String subName = nullToEmpty(typeSubname).trim();
             StringBuilder builder = new StringBuilder();
             if (!owner.isEmpty()) {
                 builder.append(owner).append('.');
             }
-            builder.append(typeName);
+            builder.append(normalizedTypeName);
             if (!subName.isEmpty()) {
                 builder.append('.').append(subName);
             }
             return builder.toString();
         }
-        String dataType = nullToEmpty(safeGet(rs, "data_type")).trim();
-        String upperType = dataType.toUpperCase(Locale.ROOT);
+        String declaredType = nullToEmpty(dataType).trim();
+        String upperType = declaredType.toUpperCase(Locale.ROOT);
         if ("NUMBER".equals(upperType) || "NUMERIC".equals(upperType) || "DECIMAL".equals(upperType)) {
-            String precision = trimToNull(safeGet(rs, "data_precision"));
-            if (precision != null) {
-                String scale = trimToNull(safeGet(rs, "data_scale"));
-                return scale == null ? dataType + "(" + precision + ")" : dataType + "(" + precision + ", " + scale + ")";
+            String normalizedPrecision = trimToNull(precision);
+            if (normalizedPrecision != null) {
+                String normalizedScale = trimToNull(scale);
+                return normalizedScale == null ? declaredType + "(" + normalizedPrecision + ")" : declaredType + "(" + normalizedPrecision + ", " + normalizedScale + ")";
             }
         } else if ("CHAR".equals(upperType) || "VARCHAR".equals(upperType) || "VARCHAR2".equals(upperType)
             || "NCHAR".equals(upperType) || "NVARCHAR2".equals(upperType) || "RAW".equals(upperType)) {
-            String length = trimToNull(safeGet(rs, "data_length"));
-            if (length != null) {
-                return dataType + "(" + length + ")";
+            String normalizedLength = trimToNull(length);
+            if (normalizedLength != null) {
+                return declaredType + "(" + normalizedLength + ")";
             }
         }
-        return dataType;
+        return declaredType;
     }
 
     private static String safeGet(ResultSet rs, String label) {

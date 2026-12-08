@@ -53,6 +53,32 @@ describe("extractPackageMemberNames", () => {
     expect(names.has("LOCAL_HELPER")).toBe(false);
     expect(names.has("P_MAIN")).toBe(true);
   });
+
+  it("ignores PROCEDURE/FUNCTION keywords inside string literals", () => {
+    const source = `PACKAGE P_TEST AS
+  PROCEDURE P_REAL(V_NOTE VARCHAR2 := 'PROCEDURE P_FAKE; FUNCTION F_FAKE;');
+END P_TEST;`;
+    expect([...extractPackageMemberNames(source)]).toEqual(["P_REAL"]);
+  });
+
+  it("merges overloaded subprograms by name", () => {
+    const spec = `PACKAGE P_TEST AS
+  PROCEDURE P_OVERLOADED(V_ID NUMBER);
+  PROCEDURE P_OVERLOADED(V_NAME VARCHAR2);
+END P_TEST;`;
+    const body = `PACKAGE BODY P_TEST AS
+  PROCEDURE P_OVERLOADED(V_ID NUMBER) IS
+  BEGIN
+    NULL;
+  END;
+  PROCEDURE P_OVERLOADED(V_NAME VARCHAR2) IS
+  BEGIN
+    NULL;
+  END;
+END P_TEST;`;
+    expect(extractPackageMemberNames(spec).size).toBe(1);
+    expect(diffPackageBody(spec, body)).toEqual({ missingInSpec: [], missingInBody: [] });
+  });
 });
 
 describe("diffPackageBody", () => {

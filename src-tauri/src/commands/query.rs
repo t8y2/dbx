@@ -353,7 +353,6 @@ pub async fn execute_multi(
                     page_size,
                     row_offset,
                     max_result_bytes,
-                    agent_export_page_bytes: None,
                     result_key_columns: result_key_columns.unwrap_or_default(),
                     table_data_preview: table_data_preview.unwrap_or(false),
                     catalog,
@@ -772,7 +771,6 @@ pub async fn execute_in_manual_transaction(
                 max_rows,
                 table_data_preview: table_data_preview.unwrap_or(false),
                 page_size,
-                agent_export_page_bytes: None,
                 result_session_id,
                 classification_sql,
                 execution_id,
@@ -809,6 +807,19 @@ pub async fn analyze_sql_references(
     dialect: Option<String>,
 ) -> Result<dbx_core::sql_analysis::SqlReferenceAnalysis, String> {
     dbx_core::sql_analysis::analyze_sql_references(&sql, dialect.as_deref())
+}
+
+#[tauri::command]
+pub async fn analyze_sql_syntax(
+    sql: String,
+    dialect: Option<String>,
+) -> Vec<dbx_core::sql_syntax::SqlSyntaxDiagnostic> {
+    dbx_core::sql_syntax::analyze_sql_syntax(&sql, dialect.as_deref())
+}
+
+#[tauri::command]
+pub async fn analyze_sql_editor(sql: String, dialect: Option<String>) -> dbx_core::sql_syntax::SqlEditorAnalysis {
+    dbx_core::sql_syntax::analyze_sql_editor(&sql, dialect.as_deref())
 }
 
 #[tauri::command]

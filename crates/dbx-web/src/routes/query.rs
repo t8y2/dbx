@@ -734,7 +734,6 @@ pub async fn execute_multi(
                 page_size: req.page_size,
                 row_offset: req.row_offset,
                 max_result_bytes: req.max_result_bytes,
-                agent_export_page_bytes: None,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
                 catalog: req.catalog,
@@ -1120,6 +1119,18 @@ pub async fn analyze_sql_references(
     Json(req): Json<AnalyzeSqlReferencesRequest>,
 ) -> Result<Json<dbx_core::sql_analysis::SqlReferenceAnalysis>, AppError> {
     dbx_core::sql_analysis::analyze_sql_references(&req.sql, req.dialect.as_deref()).map(Json).map_err(AppError::from)
+}
+
+pub async fn analyze_sql_syntax(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<Vec<dbx_core::sql_syntax::SqlSyntaxDiagnostic>> {
+    Json(dbx_core::sql_syntax::analyze_sql_syntax(&req.sql, req.dialect.as_deref()))
+}
+
+pub async fn analyze_sql_editor(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<dbx_core::sql_syntax::SqlEditorAnalysis> {
+    Json(dbx_core::sql_syntax::analyze_sql_editor(&req.sql, req.dialect.as_deref()))
 }
 
 pub async fn find_statement_at_cursor(Json(req): Json<FindStatementAtCursorRequest>) -> Json<String> {
@@ -2019,7 +2030,6 @@ mod tests {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         };
 
         let response = execute_multi_response(vec![result], 17).unwrap();

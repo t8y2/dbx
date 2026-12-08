@@ -291,9 +291,6 @@ pub struct ExecuteMultiResult {
     /// back" after every execution.
     #[serde(skip_serializing_if = "is_false")]
     pub auto_commit_session_autocommit_rolled_back: bool,
-    /// Opaque identity of the native MySQL session that produced these rows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql_source_session_token: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,7 +342,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -364,7 +360,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -385,7 +380,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -403,7 +397,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -449,7 +442,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -490,7 +482,6 @@ impl ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 
@@ -856,7 +847,6 @@ impl From<db::QueryResult> for ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 }
@@ -875,7 +865,6 @@ impl From<db::sqlserver::SqlServerBatchResult> for ExecuteMultiResult {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         }
     }
 }
@@ -1345,8 +1334,6 @@ pub struct QueryExecutionOptions {
     pub page_size: Option<usize>,
     pub row_offset: Option<usize>,
     pub max_result_bytes: Option<usize>,
-    /// Byte budget for a streamed export page, enabled only for a compatible Agent.
-    pub agent_export_page_bytes: Option<usize>,
     /// Result columns that must stay exact because clients use them as stable
     /// row identifiers when fetching full large-cell values on demand.
     pub result_key_columns: Vec<String>,
@@ -1740,9 +1727,6 @@ pub fn agent_execute_query_page_params(
         "maxRows": agent_protocol_row_count(options.max_rows.unwrap_or(MAX_ROWS)),
         "deferLobs": options.table_data_preview,
     });
-    if let Some(page_bytes) = options.agent_export_page_bytes {
-        params["maxPageBytes"] = serde_json::json!(page_bytes.min(i32::MAX as usize));
-    }
     if let Some(database) = database.map(str::trim).filter(|database| !database.is_empty()) {
         params["database"] = serde_json::json!(database);
     }
@@ -1762,14 +1746,6 @@ pub fn agent_execute_query_page_params(
         params["reportCompilationErrors"] = serde_json::json!(true);
     }
     params
-}
-
-fn apply_export_page_budget_capability(params: &mut serde_json::Value, supports_budget: bool) {
-    if !supports_budget {
-        if let Some(fields) = params.as_object_mut() {
-            fields.remove("maxPageBytes");
-        }
-    }
 }
 
 pub fn agent_fetch_query_page_params(session_id: &str, page_size: usize) -> serde_json::Value {
@@ -2239,7 +2215,7 @@ async fn do_execute_typed(
     schema: Option<&str>,
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
-    transaction_outcome: &mut Option<MysqlAutoCommitOutcome>,
+    transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
 ) -> Result<db::QueryResult, QueryExecutionError> {
     crate::sql_diagnostics::debug_sql("do_execute", sql);
     if let Some(execution_id) = options.execution_id.as_deref() {
@@ -2424,10 +2400,7 @@ async fn do_execute_typed(
                 )
                 .await;
                 match transaction {
-                    Ok(transaction) => {
-                        let source_token = mysql_export_token(state, pool_key, &p, database, connection_id).await;
-                        *transaction_outcome = Some(MysqlAutoCommitOutcome { transaction, source_token });
-                    }
+                    Ok(transaction) => *transaction_outcome = Some(transaction),
                     Err(error) => {
                         log::warn!(
                             "[query][mysql] trace_id={} open_txn_rollback_failed error={}",
@@ -2800,12 +2773,7 @@ async fn do_execute_typed(
                         .fetch_query_page_typed_with_timeout_and_cancel(params, rpc_timeout, cancel_for_agent.clone())
                         .await
                 } else if options.page_size.is_some() {
-                    let mut params =
-                        agent_execute_query_page_params(&sql, database.as_deref(), schema.as_deref(), options);
-                    apply_export_page_budget_capability(
-                        &mut params,
-                        client.supports_capability(crate::db::agent_driver::AgentCapability::QueryPageBytesV1),
-                    );
+                    let params = agent_execute_query_page_params(&sql, database.as_deref(), schema.as_deref(), options);
                     client
                         .execute_query_page_typed_with_timeout_and_cancel(params, rpc_timeout, cancel_for_agent.clone())
                         .await
@@ -3382,7 +3350,7 @@ type ExecutedSqlStatement<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = ExecutedSqlStatementOutcome> + Send + 'a>>;
 
 /// Result of [`ExecutedSqlStatement`].
-type ExecutedSqlStatementOutcome = Result<(db::QueryResult, Option<MysqlAutoCommitOutcome>), QueryExecutionError>;
+type ExecutedSqlStatementOutcome = Result<(db::QueryResult, Option<MysqlAutoCommitTransaction>), QueryExecutionError>;
 
 /// Publish `query.started` for one funnel execution. The caller must have
 /// checked `host_observations.is_enabled(KIND_QUERY_STARTED)` first — this
@@ -3459,7 +3427,7 @@ fn publish_query_finished(
 /// the MySQL auto-commit settlement left the tab-scoped connection (see
 /// [`MysqlAutoCommitTransaction`]). `None` means the statement did not run on a
 /// tab-scoped MySQL connection, so there is no such state to report.
-async fn execute_sql_statement_with_options_typed_with_outcome(
+pub(crate) async fn execute_sql_statement_with_options_typed_with_outcome(
     state: &AppState,
     connection_id: &str,
     database: &str,
@@ -3467,7 +3435,7 @@ async fn execute_sql_statement_with_options_typed_with_outcome(
     schema: Option<&str>,
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
-) -> ExecutedSqlStatementOutcome {
+) -> Result<(db::QueryResult, Option<MysqlAutoCommitTransaction>), QueryExecutionError> {
     let db_type = connection_database_type(state, connection_id).await;
     let invalidate = crate::object_cache::sql_may_change_object_metadata(sql, db_type);
     let mut transaction = None;
@@ -3617,7 +3585,7 @@ async fn execute_sql_statement_with_options_typed_inner(
     schema: Option<&str>,
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
-    transaction_outcome: &mut Option<MysqlAutoCommitOutcome>,
+    transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
 ) -> Result<db::QueryResult, QueryExecutionError> {
     // MongoDB connections use shell-style commands dispatched through the
     // frontend parser. Queries that fall through to the generic SQL executor
@@ -5078,7 +5046,7 @@ pub async fn connection_pool_is_sqlserver_agent(state: &AppState, connection_id:
 fn single_statement_multi_result(
     result: Result<db::QueryResult, QueryExecutionError>,
     table_data_preview: bool,
-    transaction: Option<MysqlAutoCommitOutcome>,
+    transaction: Option<MysqlAutoCommitTransaction>,
 ) -> Result<Vec<ExecuteMultiResult>, QueryExecutionError> {
     single_statement_multi_result_with_charset(result, table_data_preview, transaction, None)
 }
@@ -5086,7 +5054,7 @@ fn single_statement_multi_result(
 fn single_statement_multi_result_with_charset(
     result: Result<db::QueryResult, QueryExecutionError>,
     table_data_preview: bool,
-    transaction: Option<MysqlAutoCommitOutcome>,
+    transaction: Option<MysqlAutoCommitTransaction>,
     data_charset: Option<db::mysql::MySqlDataCharset>,
 ) -> Result<Vec<ExecuteMultiResult>, QueryExecutionError> {
     result.map(|result| {
@@ -5528,32 +5496,6 @@ impl MysqlAutoCommitTransaction {
     }
 }
 
-#[derive(Clone, Copy)]
-struct MysqlAutoCommitOutcome {
-    transaction: MysqlAutoCommitTransaction,
-    source_token: Option<uuid::Uuid>,
-}
-
-impl MysqlAutoCommitOutcome {
-    fn mark(self, result: &mut ExecuteMultiResult) {
-        self.transaction.mark(result);
-        result.mysql_source_session_token = self.source_token;
-    }
-}
-
-async fn mysql_export_token(
-    state: &AppState,
-    pool_key: &str,
-    pool: &db::mysql::MySqlPool,
-    database: Option<&str>,
-    connection_id: u32,
-) -> Option<uuid::Uuid> {
-    state
-        .mysql_client_session_identity(pool_key, pool, database.unwrap_or_default())
-        .await
-        .and_then(|(physical_id, token)| (physical_id == connection_id).then_some(token))
-}
-
 /// What the settlement did with the transaction that was still open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MysqlAutoCommitRollback {
@@ -5929,14 +5871,8 @@ async fn execute_multi_mysql(
                         transaction == MysqlAutoCommitTransaction::Preserved
                     );
                 }
-                let source_token = if tab_scoped {
-                    mysql_export_token(state, pool_key, pool, Some(database), conn.id()).await
-                } else {
-                    None
-                };
-                let outcome = MysqlAutoCommitOutcome { transaction, source_token };
                 for result in &mut results {
-                    outcome.mark(result);
+                    transaction.mark(result);
                 }
             }
             Err(error) => {
@@ -8058,7 +7994,6 @@ pub struct ManualTransactionExecutionOptions {
     pub execution_id: Option<String>,
     pub timeout_secs: Option<u64>,
     pub page_size: Option<usize>,
-    pub agent_export_page_bytes: Option<usize>,
     pub result_session_id: Option<String>,
     /// User-facing SQL to classify (Oracle-only). When present, the core
     /// classifies each split statement of this SQL rather than the rewritten
@@ -8278,7 +8213,16 @@ pub async fn execute_in_manual_transaction_with_options(
                     }
                 } else {
                     execute_manual_txn_agent_statement(
-                        client, db_type, statement, database, schema, row_limit, &options,
+                        client,
+                        db_type,
+                        statement,
+                        database,
+                        schema,
+                        row_limit,
+                        options.table_data_preview,
+                        options.page_size,
+                        options.result_session_id.as_deref(),
+                        options.report_compilation_errors,
                     )
                     .await
                 }
@@ -8793,28 +8737,16 @@ async fn execute_manual_txn_agent_statement(
     database: &str,
     schema: Option<&str>,
     row_limit: usize,
-    transaction_options: &ManualTransactionExecutionOptions,
+    table_data_preview: bool,
+    page_size: Option<usize>,
+    result_session_id: Option<&str>,
+    report_compilation_errors: bool,
 ) -> Result<db::QueryResult, String> {
     let sql = sql_for_execution_context_with_identifier_quote(db_type, statement, schema, client.identifier_quote());
     let execution_schema = schema_for_execution_context(db_type, schema);
     let options = QueryExecutionOptions {
-        report_compilation_errors: transaction_options.report_compilation_errors,
-        agent_export_page_bytes: transaction_options.agent_export_page_bytes,
-        fetch_size: transaction_options.agent_export_page_bytes.and_then(|_| {
-            transaction_options.page_size.map(|size| {
-                if db_type == Some(DatabaseType::OceanbaseOracle) {
-                    size.min(64)
-                } else {
-                    size
-                }
-            })
-        }),
-        ..manual_txn_agent_query_options(
-            row_limit,
-            transaction_options.table_data_preview,
-            transaction_options.page_size,
-            transaction_options.result_session_id.as_deref(),
-        )
+        report_compilation_errors,
+        ..manual_txn_agent_query_options(row_limit, table_data_preview, page_size, result_session_id)
     };
     let request = manual_txn_agent_query_request(
         &sql,
@@ -8829,11 +8761,7 @@ async fn execute_manual_txn_agent_statement(
         ManualTxnAgentQueryRequest::Execute(params) => {
             locked.execute_query_typed_with_timeout::<db::QueryResult>(params, None).await
         }
-        ManualTxnAgentQueryRequest::ExecutePage(mut params) => {
-            apply_export_page_budget_capability(
-                &mut params,
-                locked.supports_capability(crate::db::agent_driver::AgentCapability::QueryPageBytesV1),
-            );
+        ManualTxnAgentQueryRequest::ExecutePage(params) => {
             locked.execute_query_page_typed_with_timeout_and_cancel::<db::QueryResult>(params, None, None).await
         }
         ManualTxnAgentQueryRequest::FetchPage(params) => {
@@ -10804,8 +10732,11 @@ for line in sys.stdin:
 
     async fn sqlserver_agent_echo_state(
     ) -> (AppState, std::path::PathBuf, std::sync::Arc<crate::db::agent_driver::AgentRuntimeClient>) {
-        query_agent_test_state(
-            DatabaseType::SqlServer,
+        let dir = std::env::temp_dir().join(format!("dbx-query-sqlserver-agent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("agent.py");
+        std::fs::write(
+            &script_path,
             r#"import json, sys
 print(json.dumps({'ready': True}), flush=True)
 for line in sys.stdin:
@@ -10852,17 +10783,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
 "#,
         )
-        .await
-    }
+        .unwrap();
 
-    async fn query_agent_test_state(
-        database_type: DatabaseType,
-        script: &str,
-    ) -> (AppState, std::path::PathBuf, std::sync::Arc<crate::db::agent_driver::AgentRuntimeClient>) {
-        let dir = std::env::temp_dir().join(format!("dbx-query-agent-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("agent.py");
-        std::fs::write(&script_path, script).unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
         let runtime = crate::db::agent_driver::AgentRuntimeClient::spawn(
             crate::db::agent_driver::AgentLaunchSpec::new(python).with_args([
@@ -10877,7 +10799,7 @@ for line in sys.stdin:
 
         let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
-        state.configs.write().await.insert("conn-1".to_string(), test_connection_config(database_type));
+        state.configs.write().await.insert("conn-1".to_string(), test_connection_config(DatabaseType::SqlServer));
         state
             .update_connection_pools(|connections| {
                 connections.insert(
@@ -10891,64 +10813,6 @@ for line in sys.stdin:
             .await;
 
         (state, dir, runtime)
-    }
-
-    #[tokio::test]
-    async fn cassandra_query_result_export_reads_past_empty_cursor_pages() {
-        let (state, dir, runtime) = query_agent_test_state(
-            DatabaseType::Cassandra,
-            r#"import json, sys
-print(json.dumps({'ready': True}), flush=True)
-pages = iter([([], True), ([[101]], True), ([], True), ([[202]], False)])
-for line in sys.stdin:
-    request = json.loads(line)
-    method = request['method']
-    if method == 'handshake':
-        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
-    elif method in ('execute_query_page', 'fetch_query_page'):
-        with open(sys.argv[1], 'a') as calls:
-            calls.write(json.dumps(request) + '\n')
-        rows, has_more = next(pages)
-        result = {'columns': ['id'], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 1,
-                  'session_id': 'cursor-1' if has_more else None, 'has_more': has_more}
-    else:
-        result = True
-    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
-"#,
-        )
-        .await;
-        let path = dir.join("empty-pages.csv");
-        let request: crate::data::query_result_export::QueryResultExportRequest =
-            serde_json::from_value(serde_json::json!({
-                "exportId": "cassandra-empty-pages",
-                "connectionId": "conn-1",
-                "database": "",
-                "databaseType": "cassandra",
-                "sql": "SELECT id FROM events",
-                "queryBaseSql": "SELECT id FROM events",
-                "useAgentCursor": true,
-                "filePath": path,
-                "format": "csv",
-                "csvQuoteMode": "necessary",
-                "csvWithoutBom": true,
-                "pageSize": 1,
-            }))
-            .unwrap();
-        crate::data::query_result_export::export_query_result_core(&state, &request, None, |_| {}).await.unwrap();
-
-        let csv = std::fs::read_to_string(path).unwrap();
-        assert_eq!(csv.lines().collect::<Vec<_>>(), ["id", "101", "202"]);
-        let calls = query_agent_calls(&dir);
-        assert_eq!(calls.len(), 4);
-        assert_eq!(calls[0]["method"], "execute_query_page");
-        for call in &calls[1..] {
-            assert_eq!(call["method"], "fetch_query_page");
-            assert_eq!(call["params"]["sessionId"], "cursor-1");
-        }
-
-        runtime.kill();
-        drop(state);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -10979,7 +10843,7 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn query_agent_calls(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    fn sqlserver_agent_calls(dir: &std::path::Path) -> Vec<serde_json::Value> {
         std::fs::read_to_string(dir.join("calls.jsonl"))
             .unwrap()
             .lines()
@@ -11013,7 +10877,7 @@ for line in sys.stdin:
             assert_eq!(results[1].result.rows, vec![vec![serde_json::json!(202)]]);
             assert_eq!(results[2].result.rows, vec![vec![serde_json::json!(303)]]);
             assert!(results.iter().all(|result| result.statement_index.is_none()));
-            let calls = query_agent_calls(&dir);
+            let calls = sqlserver_agent_calls(&dir);
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0]["method"], "execute_query");
             assert_eq!(calls[0]["params"]["returnAllResults"], true);
@@ -11043,7 +10907,7 @@ for line in sys.stdin:
         .await
         .unwrap();
         assert_eq!(results.len(), 2);
-        let calls = query_agent_calls(&dir);
+        let calls = sqlserver_agent_calls(&dir);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["params"]["sql"], first);
         assert_eq!(calls[1]["params"]["sql"], second);
@@ -11073,7 +10937,7 @@ for line in sys.stdin:
             assert!(results[0].result.rows[0][0].as_str().unwrap().contains("late SQL Server batch error"));
             assert!(results[0].error.is_some());
             assert_eq!(results.len(), if continue_on_error { 2 } else { 1 });
-            assert_eq!(query_agent_calls(&dir).len(), if continue_on_error { 2 } else { 1 });
+            assert_eq!(sqlserver_agent_calls(&dir).len(), if continue_on_error { 2 } else { 1 });
             assert!(matches!(state.pool_handle("conn-1").await, Some(PoolKind::Agent(_))));
             runtime.kill();
             drop(state);
@@ -11102,7 +10966,7 @@ for line in sys.stdin:
             .await
             .unwrap();
             assert_eq!(results.len(), 1);
-            let calls = query_agent_calls(&dir);
+            let calls = sqlserver_agent_calls(&dir);
             assert_eq!(calls.len(), 1);
             assert_eq!(
                 calls[0]["method"],
@@ -11138,7 +11002,7 @@ for line in sys.stdin:
             .unwrap();
             assert_eq!(results.len(), 1);
             assert!(results[0].execution_error);
-            assert!(query_agent_calls(&dir).is_empty());
+            assert!(sqlserver_agent_calls(&dir).is_empty());
             runtime.kill();
             drop(state);
             let _ = std::fs::remove_dir_all(dir);
@@ -14715,14 +14579,13 @@ done
 
     #[test]
     fn agent_execute_query_page_params_include_page_fetch_and_safety_limits() {
-        let mut params = agent_execute_query_page_params(
+        let params = agent_execute_query_page_params(
             "SELECT * FROM events",
             Some("analytics"),
             Some("app"),
             QueryExecutionOptions {
                 page_size: Some(500),
                 fetch_size: Some(250),
-                agent_export_page_bytes: Some(8 * 1024 * 1024),
                 row_offset: Some(100),
                 timeout_secs: Some(600),
                 table_data_preview: true,
@@ -14739,12 +14602,6 @@ done
         assert_eq!(params["timeoutSecs"], 600);
         assert_eq!(params["maxRows"], MAX_ROWS);
         assert_eq!(params["deferLobs"], true);
-        assert_eq!(params["maxPageBytes"], 8 * 1024 * 1024);
-        apply_export_page_budget_capability(&mut params, true);
-        assert_eq!(params["maxPageBytes"], 8 * 1024 * 1024);
-        apply_export_page_budget_capability(&mut params, false);
-        assert!(params.get("maxPageBytes").is_none());
-        assert_eq!(params["pageSize"], 500);
     }
 
     #[test]
@@ -14982,9 +14839,7 @@ def respond(request):
         with print_lock:
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
         return
-    if method == "handshake":
-        result = {"protocolVersion": 1, "agentProtocolVersion": 1, "capabilities": ["query_page_bytes_v1"]}
-    elif method == "execute_query_page":
+    if method == "execute_query_page":
         params = request.get("params", {})
         page_size = int(params.get("pageSize") or 1)
         rows = [["page-row-" + str(index)] for index in range(1, min(page_size, 2) + 1)]
@@ -15053,8 +14908,6 @@ def respond(request):
 
 for line in sys.stdin:
     request = json.loads(line)
-    with open(sys.argv[1], 'a') as calls:
-        calls.write(json.dumps(request) + '\n')
     threading.Thread(target=respond, args=(request,), daemon=True).start()
 "#;
 
@@ -15075,16 +14928,15 @@ for line in sys.stdin:
         write!(script_file, "{script}").unwrap();
         script_file.flush().unwrap();
 
-        let dir = std::env::temp_dir().join(format!("dbx-manual-txn-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let client = AgentDriverClient::spawn(AgentLaunchSpec::new(python).with_args([
-            script_file.path().to_string_lossy().into_owned(),
-            dir.join("calls.jsonl").to_string_lossy().into_owned(),
-        ]))
+        let client = AgentDriverClient::spawn(
+            AgentLaunchSpec::new(python).with_args([script_file.path().to_string_lossy().to_string()]),
+        )
         .await
         .unwrap();
 
+        let dir = std::env::temp_dir().join(format!("dbx-manual-txn-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
         let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let mut config = test_connection_config(db_type);
@@ -15245,8 +15097,7 @@ for line in sys.stdin:
         let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
         let csv_path = dir.join("bounded-export.csv");
         let sql = "SELECT FJFY, JCBW FROM T_YL_JCZD01 WHERE ROWNUM < 2000;";
-        let mut request = manual_transaction_export_request(&txn_id, &csv_path, sql, 2000);
-        request.use_agent_cursor = false;
+        let request = manual_transaction_export_request(&txn_id, &csv_path, sql, 2000);
         crate::data::query_result_export::export_query_result_core(&state, &request, None, |_| {})
             .await
             .expect("ROWNUM-bounded export runs as one bounded transaction execution");
@@ -15258,46 +15109,6 @@ for line in sys.stdin:
         // assertion rather than a byte-for-byte match.
         assert!(csv.contains("FJFY") && csv.contains("ROWNUM < 2000"), "unexpected export content: {csv}");
         assert!(!csv.contains("page-row"), "bounded export must not open a cursor: {csv}");
-        let calls = query_agent_calls(&dir);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["method"], "execute_query");
-        assert_eq!(calls[0]["params"]["maxRows"], 1999);
-
-        rollback_manual_transaction(&state, &txn_id).await.unwrap();
-        drop(state);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn oracle_rownum_bounded_export_keeps_original_sql_and_page_budgets() {
-        let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
-        {
-            let connection = state.transaction_sessions.read().await[&txn_id].connection.clone();
-            let connection = connection.lock().await;
-            let TxnConnection::Agent { client, .. } = &*connection else {
-                panic!("expected an Agent transaction");
-            };
-            assert!(client.lock().await.try_optional_handshake("test").await.is_some());
-        }
-
-        let path = dir.join("bounded-cursor-export.csv");
-        let sql = "SELECT FJFY, JCBW FROM T_YL_JCZD01 WHERE ROWNUM < 2000";
-        let request = manual_transaction_export_request(&txn_id, &path, sql, 2000);
-        crate::data::query_result_export::export_query_result_core(&state, &request, None, |_| {}).await.unwrap();
-
-        let calls = query_agent_calls(&dir);
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["method"], "execute_query_page");
-        assert_eq!(calls[0]["params"]["sql"], sql);
-        assert_eq!(calls[0]["params"]["pageSize"], 2000);
-        assert_eq!(calls[0]["params"]["maxPageBytes"], 8 * 1024 * 1024);
-        assert_eq!(calls[1]["method"], "fetch_query_page");
-        assert_eq!(calls[1]["params"]["sessionId"], "cursor-1");
-        assert_eq!(calls[1]["params"]["pageSize"], 2000);
-        let csv = std::fs::read_to_string(path).unwrap();
-        for row in ["page-row-1", "page-row-2", "page-row-3"] {
-            assert!(csv.contains(row), "missing {row} in {csv}");
-        }
 
         rollback_manual_transaction(&state, &txn_id).await.unwrap();
         drop(state);
@@ -15318,6 +15129,7 @@ for line in sys.stdin:
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         }
     }

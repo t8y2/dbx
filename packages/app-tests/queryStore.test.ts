@@ -7333,12 +7333,9 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
   const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
-  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const startedRequests: Array<Record<string, any>> = [];
   const cancelRequests: Array<Record<string, any>> = [];
   const createdExportIds: string[] = [];
-  const generations = ["4b50be42-26c8-4d5c-ab1e-e59edec66caa", "e7030659-a9e1-448c-9325-1a75a9b8c997"];
-  const downloads: string[] = [];
 
   class FakeEventSource {
     static instances: FakeEventSource[] = [];
@@ -7372,14 +7369,12 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
   globalThis.fetch = withConnectionHealthMock(async (input, init) => {
     const path = String(input);
     if (path === "/api/export/query-result") {
-      const request = JSON.parse(String(init?.body ?? "{}"));
-      const generation = generations[startedRequests.length];
-      startedRequests.push(request);
-      return Response.json({ exportId: request.request.exportId, generation });
+      startedRequests.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (path === "/api/export/query-result/cancel") {
       cancelRequests.push(JSON.parse(String(init?.body ?? "{}")));
-      return Response.json({ cancelled: true });
+      return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return new Response("unexpected request", { status: 500 });
   });
@@ -7399,50 +7394,32 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
     assert.notEqual(first.clientSessionId, second.clientSessionId);
     assert.notEqual(first.executionId, second.executionId);
 
-    const [firstStream, secondStream] = FakeEventSource.instances;
-    assert.equal(firstStream.url, `/api/export/query-result/progress/${first.exportId}`);
-    assert.equal(secondStream.url, `/api/export/query-result/progress/${second.exportId}`);
-    firstStream.emitProgress({ exportId: first.exportId, generation: generations[0], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
-    secondStream.emitProgress({ exportId: second.exportId, generation: generations[1], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
-    const task = (exportId: string) => tracker.tasks.value.find((item) => item.exportId === exportId);
-    await waitFor(() => task(first.exportId)?.rowsExported === 1 && task(second.exportId)?.rowsExported === 1);
-
     await tracker.cancelTask(first.exportId);
-    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
+    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, executionId: first.executionId }]);
+    assert.equal(tracker.tasks.value.find((task) => task.exportId === second.exportId)?.status, "Running");
 
-    firstStream.emitProgress({
+    FakeEventSource.instances[0].emitProgress({
       exportId: first.exportId,
-      generation: generations[0],
       tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
+      rowsExported: 0,
+      totalRows: null,
       status: "Cancelled",
       errorMessage: "Export cancelled",
     });
-    await waitFor(() => task(first.exportId)?.status === "Cancelled");
-    assert.equal(task(second.exportId)?.status, "Running");
-    assert.deepEqual(downloads, []);
-
-    const anchor = { href: "", click: () => downloads.push(anchor.href) };
-    Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => anchor } });
-    secondStream.emitProgress({
+    FakeEventSource.instances[1].emitProgress({
       exportId: second.exportId,
-      generation: generations[1],
       tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
-      status: "Done",
+      rowsExported: 0,
+      totalRows: null,
+      status: "Cancelled",
+      errorMessage: "Export cancelled",
     });
-    await waitFor(() => task(second.exportId)?.status === "Done");
-    assert.deepEqual(downloads, [`/api/export/query-result/download/${second.exportId}?generation=${generations[1]}`]);
-    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
+    await waitFor(() => tracker.tasks.value.filter((task) => task.exportId === first.exportId || task.exportId === second.exportId).every((task) => task.status === "Cancelled"));
   } finally {
     createdExportIds.forEach((exportId) => tracker.removeTask(exportId));
     globalThis.fetch = originalFetch;
     if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
     else Reflect.deleteProperty(globalThis, "EventSource");
-    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
-    else Reflect.deleteProperty(globalThis, "document");
     restoreStorage();
   }
 });
@@ -8513,19 +8490,31 @@ test("SQL Server keeps the requested page size when the final fetch is narrowed"
       queryResultMaxRowsEnabled: true,
       queryResultMaxRows: 9001,
     });
-    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    paginationPlan = { pageLimit: 1000, pageOffset: 9000 };
     await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
       pagination: { limit: 1000, offset: 9000 },
     });
-    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow the execution plan");
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1000, offset: 9000 }, "discrete server-side SQL pagination must not be narrowed by queryResultMaxRows (#16521)");
+    assert.equal(executeBody.maxRows, 1000);
+    assert.equal(executeBody.fetchSize, 1000);
+    assert.equal(tab.resultPageLimit, 1000);
+    assert.equal(tab.resultPageOffset, 9000);
+    assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
+
+    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
+      pagination: { limit: 1000, offset: 9000 },
+      appendResult: { maxRows: 9001 },
+    });
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow cumulative append fetches");
     assert.equal(executeBody.maxRows, 1);
     assert.equal(executeBody.fetchSize, 1);
     assert.equal(tab.resultPageLimit, 1000, "the max-row cap must not replace the requested display size");
     assert.equal(tab.resultPageOffset, 9000);
     assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
 
-    assert.equal(prepareRequests, 5);
-    assert.equal(executeRequests, 5);
+    assert.equal(prepareRequests, 6);
+    assert.equal(executeRequests, 6);
     assert.equal(countRequests, 0, "the state fix must not add a COUNT request");
   } finally {
     globalThis.fetch = originalFetch;

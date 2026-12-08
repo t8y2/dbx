@@ -1,22 +1,34 @@
-use std::sync::Arc;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
-use axum::extract::{Path, Query, State};
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode};
 use axum::response::{Response, Sse};
 use axum::Json;
-use dbx_core::table_export::{self, TableExportRequest};
+use dbx_core::table_export::{self, ExportStatus, TableExportProgress, TableExportRequest};
 use futures::stream::Stream;
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::routes::export_download::{
-    export_download_filename, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind,
-};
-use crate::state::WebState;
+use crate::routes::export_download::{attachment_content_disposition, export_download_filename};
+use crate::state::{WebExportFile, WebState};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartExportRequest {
     pub request: TableExportRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelExportRequest {
+    pub export_id: String,
 }
 
 pub async fn start_table_export(
@@ -29,220 +41,168 @@ pub async fn start_table_export(
         .map_err(AppError::from)?;
     let export_id = req.export_id.clone();
 
-    let (ext, mime) = match req.format.to_ascii_lowercase().as_str() {
-        "csv" => ("csv", "text/csv; charset=utf-8"),
-        "xlsx" => ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-        "json" => ("json", "application/json; charset=utf-8"),
-        "txt" => ("txt", "text/plain; charset=utf-8"),
-        "markdown" | "md" => ("md", "text/markdown; charset=utf-8"),
-        "sql" if req.split_max_mb.is_some() => ("zip", "application/zip"),
-        "sql" => ("sql", "application/sql; charset=utf-8"),
-        _ => return Err(AppError::bad_request(format!("Unsupported export format: {}", req.format))),
+    // Generate temp file path for web export output
+    let tmp_dir = state.data_dir.join("tmp");
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| AppError::from(e.to_string()))?;
+    let ext = match req.format.as_str() {
+        "csv" => "csv",
+        "xlsx" => "xlsx",
+        "json" => "json",
+        "markdown" | "md" => "md",
+        "sql" if req.split_max_mb.is_some() => "zip",
+        "sql" => "sql",
+        _ => return Err(AppError::from(format!("Unsupported export format: {}", req.format))),
     };
-    let filename = export_download_filename(&req.file_path, &req.table_name, ext);
-    req.file_path.clone_from(&filename);
-    let download = DownloadFile::new(&state.data_dir.join("tmp"), filename, mime)?;
-    let job = state.download_jobs.start(ExportKind::Table, &export_id)?;
-    let generation = job.generation();
-    // The Core uses this ID to own the table's export session. Two browser
-    // sessions can submit the same public ID while owning different work.
-    req.export_id = uuid::Uuid::new_v4().to_string();
-    let app = state.app.clone();
+    let tmp_file = tmp_dir.join(format!("table_export_{export_id}.{ext}"));
+    let file_path = tmp_file.to_string_lossy().to_string();
+    let download_filename = export_download_filename(&req.file_path, &req.table_name, ext);
+    req.file_path = file_path.clone();
 
+    // Store export file mapping for download
+    state
+        .export_files
+        .write()
+        .await
+        .insert(export_id.clone(), WebExportFile { file_path, download_filename, format: ext.to_string() });
+
+    let tx = {
+        let mut channels = state.sse_channels.write().await;
+        channels.entry(export_id.clone()).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
+    };
+
+    let app = state.app.clone();
+    let state_clone = state.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_progress = cancelled.clone();
+
+    // Exports interleave async fetches with synchronous row formatting and
+    // buffered disk writes; run them off the async workers (see spawn_export_task).
     dbx_core::export_runtime::spawn_export_task(async move {
-        dbx_core::session_credentials::with_credential_owner(job.owner(), async move {
-            let completion = table_export::export_table_data_to_path_with_completion(
-                &app,
-                &req,
-                download.path(),
-                job.cancellation(),
-                |progress| job.progress(progress),
-            )
-            .await;
-            job.finish(download, completion, false, &req.table_name);
+        let result = table_export::export_table_data_core(&app, &req, |progress| {
+            if matches!(progress.status, ExportStatus::Cancelled) {
+                cancelled_progress.store(true, Ordering::SeqCst);
+            }
+            if let Ok(json) = serde_json::to_string(&progress) {
+                let _ = tx.send(json);
+            }
         })
         .await;
+
+        if let Err(e) = result {
+            let _ = tokio::fs::remove_file(&req.file_path).await;
+            state_clone.export_files.write().await.remove(&req.export_id);
+            let progress = TableExportProgress {
+                export_id: req.export_id.clone(),
+                table_name: req.table_name.clone(),
+                rows_exported: 0,
+                total_rows: None,
+                status: ExportStatus::Error,
+                error_message: Some(e),
+            };
+            if let Ok(json) = serde_json::to_string(&progress) {
+                let _ = tx.send(json);
+            }
+        } else if cancelled.load(Ordering::SeqCst) {
+            let _ = tokio::fs::remove_file(&req.file_path).await;
+            state_clone.export_files.write().await.remove(&req.export_id);
+        }
+
+        dbx_core::database_export::clear_export_cancelled(&req.export_id).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        state_clone.remove_sse_channel(&req.export_id).await;
     });
 
-    Ok(Json(serde_json::json!({ "exportId": export_id, "generation": generation })))
+    Ok(Json(serde_json::json!({ "exportId": export_id })))
 }
 
 pub async fn table_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>>, AppError> {
-    Ok(crate::sse::sse_from_watch(state.download_jobs.subscribe(ExportKind::Table, &export_id)?))
+    let tx = {
+        let mut channels = state.sse_channels.write().await;
+        channels.entry(export_id).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
+    };
+    let rx = tx.subscribe();
+    Ok(crate::sse::sse_from_channel(rx))
 }
 
 pub async fn cancel_table_export(
-    State(state): State<Arc<WebState>>,
+    State(_state): State<Arc<WebState>>,
     Json(req): Json<CancelExportRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        serde_json::json!({ "cancelled": state.download_jobs.cancel(ExportKind::Table, &req.export_id, req.generation)? }),
-    ))
+) -> Json<serde_json::Value> {
+    dbx_core::database_export::set_export_cancelled(&req.export_id).await;
+    Json(serde_json::json!({ "cancelled": true }))
 }
 
 pub async fn table_export_download(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
-    Query(download): Query<DownloadGeneration>,
 ) -> Result<Response, AppError> {
-    state.download_jobs.claim(ExportKind::Table, &export_id, download.generation)?.serve().await
+    let export_file = state
+        .export_files
+        .write()
+        .await
+        .remove(&export_id)
+        .ok_or_else(|| AppError::from("Export file not found".to_string()))?;
+
+    let data = tokio::fs::read(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
+    // Clean up temp file
+    let _ = tokio::fs::remove_file(&export_file.file_path).await;
+
+    let content_type = match export_file.format.as_str() {
+        "csv" => "text/csv; charset=utf-8",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "json" => "application/json; charset=utf-8",
+        "markdown" | "md" => "text/markdown; charset=utf-8",
+        "sql" => "application/sql; charset=utf-8",
+        "zip" => "application/zip",
+        format => return Err(AppError::from(format!("Unknown format: {format}"))),
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_DISPOSITION, attachment_content_disposition(&export_file.download_filename))
+        .body(Body::from(data))
+        .map_err(|e| AppError::from(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    use crate::routes::export_download::reject_download_head;
-    use axum::{
-        middleware,
-        routing::{get, post},
-        Router,
-    };
+    use axum::body::to_bytes;
     use dbx_core::connection::AppState;
-    use serde_json::json;
+
+    use crate::state::WebExportFile;
 
     #[tokio::test]
-    async fn web_table_txt_and_query_csv_are_ready_only_and_scoped_to_the_browser() {
-        let dir = tempfile::tempdir().unwrap();
-        let database = dir.path().join("data.db");
-        std::fs::File::create(&database).unwrap();
-        let sqlite = dbx_core::db::sqlite::connect_path(database.to_str().unwrap()).await.unwrap();
-        dbx_core::db::sqlite::execute_query(&sqlite, "CREATE TABLE staff (name TEXT)").await.unwrap();
-        dbx_core::db::sqlite::execute_query(&sqlite, "INSERT INTO staff VALUES ('Ada'), ('Grace')").await.unwrap();
-        drop(sqlite);
-        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
-        let app = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
-        let config = serde_json::from_value(json!({
-            "id": "sqlite", "name": "SQLite", "db_type": "sqlite", "host": database,
-            "port": 0, "username": "", "password": "", "database": null,
-        }))
-        .unwrap();
-        app.configs.write().await.insert("sqlite".to_string(), config);
-        let state = Arc::new(WebState::for_tests(app, dir.path().to_path_buf()));
-        *state.password_hash.write().await = Some("configured".to_string());
-        state.sessions.write().await.extend(["owner".to_string(), "other".to_string()]);
-        let routes = Router::new()
-            .route("/api/table", post(start_table_export))
-            .route("/api/table/progress/{id}", get(table_export_progress))
-            .route("/api/table/download/{id}", get(table_export_download).head(reject_download_head))
-            .route("/api/table/cancel", post(cancel_table_export))
-            .route("/api/query", post(super::super::query_result_export::start_query_result_export))
-            .route("/api/query/progress/{id}", get(super::super::query_result_export::query_result_export_progress))
-            .route(
-                "/api/query/download/{id}",
-                get(super::super::query_result_export::query_result_export_download).head(reject_download_head),
-            )
-            .route("/api/query/cancel", post(super::super::query_result_export::cancel_query_result_export))
-            .layer(middleware::from_fn_with_state(state.clone(), crate::auth::auth_middleware))
-            .with_state(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}/api", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(25)).build().unwrap();
-        let get = |path: &str, owner: &str| {
-            client.get(format!("{origin}{path}")).header("cookie", format!("dbx_session={owner}"))
-        };
-        let owner_post = |path: &str| client.post(format!("{origin}{path}")).header("cookie", "dbx_session=owner");
-        let mut table_events = get("/table/progress/shared-id", "owner").send().await.unwrap();
-        let mut query_events = get("/query/progress/shared-id", "owner").send().await.unwrap();
-        let stale = uuid::Uuid::new_v4();
-        assert_eq!(
-            get(&format!("/table/download/shared-id?generation={stale}"), "owner").send().await.unwrap().status(),
-            reqwest::StatusCode::NOT_FOUND
+    async fn table_export_download_uses_the_requested_web_filename() {
+        let dir = std::env::temp_dir().join(format!("dbx-web-table-export-download-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let app = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
+        let state = Arc::new(WebState::for_tests(app, dir.clone()));
+        let file_path = dir.join("table-export.xlsx");
+        tokio::fs::write(&file_path, b"xlsx-data").await.unwrap();
+        state.export_files.write().await.insert(
+            "table-export-id".to_string(),
+            WebExportFile {
+                file_path: file_path.to_string_lossy().to_string(),
+                download_filename: "智能体列表.xlsx".to_string(),
+                format: "xlsx".to_string(),
+            },
         );
-        for endpoint in ["table", "query"] {
-            let path = format!("/{endpoint}/cancel");
-            assert_eq!(
-                owner_post(&path).json(&json!({ "exportId": "shared-id" })).send().await.unwrap().status(),
-                reqwest::StatusCode::UNPROCESSABLE_ENTITY
-            );
-            assert_eq!(
-                owner_post(&path)
-                    .json(&json!({ "exportId": "shared-id", "generation": stale }))
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                reqwest::StatusCode::NOT_FOUND
-            );
-        }
-        let table_request = json!({ "request": {
-            "exportId": "shared-id", "connectionId": "sqlite", "database": "main", "tableName": "staff",
-            "filePath": "智能体列表.txt", "format": "txt", "skipCount": true, "columns": ["name"],
-        }});
-        let table_accepted: serde_json::Value = owner_post("/table")
-            .json(&table_request)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(
-            owner_post("/table").json(&table_request).send().await.unwrap().status(),
-            reqwest::StatusCode::CONFLICT
-        );
-        let sql = "SELECT name FROM staff ORDER BY name";
-        let query_accepted: serde_json::Value = owner_post("/query").json(&json!({ "request": {
-            "exportId": "shared-id", "connectionId": "sqlite", "database": "main", "databaseType": "sqlite",
-            "filePath": "staff.csv", "format": "csv", "sql": sql, "queryBaseSql": sql, "pageSize": 25, "csvWithoutBom": true,
-        }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
 
-        for events in [&mut table_events, &mut query_events] {
-            let mut payload = Vec::new();
-            loop {
-                let chunk = events.chunk().await.unwrap().expect("terminal SSE event");
-                payload.extend_from_slice(&chunk);
-                let text = String::from_utf8_lossy(&payload);
-                assert!(!text.contains("\"status\":\"Error\""), "{text}");
-                if text.contains("\"status\":\"Done\"") {
-                    break;
-                }
-            }
-        }
-        let table_download =
-            format!("/table/download/shared-id?generation={}", table_accepted["generation"].as_str().unwrap());
-        let query_download =
-            format!("/query/download/shared-id?generation={}", query_accepted["generation"].as_str().unwrap());
-        for (endpoint, download) in [("table", &table_download), ("query", &query_download)] {
-            let bare_path = format!("/{endpoint}/download/shared-id");
-            assert_eq!(get(&bare_path, "owner").send().await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
-            assert_eq!(get(download, "other").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
-            assert_eq!(
-                get(&format!("{bare_path}?generation={stale}"), "owner").send().await.unwrap().status(),
-                reqwest::StatusCode::NOT_FOUND
-            );
-            assert_eq!(
-                client
-                    .head(format!("{origin}{download}"))
-                    .header("cookie", "dbx_session=owner")
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                reqwest::StatusCode::METHOD_NOT_ALLOWED
-            );
-        }
-        let table = get(&table_download, "owner").send().await.unwrap().error_for_status().unwrap();
-        assert_eq!(table.headers()["content-type"], "text/plain; charset=utf-8");
+        let response = table_export_download(State(state.clone()), Path("table-export-id".to_string())).await.unwrap();
+
         assert_eq!(
-            table.headers()["content-disposition"],
-            "attachment; filename=\"_____.txt\"; filename*=UTF-8''%E6%99%BA%E8%83%BD%E4%BD%93%E5%88%97%E8%A1%A8.txt"
+            response.headers().get(header::CONTENT_DISPOSITION).unwrap().to_str().unwrap(),
+            "attachment; filename=\"_____.xlsx\"; filename*=UTF-8''%E6%99%BA%E8%83%BD%E4%BD%93%E5%88%97%E8%A1%A8.xlsx"
         );
-        let table = table.text().await.unwrap();
-        assert!(table.contains("name") && table.contains("Ada") && table.contains("Grace"), "{table}");
-        assert_eq!(get(&table_download, "owner").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
-        let query = get(&query_download, "owner").send().await.unwrap().error_for_status().unwrap();
-        assert_eq!(query.headers()["content-type"], "text/csv; charset=utf-8");
-        let query = query.text().await.unwrap();
-        assert!(query.contains("name") && query.contains("Ada") && query.contains("Grace"), "{query}");
-        assert_eq!(get(&query_download, "owner").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
-        server.abort();
+        assert_eq!(to_bytes(response.into_body(), usize::MAX).await.unwrap().as_ref(), b"xlsx-data");
+        assert!(!file_path.exists());
+        assert!(!state.export_files.read().await.contains_key("table-export-id"));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

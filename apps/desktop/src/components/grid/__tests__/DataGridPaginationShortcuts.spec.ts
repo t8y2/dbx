@@ -5,7 +5,6 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { QueryResult } from "@/types/database";
-import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 
@@ -179,48 +178,6 @@ afterEach(() => {
 });
 
 describe("DataGrid pagination shortcuts", () => {
-  it("keeps export and load-all in the footer when the top toolbar slot is unavailable", async () => {
-    const { host, gridState } = mountGrid();
-    gridState.value = { exportActionsToolbar: "grid" };
-    await settle();
-
-    expect(host.querySelectorAll('button[aria-label="Export"]')).toHaveLength(1);
-    expect(host.querySelectorAll('button[aria-label="Load all and go to the last row"]')).toHaveLength(1);
-  });
-
-  it.each([
-    ["session-lost", "grid.paginationSessionLost"],
-    ["disconnected", "grid.paginationDisconnected"],
-    ["failed", "grid.paginationFailed"],
-  ] as const)("renders a %s pagination failure beside the retained rows", async (kind, messageKey) => {
-    const { host, paginate, gridState } = mountGrid();
-    const result: QueryResult = { columns: ["id"], rows: [[17]], affected_rows: 0, execution_time_ms: 1 };
-    gridState.value = { result };
-    await settle();
-    const root = gridRoot(host);
-    dispatchShortcut(root, "F3");
-    await settle();
-    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([300, 100]);
-
-    const message = "Page request timed out";
-    resultPaginationFailures.set(result, { kind, errorResult: { ...result, execution_error: true, rows: [[message]] } });
-    await settle();
-    expect(root.querySelector('[role="status"][aria-atomic="true"]')?.textContent).toContain(i18n.global.t(messageKey, { message }));
-    expect(root.querySelector("[data-grid-column-count]")).not.toBeNull();
-    dispatchShortcut(root, "F3");
-    await settle();
-    if (kind === "session-lost") {
-      expect(paginate).toHaveBeenCalledOnce();
-      expect(root.querySelector(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)).toBeNull();
-    } else {
-      expect(paginate.mock.calls[1]?.slice(0, 2)).toEqual([300, 100]);
-    }
-
-    gridState.value = { result: { ...result, rows: [[18]] } };
-    await settle();
-    expect(root.querySelector('[role="status"][aria-atomic="true"]')?.textContent?.trim()).toBe("");
-  });
-
   it("warns only when the exported page may omit rows and respects the view option", async () => {
     const { host, gridState, settingsStore } = mountGrid();
     await settle();
@@ -918,5 +875,131 @@ describe("total page count in the result footer (#13848)", () => {
     const { host } = mountGrid({ infiniteScroll: true });
     await settle();
     expect(pageCount(host)).toBeNull();
+  });
+});
+
+describe("SQL query result pagination past page 100 (#16521)", () => {
+  function pageJumpInput(host: HTMLElement): HTMLInputElement {
+    const input = host.querySelector<HTMLInputElement>(`input[aria-label="${i18n.global.t("grid.jumpToPage")}"]`);
+    if (!input) throw new Error("Page jump input not found");
+    return input;
+  }
+
+  function nextPageButton(host: HTMLElement): HTMLButtonElement {
+    const input = pageJumpInput(host);
+    const button = input.nextElementSibling as HTMLButtonElement | null;
+    if (!button || button.tagName !== "BUTTON") throw new Error("Next page button not found");
+    return button;
+  }
+
+  function lastPageButton(host: HTMLElement): HTMLButtonElement {
+    const button = nextPageButton(host).nextElementSibling as HTMLButtonElement | null;
+    if (!button || button.tagName !== "BUTTON") throw new Error("Last page button not found");
+    return button;
+  }
+
+  it("navigates past page 100 via Next, direct page input, and Last when total exceeds queryResultMaxRows", async () => {
+    const { host, paginate, settingsStore, gridState } = mountGrid({ pageOffset: 99_000, totalRowCount: 250_000 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 1000 });
+    const rows = Array.from({ length: 1000 }, (_, index) => [99_001 + index]);
+    gridState.value = {
+      context: "results",
+      databaseType: "mysql",
+      pageSql: "SELECT * FROM orders WHERE status = 'paid' LIMIT 1000 OFFSET 99000",
+      pageLimit: 1000,
+      pageOffset: 99_000,
+      totalRowCount: 250_000,
+      result: markRaw({ columns: ["id"], rows, affected_rows: 0, execution_time_ms: 1 }),
+    };
+    await settle();
+
+    // Footer reflects all 250 pages instead of clamping to 100 pages (100,000 / 1,000).
+    expect(host.querySelector("[data-pagination-total-pages]")?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 250 }));
+    const input = pageJumpInput(host);
+    expect(input.value).toBe("100");
+    expect(nextPageButton(host).disabled).toBe(false);
+    expect(lastPageButton(host).disabled).toBe(false);
+
+    // Clicking Next advances from page 100 to page 101 (offset 100,000).
+    nextPageButton(host).click();
+    await settle();
+    expect(paginate).toHaveBeenCalledTimes(1);
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([100_000, 1000]);
+
+    // Typing a page number > 100 and pressing Enter jumps directly to page 105.
+    input.value = "105";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(paginate).toHaveBeenCalledTimes(2);
+    expect(paginate.mock.calls[1]?.slice(0, 2)).toEqual([104_000, 1000]);
+
+    // Clicking Last jumps to the real last page (page 250, offset 249,000).
+    lastPageButton(host).click();
+    await settle();
+    expect(paginate).toHaveBeenCalledTimes(3);
+    expect(paginate.mock.calls[2]?.slice(0, 2)).toEqual([249_000, 1000]);
+  });
+
+  it("navigates past page 100 when total row count is unknown on a full server-side SQL page", async () => {
+    const { host, paginate, settingsStore, gridState } = mountGrid({ pageOffset: 99_000 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 1000 });
+    const rows = Array.from({ length: 1000 }, (_, index) => [99_001 + index]);
+    gridState.value = {
+      context: "results",
+      databaseType: "mysql",
+      pageSql: "SELECT * FROM orders WHERE status = 'paid' LIMIT 1000 OFFSET 99000",
+      pageLimit: 1000,
+      pageOffset: 99_000,
+      totalRowCount: undefined,
+      result: markRaw({ columns: ["id"], rows, affected_rows: 0, execution_time_ms: 1 }),
+    };
+    await settle();
+
+    expect(host.querySelector("[data-pagination-total-pages]")).toBeNull();
+    expect(nextPageButton(host).disabled).toBe(false);
+
+    nextPageButton(host).click();
+    await settle();
+    expect(paginate).toHaveBeenCalledTimes(1);
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([100_000, 1000]);
+
+    const input = pageJumpInput(host);
+    input.value = "120";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(paginate).toHaveBeenCalledTimes(2);
+    expect(paginate.mock.calls[1]?.slice(0, 2)).toEqual([119_000, 1000]);
+  });
+
+  it("keeps cumulative cursor results without server-side SQL pagination bounded by queryResultMaxRows", async () => {
+    const { host, paginate, settingsStore, gridState } = mountGrid({ pageOffset: 99_000, totalRowCount: 250_000 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 1000 });
+    const rows = Array.from({ length: 1000 }, (_, index) => [99_001 + index]);
+    gridState.value = {
+      context: "results",
+      databaseType: "oracle",
+      pageSql: undefined,
+      pageLimit: 1000,
+      pageOffset: 99_000,
+      totalRowCount: 250_000,
+      result: markRaw({ columns: ["id"], rows, has_more: false, affected_rows: 0, execution_time_ms: 1 }),
+    };
+    await settle();
+
+    expect(host.querySelector("[data-pagination-total-pages]")?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 100 }));
+    expect(nextPageButton(host).disabled).toBe(true);
+
+    const input = pageJumpInput(host);
+    input.value = "105";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(input.value).toBe("100");
+    expect(paginate).not.toHaveBeenCalled();
   });
 });

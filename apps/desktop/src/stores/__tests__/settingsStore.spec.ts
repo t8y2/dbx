@@ -60,16 +60,6 @@ describe("normalizeEditorSettings", () => {
     expect(settings.editorSettings).toMatchObject(defaults);
   });
 
-  it("disables an unmarked export row cap and retains a newly enabled cap across reload", async () => {
-    const legacy = normalizeEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 42000 });
-    expect(legacy).toMatchObject({ exportRowLimitEnabled: false, exportRowLimit: 42000 });
-    setActivePinia(createPinia());
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    store.updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 42000 });
-    expect(normalizeEditorSettings(JSON.parse(JSON.stringify(store.editorSettings)))).toMatchObject({ exportRowLimitEnabled: true, exportRowLimit: 42000 });
-  });
-
   it("defaults dataGridOrderByVisible to true and dataGridWhereRatio to 0.5", () => {
     expect(DEFAULT_EDITOR_SETTINGS.dataGridOrderByVisible).toBe(true);
     expect(DEFAULT_EDITOR_SETTINGS.dataGridWhereRatio).toBe(0.5);
@@ -101,15 +91,12 @@ describe("normalizeEditorSettings", () => {
   });
 
   it("preserves result export view options across settings updates and reload normalization", async () => {
-    const defaults = { dataGridExportInToolbar: true, dataGridLoadAllInToolbar: true, showSaveResult: true, warnIncompleteExport: true };
-    expect(DEFAULT_EDITOR_SETTINGS).toMatchObject(defaults);
+    const defaults = { dataGridExportInToolbar: false, dataGridLoadAllInToolbar: false, showSaveResult: true, warnIncompleteExport: true };
     expect(normalizeEditorSettings({})).toMatchObject(defaults);
-    expect(normalizeEditorSettings({ dataGridExportInToolbar: false })).toMatchObject({ dataGridExportInToolbar: false, dataGridLoadAllInToolbar: true });
-    expect(normalizeEditorSettings({ dataGridLoadAllInToolbar: false })).toMatchObject({ dataGridExportInToolbar: true, dataGridLoadAllInToolbar: false });
     setActivePinia(createPinia());
     const { useSettingsStore } = await import("@/stores/settingsStore");
     const settings = useSettingsStore();
-    const changes = { dataGridExportInToolbar: false, dataGridLoadAllInToolbar: false, showSaveResult: false, warnIncompleteExport: false };
+    const changes = { dataGridExportInToolbar: true, dataGridLoadAllInToolbar: true, showSaveResult: false, warnIncompleteExport: false };
     settings.updateEditorSettings(changes);
     expect(normalizeEditorSettings(JSON.parse(JSON.stringify(settings.editorSettings)))).toMatchObject(changes);
   });
@@ -762,6 +749,16 @@ describe("normalizeEditorSettings", () => {
     // 非法值（含旧版布尔/数字）一律回落默认值。
     for (const invalid of ["connection-name", "", null, true, 1] as unknown[]) {
       expect(normalizeEditorSettings({ duplicateTabTitleMode: invalid } as any).duplicateTabTitleMode).toBe("ordinal");
+    }
+  });
+
+  it("keeps connection tab titles on connection name by default and accepts user-at-connection", () => {
+    expect(normalizeEditorSettings({}).connectionTabTitleFormat).toBe("connection");
+    expect(DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "connection" }).connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "user-at-connection" }).connectionTabTitleFormat).toBe("user-at-connection");
+    for (const invalid of ["user@connection", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ connectionTabTitleFormat: invalid } as any).connectionTabTitleFormat).toBe("connection");
     }
   });
 

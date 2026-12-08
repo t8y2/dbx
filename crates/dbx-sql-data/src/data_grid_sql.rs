@@ -7992,34 +7992,40 @@ mod tests {
     }
 
     #[test]
-    fn oracle_copy_insert_statement_uses_one_statement_per_row() {
-        let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
-            database_type: Some(DatabaseType::Oracle),
-            identifier_quote: None,
-            table_meta: Some(DataGridTableMeta {
-                catalog: None,
-                database: None,
-                schema: Some("APP".to_string()),
-                table_name: "USERS".to_string(),
-                primary_keys: vec!["ID".to_string()],
-                columns: None,
-            }),
-            columns: vec!["ID".to_string(), "NAME".to_string()],
-            column_types: None,
-            source_columns: None,
-            rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Linus")]],
-            primary_key_mode: DataGridPrimaryKeyMode::Include,
-            include_computed_columns: false,
-            include_database_name: true,
-            insert_mode: DataGridCopyInsertMode::Merged,
-            spatial_columns: None,
-            spatial_values: None,
-        });
+    fn copy_insert_statement_uses_one_statement_per_row_for_limited_dialects() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::SapHana] {
+            let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                table_meta: Some(DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("APP".to_string()),
+                    table_name: "USERS".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: None,
+                }),
+                columns: vec!["ID".to_string(), "NAME".to_string()],
+                column_types: None,
+                source_columns: None,
+                rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Linus")]],
+                primary_key_mode: DataGridPrimaryKeyMode::Include,
+                include_computed_columns: false,
+                include_database_name: true,
+                insert_mode: DataGridCopyInsertMode::Merged,
+                spatial_columns: None,
+                spatial_values: None,
+            });
 
-        assert_eq!(
-            statement.as_deref(),
-            Some("INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\nINSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');")
-        );
+            assert_eq!(
+                statement.as_deref(),
+                Some(concat!(
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n",
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');"
+                )),
+                "{database_type:?}"
+            );
+        }
     }
 
     fn sqlserver_identity_copy_insert_options(

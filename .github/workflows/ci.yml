@@ -53,6 +53,17 @@ jobs:
       - name: Rebuild the docs export bundle
         run: pnpm build:docs-export
 
+      # The manifest records only source hashes and dependency versions, so it is
+      # byte-identical on every platform. Its sources all live under apps/desktop,
+      # which the Rust-gated `docs_export_bundle_is_current` test never sees on a
+      # frontend-only PR; gate here so such a PR cannot leave main stale.
+      - name: Check the docs export manifest is current
+        run: |
+          if ! git diff --exit-code -- crates/dbx-core/assets/docs-export.manifest.json; then
+            echo "::error file=crates/dbx-core/assets/docs-export.manifest.json::The docs export bundle is stale. Run 'pnpm build:docs-export' and commit crates/dbx-core/assets/."
+            exit 1
+          fi
+
       # continue-on-error for one cycle: every reproducibility observation
       # so far was same-platform, and this job is ubuntu-24.04 x86_64 like
       # every contributor's toolchain is lockfile-pinned to expect. If a
@@ -1118,6 +1129,13 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
+          if [[ "$RUST_TEST_GROUP" == "application" ]]; then
+            export CARGO_BUILD_JOBS=3
+            echo "Cargo build jobs: $CARGO_BUILD_JOBS"
+            python3 -u .github/scripts/ci-runner-resources.py "$$" &
+            monitor_pid=$!
+            trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+          fi
           mold -run node .github/scripts/ci-rust.mjs test "$RUST_TEST_GROUP" "$RUST_FEATURE_MODE"
 
       - name: Rust doc tests
@@ -1303,6 +1321,7 @@ jobs:
               - 'packages/**'
               - 'pnpm-lock.yaml'
               - 'package.json'
+              - 'patches/**'
               - '.oxfmtrc.json'
               - 'scripts/run-check.mjs'
               - 'crates/dbx-core/src/**'
@@ -1372,6 +1391,7 @@ jobs:
               - 'packages/**/package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'patches/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'crates/**/Cargo.toml'
@@ -1382,6 +1402,8 @@ jobs:
               - '.github/workflows/update-nix-pnpm-hash.yml'
             github_scripts:
               - '.github/scripts/**'
+              # i18n-autofill.test.mjs checks its target locales against supportedLocales.
+              - 'apps/desktop/src/i18n/index.ts'
               - 'docs/scripts/contributor-snapshot.mjs'
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'
@@ -1594,6 +1616,9 @@ jobs:
       - name: TDengine native agent build
         if: matrix.driver == 'tdengine'
         run: mold -run cargo build --manifest-path drivers/tdengine/Cargo.toml --locked --release --bin dbx-tdengine-driver
+      - name: CnosDB native agent build
+        if: matrix.driver == 'cnosdb'
+        run: mold -run cargo build --manifest-path drivers/cnosdb/Cargo.toml --locked --release --bin dbx-cnosdb-driver
       - name: Upload Rust Cargo timings
         if: always() && !cancelled()
         uses: actions/upload-artifact@v6
@@ -1640,6 +1665,22 @@ jobs:
       - name: Test Neo4j Windows-compatible build
         if: matrix.driver == 'neo4j-go'
         run: bash drivers/neo4j-go/build-windows-legacy.sh "$RUNNER_TEMP/dbx-agent-neo4j-windows-x64.exe"
+      - name: Setup Oracle Windows-compatible Go
+        if: matrix.driver == 'oracle-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/oracle-go/go.sum
+      - name: Test Oracle Windows-compatible thin build
+        if: matrix.driver == 'oracle-go'
+        run: |
+          cd drivers/oracle-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-oracle-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
     strategy:
       fail-fast: false
       max-parallel: 4

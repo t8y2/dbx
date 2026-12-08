@@ -75,9 +75,13 @@ function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQuerySt
             closeOtherTabs: "Close other tabs",
             closeLeftTabs: "Close left tabs",
             closeRightTabs: "Close right tabs",
+            closeTabsAbove: "Close tabs above",
+            closeTabsBelow: "Close tabs below",
             closeAllTabs: "Close all tabs",
             saveAllTabs: "Save all tabs",
             closeTabGroup: "Close group",
+            closeOtherTabGroups: "Close other groups",
+            closeOtherTabsInGroup: "Close other tabs in group",
             editTabGroup: "Edit group",
             resetTabGroup: "Reset group",
             openTabGroupInNewWindow: "Open group in new window",
@@ -1384,5 +1388,881 @@ describe("EditorGroupTabBar special page navigation", () => {
     expect(store.tabs.map((item) => item.id)).toEqual([tabId]);
     app.unmount();
     host.remove();
+  });
+});
+
+describe("EditorGroupTabBar group header drag reordering", () => {
+  let pinia: ReturnType<typeof createPinia>;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  function pointerDown(element: HTMLElement, x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function pointerMove(x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        cancelable: true,
+        buttons: 1,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function pointerUp(x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    window.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        buttons: 0,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function mockRect(element: HTMLElement, rect: { left: number; top: number; width: number; height: number }) {
+    element.getBoundingClientRect = () =>
+      ({
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        right: rect.left + rect.width,
+        bottom: rect.top + rect.height,
+        x: rect.left,
+        y: rect.top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+  }
+
+  it("reorders two-row group headers via pointer events, prevents native dragstart, and suppresses the trailing click", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    const persistSpy = vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const alphaId = store.createTab("alpha-1", "app", "Alpha 1", "query");
+    store.createTab("beta-1", "app", "Beta 1", "query");
+    store.createTab("gamma-1", "app", "Gamma 1", "query");
+    const activateTab = vi.fn();
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), alphaId, pinia, {
+      "onActivate-tab": activateTab,
+    });
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["alpha-1", "beta-1", "gamma-1"]);
+      // Pointer-driven drag replaces HTML5 draggable so WebView2's native file-drop target cannot block it.
+      expect(headers.every((header) => header.getAttribute("draggable") === null)).toBe(true);
+      expect(headers.every((header) => header.dataset.tabGroupDraggable === "true")).toBe(true);
+
+      const nativeDragStart = new Event("dragstart", { bubbles: true, cancelable: true });
+      headers[0]!.dispatchEvent(nativeDragStart);
+      expect(nativeDragStart.defaultPrevented).toBe(true);
+
+      mockRect(headers[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(headers[1]!, { left: 84, top: 0, width: 80, height: 28 });
+      mockRect(headers[2]!, { left: 168, top: 0, width: 80, height: 28 });
+
+      const elementFromPoint = vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[2]!);
+
+      // Drag alpha-1 onto the right half of gamma-1 -> [beta-1, gamma-1, alpha-1].
+      pointerDown(headers[0]!, 40, 14);
+      pointerMove(230, 14);
+      await settle();
+      expect(headers[0]!.style.opacity).toBe("0.4");
+      expect(headers[2]!.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+      expect(document.body.style.cursor).toBe("grabbing");
+
+      pointerUp(230, 14);
+      // A click fired synchronously on pointerup must be swallowed instead of switching groups.
+      headers[2]!.click();
+      await settle();
+
+      expect(activateTab).not.toHaveBeenCalled();
+      expect(document.body.style.cursor).toBe("");
+      expect(persistSpy).toHaveBeenCalledWith({ tabGroupOrders: { connection: ["beta-1", "gamma-1", "alpha-1"] } });
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["beta-1", "gamma-1", "alpha-1"]);
+
+      // Dropping into the empty tail of the rail moves beta-1 after alpha-1.
+      const rail = host.querySelector<HTMLElement>(".tab-group-rail-scroll")!;
+      const reordered = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      mockRect(reordered[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(reordered[1]!, { left: 84, top: 0, width: 80, height: 28 });
+      mockRect(reordered[2]!, { left: 168, top: 0, width: 80, height: 28 });
+      elementFromPoint.mockReturnValue(rail);
+
+      pointerDown(reordered[0]!, 40, 14);
+      pointerMove(320, 14);
+      await settle();
+      expect(reordered[2]!.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+      pointerUp(320, 14);
+      await settle();
+
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["gamma-1", "alpha-1", "beta-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders two-row groups accurately on first drag when pinned and regular tabs coexist", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const pgTabId = store.createTab("pg-1", "app", "PG 1", "query");
+    store.togglePinnedTab(pgTabId);
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      mockRect(headers[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(headers[1]!, { left: 84, top: 0, width: 80, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[0]!);
+
+      pointerDown(headers[1]!, 120, 14);
+      pointerMove(10, 14);
+      await settle();
+      pointerUp(10, 14);
+      await settle();
+
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders single-row groups when dropping over another group's member tab and keeps collapsed state intact", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    const pgTab1 = store.createTab("pg-1", "app", "PG 1", "query");
+    const pgTab2 = store.createTab("pg-1", "app", "PG 2", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      const pgEntry1 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab1}"]`)!.closest<HTMLElement>(".tab-group-entry")!;
+      const pgEntry2 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab2}"]`)!.closest<HTMLElement>(".tab-group-entry")!;
+      const pgPill2 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab2}"]`)!;
+
+      mockRect(headers[0]!, { left: 0, top: 0, width: 70, height: 28 });
+      mockRect(headers[1]!, { left: 160, top: 0, width: 70, height: 28 });
+      mockRect(pgEntry1, { left: 230, top: 0, width: 90, height: 28 });
+      mockRect(pgEntry2, { left: 320, top: 0, width: 90, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(pgPill2);
+
+      pointerDown(headers[0]!, 35, 14);
+      pointerMove(390, 14);
+      await settle();
+      expect(pgPill2.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+
+      pointerUp(390, 14);
+      headers[0]!.click();
+      await settle();
+
+      const reordered = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"));
+      expect(reordered.map((header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+      // The suppressed click after drag must not collapse mysql-1.
+      expect(reordered[1]!.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders vertical sidebar connection groups and unbound empty-key groups while respecting sort mode and pane isolation", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const mysqlId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("pg-1", "app", "PG 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlId, pinia);
+
+    try {
+      await settle();
+      const connHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'));
+      const dbHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="database"]'));
+      expect(connHeaders.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      expect(dbHeaders.every((header) => header.dataset.tabGroupDraggable === undefined)).toBe(true);
+
+      mockRect(connHeaders[0]!, { left: 0, top: 0, width: 200, height: 28 });
+      mockRect(connHeaders[1]!, { left: 0, top: 90, width: 200, height: 28 });
+
+      // Cross-pane drop target must be ignored.
+      const foreignBar = document.createElement("div");
+      foreignBar.dataset.groupId = "other-pane";
+      const foreignHeader = document.createElement("button");
+      foreignHeader.dataset.tabGroupReorderKey = "pg-1";
+      foreignHeader.dataset.tabGroupReorderSection = "regular";
+      mockRect(foreignHeader, { left: 0, top: 90, width: 200, height: 28 });
+      foreignBar.appendChild(foreignHeader);
+      document.body.appendChild(foreignBar);
+
+      const elementFromPoint = vi.spyOn(document, "elementFromPoint").mockReturnValue(foreignHeader);
+
+      pointerDown(connHeaders[0]!, 50, 14);
+      pointerMove(50, 110);
+      await settle();
+      pointerUp(50, 110);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'), (header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+
+      // Same-pane vertical reorder works when moving pg-1 above mysql-1.
+      elementFromPoint.mockReturnValue(connHeaders[0]!);
+      pointerDown(connHeaders[1]!, 50, 104);
+      pointerMove(50, 6);
+      await settle();
+      expect(connHeaders[0]!.style.boxShadow).toBe("inset 0 2px var(--ring)");
+      pointerUp(50, 6);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+
+      // Non-manual sort mode disables group header dragging.
+      settings.editorSettings.tabSortMode = "title-asc";
+      await settle();
+      expect(host.querySelectorAll('[data-tab-group-draggable="true"]')).toHaveLength(0);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("supports reordering empty-key unbound SQL groups alongside plugin groups and cleans up on pointercancel", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const pluginId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH" });
+    store.createTab("", "", "Unbound SQL", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), pluginId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["Ungrouped", "Plugins"]);
+      expect(headers[0]!.dataset.tabGroupReorderKey).toBe("");
+      expect(headers[1]!.dataset.tabGroupReorderKey).toBe("connectionless:plugin");
+      mockRect(headers[0]!, { left: 0, top: 0, width: 90, height: 28 });
+      mockRect(headers[1]!, { left: 94, top: 0, width: 90, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[1]!);
+
+      // pointercancel cleans up without reordering and must not swallow the next click.
+      pointerDown(headers[0]!, 45, 14);
+      pointerMove(160, 14);
+      await settle();
+      expect(document.body.style.cursor).toBe("grabbing");
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+      await settle();
+      expect(document.body.style.cursor).toBe("");
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["Ungrouped", "Plugins"]);
+
+      // Completing the drag moves empty-key Ungrouped after Plugins.
+      pointerDown(headers[0]!, 45, 14);
+      pointerMove(170, 14);
+      await settle();
+      pointerUp(170, 14);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["Plugins", "Ungrouped"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("preserves unrelated regular-section group order when reordering inside the pinned section", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    const persistSpy = vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const alphaRegular = store.createTab("alpha-1", "app", "Alpha", "query");
+    store.createTab("pg-1", "app", "PG regular", "query");
+    const mysqlPinned = store.createTab("mysql-1", "app", "MySQL pinned", "query");
+    const pgPinned = store.createTab("pg-1", "app", "PG pinned", "query");
+    store.togglePinnedTab(mysqlPinned);
+    store.togglePinnedTab(pgPinned);
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), alphaRegular, pinia);
+
+    try {
+      await settle();
+      const fixedHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="fixed"]'));
+      const regularHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="regular"]'));
+      expect(fixedHeaders.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      expect(regularHeaders.map((header) => header.title)).toEqual(["alpha-1", "pg-1"]);
+
+      mockRect(fixedHeaders[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(fixedHeaders[1]!, { left: 160, top: 0, width: 80, height: 28 });
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(fixedHeaders[0]!);
+
+      // Reorder pg-1 before mysql-1 in the pinned section; alpha-1 must remain before pg-1 in the regular section.
+      pointerDown(fixedHeaders[1]!, 200, 14);
+      pointerMove(10, 14);
+      await settle();
+      pointerUp(10, 14);
+      await settle();
+
+      expect(persistSpy).toHaveBeenCalledWith({ tabGroupOrders: { connection: ["alpha-1", "pg-1", "mysql-1"] } });
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="fixed"]'), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="regular"]'), (header) => header.title)).toEqual(["alpha-1", "pg-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("clears click suppression on blur and pointercancel so subsequent header clicks are never swallowed", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.tabSortMode = "manual";
+
+    const mysqlId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("pg-1", "app", "PG 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlId, pinia);
+
+    try {
+      await settle();
+      const connHeader = host.querySelector<HTMLButtonElement>('[data-tree-level="connection"]')!;
+      const dbHeader = host.querySelector<HTMLButtonElement>('[data-tree-level="database"]')!;
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("true");
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(connHeader);
+
+      // Start an active drag, then cancel via window blur.
+      pointerDown(connHeader, 40, 10);
+      pointerMove(40, 40);
+      await settle();
+      window.dispatchEvent(new Event("blur"));
+      await settle();
+
+      // Clicking a non-draggable database header (no pointerdown handler) must still toggle it immediately.
+      dbHeader.click();
+      await settle();
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("false");
+
+      // Same guarantee for pointercancel followed by keyboard-style click without pointerdown.
+      pointerDown(connHeader, 40, 10);
+      pointerMove(40, 40);
+      await settle();
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+      await settle();
+
+      dbHeader.click();
+      await settle();
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("renders username@connection labels in tab pills and connection group headers with fallback for userless connections", async () => {
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [
+      { id: "dev-order", name: "order-db", username: "dev_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+      { id: "test-order", name: "order-db", username: "test_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+      { id: "local-sqlite", name: "local.db", username: "", db_type: "sqlite", database: "main" } as ConnectionConfig,
+    ];
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.compactTabTitle = true;
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.connectionTabTitleFormat = "connection";
+
+    const devTabId = store.createTab("dev-order", "orders", undefined, "query");
+    const testTabId = store.createTab("test-order", "orders", undefined, "query");
+    const sqliteTabId = store.createTab("local-sqlite", "main", undefined, "query");
+
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), devTabId, pinia);
+
+    try {
+      await settle();
+      const tabLabel = (id: string) => {
+        const pill = host.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)!;
+        const base = pill.querySelector<HTMLElement>("[data-tab-title-base]")?.textContent?.trim() ?? "";
+        const suffix = pill.querySelector<HTMLElement>("[data-tab-title-suffix]")?.textContent?.trim() ?? "";
+        return suffix ? `${base} ${suffix}` : base;
+      };
+
+      expect(tabLabel(devTabId)).toBe("order-db 1");
+      expect(tabLabel(testTabId)).toBe("order-db 2");
+      expect(tabLabel(sqliteTabId)).toBe("local.db");
+
+      settings.editorSettings.connectionTabTitleFormat = "user-at-connection";
+      await settle();
+
+      expect(tabLabel(devTabId)).toBe("dev_user@order-db");
+      expect(tabLabel(testTabId)).toBe("test_user@order-db");
+      expect(tabLabel(sqliteTabId)).toBe("local.db");
+
+      settings.editorSettings.tabGroupMode = "connection";
+      await settle();
+
+      const groupHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"), (header) => header.title);
+      expect(groupHeaders).toEqual(["dev_user@order-db", "local.db", "test_user@order-db"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+});
+
+describe("EditorGroupTabBar group close actions (#16437)", () => {
+  let pinia: ReturnType<typeof createPinia>;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  async function openContextMenuOn(target: HTMLElement) {
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 16, clientY: 16 }));
+    await settle();
+    return document.body.querySelector<HTMLElement>("[data-dbx-context-menu]")!;
+  }
+
+  async function openBatchCloseSubmenu(tabEl: HTMLElement) {
+    const menu = await openContextMenuOn(tabEl);
+    const batchClose = Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Close multiple tabs"));
+    expect(batchClose).toBeDefined();
+    batchClose!.click();
+    await settle();
+    return Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button"));
+  }
+
+  function findMenuButton(label: string) {
+    return Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.trim() === label);
+  }
+
+  it.each([
+    { groupMode: "connection", rows: "single", placement: "top" },
+    { groupMode: "connection", rows: "two-row", placement: "top" },
+    { groupMode: "database", rows: "single", placement: "left" },
+  ] as const)("closes other groups from the group header in $groupMode $rows layout while sparing pinned tabs and other panes", async ({ groupMode, rows, placement }) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = groupMode;
+    settings.editorSettings.tabGroupRows = rows;
+    settings.editorSettings.tabPlacement = placement;
+
+    const pg1 = store.createTab("pg-1", "app", "PG 1", "query");
+    const pg2 = store.createTab("pg-1", "app", "PG 2", "query");
+    const myPinned = store.createTab("mysql-1", "app", "MY Pinned", "query");
+    store.togglePinnedTab(myPinned);
+    const my1 = store.createTab("mysql-1", "audit", "MY 1", "query");
+    const unbound = store.createTab("", "", "Scratch", "query");
+    const otherPane = store.createTab("oracle-1", "app", "Other Pane", "query");
+    const mainGroupId = store.groups[0]!.id;
+    store.splitTabRight(otherPane);
+    store.focusGroup(mainGroupId);
+    store.activateTab(my1);
+
+    const localTabs = store.groups[0]!.tabIds.map((id) => store.tabs.find((tab) => tab.id === id)!);
+    const { app, host } = mountBar(mainGroupId, localTabs, my1, pinia);
+
+    try {
+      await settle();
+      const targetTitle = groupMode === "database" ? "app · pg-1" : "pg-1";
+      const header = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((item) => item.title === targetTitle)!;
+      expect(header).toBeDefined();
+
+      await openContextMenuOn(header);
+      const closeOthers = findMenuButton("Close other groups");
+      expect(closeOthers).toBeDefined();
+      expect(closeOthers!.disabled).toBe(false);
+      closeOthers!.click();
+      await settle();
+
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([pg1, pg2, myPinned, otherPane]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(my1);
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(unbound);
+      // The active tab (my1) closed, so focus lands on the kept group rather than jumping to the pinned tab or other pane.
+      expect(store.activeTabId).toBe(pg1);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("closes other groups at both connection and database levels in sidebar tree mode and preserves search-hidden members", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+
+    const appUsers = store.createTab("mysql-1", "app", "Users", "query");
+    const appOrders = store.createTab("mysql-1", "app", "Orders", "query");
+    const auditLog = store.createTab("mysql-1", "audit", "Audit", "query");
+    const pgTab = store.createTab("pg-1", "app", "PG Query", "query");
+    const standalone = store.createTab("", "", "Scratch", "query");
+    const pinnedPg = store.createTab("pg-1", "app", "PG Pinned", "query");
+    store.togglePinnedTab(pinnedPg);
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs, pgTab, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+
+    try {
+      await settle();
+      // Filter the vertical strip so Orders is hidden while closing other groups from mysql-1's connection header.
+      const searchInput = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+      searchInput.value = "Users";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+
+      const connHeader = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]')).find((item) => item.title === "mysql-1")!;
+      await openContextMenuOn(connHeader);
+      const closeOtherConn = findMenuButton("Close other groups");
+      expect(closeOtherConn).toBeDefined();
+      expect(closeOtherConn!.disabled).toBe(false);
+      closeOtherConn!.click();
+      await settle();
+
+      // Orders and Audit belong to mysql-1 and survive even though the search box hid them; pgTab and standalone close; pinnedPg survives.
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([appUsers, appOrders, auditLog, pinnedPg]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(pgTab);
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(standalone);
+
+      // Clear search and right-click the "app" database header: audit closes while appUsers & appOrders survive.
+      searchInput.value = "";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+
+      const dbHeader = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="database"]')).find((item) => item.title === "app" && !item.querySelector(".tab-group-pin"))!;
+      expect(dbHeader).toBeDefined();
+      await openContextMenuOn(dbHeader);
+      const closeOtherDb = findMenuButton("Close other groups");
+      expect(closeOtherDb).toBeDefined();
+      expect(closeOtherDb!.disabled).toBe(false);
+      closeOtherDb!.click();
+      await settle();
+
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([appUsers, appOrders, pinnedPg]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(auditLog);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("disables Close other groups when no other closeable groups exist and keeps pinned section symmetry in single-row mode", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabPlacement = "top";
+
+    const pgReg = store.createTab("pg-1", "app", "PG Regular", "query");
+    const pgPinned = store.createTab("pg-1", "app", "PG Pinned", "query");
+    const myPinned = store.createTab("mysql-1", "app", "MY Pinned", "query");
+    store.togglePinnedTab(pgPinned);
+    store.togglePinnedTab(myPinned);
+
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs, pgReg, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+
+    try {
+      await settle();
+      const regularHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((item) => item.title === "pg-1" && !item.querySelector(".tab-group-pin"))!;
+      await openContextMenuOn(regularHeader);
+      const disabledBtn = findMenuButton("Close other groups");
+      expect(disabledBtn).toBeDefined();
+      expect(disabledBtn!.disabled).toBe(true);
+
+      // Pinned section has two pinned groups: closing other groups from pinned pg-1 closes pinned mysql-1 only.
+      const pinnedHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((item) => item.title === "pg-1" && !!item.querySelector(".tab-group-pin"))!;
+      await openContextMenuOn(pinnedHeader);
+      const pinnedCloseOthers = findMenuButton("Close other groups");
+      expect(pinnedCloseOthers).toBeDefined();
+      expect(pinnedCloseOthers!.disabled).toBe(false);
+      pinnedCloseOthers!.click();
+      await settle();
+
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([pgReg, pgPinned]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(myPinned);
+
+      // In two-row mode with only one group left (pg-1), Close other groups is disabled on the rail.
+      settings.editorSettings.tabGroupRows = "two-row";
+      await settle();
+      const railHeader = host.querySelector<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header")!;
+      await openContextMenuOn(railHeader);
+      expect(findMenuButton("Close other groups")?.disabled).toBe(true);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("prompts for confirmation when closing other groups includes a dirty unsaved tab", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.confirmUnsavedSqlClose = true;
+
+    const pg1 = store.createTab("pg-1", "app", "PG 1", "query");
+    const myDirty = store.createTab("mysql-1", "app", "MY Dirty", "query");
+    store.tabs.find((tab) => tab.id === myDirty)!.sql = "SELECT 1;";
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs, myDirty, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+
+    try {
+      await settle();
+      const pgHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((item) => item.title === "pg-1")!;
+      await openContextMenuOn(pgHeader);
+      findMenuButton("Close other groups")!.click();
+      await settle();
+
+      expect(store.showCloseConfirm).toBe(true);
+      expect(store.closeConfirmDirtyTabIds).toEqual([myDirty]);
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([pg1, myDirty]));
+
+      store.cancelClosePendingTab();
+      await settle();
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([pg1, myDirty]));
+
+      await openContextMenuOn(pgHeader);
+      findMenuButton("Close other groups")!.click();
+      await settle();
+      store.forceCloseAllPendingTabs();
+      await settle();
+      expect(store.tabs.map((tab) => tab.id)).toEqual([pg1]);
+      expect(store.activeTabId).toBe(pg1);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("closes only other tabs in the current group from a tab menu while preserving target, pinned tabs, other groups, and other panes", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabPlacement = "top";
+
+    const pg1 = store.createTab("pg-1", "app", "PG 1", "query");
+    const pg2 = store.createTab("pg-1", "app", "PG 2", "query");
+    const pg3 = store.createTab("pg-1", "app", "PG 3", "query");
+    const pgPinned = store.createTab("pg-1", "app", "PG Pinned", "query");
+    store.togglePinnedTab(pgPinned);
+    const my1 = store.createTab("mysql-1", "app", "MY 1", "query");
+    const otherPanePg = store.createTab("pg-1", "app", "Other Pane PG", "query");
+    const mainGroupId = store.groups[0]!.id;
+    store.splitTabRight(otherPanePg);
+    store.focusGroup(mainGroupId);
+    store.activateTab(pg2);
+
+    const localTabs = store.groups[0]!.tabIds.map((id) => store.tabs.find((tab) => tab.id === id)!);
+    const { app, host } = mountBar(mainGroupId, localTabs, pg2, pinia);
+
+    try {
+      await settle();
+      const pg1Pill = host.querySelector<HTMLElement>(`[data-tab-id="${pg1}"]`)!;
+      await openBatchCloseSubmenu(pg1Pill);
+      const closeInGroup = findMenuButton("Close other tabs in group");
+      expect(closeInGroup).toBeDefined();
+      expect(closeInGroup!.disabled).toBe(false);
+      closeInGroup!.click();
+      await settle();
+
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([pg1, pgPinned, my1, otherPanePg]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(pg2);
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(pg3);
+      expect(store.activeTabId).toBe(pg1);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("scopes Close other tabs in group to the immediate database branch in sidebar mode and respects dirty confirmation", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.confirmUnsavedSqlClose = true;
+
+    const app1 = store.createTab("mysql-1", "app", "App 1", "query");
+    const app2Dirty = store.createTab("mysql-1", "app", "App 2", "query");
+    store.tabs.find((tab) => tab.id === app2Dirty)!.sql = "SELECT 42;";
+    const audit1 = store.createTab("mysql-1", "audit", "Audit 1", "query");
+    const pg1 = store.createTab("pg-1", "app", "PG 1", "query");
+    store.activateTab(pg1);
+
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs, pg1, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+
+    try {
+      await settle();
+      const app1Pill = host.querySelector<HTMLElement>(`[data-tab-id="${app1}"]`)!;
+      await openBatchCloseSubmenu(app1Pill);
+      const closeInGroup = findMenuButton("Close other tabs in group");
+      expect(closeInGroup).toBeDefined();
+      expect(closeInGroup!.disabled).toBe(false);
+      closeInGroup!.click();
+      await settle();
+
+      expect(store.showCloseConfirm).toBe(true);
+      expect(store.closeConfirmDirtyTabIds).toEqual([app2Dirty]);
+
+      store.forceCloseAllPendingTabs();
+      await settle();
+
+      expect(store.tabs.map((tab) => tab.id)).toEqual(expect.arrayContaining([app1, audit1, pg1]));
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(app2Dirty);
+      // Active tab in another group was not closed and remains active.
+      expect(store.activeTabId).toBe(pg1);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("disables Close other tabs in group for single-tab groups and hides it for ungrouped tabs", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabPlacement = "left";
+
+    const pgSolo = store.createTab("pg-1", "app", "PG Solo", "query");
+    const pgPinned = store.createTab("pg-1", "app", "PG Pinned", "query");
+    store.togglePinnedTab(pgPinned);
+    store.createTab("mysql-1", "app", "MY 1", "query");
+    store.createTab("mysql-1", "app", "MY 2", "query");
+    const standalone = store.createTab("", "", "Scratch", "query");
+
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs, pgSolo, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+
+    try {
+      await settle();
+      // Single regular tab in pg-1 (pinned tab is in a separate section): disabled.
+      const pgSoloPill = host.querySelector<HTMLElement>(`[data-tab-id="${pgSolo}"]`)!;
+      await openBatchCloseSubmenu(pgSoloPill);
+      const disabledBtn = findMenuButton("Close other tabs in group");
+      expect(disabledBtn).toBeDefined();
+      expect(disabledBtn!.disabled).toBe(true);
+
+      // Sidebar mode standalone connectionless tab renders outside any group: hidden.
+      settings.editorSettings.tabGroupMode = "sidebar";
+      await settle();
+      const standalonePill = host.querySelector<HTMLElement>(`[data-tab-id="${standalone}"]`)!;
+      await openBatchCloseSubmenu(standalonePill);
+      expect(findMenuButton("Close other tabs in group")).toBeUndefined();
+      expect(findMenuButton("Close group")).toBeUndefined();
+
+      // Grouping disabled ("none"): hidden.
+      settings.editorSettings.tabGroupMode = "none";
+      await settle();
+      await openBatchCloseSubmenu(host.querySelector<HTMLElement>(`[data-tab-id="${pgSolo}"]`)!);
+      expect(findMenuButton("Close other tabs in group")).toBeUndefined();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 });

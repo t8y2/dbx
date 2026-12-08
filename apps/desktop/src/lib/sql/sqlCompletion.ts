@@ -15,7 +15,7 @@ import type { SqlSemanticBuildOptions, SqlSemanticSpan } from "@/lib/sql/semanti
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
 import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
-import { requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
+import { normalizePreferredTableAlias, requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
 import { isFullwidthParenthesis, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
 import { identifierMatchScore, matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import type { SqlCompletionMatchMode } from "./sqlCompletionMatchMode";
@@ -564,6 +564,8 @@ const MYSQL_SQL_KEYWORDS = [
   // pattern operators (issue #13008).
   "BINARY LOGS",
   "BINLOG EVENTS",
+  // `SHOW [FULL] PROCESSLIST` (#16112).
+  "PROCESSLIST",
   "REGEXP",
   "RLIKE",
 ];
@@ -1712,6 +1714,8 @@ export interface SqlCompletionTable {
   database?: string;
   schema?: string;
   type?: SqlObjectNavigationType;
+  /** Synonym resolution target; navigation and object actions use this identity. */
+  target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
   applyName?: string;
@@ -1849,6 +1853,8 @@ export interface SqlCompletionContext {
   insertTableQuoted?: boolean;
   insertSchemaQuoted?: boolean;
   statementKind: SqlStatementKind;
+  /** Whether the active query block at the cursor is a SELECT query (including embedded SELECTs). */
+  inSelectQuery?: boolean;
   tableTriggerWord?: string;
   isGroupBy: boolean;
   isEmptyGroupBy: boolean;
@@ -2014,6 +2020,7 @@ export interface SqlCompletionProviderInput {
   functionCase?: SqlKeywordCase;
   identifierCase?: SqlKeywordCase;
   autoAliasTables?: boolean;
+  preferredTableAlias?: string;
   qualifyColumnCompletions?: boolean;
   tableCompletionSchemaQualification?: SqlTableCompletionSchemaQualification;
   quoteIdentifiers?: boolean;
@@ -2041,6 +2048,7 @@ export function buildSqlCompletionItems(
     functionCase?: SqlKeywordCase;
     identifierCase?: SqlKeywordCase;
     autoAliasTables?: boolean;
+    preferredTableAlias?: string;
     qualifyColumnCompletions?: boolean;
     tableCompletionSchemaQualification?: SqlTableCompletionSchemaQualification;
     quoteIdentifiers?: boolean;
@@ -2179,13 +2187,13 @@ class SqlCompletionProvider {
       const selectAliasItems = buildSelectAliasItems(context, this.matchMode);
       this.items.push(...selectAliasItems);
       if (context.isEmptyGroupBy && !context.prefix) {
-        const allSelectAliasesItem = buildGroupByAllSelectAliasItem(context, selectAliasItems, this.columnsByTable, this.dialect);
+        const allSelectAliasesItem = buildGroupByAllSelectAliasItem(context, selectAliasItems, this.columnsByTable, this.dialect, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables);
         if (allSelectAliasesItem) this.items.push(allSelectAliasesItem);
       }
     }
 
     if (!context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions && context.isGroupBy && context.nonAggregatedSelectColumns.length > 0) {
-      this.items.push(...buildNonAggregatedColumnItems(context, this.columnsByTable, this.dialect));
+      this.items.push(...buildNonAggregatedColumnItems(context, this.columnsByTable, this.dialect, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
     }
 
     if (!context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions && context.suggestJoinConditions) {
@@ -2200,7 +2208,7 @@ class SqlCompletionProvider {
     }
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
-      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions));
+      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
       this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.matchMode));
       this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.input.keywordCase, this.matchMode));
       if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context)) {
@@ -2223,9 +2231,12 @@ class SqlCompletionProvider {
     if (!context.exclusiveColumnSuggestions && context.suggestTables) {
       const autoAliasTables = !!this.input.autoAliasTables && context.autoAliasTableCompletions && !context.tableCompletionTargetAliasUnsafe && supportsTableAliases(this.databaseType);
       const schemaQualification = normalizeSqlTableCompletionSchemaQualification(this.input.tableCompletionSchemaQualification);
-      this.items.push(...buildForeignKeyRelatedTableItems(context, completionTables, this.input.foreignKeysByTable, this.dialect, autoAliasTables, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect, this.matchMode));
+      const preferredAlias = normalizePreferredTableAlias(this.input.preferredTableAlias);
+      const existingAliases = new Set(context.referencedTables.map((ref) => (ref.alias || (preferredAlias ? ref.name : "")).toLowerCase()).filter((alias): alias is string => !!alias));
+      const tableAlias = autoAliasTables ? (name: string) => generateTableCompletionAlias(name, existingAliases, preferredAlias) : undefined;
+      this.items.push(...buildForeignKeyRelatedTableItems(context, completionTables, this.input.foreignKeysByTable, this.dialect, tableAlias, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect, this.matchMode));
       this.items.push(...buildReferencedTableItems(context, completionTables, this.dialect, this.input.identifierCase, this.identifierDialect, this.matchMode));
-      this.items.push(...buildTableItems(context, completionTables, this.dialect, autoAliasTables, context.referencedTables, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect, this.matchMode));
+      this.items.push(...buildTableItems(context, completionTables, this.dialect, tableAlias, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect, this.matchMode));
       if (this.databaseType === "clickhouse") {
         this.items.push(...buildClickHouseFunctionItems(context.prefix, context.openingParenAfterCursor, "table", this.input.functionCompletionIncludeParams, this.matchMode));
       }
@@ -2249,7 +2260,7 @@ class SqlCompletionProvider {
         // Within one schema a function name is unique, so the signature lookup
         // by name cannot cross schemas once the scope above is applied.
         const signaturesByLabel = new Map(tableValuedFunctionObjects.map((object) => [object.name.toLowerCase(), object.signature]));
-        const tableItems = buildTableItems(context, tableValuedFunctions, this.dialect, false, context.referencedTables, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect);
+        const tableItems = buildTableItems(context, tableValuedFunctions, this.dialect, undefined, this.databaseType, this.input.currentSchema, schemaQualification, this.input.identifierCase, this.identifierDialect);
         // A table-valued function must be invoked as a call: even without a
         // signature the insert is `Name()`, never the bare name
         // (t8y2/dbx#13394 review).
@@ -2278,7 +2289,10 @@ class SqlCompletionProvider {
     }
 
     if (context.onStar) {
-      const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType);
+      const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType, {
+        autoAliasTables: this.input.autoAliasTables,
+        qualifyColumnCompletions: this.input.qualifyColumnCompletions,
+      });
       if (starItem) this.items.push(starItem);
     }
 
@@ -3063,6 +3077,42 @@ function detectStatementKind(previousStatements: string): SqlStatementKind {
   return kindMap[firstWord] ?? "unknown";
 }
 
+const STATEMENT_VERB_KEYWORDS = new Set(["select", "insert", "update", "delete", "merge"]);
+
+function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType): boolean {
+  const tokens = tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId({ databaseType }), {
+    mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
+    mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
+  }).filter((token) => token.kind !== "comment");
+  const verbByDepth = new Map<number, string>();
+  let currentDepth = 0;
+  let previous: (typeof tokens)[number] | undefined;
+
+  for (const token of tokens) {
+    if (token.kind === "punctuation" && (token.text === "(" || token.text === "\uFF08")) {
+      currentDepth = token.depth + 1;
+    } else if (token.kind === "punctuation" && (token.text === ")" || token.text === "\uFF09")) {
+      currentDepth = token.depth;
+      for (const depth of verbByDepth.keys()) {
+        if (depth > currentDepth) verbByDepth.delete(depth);
+      }
+    } else {
+      currentDepth = token.depth;
+      const isForUpdateLockClause = token.normalized === "update" && previous?.kind === "word" && previous.normalized === "for";
+      if (token.kind === "word" && previous?.text !== "." && !isForUpdateLockClause && STATEMENT_VERB_KEYWORDS.has(token.normalized)) {
+        verbByDepth.set(token.depth, token.normalized);
+      }
+    }
+    previous = token;
+  }
+
+  for (let depth = currentDepth; depth >= 0; depth--) {
+    const verb = verbByDepth.get(depth);
+    if (verb) return verb === "select";
+  }
+  return false;
+}
+
 function isCallRoutineContext(beforeToken: string): boolean {
   return /\bcall\s+(?:[A-Za-z_][\w$]*\.)?$/i.test(beforeToken) || /\bcall\s+(?:[A-Za-z_][\w$]*\.)?[A-Za-z_][\w$]*$/i.test(beforeToken);
 }
@@ -3425,6 +3475,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const statementKind = detectStatementKind(beforeCursor || fullStatement);
+  const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType);
   const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options));
   const preferredValueKeywords = sqlServerDatepartCompletionValues(beforeCursor, options.databaseType);
   const mysqlVariablesAllowed = (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) && !prefix.startsWith("@") && !qualifier && !dataTypeContext && !afterTableTrigger && !insertInfo && !inCallRoutineContext;
@@ -3473,6 +3524,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     insertTableQuoted: insertInfo?.nameQuoted,
     insertSchemaQuoted: insertInfo?.schemaQuoted,
     statementKind,
+    inSelectQuery,
     tableTriggerWord: lastWord || undefined,
     isGroupBy: isInGroupByContext(beforeCursor),
     isEmptyGroupBy: isEmptyGroupByContext(beforeCursor),
@@ -3743,8 +3795,8 @@ function detectCompletionContextKind(options: {
 }
 
 function parseTrailingIdentifierContext(input: string, databaseType?: DatabaseType): { start: number; prefix: string; prefixQuoted?: boolean; qualifier?: string; qualifierParts?: string[]; qualifierQuoted?: boolean[] } | null {
-  if (databaseType === "oceanbase-oracle" && input.includes('"')) {
-    const tokens = tokenizeSqlSemantic(input, "oracle");
+  if ((databaseType === "oceanbase-oracle" || databaseType === "saphana") && input.includes('"')) {
+    const tokens = tokenizeSqlSemantic(input, databaseType === "saphana" ? "generic" : "oracle");
     const tail = tokens[tokens.length - 1];
     if (tail?.kind === "quoted_identifier" && tail.quote === '"' && tail.closed === false) {
       return parseTrailingIdentifierContext(`${input}"`, databaseType);
@@ -4386,20 +4438,34 @@ const TABLE_REF_INTRODUCER_KEYWORDS = ["from", "join", "straight_join", "update"
 
 function buildTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
   const identifier = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${unquotedIdentifier})`;
+  const alias = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${aliasIdentifier})`;
   const qualifiedSeparator = allowSqlServerDoubleDot ? `\\.(?:${identifier}|\\.${identifier})` : `\\.${identifier}`;
-  return new RegExp(`\\b(?:${TABLE_REF_INTRODUCER_KEYWORDS.join("|")})\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${aliasIdentifier}))?`, "giu");
+  return new RegExp(`\\b(?:${TABLE_REF_INTRODUCER_KEYWORDS.join("|")})\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giu");
 }
+
+function buildCommaTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
+  const identifier = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${unquotedIdentifier})`;
+  const alias = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${aliasIdentifier})`;
+  const qualifiedSeparator = allowSqlServerDoubleDot ? `\\.(?:${identifier}|\\.${identifier})` : `\\.${identifier}`;
+  return new RegExp(`\\s*,\\s*(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giuy");
+}
+
+const TABLE_REF_MYSQL_IDENTIFIER = `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][@#${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`;
+const TABLE_REF_MYSQL_ALIAS = `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`;
 
 // Precompiled once at module load (not per extractReferencedTables call) since this runs on
 // effectively every keystroke through the SQL editor's completion pipeline.
 const TABLE_REF_PATTERN_ASCII = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_ASCII, TABLE_REF_ALIAS_ASCII, false);
 const TABLE_REF_PATTERN_UNICODE_DEFAULT = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, false);
 const TABLE_REF_PATTERN_UNICODE_SQLSERVER = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, true);
-const TABLE_REF_PATTERN_MYSQL = buildTableRefPattern(
-  `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][@#${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`,
-  `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`,
-  false,
-);
+const TABLE_REF_PATTERN_MYSQL = buildTableRefPattern(TABLE_REF_MYSQL_IDENTIFIER, TABLE_REF_MYSQL_ALIAS, false);
+
+const COMMA_TABLE_REF_PATTERN_ASCII = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_ASCII, TABLE_REF_ALIAS_ASCII, false);
+const COMMA_TABLE_REF_PATTERN_UNICODE_DEFAULT = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, false);
+const COMMA_TABLE_REF_PATTERN_UNICODE_SQLSERVER = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, true);
+const COMMA_TABLE_REF_PATTERN_MYSQL = buildCommaTableRefPattern(TABLE_REF_MYSQL_IDENTIFIER, TABLE_REF_MYSQL_ALIAS, false);
+
+const FUNCTION_FROM_CLAUSE_PREFIX_PATTERN = /\b(?:substring|trim|extract|overlay)\s*\([^()]*$/i;
 
 /**
  * Masks string literals and comments so keyword/table-reference scanning never mistakes text
@@ -4616,6 +4682,8 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   // An unresolved databaseType (e.g. a scratch editor before a connection is picked) also defaults
   // to ASCII-only, matching this function's behavior before dialect-aware Unicode matching existed.
   const pattern = !databaseType || ASCII_ONLY_UNQUOTED_IDENTIFIER_DATABASES.has(databaseType) ? TABLE_REF_PATTERN_ASCII : databaseType === "mysql" ? TABLE_REF_PATTERN_MYSQL : databaseType === "sqlserver" ? TABLE_REF_PATTERN_UNICODE_SQLSERVER : TABLE_REF_PATTERN_UNICODE_DEFAULT;
+  const commaPattern =
+    !databaseType || ASCII_ONLY_UNQUOTED_IDENTIFIER_DATABASES.has(databaseType) ? COMMA_TABLE_REF_PATTERN_ASCII : databaseType === "mysql" ? COMMA_TABLE_REF_PATTERN_MYSQL : databaseType === "sqlserver" ? COMMA_TABLE_REF_PATTERN_UNICODE_SQLSERVER : COMMA_TABLE_REF_PATTERN_UNICODE_DEFAULT;
   // These are shared module-level RegExp objects (built once for performance), so reset
   // lastIndex before each scan rather than relying on a fresh object per call.
   pattern.lastIndex = 0;
@@ -4625,36 +4693,36 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   const scanSql = maskSqlLiteralsAndComments(sql, databaseType);
   const postgresIdentifiers = !!databaseType && POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType);
   const referenced: SqlCompletionReferencedTable[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(scanSql)) !== null) {
-    const rawName = match[1];
-    const alias = match[2];
-    if (alias && ALIAS_BLACKLIST.has(alias.toLowerCase())) {
-      pattern.lastIndex = match.index + match[0].length - alias.length;
+
+  const pushMatchedTableReference = (matched: RegExpExecArray, activeRegex: RegExp): boolean => {
+    const rawName = matched[1];
+    const rawAlias = matched[2];
+    const aliasQuoted = !!rawAlias && isQuotedIdentifier(rawAlias);
+    if (rawAlias && !aliasQuoted && ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) {
+      activeRegex.lastIndex = matched.index + matched[0].length - rawAlias.length;
     }
-    const quotedName = !!rawName && (rawName.startsWith('"') || rawName.startsWith("`") || rawName.startsWith("["));
+    const quotedName = !!rawName && isQuotedIdentifier(rawName);
     // Alias/clause words can still be legal unquoted PostgreSQL table names (#13742).
     if (!quotedName && rawName && ALIAS_BLACKLIST.has(rawName.toLowerCase()) && (!postgresIdentifiers || requiresPostgresIdentifierQuote(rawName.toLowerCase()))) {
-      // A keyword-like projection (SELECT apply FROM ...) must not consume the real FROM.
-      pattern.lastIndex = match.index + match[0].search(/\s/) + 1;
-      continue;
+      return false;
     }
-    // Filter out SQL keywords that accidentally matched as aliases
-    const cleanAlias = alias && !ALIAS_BLACKLIST.has(alias.toLowerCase()) ? alias : undefined;
-    if (cleanAlias && onAlias) {
-      const end = match.index + match[0].length;
-      onAlias({ start: end - cleanAlias.length, end });
+    // Filter out SQL keywords that accidentally matched as unquoted aliases
+    const cleanAlias = rawAlias && (aliasQuoted || !ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) ? (aliasQuoted ? unquoteIdentifier(rawAlias) : rawAlias) : undefined;
+    const aliasSql = cleanAlias ? rawAlias : undefined;
+    if (cleanAlias && rawAlias && onAlias) {
+      const end = matched.index + matched[0].length;
+      onAlias({ start: end - rawAlias.length, end });
     }
     if (isElasticsearchStyleIndexName(rawName)) {
-      referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias });
-      continue;
+      referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias, aliasSql });
+      return true;
     }
     const rawParts = splitQualifiedNameRawParts(rawName);
     const omittedSqlServerSchema = databaseType === "sqlserver" && rawParts.length >= 3 && rawParts[rawParts.length - 2] === "";
     const unquotedRawParts = rawParts.map((part) => completionLookupIdentifier(part, databaseType));
     const parts = unquotedRawParts.filter(Boolean);
     const name = unquotedRawParts[unquotedRawParts.length - 1];
-    if (!name) continue;
+    if (!name) return false;
     const table: SqlCompletionReferencedTable = {
       name,
       nameQuoted: isQuotedIdentifier(rawParts[rawParts.length - 1]),
@@ -4662,8 +4730,32 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
       schema: omittedSqlServerSchema ? SQLSERVER_DEFAULT_SCHEMA : parts.length >= 2 ? parts[parts.length - 2] : undefined,
       schemaQuoted: omittedSqlServerSchema ? undefined : parts.length >= 2 ? isQuotedIdentifier(rawParts[rawParts.length - 2]) : undefined,
       alias: cleanAlias,
+      aliasSql,
     };
     referenced.push(table);
+    return true;
+  };
+
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(scanSql)) !== null) {
+    if (!pushMatchedTableReference(match, pattern)) {
+      // A keyword-like projection (SELECT apply FROM ...) must not consume the real FROM.
+      pattern.lastIndex = match.index + match[0].search(/\s/) + 1;
+      continue;
+    }
+    if (/^from\b/i.test(match[0]) && !FUNCTION_FROM_CLAUSE_PREFIX_PATTERN.test(scanSql.slice(0, match.index))) {
+      commaPattern.lastIndex = pattern.lastIndex;
+      let commaMatch: RegExpExecArray | null;
+      while ((commaMatch = commaPattern.exec(scanSql)) !== null) {
+        if (!pushMatchedTableReference(commaMatch, commaPattern)) {
+          // Stop comma-list scanning before a clause keyword (e.g. `FROM a, WHERE ...`).
+          const keywordStart = commaMatch.index + commaMatch[0].indexOf(commaMatch[1]);
+          pattern.lastIndex = keywordStart;
+          break;
+        }
+        pattern.lastIndex = commaPattern.lastIndex;
+      }
+    }
   }
   return referenced;
 }
@@ -5525,14 +5617,16 @@ function extractSubqueryReferences(sql: string, knownCtes?: readonly ScannedCteD
     }
     const aliasMatch = CTE_NAME_PATTERN.exec(sql.slice(pos));
     if (!aliasMatch) continue;
-    const alias = unquoteIdentifier(aliasMatch[1]);
-    if (ALIAS_BLACKLIST_FOR_REF.has(alias.toLowerCase())) continue;
+    const rawAlias = aliasMatch[1];
+    const aliasQuoted = isQuotedIdentifier(rawAlias);
+    const alias = unquoteIdentifier(rawAlias);
+    if (!aliasQuoted && ALIAS_BLACKLIST_FOR_REF.has(alias.toLowerCase())) continue;
 
     // Extract SELECT columns from subquery body
     const body = sql.slice(openParen + 1, closeParen);
     const columns = extractSelectColumnNames(body, knownCtes, databaseType, undefined, undefined, depth + 1);
 
-    refs.push({ name: alias, alias, columns });
+    refs.push({ name: alias, alias, aliasSql: rawAlias, columns });
   }
 
   return refs;
@@ -5787,6 +5881,24 @@ function completionBatchSelectionQualifier(context: SqlCompletionContext, dialec
   return parts.map((part, index) => completionBatchQualifierPart(part, quoted?.[index], dialect)).join(".");
 }
 
+/**
+ * Formats a referenced table's alias or name for use as a column/join qualifier.
+ *
+ * Unlike catalog object names, an alias or bare table name already written in
+ * the user's SQL is folded by the database (`FROM table_a ta` -> TA,
+ * `FROM table_a` -> TABLE_A). Re-quoting it (`"ta"` / `"table_a"`) addresses a
+ * different case-sensitive identifier and fails with ORA-00904 on Oracle
+ * (#11330, #15190, #15725).
+ */
+function referencedTableQualifierApplySql(reference: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql">, dialect?: SqlCompletionApplyDialect): string {
+  if (reference.aliasSql) return reference.aliasSql;
+  if (reference.alias) return reference.alias;
+  if (reference.nameQuoted === false && BARE_QUALIFIER_PART.test(reference.name) && !POSTGRES_IDENTIFIER_KEYWORDS.has(reference.name.toLowerCase())) {
+    return reference.name;
+  }
+  return quoteCompletionApplyIdentifier(reference.name, dialect);
+}
+
 function quoteCompletionApplyName(applyName: string, dialect?: SqlCompletionApplyDialect): string {
   if (dialect !== "mysql" && dialect !== "oracle" && dialect !== "sqlserver" && dialect !== "clickhouse") return applyName;
   const parts = splitQualifiedNameRawParts(applyName);
@@ -5983,8 +6095,7 @@ function buildTableItems(
   context: Pick<SqlCompletionContext, "prefix" | "qualifier" | "qualifierParts">,
   tables: SqlCompletionTable[],
   dialect?: SqlCompletionApplyDialect,
-  autoAliasTables = false,
-  referencedTables: SqlCompletionReferencedTable[] = [],
+  tableAlias?: (name: string) => string,
   databaseType?: DatabaseType,
   currentSchema?: string,
   schemaQualificationMode: SqlTableCompletionSchemaQualification = "collision",
@@ -5994,7 +6105,6 @@ function buildTableItems(
 ): SqlCompletionItem[] {
   const { prefix } = context;
   const qualifierSchema = context.qualifierParts?.[context.qualifierParts.length - 1] ?? context.qualifier?.split(".").filter(Boolean).pop();
-  const existingAliases = new Set(referencedTables.map((ref) => ref.alias?.toLowerCase()).filter((alias): alias is string => !!alias));
   const matchingTables = tables.filter((table) => matchesTableSearch(table, prefix, matchMode));
   // Ambiguity is decided among matching tables only.
   const schemasByTableName = collectSchemasByTableName(matchingTables);
@@ -6016,7 +6126,7 @@ function buildTableItems(
             : ambiguousTableName && table.schema && (!suppliedApplyName || !suppliedApplyNameIsQualified)
               ? defaultApplyName
               : (casedSuppliedApplyName ?? defaultApplyName);
-      const alias = autoAliasTables ? generateTableCompletionAlias(table.name, existingAliases) : "";
+      const alias = tableAlias?.(table.name) ?? "";
       const schemaDetail = ambiguousTableName && table.schema ? `${table.schema}.${table.name}` : undefined;
       const comment = tableCompletionComment(table);
       const commentDetail = comment ? `→ ${comment}` : undefined;
@@ -6048,7 +6158,7 @@ function buildForeignKeyRelatedTableItems(
   tables: SqlCompletionTable[],
   foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
   dialect?: SqlCompletionApplyDialect,
-  autoAliasTables = false,
+  tableAlias?: (name: string) => string,
   databaseType?: DatabaseType,
   currentSchema?: string,
   schemaQualificationMode: SqlTableCompletionSchemaQualification = "collision",
@@ -6058,7 +6168,6 @@ function buildForeignKeyRelatedTableItems(
 ): SqlCompletionItem[] {
   if (!foreignKeysByTable || context.referencedTables.length === 0) return [];
   const candidates = new Map<string, { table: SqlCompletionTable; detail: string }>();
-  const existingAliases = new Set(context.referencedTables.map((ref) => ref.alias?.toLowerCase()).filter((alias): alias is string => !!alias));
   for (const ref of context.referencedTables) {
     for (const [ownerKey, foreignKeys] of foreignKeysByTable.entries()) {
       const owner = foreignKeyOwnerFromKey(ownerKey);
@@ -6091,7 +6200,7 @@ function buildForeignKeyRelatedTableItems(
       const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
       const unqualifiedApplyName = quoteCasedIdentifier(table.name, tableName, dialect);
       const applyName = qualifiedByContext || schemaQualificationMode === "never" ? unqualifiedApplyName : defaultApplyName;
-      const alias = autoAliasTables ? generateTableCompletionAlias(table.name, existingAliases) : "";
+      const alias = tableAlias?.(table.name) ?? "";
       const comment = tableCompletionComment(table);
       const nameMatches = matchesPrefix(table.name, context.prefix, matchMode);
       return {
@@ -6469,7 +6578,16 @@ function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTabl
   if (context.qualifier || references.length > 1) {
     return references.flatMap((reference) => uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)));
   }
+  if (references.length === 1) {
+    const matched = uniqueColumnsByName(columnsForSelectAllReferencedTable(references[0]!, columnsByTable));
+    if (matched.length > 0) return matched;
+  }
   return uniqueColumnsByName([...columnsByTable.values()].flat());
+}
+
+export interface SqlSelectStarExpansionOptions {
+  autoAliasTables?: boolean;
+  qualifyColumnCompletions?: boolean;
 }
 
 export function selectStarResultColumnsMatch(options: { currentSql: string; targetFrom: number; targetTo: number; statementSql: string; sourceStatement?: string; sourceFrom?: number; sourceTo?: number }): boolean {
@@ -6484,25 +6602,33 @@ export function selectStarResultColumnsMatch(options: { currentSql: string; targ
   return options.targetFrom >= options.sourceFrom! && options.targetTo <= options.sourceTo! && sourceToAtBoundary && options.currentSql.slice(options.sourceFrom, options.sourceTo) === options.sourceStatement;
 }
 
-export function buildSelectStarExpansion(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, qualifierSql = context.qualifier, databaseType?: DatabaseType): string | null {
+export function buildSelectStarExpansion(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, qualifierSql = context.qualifier, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): string | null {
   const columns = selectStarExpansionColumns(context, columnsByTable);
   if (columns.length === 0) return null;
   // `alias.*` replaces only the `*`, so the first column must continue the already typed `alias.`.
   if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType);
 
   const references = referencedTablesForSelectAllColumns(context);
-  if (references.length <= 1) return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+  if (references.length <= 1) {
+    const singleReference = references.length === 1 ? references[0] : undefined;
+    const shouldQualifySingleAlias = !!singleReference?.alias && !!options?.autoAliasTables && options?.qualifyColumnCompletions !== false;
+    if (shouldQualifySingleAlias) {
+      const qualifier = referencedTableQualifierApplySql(singleReference, dialect);
+      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`).join(", ");
+    }
+    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+  }
 
   return references
     .flatMap((reference) => {
-      const qualifier = reference.aliasSql ?? (reference.alias ? quoteCompletionApplyIdentifier(reference.alias, dialect) : quoteCompletionApplyIdentifier(reference.name, dialect));
+      const qualifier = referencedTableQualifierApplySql(reference, dialect);
       return uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)).map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`);
     })
     .join(", ");
 }
 
-function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): SqlCompletionItem | null {
-  const expansion = buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType);
+function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): SqlCompletionItem | null {
+  const expansion = buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType, options);
   if (!expansion) return null;
   const columnCount = selectStarExpansionColumns(context, columnsByTable).length;
   return {
@@ -6536,7 +6662,7 @@ function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable
     const label = `${displayRef}.*`;
     if (!selectAllColumnItemMatchesPrefix(label, ref, columns, context.prefix, matchMode)) continue;
 
-    const qualifier = context.qualifier || ref.alias || (shouldQualify ? quoteCompletionApplyIdentifier(ref.name, dialect) : undefined);
+    const qualifier = context.qualifier ? (completionBatchSelectionQualifier(context, dialect) ?? context.qualifier) : ref.alias || shouldQualify ? referencedTableQualifierApplySql(ref, dialect) : undefined;
     const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType);
     const countText = (t?.starExpansionColumns ?? "{count} columns").replace("{count}", String(columns.length));
     items.push({
@@ -6805,8 +6931,8 @@ function generateAlias(tableName: string, existing = new Set<string>()): string 
   return fallback;
 }
 
-function generateTableCompletionAlias(tableName: string, existing = new Set<string>()): string {
-  const candidates = buildAliasCandidates(tableName);
+function generateTableCompletionAlias(tableName: string, existing: Set<string>, preferredAlias: string): string {
+  const candidates = [preferredAlias, ...buildAliasCandidates(tableName)];
 
   for (const candidate of candidates.filter(Boolean)) {
     if (isUnsafeSqlAlias(candidate.toLowerCase())) continue;
@@ -6988,7 +7114,23 @@ function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: M
   });
 }
 
-function buildColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean, matchMode: SqlCompletionMatchMode = "fuzzy", qualifyColumns = true): SqlCompletionItem[] {
+function shouldQualifyAllCompletionColumns(context: SqlCompletionContext, qualifyColumns: boolean, autoAliasTables: boolean): boolean {
+  const references = context.referencedTables;
+  const inSelectQuery = context.inSelectQuery ?? context.statementKind === "select";
+  const hasSingleSelectAlias = autoAliasTables && inSelectQuery && references.length === 1 && !!references[0]?.alias;
+  return qualifyColumns && !context.qualifier && !context.insertTable && (references.length > 1 || hasSingleSelectAlias);
+}
+
+function buildColumnItems(
+  context: SqlCompletionContext,
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  dialect?: SqlCompletionApplyDialect,
+  databaseType?: DatabaseType,
+  quoteIdentifiers?: boolean,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+  qualifyColumns = true,
+  autoAliasTables = false,
+): SqlCompletionItem[] {
   // Build a bounded candidate pool before doing duplicate detection, ranking,
   // and completion object materialization. Canonical column arrays remain the
   // source of truth; the per-array prefix index is only a derived accelerator.
@@ -7017,9 +7159,9 @@ function buildColumnItems(context: SqlCompletionContext, columnsByTable: Map<str
   }
 
   // Keep ambiguous names qualified even when optional table prefixes are disabled.
-  const qualifyAllColumns = qualifyColumns && !context.qualifier && !context.insertTable && context.referencedTables.length > 1;
+  const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
-  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string }> = [];
+  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
   for (const c of relevantCols) {
     const count = nameCount.get(normalizeIdentifierPart(c.name)) || 0;
     if (count > 1 || qualifyAllColumns) {
@@ -7083,11 +7225,12 @@ function buildColumnItems(context: SqlCompletionContext, columnsByTable: Map<str
   });
 }
 
-function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): T[] {
+function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): Array<T & { sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
   const matched = columns.filter((column) => columnMatchesReferencedTable(column, table));
   const aliasedColumns = applyReferencedColumnAliases(table, matched);
-  if (!table.alias) return aliasedColumns;
-  return aliasedColumns.map((column) => ({ ...column, sourceAlias: table.alias, sourceQualifierSql: table.aliasSql }));
+  const sourceTableRef = { name: table.name, nameQuoted: table.nameQuoted, alias: table.alias, aliasSql: table.aliasSql };
+  if (!table.alias) return aliasedColumns.map((column) => ({ ...column, sourceTableRef }));
+  return aliasedColumns.map((column) => ({ ...column, sourceAlias: table.alias, sourceQualifierSql: table.aliasSql, sourceTableRef }));
 }
 
 function applyReferencedColumnAliases<T extends SqlCompletionColumn>(table: SqlCompletionReferencedTable, columns: readonly T[]): T[] {
@@ -7145,14 +7288,20 @@ function normalizeCompletionKey(key: string): string {
     .join(".");
 }
 
-function buildColumnApply(column: SqlCompletionColumn & { displayLabel: string }, context: SqlCompletionContext, dialect?: SqlCompletionApplyDialect, columnName = quoteCompletionApplyIdentifier(column.name, dialect)): string {
+function buildColumnApply(
+  column: SqlCompletionColumn & { displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> },
+  context: SqlCompletionContext,
+  dialect?: SqlCompletionApplyDialect,
+  columnName = quoteCompletionApplyIdentifier(column.name, dialect),
+): string {
   if (context.qualifier || column.displayLabel === column.name || !column.displayLabel.includes(".")) {
     return columnName;
   }
-  // `sourceAlias` is the alias as written in the document, so it is reused
-  // verbatim: quoting it would change its meaning on folding dialects
-  // (Oracle `ap` -> AP). Only the metadata table name needs quoting (#11330).
-  const qualifier = column.sourceQualifierSql ?? column.sourceAlias ?? quoteCompletionApplyIdentifier(column.table, dialect);
+  // Reuse the alias or bare table name as written in the document: quoting it
+  // would change its meaning on folding dialects (Oracle `ta` -> TA,
+  // `table_a` -> TABLE_A). Only metadata names or explicitly quoted references
+  // need quoting (#11330, #15725).
+  const qualifier = column.sourceTableRef ? referencedTableQualifierApplySql(column.sourceTableRef, dialect) : (column.sourceQualifierSql ?? column.sourceAlias ?? quoteCompletionApplyIdentifier(column.table, dialect));
   return `${qualifier}.${columnName}`;
 }
 
@@ -7211,6 +7360,14 @@ function buildJoinConditionItems(
 }
 
 type CompletionCacheTableReference = { name: string; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean };
+
+export function oracleCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
+  // The selected schema is a catalog name. Only identifiers written in SQL fold to uppercase.
+  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : currentSchema;
+  const name = table.nameQuoted ? table.name : table.name.toUpperCase();
+  const keyPart = (identifier: string) => (/^[A-Z0-9_$#]+$/.test(identifier) ? identifier : JSON.stringify(identifier));
+  return schema ? `${keyPart(schema)}.${keyPart(name)}` : keyPart(name);
+}
 
 function oceanBaseCompletionReferenceKey(table: CompletionCacheTableReference): string {
   const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : null;
@@ -7332,8 +7489,8 @@ function buildDirectionalForeignKeyJoinConditionItems(
 function buildJoinConditionPart(owner: SqlCompletionReferencedTable, ownerColumn: string, referenced: SqlCompletionReferencedTable, referencedColumn: string, dialect?: SqlCompletionApplyDialect): { label: string; apply: string } {
   const ownerRef = owner.alias || owner.name;
   const referencedRef = referenced.alias || referenced.name;
-  const ownerApplyRef = owner.alias ? owner.alias : quoteCompletionApplyIdentifier(owner.name, dialect);
-  const referencedApplyRef = referenced.alias ? referenced.alias : quoteCompletionApplyIdentifier(referenced.name, dialect);
+  const ownerApplyRef = referencedTableQualifierApplySql(owner, dialect);
+  const referencedApplyRef = referencedTableQualifierApplySql(referenced, dialect);
   return {
     label: `${ownerRef}.${ownerColumn} = ${referencedRef}.${referencedColumn}`,
     apply: `${ownerApplyRef}.${quoteCompletionApplyIdentifier(ownerColumn, dialect)} = ${referencedApplyRef}.${quoteCompletionApplyIdentifier(referencedColumn, dialect)}`,
@@ -7383,8 +7540,8 @@ function buildJoinConditionItemsForPair(
   const items: SqlCompletionItem[] = [];
   const leftRef = left.alias || left.name;
   const rightRef = right.alias || right.name;
-  const leftApplyRef = left.alias ? left.alias : quoteCompletionApplyIdentifier(left.name, dialect);
-  const rightApplyRef = right.alias ? right.alias : quoteCompletionApplyIdentifier(right.name, dialect);
+  const leftApplyRef = referencedTableQualifierApplySql(left, dialect);
+  const rightApplyRef = referencedTableQualifierApplySql(right, dialect);
   const leftTableKey = singularTableName(left.name);
   const rightTableKey = singularTableName(right.name);
 
@@ -7504,8 +7661,8 @@ function buildCompositeHeuristicJoinConditionItems(
 
   const leftRef = left.alias || left.name;
   const rightRef = right.alias || right.name;
-  const leftApplyRef = left.alias ? left.alias : quoteCompletionApplyIdentifier(left.name, dialect);
-  const rightApplyRef = right.alias ? right.alias : quoteCompletionApplyIdentifier(right.name, dialect);
+  const leftApplyRef = referencedTableQualifierApplySql(left, dialect);
+  const rightApplyRef = referencedTableQualifierApplySql(right, dialect);
   const items: SqlCompletionItem[] = [];
 
   for (const candidate of candidates.slice(0, 2)) {
@@ -7790,9 +7947,26 @@ function buildSelectAliasItems(context: SqlCompletionContext, matchMode: SqlComp
     }));
 }
 
-function buildGroupByAllSelectAliasItem(context: SqlCompletionContext, selectAliasItems: SqlCompletionItem[], columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect): SqlCompletionItem | null {
+function buildGroupByAllSelectAliasItem(
+  context: SqlCompletionContext,
+  selectAliasItems: SqlCompletionItem[],
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  dialect?: SqlCompletionApplyDialect,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+  qualifyColumns = true,
+  autoAliasTables = false,
+): SqlCompletionItem | null {
   const nonAggregatedAliases = new Set(context.nonAggregatedSelectColumns.map((column) => column.toLowerCase()));
-  const columnApplyByName = new Map(buildNonAggregatedColumnItems(context, columnsByTable, dialect).map((item) => [item.label.toLowerCase(), item.apply ?? item.label]));
+  const nonAggregatedItems = buildNonAggregatedColumnItems(context, columnsByTable, dialect, matchMode, qualifyColumns, autoAliasTables);
+  const columnApplyCounts = new Map<string, number>();
+  const columnApplyByName = new Map<string, string>();
+  for (const item of nonAggregatedItems) {
+    const bareName = (item.filterText ?? item.label).toLowerCase();
+    const count = (columnApplyCounts.get(bareName) ?? 0) + 1;
+    columnApplyCounts.set(bareName, count);
+    if (count === 1) columnApplyByName.set(bareName, item.apply ?? item.label);
+    else columnApplyByName.delete(bareName);
+  }
   const seen = new Set<string>();
   const safeAliasItems = selectAliasItems.filter((item) => {
     const key = item.label.toLowerCase();
@@ -7812,26 +7986,43 @@ function buildGroupByAllSelectAliasItem(context: SqlCompletionContext, selectAli
   };
 }
 
-function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, matchMode: SqlCompletionMatchMode = "fuzzy", qualifyColumns = true, autoAliasTables = false): SqlCompletionItem[] {
   const nonAggSet = new Set(context.nonAggregatedSelectColumns.map((c) => c.toLowerCase()));
-  const seen = new Set<string>();
+  const allColumns = collectCompletionColumns(columnsByTable, context.prefix, matchMode);
+  const relevantCols: Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> =
+    context.referencedTables.length > 0 ? context.referencedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns)) : allColumns;
 
+  const nameCount = new Map<string, number>();
+  for (const col of relevantCols) {
+    const nameKey = normalizeIdentifierPart(col.name);
+    nameCount.set(nameKey, (nameCount.get(nameKey) || 0) + 1);
+  }
+
+  const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
+  const seen = new Set<string>();
   const items: SqlCompletionItem[] = [];
-  for (const [, cols] of columnsByTable) {
-    for (const col of completionColumnPrefixCandidates(cols, context.prefix, 256)) {
-      const key = col.name.toLowerCase();
-      if (!nonAggSet.has(key) || seen.has(key)) continue;
-      if (context.prefix && !matchesColumnSearch(col, context.prefix)) continue;
-      seen.add(key);
-      items.push({
-        label: col.name,
-        type: "column" as const,
-        detail: "non-aggregated column — required in GROUP BY",
-        apply: quoteCompletionApplyIdentifier(col.name, dialect),
-        boost: 2800 - items.length,
-        comment: col.comment?.trim() || undefined,
-      });
-    }
+
+  for (const col of relevantCols) {
+    const key = col.name.toLowerCase();
+    if (!nonAggSet.has(key)) continue;
+    const count = nameCount.get(normalizeIdentifierPart(col.name)) || 0;
+    const qualify = count > 1 || qualifyAllColumns;
+    const qualifier = qualify ? (col.sourceQualifierSql ?? col.sourceAlias ?? col.table) : undefined;
+    const displayLabel = qualifier ? `${qualifier}.${col.name}` : col.name;
+    const dedupeKey = qualifier ? normalizeCompletionKey(displayLabel) : normalizeIdentifierPart(col.name);
+    if (seen.has(dedupeKey)) continue;
+    if (context.prefix && !matchesColumnSearch(col, context.prefix, matchMode) && !matchesIdentifierSearch(displayLabel, context.prefix, matchMode)) continue;
+    seen.add(dedupeKey);
+    const columnWithLabel = { ...col, displayLabel };
+    items.push({
+      label: displayLabel,
+      filterText: displayLabel !== col.name ? col.name : undefined,
+      type: "column" as const,
+      detail: "non-aggregated column — required in GROUP BY",
+      apply: qualify ? buildColumnApply(columnWithLabel, context, dialect) : quoteCompletionApplyIdentifier(col.name, dialect),
+      boost: 2800 - items.length,
+      comment: col.comment?.trim() || undefined,
+    });
   }
 
   return items;

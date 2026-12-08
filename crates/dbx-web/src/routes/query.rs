@@ -113,6 +113,7 @@ pub struct FindStatementAtCursorRequest {
     pub sql: String,
     pub cursor_pos: usize,
     pub database_type: Option<dbx_core::models::connection::DatabaseType>,
+    pub syntax_dialect: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +199,11 @@ pub struct BuildRenameDatabaseSqlRequest {
     pub new_name: String,
     pub terminate_connections: bool,
     pub identifier_quote: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BuildMysqlRenameDatabaseSqlRequest {
+    pub options: dbx_core::db_admin_sql::MysqlRenameDatabaseSqlOptions,
 }
 
 #[derive(Deserialize)]
@@ -741,6 +747,8 @@ pub async fn execute_multi(
                 execution_mode: req.execution_mode.unwrap_or_default(),
                 preserve_explicit_transaction: req.preserve_explicit_transaction,
                 report_compilation_errors: req.report_compilation_errors,
+                // User statements always capture DBMS_OUTPUT and switch schema.
+                skip_server_output: false,
             },
         )
         .await;
@@ -1113,10 +1121,29 @@ pub async fn analyze_sql_references(
     dbx_core::sql_analysis::analyze_sql_references(&req.sql, req.dialect.as_deref()).map(Json).map_err(AppError::from)
 }
 
+pub async fn analyze_sql_syntax(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<Vec<dbx_core::sql_syntax::SqlSyntaxDiagnostic>> {
+    Json(dbx_core::sql_syntax::analyze_sql_syntax(&req.sql, req.dialect.as_deref()))
+}
+
+pub async fn analyze_sql_editor(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<dbx_core::sql_syntax::SqlEditorAnalysis> {
+    Json(dbx_core::sql_syntax::analyze_sql_editor(&req.sql, req.dialect.as_deref()))
+}
+
 pub async fn find_statement_at_cursor(Json(req): Json<FindStatementAtCursorRequest>) -> Json<String> {
     Json(
         req.database_type
-            .map(|db_type| dbx_core::sql::find_statement_at_cursor_for_database(&req.sql, req.cursor_pos, db_type))
+            .map(|db_type| {
+                dbx_core::sql::find_statement_at_cursor_for_database_with_syntax_dialect(
+                    &req.sql,
+                    req.cursor_pos,
+                    db_type,
+                    req.syntax_dialect.as_deref(),
+                )
+            })
             .unwrap_or_else(|| dbx_core::sql::find_statement_at_cursor(&req.sql, req.cursor_pos)),
     )
 }
@@ -1333,6 +1360,12 @@ pub async fn build_rename_database_preflight_sql(
     dbx_core::db_admin_sql::build_rename_database_preflight_sql(req.database_type, &req.database_name)
         .map(Json)
         .map_err(AppError::from)
+}
+
+pub async fn build_mysql_rename_database_sql(
+    Json(req): Json<BuildMysqlRenameDatabaseSqlRequest>,
+) -> Result<Json<dbx_core::db_admin_sql::MysqlRenameDatabaseStatements>, AppError> {
+    dbx_core::db_admin_sql::build_mysql_rename_database_sql(req.options).map(Json).map_err(AppError::from)
 }
 
 pub async fn build_create_database_sql(

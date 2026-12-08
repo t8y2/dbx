@@ -14,6 +14,21 @@ export function connectionIconType(connection?: Pick<ConnectionConfig, "db_type"
   return connection?.driver_profile || connection?.db_type || "postgres";
 }
 
+/**
+ * Server-dashboard header badge label in the redis/valkey style: "Product Version".
+ * Long `version()` strings that already lead with a product name (openGauss,
+ * KingbaseES, Greenplum report "PostgreSQL x.y (...)") are shown as-is instead
+ * of being prefixed again.
+ */
+export function serverIdentityLabel(productName: string, version: string): string {
+  const name = productName.trim();
+  const trimmedVersion = version.trim();
+  if (!trimmedVersion) return name;
+  if (trimmedVersion.toLowerCase().startsWith(name.toLowerCase())) return trimmedVersion;
+  if (!/^v?\d/i.test(trimmedVersion)) return trimmedVersion;
+  return `${name} ${trimmedVersion}`;
+}
+
 export function connectionDriverLabel(connection?: Pick<ConnectionConfig, "db_type" | "driver_label">): string {
   return connection?.driver_label || connection?.db_type.toUpperCase() || "";
 }
@@ -45,7 +60,7 @@ export function connectionEndpointUserLabel(connection?: ConnectionPresentationC
 }
 
 function normalizedPresentationEndpoint(connection: ConnectionPresentationConfig): { host: string; port: number } {
-  if (connection.db_type !== "gaussdb") return { host: connection.host, port: connection.port };
+  if (connection.db_type !== "gaussdb" && connection.db_type !== "opengauss") return { host: connection.host, port: connection.port };
   return serializeGaussdbHosts(parseGaussdbHosts(connection.host, connection.port));
 }
 

@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { createPinia, setActivePinia } from "pinia";
 import ts from "typescript";
 import { beforeEach, test, vi } from "vitest";
+import { resolveDefaultDatabase } from "../../apps/desktop/src/lib/database/defaultDatabase.ts";
 import { schemaAfterConnectionSwitch } from "../../apps/desktop/src/lib/schema/connectionSchemaInitialization.ts";
+import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import { useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
 import { useSavedSqlStore } from "../../apps/desktop/src/stores/savedSqlStore.ts";
-import type { SavedSqlFile } from "../../apps/desktop/src/types/database.ts";
+import type { ConnectionConfig, SavedSqlFile } from "../../apps/desktop/src/types/database.ts";
 
 const apiMock = vi.hoisted(() => ({
   loadSavedSqlLibrary: vi.fn(),
@@ -14,6 +16,10 @@ const apiMock = vi.hoisted(() => ({
   saveSavedSqlFile: vi.fn<(file: SavedSqlFile) => Promise<SavedSqlFile>>(),
   closeClientConnectionSession: vi.fn(),
   listSchemas: vi.fn(),
+  loadSqlDocumentBookmarks: vi.fn(),
+  connectDb: vi.fn(),
+  checkConnectionHealth: vi.fn(),
+  getConnectionIdentifierQuote: vi.fn(),
 }));
 const toastMock = vi.hoisted(() => vi.fn());
 
@@ -38,27 +44,30 @@ function deferred<Value>() {
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   apiMock.loadSavedSqlLibrary.mockResolvedValue({ folders: [], files: [] });
   apiMock.saveSavedSqlFile.mockImplementation(async (file) => file);
   apiMock.closeClientConnectionSession.mockResolvedValue(undefined);
   apiMock.listSchemas.mockResolvedValue(["new_schema"]);
+  apiMock.loadSqlDocumentBookmarks.mockResolvedValue(null);
+  apiMock.connectDb.mockImplementation(async (connection: ConnectionConfig) => connection.id);
+  apiMock.checkConnectionHealth.mockResolvedValue(undefined);
+  apiMock.getConnectionIdentifierQuote.mockResolvedValue('"');
 });
 
-async function setupSwitch(databaseType = "mysql") {
+async function setupSwitch(databaseType: ConnectionConfig["db_type"] = "mysql") {
   const savedSqlStore = useSavedSqlStore();
   const original = await savedSqlStore.saveFile({ connectionId: "conn-1", database: "db-1", schema: "old_schema", name: "report.sql", sql: "SELECT 1;" });
   const queryStore = useQueryStore();
   const tabId = queryStore.openSavedSql(original, { targetMode: "saved" });
   const tab = queryStore.tabs.find((candidate) => candidate.id === tabId)!;
-  const ensureConnected = vi.fn().mockResolvedValue(undefined);
+  const connectionStore = useConnectionStore();
+  connectionStore.connections = ["conn-1", "conn-2", "conn-3"].map((id) => ({ id, name: id, db_type: databaseType, host: "127.0.0.1", port: 5432, username: "test", password: "" }) as ConnectionConfig);
+  connectionStore.activeConnectionId = "conn-1";
+  const ensureConnected = vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined);
   const getDatabaseOptions = vi.fn().mockResolvedValue(["db-2"]);
   const rememberExternalSqlFileTarget = vi.fn();
-  const connectionStore = {
-    getConfig: (id: string) => ({ id, db_type: databaseType }),
-    ensureConnected,
-    activeConnectionId: "conn-1",
-  };
   const connectionRequiredTabId = { value: null as string | null };
   const changeActiveConnection = new Function(
     "resolveToolbarTab",
@@ -72,13 +81,13 @@ async function setupSwitch(databaseType = "mysql") {
     "api",
     "toast",
     "t",
-    "translateBackendError",
+    "connectFailureMessage",
     `${switchSource}\nreturn changeActiveConnection;`,
   )(
     (id: string) => queryStore.tabs.find((candidate) => candidate.id === id),
     connectionStore,
     connectionRequiredTabId,
-    (_connection: unknown, options: string[]) => options[0] ?? "",
+    resolveDefaultDatabase,
     queryStore,
     getDatabaseOptions,
     rememberExternalSqlFileTarget,
@@ -86,10 +95,61 @@ async function setupSwitch(databaseType = "mysql") {
     apiMock,
     toastMock,
     (key: string) => key,
-    (_translate: unknown, error: Error) => error.message,
+    (error: Error) => error.message,
   ) as (id: string, connectionId: string) => Promise<void>;
-  return { savedSqlStore, original, queryStore, tab, tabId, ensureConnected, getDatabaseOptions, changeActiveConnection, rememberExternalSqlFileTarget, connectionRequiredTabId };
+  return { savedSqlStore, original, queryStore, tab, tabId, connectionStore, ensureConnected, getDatabaseOptions, changeActiveConnection, rememberExternalSqlFileTarget, connectionRequiredTabId };
 }
+
+test("a slow connection can finish without changing the latest toolbar selection", async () => {
+  const context = await setupSwitch();
+  context.ensureConnected.mockRestore();
+  const slowConnect = deferred<string>();
+  apiMock.connectDb.mockReturnValueOnce(slowConnect.promise);
+  const first = context.changeActiveConnection(context.tabId, "conn-2");
+  await vi.waitFor(() => assert.equal(apiMock.connectDb.mock.calls.length, 1));
+  await context.changeActiveConnection(context.tabId, "conn-3");
+  slowConnect.resolve("conn-2");
+  await first;
+
+  assert.equal(context.tab.connectionId, "conn-3");
+  assert.equal(context.connectionStore.connectedIds.has("conn-2"), true);
+  assert.equal(context.connectionStore.activeConnectionId, "conn-3");
+  assert.equal(context.getDatabaseOptions.mock.calls.length, 1);
+});
+
+test.each(["healthy", "reconnect"])("quickly switching away and back shares the pending connection check (%s)", async (outcome) => {
+  const context = await setupSwitch();
+  context.ensureConnected.mockRestore();
+  context.connectionStore.connectedIds.add("conn-2");
+  context.connectionStore.connectedIds.add("conn-3");
+  const healthCheck = deferred<void>();
+  apiMock.checkConnectionHealth.mockImplementation((id: string) => (id === "conn-2" ? healthCheck.promise : Promise.resolve()));
+  const first = context.changeActiveConnection(context.tabId, "conn-2");
+  await context.changeActiveConnection(context.tabId, "conn-3");
+  const last = context.changeActiveConnection(context.tabId, "conn-2");
+  const checkCount = apiMock.checkConnectionHealth.mock.calls.filter(([id]) => id === "conn-2").length;
+  if (outcome === "healthy") healthCheck.resolve();
+  else healthCheck.reject(new Error("Lost connection"));
+  await Promise.all([first, last]);
+
+  assert.equal(checkCount, 1);
+  assert.equal(apiMock.connectDb.mock.calls.length, outcome === "healthy" ? 0 : 1);
+  assert.equal(context.tab.connectionId, "conn-2");
+  assert.equal(context.connectionStore.activeConnectionId, "conn-2");
+  assert.equal(context.getDatabaseOptions.mock.calls.length, 2);
+  assert.equal(toastMock.mock.calls.length, 0);
+});
+
+test("switching to a configured database skips the database list request", async () => {
+  const context = await setupSwitch("oracle");
+  context.connectionStore.connections[1].database = "configured";
+  await context.changeActiveConnection(context.tabId, "conn-2");
+
+  assert.equal(context.tab.database, "configured");
+  assert.equal(context.tab.schema, "new_schema");
+  assert.equal(context.getDatabaseOptions.mock.calls.length, 0);
+  assert.deepEqual(apiMock.listSchemas.mock.calls, [["conn-2", "configured"]]);
+});
 
 test.each(["connect", "databases"])("a target-save rollback invalidates the pending %s continuation", async (stage) => {
   const context = await setupSwitch();

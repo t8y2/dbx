@@ -73,7 +73,7 @@ export function mongoCreateDatabasePreview(database: string): string {
 
 export function mongoCreateCollectionPreview(database: string, collection: string, options: Record<string, unknown> = {}): string {
   const optionsText = Object.keys(options).length ? `, ${JSON.stringify(options, null, 2)}` : "";
-  return `db.getSiblingDB(${JSON.stringify(database)}).createCollection(${JSON.stringify(collection)}${optionsText})`;
+  return `db.getSiblingDB(${JSON.stringify(database)}).createCollection(${JSON.stringify(collection)}${optionsText});`;
 }
 
 export type MongoCreateCollectionKind = "default" | "capped" | "timeseries" | "clustered";

@@ -1,4 +1,5 @@
 import type { Component } from "vue";
+import type { CellMenuActionId } from "./cellMenuPreferences";
 
 export type DataGridColumnMenuItem = {
   label: string;
@@ -10,6 +11,7 @@ export type DataGridColumnMenuItem = {
 };
 
 export type DataGridContextMenuItem = {
+  cellMenuActionId?: CellMenuActionId;
   label: string;
   action?: () => void;
   disabled?: boolean | (() => boolean);
@@ -175,21 +177,24 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ label: options.labels.copyNames, action: options.actions.copyNames, icon: options.icons.copy });
     items.push({ label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
-    if (options.highlightSubmenu) items.push({ label: "", separator: true }, options.highlightSubmenu);
+    if (options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {
     if (options.databaseSortEnabled !== false) {
       items.push(
-        { label: options.labels.databaseAscending, action: () => options.actions.sort("asc", "database"), icon: options.icons.database },
-        { label: options.labels.databaseDescending, action: () => options.actions.sort("desc", "database"), icon: options.icons.database },
+        { cellMenuActionId: "databaseAscending", label: options.labels.databaseAscending, action: () => options.actions.sort("asc", "database"), icon: options.icons.database },
+        { cellMenuActionId: "databaseDescending", label: options.labels.databaseDescending, action: () => options.actions.sort("desc", "database"), icon: options.icons.database },
         { label: "", separator: true },
       );
     }
-    items.push({ label: options.labels.localAscending, action: () => options.actions.sort("asc", "local"), icon: options.icons.ascending }, { label: options.labels.localDescending, action: () => options.actions.sort("desc", "local"), icon: options.icons.descending });
-    if (options.hasSort) items.push({ label: options.labels.clearSort, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
-    if (options.canFilter) items.push({ label: "", separator: true }, options.filterSubmenu);
-    if (!options.headerColumn && options.highlightSubmenu) items.push({ label: "", separator: true }, options.highlightSubmenu);
+    items.push(
+      { cellMenuActionId: "localAscending", label: options.labels.localAscending, action: () => options.actions.sort("asc", "local"), icon: options.icons.ascending },
+      { cellMenuActionId: "localDescending", label: options.labels.localDescending, action: () => options.actions.sort("desc", "local"), icon: options.icons.descending },
+    );
+    if (options.hasSort) items.push({ cellMenuActionId: "clearSort", label: options.labels.clearSort, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
+    if (options.canFilter) items.push({ label: "", separator: true }, { ...options.filterSubmenu, cellMenuActionId: "filter" });
+    if (!options.headerColumn && options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
   if (options.contextVisibleColIdx !== undefined) {
     items.push({ label: "", separator: true });
@@ -204,16 +209,18 @@ export function createDataGridColumnContextMenuItems(options: {
     }
     if (options.labels.hideIdenticalColumns && options.actions.hideIdenticalColumns) {
       items.push({
+        cellMenuActionId: "hideIdenticalColumns",
         label: options.labels.hideIdenticalColumns,
         action: options.actions.hideIdenticalColumns,
         disabled: options.canHideIdenticalColumns === false,
       });
     }
     if ((options.hiddenColumnCount ?? 0) > 0) {
-      items.push({ label: options.labels.showAllColumnsMenu, action: options.actions.showAllColumnsMenu });
+      items.push({ cellMenuActionId: "showAllColumns", label: options.labels.showAllColumnsMenu, action: options.actions.showAllColumnsMenu });
     }
     if (options.hasUserSizedColumns && options.labels.clearRememberedColumnWidths && options.actions.clearRememberedColumnWidths) {
       items.push({
+        cellMenuActionId: "resetColumnWidths",
         label: options.labels.clearRememberedColumnWidths,
         action: options.actions.clearRememberedColumnWidths,
         icon: options.icons.clearRememberedColumnWidths,
@@ -235,15 +242,17 @@ export function createDataGridColumnContextMenuItems(options: {
   } else if (options.labels.hideIdenticalColumns && options.actions.hideIdenticalColumns) {
     items.push({ label: "", separator: true });
     items.push({
+      cellMenuActionId: "hideIdenticalColumns",
       label: options.labels.hideIdenticalColumns,
       action: options.actions.hideIdenticalColumns,
       disabled: options.canHideIdenticalColumns === false,
     });
     if ((options.hiddenColumnCount ?? 0) > 0) {
-      items.push({ label: options.labels.showAllColumnsMenu, action: options.actions.showAllColumnsMenu });
+      items.push({ cellMenuActionId: "showAllColumns", label: options.labels.showAllColumnsMenu, action: options.actions.showAllColumnsMenu });
     }
     if (options.hasUserSizedColumns && options.labels.clearRememberedColumnWidths && options.actions.clearRememberedColumnWidths) {
       items.push({
+        cellMenuActionId: "resetColumnWidths",
         label: options.labels.clearRememberedColumnWidths,
         action: options.actions.clearRememberedColumnWidths,
         icon: options.icons.clearRememberedColumnWidths,
@@ -271,31 +280,33 @@ export function createDataGridCellContextMenuItems(options: {
   foreignKeyItem?: DataGridContextMenuItem | null;
   copySubmenu: DataGridContextMenuItem;
   pasteCellItem?: DataGridContextMenuItem | null;
+  revertCellItem?: DataGridContextMenuItem | null;
   clearSelectionItem?: DataGridContextMenuItem;
   generateSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
   const items: DataGridContextMenuItem[] = [];
   if (options.hasCell) {
     if (options.hasColumn) {
-      items.push({ label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails });
-      if (options.binaryTextPreviewItem) items.push(options.binaryTextPreviewItem);
-      if (options.pluginDecodeItem) items.push(options.pluginDecodeItem);
-      if (options.importItem) items.push(options.importItem);
-      if (options.downloadItem) items.push(options.downloadItem);
-      if (options.foreignKeyItem) items.push(options.foreignKeyItem);
-      items.push({ label: options.labels.columnDetails, action: options.actions.columnDetails, icon: options.icons.columnDetails });
+      items.push({ cellMenuActionId: "cellDetails", label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails });
+      if (options.binaryTextPreviewItem) items.push({ ...options.binaryTextPreviewItem, cellMenuActionId: "binaryText" });
+      if (options.pluginDecodeItem) items.push({ ...options.pluginDecodeItem, cellMenuActionId: "pluginDecode" });
+      if (options.importItem) items.push({ ...options.importItem, cellMenuActionId: "binaryImport" });
+      if (options.downloadItem) items.push({ ...options.downloadItem, cellMenuActionId: "downloadValue" });
+      if (options.foreignKeyItem) items.push({ ...options.foreignKeyItem, cellMenuActionId: "foreignKey" });
+      items.push({ cellMenuActionId: "columnDetails", label: options.labels.columnDetails, action: options.actions.columnDetails, icon: options.icons.columnDetails });
     }
-    items.push({ label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails }, { label: "", separator: true });
+    items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails }, { label: "", separator: true });
   }
-  if (!options.headerColumn) items.push(options.copySubmenu);
-  if (options.pasteCellItem) items.push(options.pasteCellItem);
+  if (!options.headerColumn) items.push({ ...options.copySubmenu, cellMenuActionId: "copy" });
+  if (options.pasteCellItem) items.push({ ...options.pasteCellItem, cellMenuActionId: "paste" });
   if (options.editable && options.hasCellSelection) {
-    if (!options.headerColumn) items.push({ label: options.labels.setNull, action: options.actions.setNull, disabled: !options.hasEditableSelection, icon: options.icons.setNull });
-    items.push({ label: options.labels.bulkEdit, action: options.actions.bulkEdit, disabled: !options.hasEditableSelection, icon: options.icons.bulkEdit });
-    if (options.generateSubmenu) items.push(options.generateSubmenu);
+    if (!options.headerColumn) items.push({ cellMenuActionId: "setNull", label: options.labels.setNull, action: options.actions.setNull, disabled: !options.hasEditableSelection, icon: options.icons.setNull });
+    items.push({ cellMenuActionId: "bulkEdit", label: options.labels.bulkEdit, action: options.actions.bulkEdit, disabled: !options.hasEditableSelection, icon: options.icons.bulkEdit });
+    if (options.generateSubmenu) items.push({ ...options.generateSubmenu, cellMenuActionId: "generate" });
   }
-  if (options.hasCell) items.push({ label: options.labels.transpose, action: options.actions.transpose, icon: options.icons.transpose });
-  if (options.hasSelection && options.clearSelectionItem) items.push(options.clearSelectionItem);
+  if (options.editable && options.revertCellItem) items.push({ ...options.revertCellItem, cellMenuActionId: "revertCell" });
+  if (options.hasCell) items.push({ cellMenuActionId: "transpose", label: options.labels.transpose, action: options.actions.transpose, icon: options.icons.transpose });
+  if (options.hasSelection && options.clearSelectionItem) items.push({ ...options.clearSelectionItem, cellMenuActionId: "clearSelection" });
   return items;
 }
 
@@ -305,6 +316,7 @@ export function createDataGridRowContextMenuItems(options: {
   canClone: boolean;
   deleted: boolean;
   canDelete: boolean;
+  revertRowItem?: DataGridContextMenuItem | null;
   deferDeleteToDangerousMenu?: boolean;
   labels: Record<"clone" | "restore" | "delete", string>;
   icons: Pick<DataGridContextMenuIcons, "clone" | "restore" | "delete">;
@@ -312,8 +324,9 @@ export function createDataGridRowContextMenuItems(options: {
 }): DataGridContextMenuItem[] {
   if (!options.editable || !options.hasRow) return [];
   const items: DataGridContextMenuItem[] = [{ label: "", separator: true }];
-  if (options.canClone) items.push({ label: options.labels.clone, action: options.actions.clone, icon: options.icons.clone });
-  if (options.deleted) items.push({ label: options.labels.restore, action: options.actions.restore, icon: options.icons.restore });
+  if (options.canClone) items.push({ cellMenuActionId: "cloneRow", label: options.labels.clone, action: options.actions.clone, icon: options.icons.clone });
+  if (options.revertRowItem) items.push({ ...options.revertRowItem, cellMenuActionId: "revertRowChanges" });
+  if (options.deleted) items.push({ cellMenuActionId: "restoreRow", label: options.labels.restore, action: options.actions.restore, icon: options.icons.restore });
   else if (options.canDelete && !options.deferDeleteToDangerousMenu) items.push({ label: options.labels.delete, action: options.actions.delete, icon: options.icons.delete, variant: "destructive" });
   items.push({ label: "", separator: true });
   return items;

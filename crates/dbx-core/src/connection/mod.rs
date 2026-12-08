@@ -40,6 +40,7 @@ use crate::models::connection::{
     validate_jdbc_transport_url, ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessFailureKind,
     ConnectionLivenessMessage, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig,
 };
+use crate::models::observability::{cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED};
 use crate::mongo_oidc::MongoOidcBrowserOpener;
 use crate::nacos::config::{NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD};
 use crate::path_utils::expand_tilde;
@@ -60,6 +61,8 @@ pub const GAUSSDB_M_JDBC_DRIVER_PROFILE: &str = "gaussdb-m";
 pub const GAUSSDB_M_JDBC_DRIVER_CLASS: &str = "com.huawei.gaussdb.jdbc.Driver";
 const SQLSERVER_LEGACY_DRIVER_INSTALL_HINT: &str =
     "Install the SQL Server legacy compatibility component from Driver Manager, or open the connection settings and enable SQL Server legacy compatibility mode again.";
+const DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED: &str =
+    "SQL Server Windows authentication is only available in the Windows desktop app; this runtime cannot use the host process identity.";
 const DEFAULT_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 const ACCESS_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const POOL_CLOSE_TIMEOUT_SECS: u64 = 3;
@@ -492,6 +495,7 @@ macro_rules! agent_connection_pool_database_type {
             | DatabaseType::Sundb
             | DatabaseType::Oscar
             | DatabaseType::Tdengine
+            | DatabaseType::Cnosdb
             | DatabaseType::Xugu
             | DatabaseType::Iotdb
             | DatabaseType::Etcd
@@ -562,9 +566,13 @@ pub struct AppState {
     pub storage: Storage,
     pub plugins: PluginRegistry,
     pub plugin_host: PluginHost,
+    /// Structured host activity for observability plugins (`host.observe:*`).
+    /// Taps publish here; shells forward to plugin UIs and sidecars.
+    pub host_observations: crate::observability::HostObservationBus,
     pub agent_manager: crate::agent_manager::AgentManager,
     pub pl_debug: Arc<crate::query::pl_debug::PlDebugRegistry>,
     pub nacos_registry: crate::nacos::NacosAdminRegistry,
+    desktop_process_identity_authentication: AtomicBool,
     duckdb_worker_process_isolation: AtomicBool,
     duckdb_worker_max_processes: AtomicUsize,
     /// Whether a saved connection's fixed SSH `local_port` is bound. Off by
@@ -575,6 +583,9 @@ pub struct AppState {
     /// PostgreSQL TLS cancel context, keyed by pool_key.
     /// Used to reconstruct a TLS connector compatible with the original connection when cancelling.
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
+    /// Probed Greenplum server capabilities, keyed by pool_key and cleared
+    /// alongside the pool so reconnects always re-discover the target server.
+    greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
     /// Pool keys whose tab-scoped MySQL connection holds a transaction the user
     /// opened explicitly and DBX deliberately kept open
     /// (`preserve_explicit_transaction`). Keeping it here — not on the driver
@@ -609,6 +620,7 @@ pub struct AppState {
     /// caller's own `COUNT` stores nothing. Dropped together with the
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
+    pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
     /// frontend, so DBX core never needs a UI handle of its own.
@@ -894,6 +906,17 @@ enum ConnectionTransportRoute {
         password: String,
         database: Option<String>,
     },
+    /// Same shape as [`ConnectionTransportRoute::Navicat`], speaking SQLyog's
+    /// `SQLyogTunnel.php` XML protocol instead.
+    Sqlyog {
+        url: String,
+        connect_timeout_secs: u64,
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        database: Option<String>,
+    },
     HttpClientProxy {
         host: String,
         port: u16,
@@ -1082,6 +1105,7 @@ struct PoolRoutingControl {
     connections: Arc<RwLock<ConnectionPoolRegistry>>,
     pool_activity: Arc<RwLock<HashMap<String, PoolActivity>>>,
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
+    greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
     /// The same set as [`AppState::mysql_preserved_transactions`]. Every detach
     /// path (including `ClientSessionPoolCleanupGuard`'s `Drop`, which never
     /// reaches `AppState`) has to clear the marker together with the pool:
@@ -1196,10 +1220,17 @@ impl PoolRoutingControl {
                 return false;
             }
             if replace_agent_runtime {
+                // `shares_runtime_with` is false for every client without a shared runtime, the
+                // failed one included. A dedicated Agent process is its own runtime, so its route
+                // has to match too: `fail_stop()` below kills the process either way, and a route
+                // left in place fails every later call with `Agent stdin not available`.
+                let uses_replaced_runtime = |client: &Arc<db::agent_driver::PooledAgentClient>| {
+                    Arc::ptr_eq(client, expected_client) || expected_client.shares_runtime_with(client)
+                };
                 let runtime_keys = connections
                     .iter()
                     .filter_map(|(key, pool)| match pool {
-                        PoolKind::Agent(client) if expected_client.shares_runtime_with(client) => Some(key.clone()),
+                        PoolKind::Agent(client) if uses_replaced_runtime(client) => Some(key.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>();
@@ -1245,10 +1276,12 @@ impl PoolRoutingControl {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             let mut preserved = self.mysql_preserved_transactions.write().await;
             for (key, _) in &removed {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
                 preserved.remove(key);
             }
         }
@@ -1349,9 +1382,16 @@ impl PoolRoutingControl {
     }
 
     async fn close_removed(&self, removed: Vec<(String, PoolKind)>) {
-        for (pool_key, pool) in removed {
-            self.close_pool_with_timeout(pool_key, pool).await;
+        if removed.is_empty() {
+            return;
         }
+        // Close all removed pools concurrently so a slow or hung pool cannot
+        // exhaust the shutdown budget before sibling pools send COM_QUIT /
+        // disconnect (#15612).
+        futures::future::join_all(
+            removed.into_iter().map(|(pool_key, pool)| self.close_pool_with_timeout(pool_key, pool)),
+        )
+        .await;
     }
 
     fn close_removed_in_background(&self, removed: Vec<(String, PoolKind)>) {
@@ -1362,9 +1402,7 @@ impl PoolRoutingControl {
         let routing = self.clone();
         let task_key = format!("pool-close:{}", uuid::Uuid::new_v4());
         if !self.task_supervisor.spawn_once(task_key, move |_| async move {
-            for (pool_key, pool) in removed {
-                routing.close_pool_with_timeout(pool_key, pool).await;
-            }
+            routing.close_removed(removed).await;
         }) {
             log::debug!("Dropped {pool_count} detached pool handle(s) during application shutdown");
         }
@@ -1531,6 +1569,9 @@ pub fn sqlserver_legacy_agent_config(config: &ConnectionConfig) -> ConnectionCon
     let mut legacy_config = config.clone();
     legacy_config.driver_profile = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE.to_string());
     legacy_config.driver_label = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL.to_string());
+    // The agent only runs the init batches carried by this config, so it needs
+    // the same session options the native driver applies (error 1934 on 2008).
+    legacy_config.init_script = Some(db::sqlserver::sqlserver_session_init_script(config.init_script.as_deref()));
     legacy_config
 }
 
@@ -2078,6 +2119,7 @@ impl AppState {
             connections: self.connections.clone(),
             pool_activity: self.pool_activity.clone(),
             postgres_cancel_contexts: self.postgres_cancel_contexts.clone(),
+            greenplum_capabilities: self.greenplum_capabilities.clone(),
             mysql_preserved_transactions: self.mysql_preserved_transactions.clone(),
             task_supervisor: self.task_supervisor.clone(),
         }
@@ -2226,7 +2268,22 @@ impl AppState {
         let app_version = app_version.into();
         let data_dir = storage.data_dir().to_path_buf();
         let plugins = PluginRegistry::new_with_app_version(plugin_dir, app_version.clone());
-        let plugin_host = PluginHost::new(plugins.clone());
+        // One bus per AppState. Plugin lifecycle observations are wired into
+        // the same bus so a plugin watching `host.observe:plugins` sees its
+        // peers start/stop alongside queries and connections.
+        let host_observations = crate::observability::HostObservationBus::new();
+        let observation_interest = host_observations.interest().clone();
+        let plugin_host = {
+            let bus = host_observations.clone();
+            let sink: dbx_plugin_runtime::plugins::observation::PluginObservationSink =
+                Arc::new(move |observation: dbx_plugin_runtime::plugins::observation::PluginObservation| {
+                    bus.publish(observation.kind, None, None, observation.payload);
+                });
+            // The runtime registers the interest of every running sidecar that
+            // declared `host.observe:*`, so the bus only builds payloads while
+            // such a sidecar is actually alive.
+            PluginHost::with_observations(plugins.clone(), Some(sink), Some(observation_interest))
+        };
         Self {
             connections: Arc::new(RwLock::new(ConnectionPoolRegistry::new())),
             task_supervisor: TaskSupervisor::new(),
@@ -2244,16 +2301,19 @@ impl AppState {
             storage,
             plugins,
             plugin_host,
+            host_observations,
             agent_manager: crate::agent_manager::AgentManager::new_with_base_dir_and_app_version(
                 agent_dir,
                 app_version,
             ),
             pl_debug: Arc::new(crate::query::pl_debug::PlDebugRegistry::default()),
             nacos_registry: crate::nacos::NacosAdminRegistry::new(),
+            desktop_process_identity_authentication: AtomicBool::new(false),
             duckdb_worker_process_isolation: AtomicBool::new(false),
             duckdb_worker_max_processes: AtomicUsize::new(DUCKDB_WORKER_MAX_PROCESSES_DEFAULT),
             honor_fixed_ssh_local_ports: AtomicBool::new(false),
             postgres_cancel_contexts: Arc::new(RwLock::new(HashMap::new())),
+            greenplum_capabilities: Arc::new(RwLock::new(HashMap::new())),
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -2263,6 +2323,7 @@ impl AppState {
             native_jobs: crate::schema::native_jobs::NativeJobRegistry::default(),
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
+            redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
             // dropping events here is safe.
@@ -2384,6 +2445,36 @@ impl AppState {
             Ok(None) => JDBC_PLUGIN_NOT_INSTALLED.to_string(),
             Err(err) => format!("Failed to inspect JDBC plugin: {err}"),
         }
+    }
+
+    /// Desktop startup may enable authentication as its own process identity.
+    /// Standalone Web/MCP/core runtimes keep this disabled; a Web session is not
+    /// authorization to use the account running the service. Set before use.
+    pub fn set_desktop_process_identity_authentication_enabled(&self, enabled: bool) {
+        self.desktop_process_identity_authentication.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Check runtime capabilities as well as URL options before opening any transport.
+    pub fn validate_connection_runtime_options(&self, config: &ConnectionConfig) -> Result<(), String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_sqlserver_runtime_authentication(config)
+        } else {
+            validate_connection_url_params(config)
+        }
+    }
+
+    fn validate_sqlserver_runtime_authentication(&self, config: &ConnectionConfig) -> Result<(), String> {
+        let config = config.canonicalized();
+        db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        )?;
+        if db::sqlserver::sqlserver_uses_windows_authentication(config.url_params.as_deref())?
+            && !self.desktop_process_identity_authentication.load(Ordering::Relaxed)
+        {
+            return Err(DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED.to_string());
+        }
+        Ok(())
     }
 
     pub fn set_duckdb_worker_process_isolation_enabled(&self, enabled: bool) {
@@ -2547,6 +2638,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<ConnectionTestResult, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -2572,17 +2664,21 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        self.http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(ConnectionTestResult::success("Connection successful"))
     }
 
@@ -2593,6 +2689,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<PoolKind, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -2613,17 +2710,22 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        let client = self
+            .http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(PoolKind::SqlServer(Arc::new(tokio::sync::Mutex::new(client))))
     }
 
@@ -3175,6 +3277,36 @@ impl AppState {
         self.postgres_cancel_contexts.read().await.get(pool_key).cloned()
     }
 
+    /// Resolves cached Greenplum capabilities for a native PostgreSQL pool.
+    /// Plain PostgreSQL, Cloudberry, OpenTenBase, and other PG-protocol engines
+    /// return `None` without altering their existing routing.
+    pub(crate) async fn greenplum_capabilities_for_pool(
+        &self,
+        pool_key: &str,
+        pool: &deadpool_postgres::Pool,
+        config: Option<&ConnectionConfig>,
+    ) -> Option<db::greenplum::GreenplumCapabilities> {
+        if let Some(config) = config {
+            if db::greenplum::is_known_non_greenplum_config(config) {
+                return None;
+            }
+        }
+        if let Some(cached) = self.greenplum_capabilities.read().await.get(pool_key).cloned() {
+            return cached.is_greenplum.then_some(cached);
+        }
+        match db::greenplum::probe_capabilities(pool).await {
+            Ok(caps) => {
+                let matched = caps.is_greenplum.then(|| caps.clone());
+                self.greenplum_capabilities.write().await.insert(pool_key.to_string(), caps);
+                matched
+            }
+            Err(error) => {
+                log::debug!("[greenplum][probe-fallback] pool_key={pool_key} error={error}");
+                None
+            }
+        }
+    }
+
     pub fn pool_activity_touch(&self, pool_key: &str) -> PoolActivityTouch {
         PoolActivityTouch {
             pool_key: pool_key.to_string(),
@@ -3204,18 +3336,19 @@ impl AppState {
                 }
             };
             let shutdown = async {
+                #[allow(unused_mut)]
                 let mut removed_pools = self.drain_all_connection_pools().await;
                 #[cfg(feature = "mq-admin")]
                 self.persist_removed_mqtt_history(&mut removed_pools).await;
                 self.transaction_sessions.write().await.clear();
                 let routing = self.pool_routing_control();
-                let protected = async {
-                    if let Err(error) = debug_shutdown.wait().await {
-                        log::warn!("Debugger cleanup could not confirm controlled release during application shutdown: {error}");
-                    }
-                    stop_dependencies(application_deadline.saturating_duration_since(Instant::now())).await;
-                };
-                tokio::join!(routing.close_removed(removed_pools), protected);
+                let (_, debug_result) = tokio::join!(routing.close_removed(removed_pools), debug_shutdown.wait());
+                if let Err(error) = debug_result {
+                    log::warn!(
+                        "Debugger cleanup could not confirm controlled release during application shutdown: {error}"
+                    );
+                }
+                stop_dependencies(application_deadline.saturating_duration_since(Instant::now())).await;
             };
             if tokio::time::timeout_at(application_deadline.into(), shutdown).await.is_err() {
                 debug_shutdown.isolate_remaining();
@@ -3224,6 +3357,7 @@ impl AppState {
             }
             return;
         }
+        #[allow(unused_mut)]
         let mut removed_pools = self.drain_all_connection_pools().await;
         #[cfg(feature = "mq-admin")]
         self.persist_removed_mqtt_history(&mut removed_pools).await;
@@ -3231,9 +3365,15 @@ impl AppState {
 
         let shutdown = async {
             let routing = self.pool_routing_control();
-            let (_, _, _, _, _, _, plugin_shutdown) = tokio::join!(
-                self.task_supervisor.shutdown(deadline),
-                routing.close_removed(removed_pools),
+            // Close pooled database connections and finish in-flight background
+            // pool-close tasks BEFORE stopping SSH/proxy tunnels, agent daemons,
+            // and plugins so COM_QUIT / disconnect reaches the server cleanly (#15612).
+            let pool_close_budget = deadline.saturating_sub(Duration::from_millis(500)).max(deadline / 2);
+            let _ = tokio::time::timeout(pool_close_budget, async {
+                tokio::join!(self.task_supervisor.shutdown(pool_close_budget), routing.close_removed(removed_pools),);
+            })
+            .await;
+            let (_, _, _, _, plugin_shutdown) = tokio::join!(
                 self.tunnels.stop_all_tunnels(),
                 self.proxy_tunnels.stop_all_tunnels(),
                 self.http_tunnels.stop_all_tunnels(),
@@ -3615,6 +3755,60 @@ impl AppState {
         }
     }
 
+    /// Publish a `connection.opened` observation when the core pool funnel
+    /// creates a pool on demand. Explicit user connects publish their own
+    /// event from the shell with `reason: "explicit"`; this funnel never runs
+    /// on that path, so the two cannot double count.
+    fn publish_connection_opened(
+        &self,
+        connection_id: &str,
+        config: &ConnectionConfig,
+        database: Option<&str>,
+        reason: &str,
+        duration_ms: u64,
+    ) {
+        if !self.host_observations.is_enabled(KIND_CONNECTION_OPENED) {
+            return;
+        }
+        self.host_observations.publish(
+            KIND_CONNECTION_OPENED,
+            Some(connection_id.to_string()),
+            database.map(str::to_string),
+            serde_json::json!({
+                "dbType": serde_json::to_value(config.db_type).unwrap_or(serde_json::Value::Null),
+                "reason": reason,
+                "durationMs": duration_ms,
+            }),
+        );
+    }
+
+    fn publish_connection_open_failed(
+        &self,
+        connection_id: &str,
+        config: &ConnectionConfig,
+        database: Option<&str>,
+        reason: &str,
+        duration_ms: u64,
+        error: &str,
+    ) {
+        if !self.host_observations.is_enabled(KIND_CONNECTION_OPEN_FAILED) {
+            return;
+        }
+        let (message, truncated) = cap_observation_text(error);
+        self.host_observations.publish(
+            KIND_CONNECTION_OPEN_FAILED,
+            Some(connection_id.to_string()),
+            database.map(str::to_string),
+            serde_json::json!({
+                "dbType": serde_json::to_value(config.db_type).unwrap_or(serde_json::Value::Null),
+                "reason": reason,
+                "durationMs": duration_ms,
+                "error": message,
+                "errorTruncated": truncated,
+            }),
+        );
+    }
+
     async fn get_or_create_pool_for_session_inner(
         &self,
         connection_id: &str,
@@ -3649,7 +3843,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).ok_or("Connection config not found")?.clone()
         };
-        validate_connection_url_params(&config)?;
+        let observation_started = Instant::now();
+        self.validate_connection_runtime_options(&config)?;
         let validate_existing_pool = should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
@@ -3706,7 +3901,10 @@ impl AppState {
                     mysql_pool_max_connections,
                 )
                 .await?;
-                if matches!(&transport_stamp.plan.route, ConnectionTransportRoute::Navicat { .. }) {
+                if matches!(
+                    &transport_stamp.plan.route,
+                    ConnectionTransportRoute::Navicat { .. } | ConnectionTransportRoute::Sqlyog { .. }
+                ) {
                     pool.set_stateless_http_tunnel();
                 }
                 PoolKind::Mysql(pool, mode)
@@ -3839,13 +4037,13 @@ impl AppState {
                         self.connect_redis_cluster(connection_id, &db_config).await?,
                     )
                 } else if db_config.uses_redis_sentinel() {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         self.connect_redis_sentinel(connection_id, &db_config).await?,
-                    ))
+                    )
                 } else {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         db::redis_driver::connect_standalone(&db_config, &host, port, connect_timeout).await?,
-                    ))
+                    )
                 };
                 PoolKind::Redis(Arc::new(con))
             }
@@ -4374,7 +4572,9 @@ impl AppState {
             }
             #[cfg(feature = "mq-admin")]
             DatabaseType::Mqtt => {
-                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&config)?;
+                let mut mqtt_source = config.clone();
+                self.hydrate_persisted_mqtt_saved_topics(&mut mqtt_source).await?;
+                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&mqtt_source)?;
                 let client = crate::mqtt::client::MqttClient::connect(mqtt_config).await?;
                 PoolKind::Mqtt(client)
             }
@@ -4390,14 +4590,43 @@ impl AppState {
         }.await;
         let pool = match pool_result {
             Ok(ConnectionPoolBuild::Candidate(pool)) => *pool,
-            Ok(ConnectionPoolBuild::Published(receipt)) => return Ok(receipt),
+            Ok(ConnectionPoolBuild::Published(receipt)) => {
+                // Some driver branches (native MongoDB) publish their pool
+                // internally and return `Published`, skipping the outer
+                // publish below; report the open here so exactly one event
+                // fires for this pool either way.
+                self.publish_connection_opened(
+                    connection_id,
+                    &config,
+                    database,
+                    "on_demand",
+                    observation_started.elapsed().as_millis() as u64,
+                );
+                return Ok(receipt);
+            }
             Err(error) => {
                 self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
+                self.publish_connection_open_failed(
+                    connection_id,
+                    &config,
+                    database,
+                    "on_demand",
+                    observation_started.elapsed().as_millis() as u64,
+                    &error,
+                );
                 return Err(error);
             }
         };
         if let Err(err) = self.ensure_current_connection_attempt(connection_id, connection_attempt).await {
             self.discard_stale_connection_attempt_pool(connection_id, pool_key.clone(), pool, &transport_stamp).await;
+            self.publish_connection_open_failed(
+                connection_id,
+                &config,
+                database,
+                "on_demand",
+                observation_started.elapsed().as_millis() as u64,
+                &err,
+            );
             return Err(err);
         }
         let published = self
@@ -4409,8 +4638,25 @@ impl AppState {
                 connection_attempt,
             )
             .await;
-        if published.is_err() {
-            self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
+        match &published {
+            Ok(_) => self.publish_connection_opened(
+                connection_id,
+                &config,
+                database,
+                "on_demand",
+                observation_started.elapsed().as_millis() as u64,
+            ),
+            Err(error) => {
+                self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
+                self.publish_connection_open_failed(
+                    connection_id,
+                    &config,
+                    database,
+                    "on_demand",
+                    observation_started.elapsed().as_millis() as u64,
+                    error,
+                );
+            }
         }
         published
     }
@@ -4667,6 +4913,9 @@ impl AppState {
         config: &ConnectionConfig,
         claimant: Option<&crate::query::pl_debug::PlDebugPreparation>,
     ) -> Result<ConnectionTransportPlan, String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_connection_runtime_options(config)?;
+        }
         let layers = config.effective_transport_layers();
         let mut source_profile_ids =
             layers.iter().map(|layer| layer.profile_id().to_owned()).filter(|id| !id.is_empty()).collect::<Vec<_>>();
@@ -4697,27 +4946,29 @@ impl AppState {
             config.host,
             config.port
         );
-        let navicat_layer = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
-            TransportLayerConfig::HttpTunnel(http)
-                if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql =>
-            {
-                Some(index)
-            }
+        // Navicat- and SQLyog-compatible MySQL HTTP tunnels carry the account in
+        // every request and need the connection's own MySQL host and credentials.
+        let mysql_http_tunnel = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
+            TransportLayerConfig::HttpTunnel(http) => match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => Some((index, "Navicat")),
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some((index, "SQLyog")),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            },
             _ => None,
         });
-        if let Some(index) = navicat_layer {
+        if let Some((index, product)) = mysql_http_tunnel {
             if config.db_type != DatabaseType::Mysql {
-                return Err("Navicat HTTP tunnel protocol is only supported for MySQL connections.".to_string());
+                return Err(format!("{product} HTTP tunnel protocol is only supported for MySQL connections."));
             }
             if index != 0 || transport_layers.len() != 1 {
-                return Err("Navicat MySQL HTTP tunnel must be the only transport layer.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel must be the only transport layer."));
             }
             if config.ssl
                 || !config.ca_cert_path.is_empty()
                 || !config.client_cert_path.is_empty()
                 || !config.client_key_path.is_empty()
             {
-                return Err("Navicat MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths."));
             }
         }
         let agent_env = self.agent_launch_env(config).await;
@@ -4756,12 +5007,9 @@ impl AppState {
             });
         }
         if let Some(TransportLayerConfig::HttpTunnel(http)) = transport_layers.first() {
-            if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql {
-                return Ok(ConnectionTransportPlan {
-                    source_profile_ids,
-                    agent_env,
-                    layers: ResolvedTransportLayers::resolve(&[])?,
-                    route: ConnectionTransportRoute::Navicat {
+            let route = match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => {
+                    Some(ConnectionTransportRoute::Navicat {
                         url: http.url.clone(),
                         connect_timeout_secs: http.connect_timeout_secs,
                         host: config.host.clone(),
@@ -4769,7 +5017,25 @@ impl AppState {
                         username: config.username.clone(),
                         password: config.password.clone(),
                         database: config.database.clone(),
-                    },
+                    })
+                }
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some(ConnectionTransportRoute::Sqlyog {
+                    url: http.url.clone(),
+                    connect_timeout_secs: http.connect_timeout_secs,
+                    host: config.host.clone(),
+                    port: config.port,
+                    username: config.username.clone(),
+                    password: config.password.clone(),
+                    database: config.database.clone(),
+                }),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            };
+            if let Some(route) = route {
+                return Ok(ConnectionTransportPlan {
+                    source_profile_ids,
+                    agent_env,
+                    layers: ResolvedTransportLayers::resolve(&[])?,
+                    route,
                 });
             }
         }
@@ -4986,6 +5252,30 @@ impl AppState {
                     .await?;
                 Ok(ConnectionEndpoint::direct("127.0.0.1".to_owned(), local_port))
             }
+            ConnectionTransportRoute::Sqlyog {
+                url,
+                connect_timeout_secs,
+                host,
+                port,
+                username,
+                password,
+                database,
+            } => {
+                let local_port = self
+                    .http_tunnels
+                    .start_sqlyog_mysql_tunnel(
+                        connection_id,
+                        url,
+                        *connect_timeout_secs,
+                        host,
+                        *port,
+                        username,
+                        password,
+                        database.as_deref(),
+                    )
+                    .await?;
+                Ok(ConnectionEndpoint::direct("127.0.0.1".to_owned(), local_port))
+            }
             ConnectionTransportRoute::HttpClientProxy { host, port } => {
                 let proxy = self
                     .clickhouse_proxy_for_transport_layers(connection_id, &plan.layers)
@@ -5181,7 +5471,7 @@ impl AppState {
         &self,
         connection_id: &str,
         config: &ConnectionConfig,
-    ) -> Result<redis::aio::MultiplexedConnection, String> {
+    ) -> Result<db::redis_driver::RedisDirectConnection, String> {
         let transport_layers = self.resolved_transport_layers(config).await?;
         if transport_layers.is_empty() {
             return db::redis_driver::connect_sentinel(config).await;
@@ -6110,6 +6400,7 @@ impl AppState {
         };
 
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         routing.close_pool_with_timeout(pool_key.to_string(), removed).await;
         #[cfg(test)]
         if let Some((ready, resume)) =
@@ -6197,6 +6488,7 @@ impl AppState {
             self.stop_keepalive_task(&pool_key).await;
             self.pool_activity.write().await.remove(&pool_key);
             self.postgres_cancel_contexts.write().await.remove(&pool_key);
+            self.greenplum_capabilities.write().await.remove(&pool_key);
             let removed = self.connections.write().await.remove(&pool_key);
             if let Some(pool) = removed {
                 self.pool_routing_control().close_pool_with_timeout(pool_key.clone(), pool).await;
@@ -6429,6 +6721,7 @@ impl AppState {
         self.stop_keepalive_task(&pool_key).await;
         self.pool_activity.write().await.remove(&pool_key);
         self.postgres_cancel_contexts.write().await.remove(&pool_key);
+        self.greenplum_capabilities.write().await.remove(&pool_key);
         self.mysql_preserved_transactions.write().await.remove(&pool_key);
         self.mysql_client_sessions.write().await.remove(&pool_key);
         let removed = self.update_connection_pools(|connections| connections.remove(&pool_key)).await;
@@ -6582,6 +6875,7 @@ impl AppState {
         self.stop_keepalive_task(pool_key).await;
         self.pool_activity.write().await.remove(pool_key);
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         self.mysql_preserved_transactions.write().await.remove(pool_key);
         let removed = self.connections.write().await.remove(pool_key);
         if let Some(pool) = removed {
@@ -6657,6 +6951,7 @@ impl AppState {
 
         self.pool_activity.write().await.remove(pool_key);
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         match close_reclaimed_agent_pool(pool).await {
             Ok(()) => true,
             Err((PoolKind::Agent(client), error)) if should_replace_agent_runtime(&error) => {
@@ -6795,9 +7090,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         let mut conns = self.connections.write().await;
@@ -7147,6 +7444,22 @@ impl AppState {
         self.storage.save_connection_database_info(connection_id, database_info.clone()).await?;
         if let Some(config) = self.configs.write().await.get_mut(connection_id) {
             config.database_info = database_info;
+        }
+        Ok(())
+    }
+
+    /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
+    /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
+    /// never loses saved subscriptions or resurrects deleted ones.
+    pub async fn hydrate_persisted_mqtt_saved_topics(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mqtt {
+            return Ok(());
+        }
+        let Some(saved_topics) = self.storage.load_connection_mqtt_saved_topics(&config.id).await? else {
+            return Ok(());
+        };
+        if let Some(external_object) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external_object.insert("savedTopics".to_string(), saved_topics);
         }
         Ok(())
     }
@@ -7716,6 +8029,7 @@ impl AppState {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
         self.rollback_manual_transaction_sessions(connection_id).await;
+        #[allow(unused_mut)]
         let mut removed = self.drain_connection_pools(connection_id).await;
         self.clear_metadata_gates_for_connection(connection_id).await;
         #[cfg(feature = "mq-admin")]
@@ -7760,6 +8074,7 @@ impl AppState {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
         self.rollback_manual_transaction_sessions(connection_id).await;
+        #[allow(unused_mut)]
         let mut removed = self.drain_connection_pools(connection_id).await;
         self.clear_metadata_gates_for_connection(connection_id).await;
         #[cfg(feature = "mq-admin")]
@@ -7846,14 +8161,13 @@ impl AppState {
                 continue;
             }
 
-            // 5. 复用既有池回收路径：先摘除，再走后台关闭。close_removed_in_background 内部
-            //    经 close_pool_with_timeout，从而继承 Agent 共享 runtime / 手动事务共享 runtime
-            //    的保护逻辑，确保池被真正 close/释放而不只是从 map 移除。
+            // 5. 复用既有池回收路径：先摘除并并发关闭全部池，确保 COM_QUIT / disconnect
+            //    在通知前端触发 disconnect_db（可能重置隧道）之前真正送达服务端 (#15612)。
             let Some(_debug_fence) = self.pl_debug.try_idle_fence(&connection_id) else {
                 continue;
             };
             let removed = self.drain_connection_pools(&connection_id).await;
-            self.pool_routing_control().close_removed_in_background(removed);
+            self.pool_routing_control().close_removed(removed).await;
             log::info!(
                 "[connection][idle_disconnect] connection '{connection_id}' pools closed after {idle_disconnect_secs}s without query activity"
             );
@@ -7932,6 +8246,7 @@ impl AppState {
         self.pool_activity.write().await.clear();
         self.session_credentials.clear_pool_owners();
         self.postgres_cancel_contexts.write().await.clear();
+        self.greenplum_capabilities.write().await.clear();
         self.draining_pools.lock().unwrap_or_else(|error| error.into_inner()).clear();
         self.metadata_gates.lock().await.clear();
         self.connections.write().await.drain().collect()
@@ -7956,6 +8271,15 @@ impl AppState {
         self.pool_routing_control().close_removed(removed).await;
     }
 
+    /// Whether any pool is currently registered for `connection_id` (the base
+    /// key itself or a `{connection_id}:…` session/database key). Lets shells
+    /// skip a `connection.closed` observation for a disconnect of a
+    /// never-connected id.
+    pub async fn has_connection_pools(&self, connection_id: &str) -> bool {
+        let pool_prefix = format!("{connection_id}:");
+        self.connections.read().await.keys().any(|key| *key == connection_id || key.starts_with(&pool_prefix))
+    }
+
     async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
         let keys_to_remove: Vec<String> = self
@@ -7970,9 +8294,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         self.session_credentials.remove_pool_owners(&keys_to_remove);
@@ -8004,9 +8330,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         let mut conns = self.connections.write().await;
@@ -8785,6 +9113,16 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
+fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Mqtt {
+        return;
+    }
+    if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+        external.remove("savedTopics");
+        external.remove("saved_topics");
+    }
+}
+
 /// 两个运行态连接配置是否视为同一连接（用于决定是否销毁连接池）。
 ///
 /// 忽略展示配置与 no-save 连接的临时密码，包括 RocketMQ auth.password。
@@ -8797,6 +9135,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -8810,6 +9150,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     // A default browser filter does not change the established Redis session.
     a.redis_key_filter = None;
     b.redis_key_filter = None;
+    a.watermark = None;
+    b.watermark = None;
     if !a.save_password && !b.save_password {
         a.password.clear();
         b.password.clear();
@@ -8840,6 +9182,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.show_native_jobs = None;
         config.show_user_admin = None;
         config.color = None;
+        config.watermark = None;
         config.docs_notes_path = None;
         config.connect_timeout_secs = 0;
         config.query_timeout_secs = 0;
@@ -8855,6 +9198,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.production_databases.clear();
         config.database_info = None;
 
+        strip_mqtt_saved_topics(&mut config);
         if config.db_type == DatabaseType::Nacos {
             if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
                 external.remove("managedNamespaces");
@@ -9294,7 +9638,15 @@ fn native_postgres_url_config(config: &ConnectionConfig) -> Option<ConnectionCon
     }
 }
 
+/// Validate connection options before opening a transport or probing an endpoint.
 fn validate_connection_url_params(config: &ConnectionConfig) -> Result<(), String> {
+    if config.db_type == DatabaseType::SqlServer {
+        let config = config.canonicalized();
+        return db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        );
+    }
     db::mysql::data_charset_for_config(config)?;
     if matches!(config.db_type, DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::ManticoreSearch)
         && db::mysql::data_charset_from_params(config.url_params.as_deref().unwrap_or(""))?.is_some()
@@ -9511,6 +9863,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connection_open_failed_observation_carries_reason_and_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, directory.path().join("plugins"));
+        let config = mysql_config(None);
+        state
+            .host_observations
+            .interest()
+            .acquire("test", &[dbx_types::models::observability::OBSERVE_CONNECTIONS_PERMISSION.to_string()]);
+        let mut events = state.host_observations.subscribe();
+
+        state.publish_connection_open_failed("conn-x", &config, Some("sales"), "on_demand", 42, "boom");
+
+        let event = events.recv().await.expect("connection.open_failed event");
+        assert_eq!(event.kind, dbx_types::models::observability::KIND_CONNECTION_OPEN_FAILED);
+        assert_eq!(event.connection_id.as_deref(), Some("conn-x"));
+        assert_eq!(event.database.as_deref(), Some("sales"));
+        assert_eq!(event.payload["reason"], "on_demand");
+        assert_eq!(event.payload["durationMs"], 42);
+        assert_eq!(event.payload["error"], "boom");
+        assert_eq!(event.payload["errorTruncated"], false);
+    }
+
+    #[tokio::test]
     async fn transport_oci_tns_identity_uses_the_effective_target_and_admin_directory() {
         let directory = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
@@ -9703,6 +10079,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -9764,6 +10141,89 @@ mod tests {
 
         assert!(connection_configs_pool_equivalent(&a, &b));
         assert!(connection_configs_pool_equivalent(&b, &a));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
     }
 
     #[test]
@@ -10188,6 +10648,22 @@ mod tests {
         assert_eq!(legacy.driver_profile.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE));
         assert_eq!(legacy.driver_label.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL));
         assert!(sqlserver_uses_legacy_driver(&legacy));
+    }
+
+    #[test]
+    fn sqlserver_legacy_agent_config_carries_session_options_before_user_script() {
+        let mut config = mysql_config(Some("master"));
+        config.db_type = DatabaseType::SqlServer;
+        config.init_script = Some("SET LANGUAGE us_english;".to_string());
+
+        let legacy = sqlserver_legacy_agent_config(&config);
+        let script = legacy.init_script.as_deref().unwrap_or_default();
+
+        assert!(script.contains("SET ARITHABORT ON;"), "{script}");
+        assert!(script.contains("SET CONCAT_NULL_YIELDS_NULL ON;"), "{script}");
+        assert!(script.ends_with("SET LANGUAGE us_english;"), "user script must run last: {script}");
+        // The user's own connection config is not mutated.
+        assert_eq!(config.init_script.as_deref(), Some("SET LANGUAGE us_english;"));
     }
 
     #[test]
@@ -12816,6 +13292,99 @@ sleep 30
     }
 
     #[test]
+    fn sqlserver_url_validation_preserves_sql_authentication_and_rejects_windows_legacy() {
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        for profile in [None, Some("sqlserver"), Some("sqlserver-legacy")] {
+            config.driver_profile = profile.map(str::to_owned);
+            for params in [None, Some("sqlserverAuth=sql"), Some("applicationName=dbx;integratedSecurity=true")] {
+                config.url_params = params.map(str::to_owned);
+                assert!(validate_connection_url_params(&config).is_ok());
+            }
+        }
+
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows;sqlserverEncryption=disabled".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+    }
+
+    #[tokio::test]
+    async fn sqlserver_authentication_rejected_before_pool_endpoint_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        // Without early authentication validation this fails with an endpoint error.
+        config.host.clear();
+        config.port = 0;
+        let mut cases = vec![
+            ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
+            ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+        ];
+        if !cfg!(windows) {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
+        }
+        for (profile, params, expected) in cases {
+            config.driver_profile = Some(profile.to_owned());
+            config.url_params = Some(params.to_owned());
+            state.configs.write().await.insert(config.id.clone(), config.clone());
+            let error = state.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected error before endpoint resolution: {error}");
+            assert!(state.pool_handle(&config.id).await.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sqlserver_windows_authentication_requires_explicit_desktop_process_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let desktop = AppState::new_with_plugin_dir(storage.clone(), dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        config.host.clear();
+        config.port = 0;
+        let expected = super::DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED;
+
+        assert_eq!(desktop.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        assert_eq!(desktop.connection_host_port(&config.id, &config).await.unwrap_err(), expected);
+        assert_eq!(
+            desktop
+                .test_sqlserver_connection_with_info(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct connection tests must enforce the runtime capability"),
+            expected
+        );
+        assert_eq!(
+            desktop
+                .connect_sqlserver_pool(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct pool creation must enforce the runtime capability"),
+            expected
+        );
+        desktop.configs.write().await.insert(config.id.clone(), config.clone());
+        assert_eq!(desktop.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err(), expected);
+        assert!(desktop.pool_handle(&config.id).await.is_none());
+
+        desktop.set_desktop_process_identity_authentication_enabled(true);
+        assert!(desktop.validate_connection_runtime_options(&config).is_ok());
+
+        // Enabling the desktop instance must not enable a separate Web/core runtime,
+        // even if both instances load the same storage and connection configuration.
+        let web = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        assert_eq!(web.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        config.url_params = Some("sqlserverAuth=sql".to_owned());
+        assert!(web.validate_connection_runtime_options(&config).is_ok());
+    }
+
+    #[test]
     fn mongodb_database_connection_keeps_saved_database_for_auth() {
         let mut config = mysql_config(Some("admin"));
         config.db_type = DatabaseType::MongoDb;
@@ -13716,6 +14285,7 @@ sleep 30
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
@@ -14573,6 +15143,129 @@ for line in sys.stdin:
         let payload = serde_json::to_value(&event).unwrap();
         assert_eq!(payload["connectionId"], "conn");
         assert!(payload["closedAtMs"].as_u64().is_some_and(|value| value > 0));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn sweep_idle_connections_and_shutdown_send_com_quit_to_all_mysql_pools() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn write_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+            let len = payload.len();
+            let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
+            let _ = socket.write_all(&header).await;
+            let _ = socket.write_all(payload).await;
+        }
+
+        fn build_handshake_v10() -> Vec<u8> {
+            use mysql_async::consts::CapabilityFlags as Caps;
+            let caps = (Caps::CLIENT_PROTOCOL_41
+                | Caps::CLIENT_SECURE_CONNECTION
+                | Caps::CLIENT_PLUGIN_AUTH
+                | Caps::CLIENT_DEPRECATE_EOF)
+                .bits();
+            let mut buf = Vec::new();
+            buf.push(10); // protocol version
+            buf.extend_from_slice(b"8.0.19\0");
+            buf.extend_from_slice(&1u32.to_le_bytes()); // conn id
+            buf.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+            buf.push(0); // filler
+            buf.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
+            buf.push(45); // charset utf8mb4
+            buf.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+            buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
+            buf.push(21); // auth plugin data len
+            buf.extend_from_slice(&[0u8; 10]); // reserved
+            buf.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2 (13 bytes)
+            buf.extend_from_slice(b"mysql_native_password\0");
+            buf
+        }
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let com_quit = Arc::new(AtomicUsize::new(0));
+        let abrupt_eof = Arc::new(AtomicUsize::new(0));
+        let com_quit_s = Arc::clone(&com_quit);
+        let abrupt_eof_s = Arc::clone(&abrupt_eof);
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let com_quit_h = Arc::clone(&com_quit_s);
+                let abrupt_eof_h = Arc::clone(&abrupt_eof_s);
+                tokio::spawn(async move {
+                    write_mysql_packet(&mut socket, 0, &build_handshake_v10()).await;
+                    let mut hdr = [0u8; 4];
+                    if socket.read_exact(&mut hdr).await.is_err() {
+                        return;
+                    }
+                    let len = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], 0]) as usize;
+                    let mut req = vec![0u8; len];
+                    if socket.read_exact(&mut req).await.is_err() {
+                        return;
+                    }
+                    write_mysql_packet(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    loop {
+                        let mut cmd_hdr = [0u8; 4];
+                        if socket.read_exact(&mut cmd_hdr).await.is_err() {
+                            abrupt_eof_h.fetch_add(1, AtomicOrdering::SeqCst);
+                            break;
+                        }
+                        let cmd_len = u32::from_le_bytes([cmd_hdr[0], cmd_hdr[1], cmd_hdr[2], 0]) as usize;
+                        let mut cmd = vec![0u8; cmd_len];
+                        if socket.read_exact(&mut cmd).await.is_err() {
+                            abrupt_eof_h.fetch_add(1, AtomicOrdering::SeqCst);
+                            break;
+                        }
+                        if cmd.first() == Some(&0x01) {
+                            com_quit_h.fetch_add(1, AtomicOrdering::SeqCst);
+                            break;
+                        }
+                        write_mysql_packet(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    }
+                });
+            }
+        });
+
+        let url = format!(
+            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024"
+        );
+
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "conn".to_string();
+        config.idle_disconnect_secs = 30;
+        state.configs.write().await.insert(config.id.clone(), config);
+
+        // 1) Idle sweep closes every pool and sends COM_QUIT before returning.
+        for (key, max_conns) in [("conn", 3usize), ("conn:app", 3), ("conn:app:session:tab-1", 1)] {
+            let pool = db::mysql::connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), max_conns)
+                .await
+                .unwrap();
+            state.connections.write().await.insert(key.to_string(), PoolKind::Mysql(pool, MysqlMode::Normal));
+            state
+                .pool_activity
+                .write()
+                .await
+                .insert(key.to_string(), super::PoolActivity::idle_for(Duration::from_secs(120)));
+        }
+        assert_eq!(state.sweep_idle_connections().await, vec!["conn".to_string()]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 3);
+        assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
+
+        // 2) Application shutdown closes all remaining MySQL pools concurrently with COM_QUIT.
+        for (key, max_conns) in [("conn", 3usize), ("conn:app", 3), ("conn:app:session:tab-1", 1)] {
+            let pool = db::mysql::connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), max_conns)
+                .await
+                .unwrap();
+            state.connections.write().await.insert(key.to_string(), PoolKind::Mysql(pool, MysqlMode::Normal));
+        }
+        state.shutdown(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server.abort();
+        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 6);
+        assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -15862,6 +16555,108 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn runtime_replacement_detaches_the_current_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A dedicated Agent process is its own runtime: the route goes with the process.
+        assert!(state.detach_agent_pool_if_current(pool_key, &client, true).await);
+
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn runtime_replacement_keeps_a_newer_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let stale_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let current_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(current_client.clone()));
+
+        assert!(!state.detach_agent_pool_if_current(pool_key, &stale_client, true).await);
+
+        let connections = state.connections.read().await;
+        let PoolKind::Agent(routed_client) = connections.get(pool_key).expect("newer route must remain") else {
+            panic!("current route must remain an Agent pool");
+        };
+        assert!(std::sync::Arc::ptr_eq(routed_client, &current_client));
+        drop(connections);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn health_probe_replaces_a_dedicated_agent_pool_abandoned_mid_call() {
+        let (state, dir) = test_app_state().await;
+        let script_path = dir.join("abandoned-dedicated-agent.py");
+        let started_path = dir.join("abandoned-dedicated-request-started");
+        let started = serde_json::to_string(&started_path.to_string_lossy()).unwrap();
+        std::fs::write(
+            &script_path,
+            format!(
+                r#"import json, pathlib, sys, time
+started = pathlib.Path({started})
+print(json.dumps({{'ready': True}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'list_databases':
+        started.write_text('started')
+        time.sleep(30)
+        result = []
+    elif req['method'] == 'handshake':
+        result = {{'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': []}}
+    else:
+        result = {{}}
+    print(json.dumps({{'jsonrpc': '2.0', 'id': req['id'], 'result': result}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::spawn(
+                crate::db::agent_driver::AgentLaunchSpec::new(python)
+                    .with_args([script_path.to_string_lossy().to_string()]),
+            )
+            .await
+            .unwrap(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A cancelled query drops its call while the Agent is still working on the request.
+        let pending_client = client.clone();
+        let pending =
+            tokio::spawn(async move { pending_client.lock().await.list_databases::<Vec<String>>(None).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+
+        // The probe must retire the route, so the next request acquires a fresh Agent.
+        assert!(state.remove_stale_connection_pool(pool_key).await);
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn stale_metadata_error_preserves_newer_session_generation() {
         let (state, dir) = test_app_state().await;
         let (current_runtime, current_client, _current_sibling) =
@@ -16509,7 +17304,7 @@ for line in sys.stdin:
                 request.extend_from_slice(&byte);
             }
             let request = String::from_utf8(request).unwrap();
-            assert!(request.starts_with("GET /?query=SELECT%201 "));
+            assert!(request.starts_with("POST / "));
             assert!(request.lines().any(|line| line.eq_ignore_ascii_case("host: clickhouse.proxy.invalid:8123")));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n").await.unwrap();
         });

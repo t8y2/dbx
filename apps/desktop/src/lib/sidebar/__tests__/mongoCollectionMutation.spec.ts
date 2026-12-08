@@ -4,7 +4,6 @@ import {
   defaultMongoCreateCollectionForm,
   type MongoCreateCollectionForm,
   mongoCollectionNameError,
-  mongoCreateCollectionPreview,
   buildMongoCreateIndexRequest,
   isCloneableMongoCollection,
   isProtectedMongoIndex,
@@ -13,6 +12,7 @@ import {
   mongoCollectionKindFromNode,
   mongoCollectionTableTypeFromNode,
   mongoCloneCollectionPreview,
+  mongoCreateCollectionPreview,
   mongoCreateDatabasePreview,
   mongoCreateIndexFormFromRow,
   mongoCreateIndexRequestFromSpec,
@@ -126,6 +126,12 @@ describe("isProtectedMongoIndex", () => {
 describe("mongo shell previews", () => {
   it("shows the initialization collection used to materialize a database", () => {
     expect(mongoCreateDatabasePreview('app "primary"')).toBe('db.getSiblingDB("app \\"primary\\"").createCollection("dbx_init");');
+  });
+
+  it("previews createCollection with exact JSON quoting for special characters", () => {
+    expect(mongoCreateCollectionPreview("app", "logs")).toBe('db.getSiblingDB("app").createCollection("logs");');
+    expect(mongoCreateCollectionPreview('ap"p', ' log"s ')).toBe('db.getSiblingDB("ap\\"p").createCollection(" log\\"s ");');
+    expect(mongoCreateCollectionPreview("应用", "订单.明细")).toBe('db.getSiblingDB("应用").createCollection("订单.明细");');
   });
 
   it("preserves identifier whitespace in rename preview", () => {
@@ -527,7 +533,7 @@ describe("mongoCreateIndexRequestFromSpec", () => {
 
 describe("create collection", () => {
   it("previews createCollection on the target database", () => {
-    expect(mongoCreateCollectionPreview("app", 'orders "2026"')).toBe('db.getSiblingDB("app").createCollection("orders \\"2026\\"")');
+    expect(mongoCreateCollectionPreview("app", 'orders "2026"')).toBe('db.getSiblingDB("app").createCollection("orders \\"2026\\"");');
   });
 
   it("flags names MongoDB rejects", () => {
@@ -585,6 +591,6 @@ describe("buildMongoCreateCollectionRequest", () => {
   });
 
   it("previews the options passed to createCollection", () => {
-    expect(mongoCreateCollectionPreview("app", "logs", { capped: true, size: 10 })).toBe('db.getSiblingDB("app").createCollection("logs", {\n  "capped": true,\n  "size": 10\n})');
+    expect(mongoCreateCollectionPreview("app", "logs", { capped: true, size: 10 })).toBe('db.getSiblingDB("app").createCollection("logs", {\n  "capped": true,\n  "size": 10\n});');
   });
 });

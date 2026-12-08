@@ -3220,6 +3220,9 @@ export default withEnglishFallback({
     truncatedHint: "Hasil dipotong setelah memuat {count} baris. Gunakan paginasi footer untuk menelusuri data yang dimuat; mengekspor hasil penuh akan menjalankan ulang kueri database.",
     victoriaMetricsTruncatedHint: "Hasil melebihi batas pemuatan, sehingga hanya {count} baris pertama yang dimuat. Baris per halaman hanya memaginasi data yang dimuat; persempit rentang waktu atau tambahkan filter untuk mendapatkan hasil lengkap.",
     cut: "Potong",
+    foreignKeyDrillBack: "Kembali",
+    foreignKeyDrillBackTable: "Kembali ke {table}",
+    foreignKeyDrillBackResult: "Kembali ke hasil sebelumnya",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

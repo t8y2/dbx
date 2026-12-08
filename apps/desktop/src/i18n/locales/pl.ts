@@ -3274,6 +3274,9 @@ export default withEnglishFallback({
     truncatedHint: "Wyniki zostały obcięte po wczytaniu {count} wierszy. Użyj stronicowania w stopce, aby przeglądać załadowane dane; wyeksportowanie pełnego wyniku uruchomi zapytanie ponownie.",
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
+    foreignKeyDrillBack: "Powrót",
+    foreignKeyDrillBackTable: "Powrót do {table}",
+    foreignKeyDrillBackResult: "Powrót do poprzedniego wyniku",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

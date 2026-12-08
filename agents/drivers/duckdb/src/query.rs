@@ -758,18 +758,60 @@ pub(crate) fn duckdb_execute_for_database(
     con: &duckdb::Connection,
     attached_names: &[String],
     database: Option<&str>,
+    schema: Option<&str>,
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<db::QueryResult, String> {
-    if let Some(database) = database.map(str::trim).filter(|database| !database.is_empty()) {
-        let catalog = if database == "main" {
-            crate::schema::duckdb_primary_catalog(con, attached_names)?
-        } else {
-            database.to_string()
-        };
-        con.execute_batch(&format!("USE {}", duckdb_quote_ident(&catalog))).map_err(|e| e.to_string())?;
-    }
+    duckdb_apply_execution_context(con, attached_names, database, schema)?;
     duckdb_execute_with_max_rows(con, sql, max_rows)
+}
+
+fn duckdb_apply_execution_context(
+    con: &duckdb::Connection,
+    attached_names: &[String],
+    database: Option<&str>,
+    schema: Option<&str>,
+) -> Result<(), String> {
+    let database = database.filter(|database| !database.trim().is_empty());
+    let schema = schema.filter(|schema| !schema.trim().is_empty());
+    match (database, schema) {
+        (Some(database), Some(schema)) => {
+            let catalog = resolve_duckdb_execution_catalog(con, attached_names, database)?;
+            let use_sql = duckdb_use_context_sql(&catalog, Some(schema));
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (None, Some(schema)) => {
+            let catalog = crate::schema::duckdb_current_database(con)?;
+            let use_sql = duckdb_use_context_sql(&catalog, Some(schema));
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (Some(database), None) => {
+            let catalog = resolve_duckdb_execution_catalog(con, attached_names, database)?;
+            let use_sql = duckdb_use_context_sql(&catalog, None);
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+fn resolve_duckdb_execution_catalog(
+    con: &duckdb::Connection,
+    attached_names: &[String],
+    database: &str,
+) -> Result<String, String> {
+    if database.trim() == "main" {
+        crate::schema::duckdb_primary_catalog(con, attached_names)
+    } else {
+        Ok(database.to_string())
+    }
+}
+
+pub(crate) fn duckdb_use_context_sql(catalog: &str, schema: Option<&str>) -> String {
+    match schema.filter(|schema| !schema.trim().is_empty()) {
+        Some(schema) => format!("USE {}.{}", duckdb_quote_ident(catalog), duckdb_quote_ident(schema)),
+        None => format!("USE {}", duckdb_quote_ident(catalog)),
+    }
 }
 
 fn duckdb_quote_ident(value: &str) -> String {

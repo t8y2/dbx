@@ -57,6 +57,7 @@ impl DuckDbWorkerSession {
                 &locked,
                 &self.attached_names,
                 params.database.as_deref(),
+                params.schema.as_deref(),
                 &params.sql,
                 params.max_rows,
             )?
@@ -211,6 +212,7 @@ fn execute_with_preserved_insertion_order(
             connection,
             attached_names,
             params.database.as_deref(),
+            params.schema.as_deref(),
             &params.sql,
             params.max_rows,
         );
@@ -226,6 +228,7 @@ fn execute_with_preserved_insertion_order(
         connection,
         attached_names,
         params.database.as_deref(),
+        params.schema.as_deref(),
         &params.sql,
         params.max_rows,
     );
@@ -300,7 +303,10 @@ impl DuckDbWorkerRuntime {
         match request.method {
             DuckDbWorkerMethod::Connect => self.handle_session_request(request, |session, request| {
                 session.connect(request.parse_params()?)?;
-                Ok(DuckDbWorkerResponse::ok(request.id, serde_json::json!({ "connected": true })))
+                Ok(DuckDbWorkerResponse::ok(
+                    request.id,
+                    serde_json::json!({ "connected": true, "supportsExecuteSchema": true }),
+                ))
             }),
             DuckDbWorkerMethod::ListDatabases => self.handle_session_request(request, |session, request| {
                 Ok(DuckDbWorkerResponse::ok(request.id, session.list_databases()?))
@@ -551,6 +557,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT 1 AS value".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -575,6 +582,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -585,6 +593,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: true,
             })
@@ -595,6 +604,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT * FROM missing_table".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: true,
             })
@@ -604,6 +614,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -628,6 +639,7 @@ mod tests {
                       CREATE TABLE analytics.items (id INTEGER)"
                     .to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -673,6 +685,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "CREATE VIEW active_orders AS SELECT 1 AS id".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -830,6 +843,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: format!("ATTACH '{}' AS \"sales db\";", attached_path.to_string_lossy().replace('\'', "''")),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })

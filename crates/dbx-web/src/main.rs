@@ -664,7 +664,6 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
-        database_export_progress: RwLock::new(HashMap::new()),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -878,6 +877,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/partitions", get(routes::schema::list_partitions))
         .route("/schema/table-partition-status", get(routes::schema::get_table_partition_status))
         .route("/schema/table-partitioning", get(routes::schema::get_table_partitioning))
+        .route("/schema/doris-partitions", get(routes::schema::list_doris_partitions))
         .route("/schema/invalid-indexes", get(routes::schema::list_invalid_indexes))
         .route("/schema/subpartitions", get(routes::schema::list_subpartitions))
         .route("/schema/functions", get(routes::schema::list_functions))
@@ -929,6 +929,8 @@ async fn serve() -> Result<(), String> {
         .route("/query/execute-in-transaction", post(routes::query::execute_in_transaction))
         .route("/query/execute-script-2pc", post(routes::query::execute_script_with_2pc))
         .route("/query/analyze-sql-references", post(routes::query::analyze_sql_references))
+        .route("/query/analyze-sql-syntax", post(routes::query::analyze_sql_syntax))
+        .route("/query/analyze-sql-editor", post(routes::query::analyze_sql_editor))
         .route("/query/find-statement-at-cursor", post(routes::query::find_statement_at_cursor))
         .route("/query/prepare-pagination-plan", post(routes::query::prepare_query_pagination_execution_plan))
         .route("/query/build-sorted-sql", post(routes::query::build_sorted_query_sql))
@@ -1484,7 +1486,6 @@ async fn serve() -> Result<(), String> {
         .route("/transfer/sort-tables-by-fk", post(routes::transfer::sort_tables_by_fk_dependency))
         // Database export
         .route("/export/database", post(routes::database_export::start_database_export))
-        .route("/export/database/plan", post(routes::database_export::plan_database_object_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
         .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))

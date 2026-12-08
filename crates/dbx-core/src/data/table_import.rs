@@ -2926,6 +2926,66 @@ fn decode_xlsx_text(value: &str) -> Cow<'_, str> {
     }
 }
 
+/// A rich-text run owns its escapes. Joining runs first could turn literal text into a control character.
+fn read_xlsx_rich_text<R: BufRead>(
+    reader: &mut XmlReader<R>,
+    end: &[u8],
+    buffer: &mut Vec<u8>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<String>, String> {
+    let mut value = String::new();
+    let mut has_text = false;
+    let mut run_start = None;
+    let mut phonetic_depth = 0usize;
+    loop {
+        if is_cancelled() {
+            return Err("Import cancelled".to_string());
+        }
+        buffer.clear();
+        let event = reader.read_event_into(buffer).map_err(|error| {
+            if is_cancelled() {
+                "Import cancelled".to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+        match event {
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth += 1;
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth = phonetic_depth.saturating_sub(1);
+            }
+            Event::Eof => return Err("Unexpected end of Excel rich text".to_string()),
+            _ if phonetic_depth > 0 => {}
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+                run_start = Some(value.len());
+            }
+            Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+            }
+            Event::Text(text) if run_start.is_some() => {
+                value.push_str(&text.unescape().map_err(|error| error.to_string())?)
+            }
+            Event::CData(text) if run_start.is_some() => {
+                value.push_str(&text.decode().map_err(|error| error.to_string())?)
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                if let Some(start) = run_start.take() {
+                    if let Cow::Owned(decoded) = decode_xlsx_text(&value[start..]) {
+                        value.replace_range(start.., &decoded);
+                    }
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), end) => {
+                return Ok(has_text.then_some(value))
+            }
+            _ => {}
+        }
+    }
+}
+
 fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
     if empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
@@ -3030,8 +3090,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         DataRef::Empty => serde_json::Value::Null,
-        DataRef::String(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
-        DataRef::SharedString(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
+        DataRef::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
+        DataRef::SharedString(s) => xlsx_string_value((*s).into(), empty_string_as_null),
         DataRef::Float(n) => xlsx_number_value(*n),
         DataRef::Int(n) => serde_json::Value::Number((*n).into()),
         DataRef::Bool(v) => serde_json::Value::Bool(*v),
@@ -3045,8 +3105,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 fn xlsx_cell_ref_label_with_temporal_kind(cell: &DataRef<'_>, temporal_kind: Option<XlsxTemporalKind>) -> String {
     match cell {
         DataRef::Empty => String::new(),
-        DataRef::String(s) => decode_xlsx_text(s).into_owned(),
-        DataRef::SharedString(s) => decode_xlsx_text(s).into_owned(),
+        DataRef::String(s) => s.clone(),
+        DataRef::SharedString(s) => (*s).to_string(),
         DataRef::Float(n) => n.to_string(),
         DataRef::Int(n) => n.to_string(),
         DataRef::Bool(v) => v.to_string(),
@@ -3312,6 +3372,25 @@ fn xlsx_cell_ref_position(reference: &str) -> Option<(usize, usize)> {
     (saw_column && saw_row).then_some((row, column))
 }
 
+fn xlsx_row_number<R>(reader: &XmlReader<R>, row: &BytesStart<'_>, previous: usize) -> usize {
+    xml_attr_value(reader, row, b"r")
+        .and_then(|value| value.parse().ok())
+        .filter(|row| *row > 0)
+        .unwrap_or_else(|| previous.saturating_add(1))
+}
+
+fn xlsx_cell_position<R>(
+    reader: &XmlReader<R>,
+    cell: &BytesStart<'_>,
+    row: usize,
+    previous_column: usize,
+) -> (usize, usize) {
+    xml_attr_value(reader, cell, b"r")
+        .as_deref()
+        .and_then(xlsx_cell_ref_position)
+        .unwrap_or_else(|| (row.max(1), previous_column.saturating_add(1)))
+}
+
 fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     source: R,
     styles: &[XlsxCellStyle],
@@ -3321,11 +3400,20 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut cell_styles = HashMap::new();
+    let (mut row, mut column) = (0, 0);
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                row = xlsx_row_number(&reader, &element, row);
+                column = 0;
+            }
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
                 if xml_local_name_eq(element.name().as_ref(), b"c") =>
             {
+                let position = xlsx_cell_position(&reader, &element, row, column);
+                (row, column) = position;
                 let Some(style_id) =
                     xml_attr_value(&reader, &element, b"s").and_then(|value| value.parse::<usize>().ok())
                 else {
@@ -3336,12 +3424,8 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
                     buf.clear();
                     continue;
                 };
-                if let Some(position) =
-                    xml_attr_value(&reader, &element, b"r").and_then(|reference| xlsx_cell_ref_position(&reference))
-                {
-                    if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
-                        cell_styles.insert(position, style.clone());
-                    }
+                if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
+                    cell_styles.insert(position, style.clone());
                 }
             }
             Ok(Event::Eof) => break,
@@ -3398,54 +3482,40 @@ fn read_xlsx_shared_strings(
     if needed.is_empty() {
         return Ok(HashMap::new());
     }
-    let max_needed = needed.iter().copied().max().unwrap_or_default();
     let file = zip.by_name("xl/sharedStrings.xml").map_err(|error| error.to_string())?;
     let mut reader = XmlReader::from_reader(BufReader::new(file));
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
+    let mut skip_buffer = Vec::new();
     let mut index = 0usize;
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     let mut strings = HashMap::new();
     loop {
+        buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
                 if needed.contains(&index) {
-                    strings.insert(index, decode_xlsx_text(&current).into_owned());
+                    strings.insert(
+                        index,
+                        read_xlsx_rich_text(&mut reader, b"si", &mut buf, || false)?.unwrap_or_default(),
+                    );
+                } else {
+                    skip_buffer.clear();
+                    reader.read_to_end_into(element.name(), &mut skip_buffer).map_err(|error| error.to_string())?;
                 }
-                if index >= max_needed && strings.len() == needed.len() {
-                    break;
+            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
+                if needed.contains(&index) {
+                    strings.insert(index, String::new());
                 }
-                index += 1;
-                in_item = false;
-                phonetic_depth = 0;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
-            _ => {}
+            _ => continue,
         }
-        buf.clear();
+        if strings.len() == needed.len() {
+            break;
+        }
+        index += 1;
     }
     Ok(strings)
 }
@@ -3595,39 +3665,16 @@ fn open_xlsx_shared_strings_with_control(
     let mut reader = XmlReader::from_reader(BufReader::new(controlled));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     loop {
         if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
+                strings
+                    .push(&read_xlsx_rich_text(&mut reader, b"si", &mut buffer, is_cancelled)?.unwrap_or_default())?;
             }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                strings.push(&decode_xlsx_text(&current))?;
-                in_item = false;
-                phonetic_depth = 0;
-            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => strings.push("")?,
             Ok(Event::Eof) => break,
             Err(error) => {
                 return Err(if is_cancelled() { "Import cancelled".to_string() } else { error.to_string() });
@@ -3659,7 +3706,7 @@ fn xlsx_preview_cell_value(
             .and_then(|index| shared_strings.get(&index))
             .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.as_str().into(), empty_string_as_null)),
         "inlineStr" if cell.has_inline_value => {
-            xlsx_string_value(decode_xlsx_text(&cell.inline_value), empty_string_as_null)
+            xlsx_string_value(cell.inline_value.as_str().into(), empty_string_as_null)
         }
         "inlineStr" => serde_json::Value::Null,
         "str" if cell.has_value => xlsx_string_value(decode_xlsx_text(&cell.value), empty_string_as_null),
@@ -3754,8 +3801,6 @@ fn parse_xlsx_preview_file_with_options(
         let mut current_row = 0usize;
         let mut current_column = 0usize;
         let mut in_value = false;
-        let mut in_inline_text = false;
-        let mut inline_phonetic_depth = 0usize;
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(element)) | Ok(Event::Empty(element))
@@ -3763,11 +3808,10 @@ fn parse_xlsx_preview_file_with_options(
                 {
                     dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                    current_row = xml_attr_value(&reader, &element, b"r")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .filter(|row| *row > 0)
-                        .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+                Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                    if xml_local_name_eq(element.name().as_ref(), b"row") =>
+                {
+                    current_row = xlsx_row_number(&reader, &element, current_row);
                     current_column = 0;
                     if row_range.last_data_row.is_some_and(|last| current_row > last)
                         || (first_content_row.is_some()
@@ -3780,10 +3824,7 @@ fn parse_xlsx_preview_file_with_options(
                     }
                 }
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
                     if current_row >= min_import_row {
@@ -3794,10 +3835,7 @@ fn parse_xlsx_preview_file_with_options(
                     }
                 }
                 Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
                     current_position = Some(position);
@@ -3814,30 +3852,17 @@ fn parse_xlsx_preview_file_with_options(
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     current_cell.has_value = true;
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                    in_inline_text = inline_phonetic_depth == 0;
-                }
-                Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                    if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buf, || false)? {
+                        current_cell.has_inline_value = true;
+                        current_cell.inline_value = text;
+                    }
                 }
                 Ok(Event::Text(text)) if in_value => {
                     current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
                 }
-                Ok(Event::Text(text)) if in_inline_text => {
-                    current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-                }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     in_value = false;
-                }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    in_inline_text = false;
-                }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
                 }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                     if let Some((row, column)) = current_position.take() {
@@ -3860,8 +3885,6 @@ fn parse_xlsx_preview_file_with_options(
                             }
                         }
                     }
-                    inline_phonetic_depth = 0;
-                    in_inline_text = false;
                 }
                 Ok(Event::Eof) => break,
                 Err(error) => return Err(error.to_string()),
@@ -4030,6 +4053,107 @@ pub fn parse_xlsx_file_with_options(
     parse_xlsx_file_with_options_and_text_columns(path, options, preview_limit, &HashSet::new())
 }
 
+/// Calamine flattens rich text. Recover run boundaries from XML only for strings that
+/// look like escapes and will actually be returned to the caller.
+fn resolve_xlsx_range_escapes(
+    path: &str,
+    sheet_name: &str,
+    range: &mut Range<DataRef<'_>>,
+    row_range: ImportRowRange,
+    preview_limit: usize,
+) -> Result<(), String> {
+    let (row_offset, column_offset) = range.start().unwrap_or_default();
+    let mut pending = HashSet::new();
+    let mut data_rows = 0;
+    for (row_index, row) in range.rows().enumerate() {
+        let row_number = row_offset as usize + row_index + 1;
+        if row_range.last_data_row.is_some_and(|last| row_number > last) {
+            break;
+        }
+        if row_range.title_row != Some(row_number) {
+            if row_number < row_range.data_start_row {
+                continue;
+            }
+            if data_rows >= preview_limit {
+                break;
+            }
+            data_rows += usize::from(!row.iter().all(xlsx_cell_ref_is_empty));
+        }
+        for (column_index, cell) in row.iter().enumerate() {
+            let text = match cell {
+                DataRef::SharedString(text) => *text,
+                DataRef::String(text) => text.as_str(),
+                _ => continue,
+            };
+            if text.match_indices("_x").any(|(index, _)| xlsx_escape_code_unit(&text[index..]).is_some()) {
+                pending.insert((row_number, column_offset as usize + column_index + 1));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let workbook = read_xlsx_zip_text(&mut zip, "xl/workbook.xml")?;
+    let rels = read_xlsx_zip_text(&mut zip, "xl/_rels/workbook.xml.rels").unwrap_or_default();
+    let sheet_path = xlsx_sheet_path_for_name(&workbook, &rels, sheet_name)
+        .ok_or_else(|| format!("Workbook sheet not found: {sheet_name}"))?;
+    let sheet = zip.by_name(&sheet_path).map_err(|e| e.to_string())?;
+    let mut reader = XmlReader::from_reader(BufReader::new(sheet));
+    let mut buffer = Vec::new();
+    let mut position = (0usize, 0usize);
+    let mut wanted = false;
+    let mut in_value = false;
+    let mut shared_positions = HashMap::<usize, Vec<(u32, u32)>>::new();
+    while !pending.is_empty() || wanted {
+        match reader.read_event_into(&mut buffer).map_err(|e| e.to_string())? {
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"row") => {
+                position = (xlsx_row_number(&reader, &element, position.0), 0);
+            }
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"c") => {
+                position = xlsx_cell_position(&reader, &element, position.0, position.1);
+                wanted = pending.remove(&position);
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || false)? {
+                    range.set_value((position.0 as u32 - 1, position.1 as u32 - 1), DataRef::String(text));
+                }
+                wanted = false;
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"v") => {
+                let address = (position.0 as u32 - 1, position.1 as u32 - 1);
+                if let Some(DataRef::String(text)) = range.get_value(address) {
+                    let decoded = decode_xlsx_text(text).into_owned();
+                    range.set_value(address, DataRef::String(decoded));
+                    wanted = false;
+                } else {
+                    in_value = true;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
+            Event::Text(text) if wanted && in_value => {
+                if let Ok(index) = text.unescape().map_err(|e| e.to_string())?.trim().parse::<usize>() {
+                    shared_positions.entry(index).or_default().push((position.0 as u32 - 1, position.1 as u32 - 1));
+                    wanted = false;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"c") => wanted = false,
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    drop(reader);
+    let shared = read_xlsx_shared_strings(&mut zip, &shared_positions.keys().copied().collect())?;
+    for (index, positions) in shared_positions {
+        let text = shared.get(&index).ok_or_else(|| format!("Invalid Excel shared string index {index}"))?;
+        for address in positions {
+            range.set_value(address, DataRef::String(text.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn parse_xlsx_file_with_options_and_text_columns(
     path: &str,
     options: &TableImportParseOptions,
@@ -4050,8 +4174,9 @@ fn parse_xlsx_file_with_options_and_text_columns(
     };
     let legacy_xls = is_legacy_xls_path(path);
     if excel_path_streams_incrementally(path) {
-        let range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
+        let mut range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
         let row_range = effective_import_row_range(options)?;
+        resolve_xlsx_range_escapes(path, &sheet_name, &mut range, row_range, preview_limit)?;
         let style_selection_columns =
             xlsx_style_selection_columns(&range, row_range, xlsx_cell_ref_label_with_temporal_kind);
         let text_worksheet_columns = style_selection_columns
@@ -4494,12 +4619,10 @@ fn stream_xlsx_rows_to_channel_with_control(
     let mut current_position = None;
     let mut current_cell = XlsxPreviewRawCell::default();
     let mut in_value = false;
-    let mut in_inline_text = false;
-    let mut inline_phonetic_depth = 0usize;
     loop {
         // Convert the uncompressed worksheet offset into an approximate archive-byte offset so
         // progress remains monotonic without scanning the ZIP twice.
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         let progress = shared_progress_end.saturating_add(
@@ -4516,21 +4639,17 @@ fn stream_xlsx_rows_to_channel_with_control(
             {
                 rows.dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                current_row = xml_attr_value(&reader, &element, b"r")
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|row| *row > 0)
-                    .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                current_row = xlsx_row_number(&reader, &element, current_row);
                 current_column = 0;
                 if !scan_full_worksheet && rows.selected_range_finished(current_row) {
                     break;
                 }
             }
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
                 if current_row >= min_import_row && !rows.selected_range_finished(current_row) {
@@ -4538,10 +4657,7 @@ fn stream_xlsx_rows_to_channel_with_control(
                 }
             }
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
                 current_position = Some(position);
@@ -4558,27 +4674,16 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                 current_cell.has_value = true;
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-                in_inline_text = inline_phonetic_depth == 0;
-            }
-            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-            }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, is_cancelled)? {
+                    current_cell.has_inline_value = true;
+                    current_cell.inline_value = text;
+                }
             }
             Ok(Event::Text(text)) if in_value => {
                 current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
             }
-            Ok(Event::Text(text)) if in_inline_text => {
-                current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => in_inline_text = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
                     if row >= min_import_row && !rows.selected_range_finished(row) {
@@ -4595,8 +4700,6 @@ fn stream_xlsx_rows_to_channel_with_control(
                     }
                     current_cell = XlsxPreviewRawCell::default();
                 }
-                inline_phonetic_depth = 0;
-                in_inline_text = false;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
@@ -5560,6 +5663,10 @@ pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String
     let full_table = qualified_table(table, schema, db_type, None);
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). The import truncate always runs as
+        // its own statement, so the "must be the first statement in a transaction" rule holds.
+        DatabaseType::Db2 => format!("TRUNCATE TABLE {full_table} IMMEDIATE"),
         _ => format!("TRUNCATE TABLE {full_table}"),
     }
 }
@@ -9816,9 +9923,6 @@ mod tests {
         dimension_ref: Option<&str>,
         cells: &[(S, usize, f64)],
     ) -> Vec<u8> {
-        let cursor = Cursor::new(Vec::new());
-        let mut zip = zip::ZipWriter::new(cursor);
-        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
         let mut rows = std::collections::BTreeMap::<usize, String>::new();
         for (reference, style_id, value) in cells {
             let reference = reference.as_ref();
@@ -9827,7 +9931,13 @@ mod tests {
         }
         let rows_xml =
             rows.into_iter().map(|(row, cells)| format!(r#"<row r="{row}">{cells}</row>"#)).collect::<String>();
+        build_styled_test_xlsx_with_sheet_data(date1904, dimension_ref, &rows_xml)
+    }
 
+    fn build_styled_test_xlsx_with_sheet_data(date1904: bool, dimension_ref: Option<&str>, rows_xml: &str) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(cursor);
+        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
         write_xlsx_test_entry(
             &mut zip,
             "[Content_Types].xml",
@@ -10572,7 +10682,7 @@ mod tests {
       <c r="B1" t="inlineStr"><is><t>inline</t></is></c>
       <c r="C1" t="inlineStr"><is><t>formula</t></is></c>
       <c r="D1" t="inlineStr"><is><t>literal</t></is></c>
-      <c r="E1" t="inlineStr"><is><t>lf</t></is></c>
+      <c r="E1" t="inlineStr"><is><r><t>lf_x00</t></r><r><t>41_</t></r></is></c>
     </row>
     <row r="2">
       <c r="A2" t="s"><v>0</v></c>
@@ -10588,15 +10698,20 @@ second</t></is></c>
         let shared_strings_xml = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <si><t xml:space="preserve">first_x000d_
 second</t></si>
-  <si><t>_x005F_x000D_</t></si>
-  <si><t>shared_x005F_x000D_</t></si>
+  <si><r><t>_x005F_x000D_:tag_x00</t></r><r><t>41_&amp;<![CDATA[<literal>]]></t></r><rPh sb="0" eb="1"><t>phonetic</t></rPh></si>
+  <si><r><t>shared_x005F_x000D_:tag_x00</t></r><r><t>41_</t></r></si>
 </sst>"#;
         std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
         let path = path.to_str().unwrap();
         let options = TableImportParseOptions::default();
-        let expected_columns = ["shared_x000D_", "inline", "formula", "literal", "lf"];
-        let expected_rows =
-            serde_json::json!([["first\r\nsecond", "first\r\nsecond", "first\rsecond", "_x000D_", "first\nsecond"]]);
+        let expected_columns = ["shared_x000D_:tag_x0041_", "inline", "formula", "literal", "lf_x0041_"];
+        let expected_rows = serde_json::json!([[
+            "first\r\nsecond",
+            "first\r\nsecond",
+            "first\rsecond",
+            "_x000D_:tag_x0041_&<literal>",
+            "first\nsecond"
+        ]]);
 
         let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
         let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
@@ -10623,7 +10738,84 @@ second</t></si>
         let mut disk_strings = open_xlsx_shared_strings(&mut zip, 0).unwrap();
         assert!(matches!(disk_strings, XlsxSharedStrings::Disk(_)));
         assert_eq!(disk_strings.get(0).unwrap().as_deref(), Some("first\r\nsecond"));
-        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_"));
+        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_:tag_x0041_&<literal>"));
+    }
+
+    #[test]
+    fn xlsx_rich_text_checks_for_cancellation_inside_phonetic_runs() {
+        let xml = "<is><rPh><t>phonetic</t></rPh><t>text</t></is>";
+        let mut reader = XmlReader::from_str(xml);
+        let mut buffer = Vec::new();
+        assert!(matches!(reader.read_event_into(&mut buffer).unwrap(), Event::Start(_)));
+        let checks = std::cell::Cell::new(0);
+        let error = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 4
+        })
+        .unwrap_err();
+        assert_eq!(error, "Import cancelled");
+        assert!(reader.buffer_position() < xml.find("</rPh>").unwrap() as u64);
+    }
+
+    #[test]
+    fn xlsx_shared_string_lookup_stops_at_requested_empty_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty-shared-item.xlsx");
+        let shared_strings_xml = "<sst><si><t>skip</t></si><si/></broken>";
+        std::fs::write(&path, build_preview_test_xlsx("", Some(shared_strings_xml))).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let strings = read_xlsx_shared_strings(&mut zip, &HashSet::from([1])).unwrap();
+        assert_eq!(strings, HashMap::from([(1, String::new())]));
+    }
+
+    #[test]
+    fn xlsx_full_reader_preserves_calamine_untyped_string_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("untyped-text.xlsx");
+        let rows_xml = "<row><c><v>old_x0041_</v></c></row>";
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, None, rows_xml)).unwrap();
+        let options = TableImportParseOptions { has_header: Some(false), ..Default::default() };
+        let parsed = parse_xlsx_file_with_options(path.to_str().unwrap(), &options, 10).unwrap();
+        assert_eq!(parsed.rows, vec![vec![serde_json::json!("oldA")]]);
+    }
+
+    #[test]
+    fn xlsx_preserves_implicit_positions_after_empty_rows_and_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("implicit-positions.xlsx");
+        let rows_xml = r#"
+            <row r="1"><c t="inlineStr"><is><t>id</t></is></c><c t="inlineStr"><is><t>text</t></is></c><c t="inlineStr"><is><t>code</t></is></c></row>
+            <row/>
+            <row><c/><c t="inlineStr"><is><t>old_x0041_</t></is></c><c s="7"><v>20</v></c></row>
+            <row><c/><c t="inlineStr"><is><t>new_x0042_</t></is></c><c s="7"><v>30</v></c></row>
+        "#;
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, Some("A1:C4"), rows_xml)).unwrap();
+        let options = TableImportParseOptions { data_start_row: Some(3), last_data_row: Some(3), ..Default::default() };
+        let path = path.to_str().unwrap();
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, ["id", "text", "code"]);
+        assert_eq!(serde_json::json!(parsed.rows), serde_json::json!([[null, "oldA", 20]]));
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let text_source_columns = HashSet::from(["code".to_string()]);
+        let mapped = parse_xlsx_file_with_options_and_text_columns(path, &options, 10, &text_source_columns).unwrap();
+        assert_eq!(serde_json::json!(mapped.rows), serde_json::json!([[null, "oldA", "00020"]]));
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 10, None, text_source_columns, false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, mapped.columns);
+        assert_eq!(streamed_rows, mapped.rows);
     }
 
     /// Excel/LibreOffice keep style-only cells behind when a user inserts a row and leaves it
@@ -14707,6 +14899,16 @@ second</t></si>
             &[vec![serde_json::json!("row1")]],
         )
         .is_some());
+    }
+
+    #[test]
+    fn import_truncate_uses_db2_immediate_and_keeps_other_engines_unchanged() {
+        assert_eq!(
+            truncate_sql("WORKFLOW_MATCH_LIST", "DB2INST1", &DatabaseType::Db2),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE"
+        );
+        assert_eq!(truncate_sql("events", "public", &DatabaseType::Postgres), "TRUNCATE TABLE \"public\".\"events\"");
+        assert_eq!(truncate_sql("events", "main", &DatabaseType::Sqlite), "DELETE FROM \"main\".\"events\"");
     }
 
     #[test]

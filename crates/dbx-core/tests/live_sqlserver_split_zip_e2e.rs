@@ -133,9 +133,6 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         schema: String::new(),
         file_path: zip_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
-        exact_object_selection: false,
-        object_output: None,
-        sql_options: None,
         selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
@@ -244,6 +241,7 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         skip_relational_constraints: true,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
 

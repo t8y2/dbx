@@ -143,6 +143,7 @@ class KafkaAgentTest {
             ),
             true,
             Map.of(alphaZero, 10L, alphaOne, 24L, betaZero, 6L),
+            Map.of(alphaOne, "broker-b.example"),
             Collections.emptyList()
         );
 
@@ -159,6 +160,30 @@ class KafkaAgentTest {
                 .map(partition -> partition.get("topic") + ":" + partition.get("partition"))
                 .toList()
         );
+        assertNull(partitions.get(0).get("leaderHost"));
+        assertEquals("broker-b.example", partitions.get(1).get("leaderHost"));
+    }
+
+    @Test
+    void snapshotLeaderHostsKeepsAvailableTopicsWhenAnotherTopicFailsOrTimesOut() {
+        var leader = new Node(1, "192.0.2.10", 9092);
+        var ready = new TopicDescription("orders", false, List.of(
+            new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader)),
+            new TopicPartitionInfo(1, Node.noNode(), List.of(), List.of()),
+            new TopicPartitionInfo(2, leader, List.of(leader), List.of(leader))
+        ));
+        var failed = new KafkaFutureImpl<TopicDescription>();
+        failed.completeExceptionally(new org.apache.kafka.common.errors.TopicAuthorizationException("denied"));
+        var descriptions = new LinkedHashMap<String, KafkaFuture<TopicDescription>>();
+        descriptions.put("pending", new KafkaFutureImpl<>());
+        descriptions.put("denied", failed);
+        descriptions.put("orders", KafkaFuture.completedFuture(ready));
+        var partition = new TopicPartition("orders", 0);
+
+        assertEquals(Map.of(partition, "192.0.2.10"), KafkaAgent.snapshotLeaderHosts(
+            descriptions, java.util.Set.of(partition, new TopicPartition("orders", 1)),
+            System.currentTimeMillis()
+        ));
     }
 
     @Test
@@ -173,6 +198,7 @@ class KafkaAgentTest {
             Collections.emptyMap(),
             true,
             Collections.singletonMap(assignedOnly, 42L),
+            Map.of(),
             Collections.emptyList()
         );
 
@@ -196,6 +222,7 @@ class KafkaAgentTest {
             Collections.singletonMap(partition, new OffsetAndMetadata(9)),
             true,
             Collections.emptyMap(),
+            Map.of(),
             Collections.singletonList("End offsets unavailable for 1 partition(s)")
         );
 

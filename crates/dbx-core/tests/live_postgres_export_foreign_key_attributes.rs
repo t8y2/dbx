@@ -103,9 +103,6 @@ async fn live_postgres_export_preserves_foreign_key_actions_and_deferral() {
             schema: "public".to_string(),
             file_path: export_path.display().to_string(),
             selected_tables: Vec::new(),
-            exact_object_selection: false,
-            object_output: None,
-            sql_options: None,
             selected_objects: None,
             excluded_tables: Vec::new(),
             include_structure: true,
@@ -145,6 +142,7 @@ async fn live_postgres_export_preserves_foreign_key_actions_and_deferral() {
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
     dbx_core::sql_file_import::execute_sql_file_path(

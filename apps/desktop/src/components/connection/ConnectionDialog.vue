@@ -818,34 +818,32 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const gaussdbHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
 watch(
-  () => form.value.db_type,
-  (dbType) => {
-    if (dbType === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(form.value.host, form.value.port);
+  () => [form.value.db_type, form.value.host, form.value.port] as const,
+  ([, host, port]) => {
+    if (showMultiHostList.value) {
+      multiHostEntries.value = parseGaussdbHosts(host, port);
     }
   },
+  // Testing or saving can submit immediately after applying a pasted URL.
+  { flush: "sync" },
 );
 
-watch(
-  () => [form.value.host, form.value.port] as const,
-  ([host, port]) => {
-    if (form.value.db_type === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(host, port);
-    }
-  },
-);
-
-function addGaussdbHostEntry() {
-  const lastPort = gaussdbHostEntries.value.length > 0 ? gaussdbHostEntries.value[gaussdbHostEntries.value.length - 1].port : 5432;
-  gaussdbHostEntries.value.push({ host: "", port: lastPort });
+function addMultiHostEntry() {
+  const entries = multiHostEntries.value;
+  const lastPort = entries[entries.length - 1]?.port ?? 5432;
+  entries.push({ host: "", port: lastPort });
+  resetTestState();
 }
 
-function removeGaussdbHostEntry(idx: number) {
-  if (gaussdbHostEntries.value.length <= 1) return;
-  gaussdbHostEntries.value.splice(idx, 1);
+function removeMultiHostEntry(idx: number) {
+  if (multiHostEntries.value.length <= 1) return;
+  multiHostEntries.value.splice(idx, 1);
+  resetTestState();
 }
 
 function resizeNoteTextarea() {
@@ -3382,6 +3380,8 @@ watch(
       const oceanbasePatch = profile === "oceanbase" ? oceanbaseModeConnectionPatch(oceanbaseMode) : null;
       editingId.value = config.id;
       const profileConfig = driverProfiles[profile];
+      // Only the legacy MySQL-backed TDengine profile treated 6030 as a migration default.
+      const useTdengineDefaultPort = profile === "tdengine" && (config.port === 0 || (config.db_type === "mysql" && config.port === 6030));
       form.value = {
         name: config.name,
         note: config.note || "",
@@ -3391,7 +3391,7 @@ watch(
         ...savedMysqlTlsFormFields(config),
         agent_java_options: config.agent_java_options || [],
         host: config.db_type === "sqlserver" ? parseSqlServerHostPort(config.host, config.port).host : config.db_type === "h2" && h2FilePathFromJdbcUrl(config.connection_string) ? h2FilePathFromJdbcUrl(config.connection_string) : config.host,
-        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : profile === "tdengine" && (config.port === 0 || config.port === 6030) ? 6041 : config.port,
+        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : useTdengineDefaultPort ? CONNECTION_PROFILES.tdengine.port : config.port,
         username: config.username,
         password: config.password,
         // Show the index the backend actually connects with; legacy dirty values
@@ -3691,7 +3691,7 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
 }
 
-const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: form.value.host }, t, transportLayerDisplayName));
+const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: formWithCurrentEndpoints.value.host }, t, transportLayerDisplayName));
 
 function defaultDatabaseForProfile() {
   if (form.value.db_type === "redshift") return "dev";
@@ -4788,7 +4788,7 @@ const hasRequiredConnectionTarget = computed(() => {
   // Cloud Spanner has no host to fall back on: the resource path is the target.
   if (isSpannerConnection(form.value)) return hasSpannerResourcePath(form.value);
   if (isH2FileMode.value) return !!(form.value.host.trim() || h2FilePathFromJdbcUrl(form.value.connection_string));
-  return !!(form.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
+  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
 });
 const mongoAuthDatabase = computed({
   get: () => mongoUrlParam(form.value.url_params, "authSource"),
@@ -5059,7 +5059,7 @@ function hasPendingConnectionUrlInput(): boolean {
 
 const generatedConnectionUrl = computed(() => {
   if (hasPendingConnectionUrlInput()) return null;
-  const config = form.value;
+  const config = formWithCurrentEndpoints.value;
   // Oracle's JDBC form distinguishes a SID from a service name.
   const standardUrl = config.db_type === "oracle" ? null : buildConnectionUrlCopy(config, "url");
   const text = standardUrl ?? buildConnectionUrlCopy(config, "jdbcUrl");
@@ -5100,7 +5100,7 @@ function ensureConnectionHostResolvedFromUrl(): boolean {
 }
 
 function formValueForSubmit(): Omit<ConnectionConfig, "id"> {
-  const config = { ...form.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
+  const config = { ...formWithCurrentEndpoints.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
   const url = connectionUrlInput.value.trim();
   if (url && url !== appliedConnectionUrlInput.value) {
     const update = parseConnectionDeepLinkUpdate(url);
@@ -5328,11 +5328,6 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     if (!config.username || !config.password) {
       throw new Error(t("connection.dynamodbCredentialsRequired"));
     }
-  }
-  if (config.db_type === "gaussdb") {
-    const serialized = serializeGaussdbHosts(gaussdbHostEntries.value);
-    config.host = serialized.host;
-    config.port = serialized.port;
   }
   // Hostnames and usernames cannot contain leading/trailing whitespace, so a
   // stray space (typically from copy-pasting) can only be a mistake — but it
@@ -6627,7 +6622,7 @@ function applyConnectionUrl() {
 async function copyGeneratedConnectionUrl(includePassword = false) {
   const preview = generatedConnectionUrl.value;
   if (!preview) return;
-  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(form.value, preview.secretFormat) : null) : preview.text;
+  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(formWithCurrentEndpoints.value, preview.secretFormat) : null) : preview.text;
   if (!text) return;
   try {
     await copyToClipboard(text);
@@ -9995,19 +9990,18 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
-                    <!-- GaussDB: multi-host dynamic list -->
-                    <template v-if="form.db_type === 'gaussdb'">
+                    <template v-if="showMultiHostList">
                       <div class="grid grid-cols-4 items-start gap-4">
                         <Label :class="connectionLabelTopClass">{{ t("connection.host") }}</Label>
                         <div class="col-span-3 space-y-2">
-                          <div v-for="(entry, idx) in gaussdbHostEntries" :key="idx" class="flex items-start gap-2">
-                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" />
-                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" />
-                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="gaussdbHostEntries.length <= 1" @click="removeGaussdbHostEntry(idx)">
+                          <div v-for="(entry, idx) in multiHostEntries" :key="idx" class="flex items-start gap-2">
+                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" @update:model-value="resetTestState" />
+                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" @update:model-value="resetTestState" />
+                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="multiHostEntries.length <= 1" @click="removeMultiHostEntry(idx)">
                               <Trash2 class="h-4 w-4" />
                             </Button>
                           </div>
-                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addGaussdbHostEntry">
+                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addMultiHostEntry">
                             <Plus class="mr-1 h-3.5 w-3.5" />
                             {{ t("connection.addHost") }}
                           </Button>

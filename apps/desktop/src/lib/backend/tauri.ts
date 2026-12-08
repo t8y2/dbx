@@ -4,6 +4,7 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
@@ -21,6 +22,7 @@ import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWir
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
+import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
@@ -167,6 +169,8 @@ import type {
   EventTriggerInfo,
   QueryResult,
   SqlReferenceAnalysis,
+  SqlSyntaxDiagnostic,
+  SqlEditorAnalysis,
   DatabaseType,
   InstalledPlugin,
   JdbcDriverInfo,
@@ -1257,8 +1261,8 @@ export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: u
   return invoke("save_sql_document_bookmarks", { documentKey, bookmarks });
 }
 
-export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
-  return invoke("save_saved_sql_editor_positions", { positions });
+export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
+  return invoke("save_saved_sql_editor_positions", { update });
 }
 
 export async function loadTransferTaskLibrary(): Promise<unknown | null> {
@@ -2601,8 +2605,16 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return invoke("analyze_sql_references", { sql, dialect });
 }
 
-export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType): Promise<string> {
-  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType });
+export async function analyzeSqlSyntax(sql: string, dialect?: string): Promise<SqlSyntaxDiagnostic[]> {
+  return invoke("analyze_sql_syntax", { sql, dialect });
+}
+
+export async function analyzeSqlEditor(sql: string, dialect?: string): Promise<SqlEditorAnalysis> {
+  return invoke("analyze_sql_editor", { sql, dialect });
+}
+
+export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
+  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType, syntaxDialect });
 }
 
 export async function prepareQueryPaginationExecutionPlan(options: QueryPaginationExecutionPlanOptions): Promise<QueryPaginationExecutionPlan> {
@@ -3103,6 +3115,16 @@ export async function getTablePartitioning(connectionId: string, database: strin
     database,
     schema,
     table,
+  });
+}
+
+export async function listDorisPartitions(connectionId: string, database: string, schema: string, table: string, catalog?: string): Promise<import("@/types/database").DorisPartitionsResult> {
+  return invoke("list_doris_partitions", {
+    connectionId,
+    database,
+    schema,
+    table,
+    catalog,
   });
 }
 
@@ -6245,6 +6267,7 @@ export interface SqlFileRequest {
   filePath: string;
   continueOnError: boolean;
   txnSessionId?: string;
+  mysqlDisableAutocommit?: boolean;
   selectedTables?: SqlFileTable[];
   partCooldownMs?: number;
   skipRelationalConstraints?: boolean;
@@ -6391,6 +6414,7 @@ export interface TransferRequest {
   batchSize: number;
   /** Per-operation timeout for this transfer. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;
+  skipTargetForeignKeyChecks?: boolean;
   /**
    * Optional per-source-table transfer filter.
    * Key = source table name; value = a bare `WHERE` predicate
@@ -6487,7 +6511,7 @@ export interface TransferProgress {
 }
 
 export async function startTransfer(request: TransferRequest, onProgress: (progress: TransferProgress) => void, onStarted?: () => void): Promise<void> {
-  const { operationTimeoutSecs, ...backendRequest } = request;
+  const { operationTimeoutSecs, skipTargetForeignKeyChecks, ...backendRequest } = request;
   return new Promise((resolve, reject) => {
     let unlisten: UnlistenFn | null = null;
     void (async () => {
@@ -6501,7 +6525,7 @@ export async function startTransfer(request: TransferRequest, onProgress: (progr
           }
         });
 
-        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs });
+        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs, ...(skipTargetForeignKeyChecks ? { skipTargetForeignKeyChecks } : {}) });
         onStarted?.();
       } catch (e) {
         unlisten?.();
@@ -6934,12 +6958,6 @@ export interface DatabaseExportSelectedObject {
   signature?: string;
 }
 
-export interface PlannedDatabaseExportFile {
-  path: string;
-  role: "definition" | "data";
-  objects: DatabaseExportSelectedObject[];
-}
-
 export interface DatabaseExportRequest {
   exportId: string;
   connectionId: string;
@@ -6949,7 +6967,6 @@ export interface DatabaseExportRequest {
   selectedTables?: string[];
   /** Typed object browser selection; takes precedence over `selectedTables`, and an empty list is rejected. */
   selectedObjects?: DatabaseExportSelectedObject[];
-  exactObjectSelection?: boolean;
   excludedTables?: string[];
   includeStructure: boolean;
   includeData: boolean;
@@ -6967,15 +6984,6 @@ export interface DatabaseExportRequest {
   snapshotSessionId?: string;
   batchSize: number;
   splitMaxMb?: number;
-  objectOutput?: {
-    destination: "directory" | "zip";
-    mergePackageBody?: boolean;
-  };
-  sqlOptions?: {
-    includeGrants?: boolean;
-    includeStorage?: boolean;
-    omitSourceSchema?: boolean;
-  };
   /**
    * Cap each exported table at this many data rows (#14750). `undefined` keeps
    * the unlimited behavior; the backend rejects zero.
@@ -7250,10 +7258,6 @@ export async function createQueryResultTempFile(extension = "xlsx"): Promise<str
 
 export async function beginDatabaseBackupSnapshot(connectionId: string, database: string, exportId?: string): Promise<DatabaseBackupSnapshot> {
   return invoke("begin_database_backup_snapshot", { connectionId, database, exportId: exportId || null });
-}
-
-export function planDatabaseObjectExport(request: DatabaseExportRequest): Promise<PlannedDatabaseExportFile[]> {
-  return invoke("plan_database_object_export", { request });
 }
 
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void, reportCompletion = false): Promise<void> {

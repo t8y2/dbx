@@ -4,6 +4,7 @@ import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
+import type { SavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
 import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
@@ -1752,6 +1753,7 @@ export interface PartitionInfo {
   value: string;
   partition_type: string;
   partition_key: string;
+  estimated_rows?: number | null;
   online?: boolean | null;
   auto_partition_type?: string | null;
   auto_partition_span?: number | null;
@@ -2012,6 +2014,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];
@@ -2141,6 +2145,20 @@ export interface SqlTextSpan {
   start_column: number;
   end_line: number;
   end_column: number;
+}
+
+export interface SqlSyntaxDiagnostic {
+  message: string;
+  severity: "error" | "warning";
+  span: SqlTextSpan;
+  expected?: string[];
+  found?: string;
+}
+
+export interface SqlEditorAnalysis {
+  references?: SqlReferenceAnalysis;
+  parserError?: string;
+  syntax: SqlSyntaxDiagnostic[];
 }
 
 export interface SqlTableReference {
@@ -2417,7 +2435,7 @@ export interface TableNameFilter {
   excludePatterns: string[];
 }
 
-export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "ddl" | "relations";
+export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "layout" | "ddl" | "relations";
 
 /** PostgreSQL declarative partitioning strategy (`pg_partitioned_table.partstrat`). */
 export type PgPartitionKind = "range" | "list" | "hash";
@@ -2453,6 +2471,69 @@ export interface PgTablePartitioning {
   partitions: PgPartitionNode[];
   /** `server_version_num`, used to gate `DETACH PARTITION CONCURRENTLY` (14+). */
   serverVersionNum?: number;
+}
+
+/** Doris table data model. Doris has no MySQL-style PRIMARY KEY constraint. */
+export type DorisTableModel = "duplicate" | "unique" | "aggregate";
+
+/** One row of `SHOW PARTITIONS FROM db.table`. Column presence varies by Doris version. */
+export interface DorisPartitionInfo {
+  partitionId?: number | null;
+  name: string;
+  visibleVersion?: number | null;
+  visibleVersionTime?: string | null;
+  state?: string | null;
+  partitionKey?: string | null;
+  range?: string | null;
+  distributionKey?: string | null;
+  buckets?: number | null;
+  /** Raw `Buckets` text; keeps `AUTO` / `1/3` forms that do not parse as a plain integer. */
+  bucketsRaw?: string | null;
+  replicationNum?: number | null;
+  storageMedium?: string | null;
+  dataSize?: string | null;
+  dataSizeBytes?: number | null;
+  isMutable?: boolean | null;
+  isInMemory?: boolean | null;
+  replicaAllocation?: string | null;
+  lastConsistencyCheckTime?: string | null;
+}
+
+export type DorisLayoutUnavailableReason = "externalCatalog" | "permissionDenied" | "notOlap" | "unsupported";
+
+/** Read-only Doris partition/bucket layout. Table-level fields come from DDL; `partitions` from SHOW PARTITIONS. */
+export interface DorisTableLayout {
+  kind: "olap" | "nonOlap" | "unknown";
+  model: DorisTableModel | null;
+  keyColumns: string[];
+  partition: {
+    enabled: boolean;
+    mode: "range" | "list" | null;
+    auto: boolean;
+    columns: string[];
+    expression: string | null;
+    /** Raw `PARTITION BY ...` clause, kept for troubleshooting. */
+    clause: string | null;
+  };
+  distribution: {
+    method: "hash" | "random" | null;
+    columns: string[];
+    buckets: number | null;
+    autoBuckets: boolean;
+  };
+  properties: Record<string, string>;
+  colocateWith: string | null;
+  dynamicPartition: boolean;
+  partitions: DorisPartitionInfo[];
+  unavailableReason?: DorisLayoutUnavailableReason;
+  warnings: string[];
+}
+
+/** Backend response for the Doris partition listing. `supported=false` is not "no partitions". */
+export interface DorisPartitionsResult {
+  supported: boolean;
+  reason?: string | null;
+  partitions: DorisPartitionInfo[];
 }
 
 export interface TableStructureEditorTarget {
@@ -2794,6 +2875,7 @@ export interface QueryTab {
     anchor: number;
     head: number;
   };
+  editorFolds?: SavedSqlEditorFoldSnapshot;
   /** Ephemeral request to move the cursor/scrolling to a specific line/column (e.g. global content search jump). */
   editorRevealRequest?: {
     id: number;

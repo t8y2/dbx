@@ -273,6 +273,7 @@ export const listConstraints = forward("listConstraints");
 export const listPartitions = forward("listPartitions");
 export const getTablePartitionStatus = forward("getTablePartitionStatus");
 export const getTablePartitioning = forward("getTablePartitioning");
+export const listDorisPartitions = forward("listDorisPartitions");
 export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
@@ -329,6 +330,8 @@ export const downloadLargeValue = forward("downloadLargeValue");
 export const exportSnapshotResult = forward("exportSnapshotResult");
 export const closeClientConnectionSession = forward("closeClientConnectionSession");
 export const analyzeSqlReferences = forward("analyzeSqlReferences");
+export const analyzeSqlSyntax = forward("analyzeSqlSyntax");
+export const analyzeSqlEditor = forward("analyzeSqlEditor");
 export const findStatementAtCursor = forward("findStatementAtCursor");
 export const prepareQueryPaginationExecutionPlan = forward("prepareQueryPaginationExecutionPlan");
 export const buildSortedQuerySql = forward("buildSortedQuerySql");
@@ -662,7 +665,6 @@ export type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoDump
 // Database Export
 export const beginDatabaseBackupSnapshot = forward("beginDatabaseBackupSnapshot");
 export const exportDatabaseSql = forward("exportDatabaseSql");
-export const planDatabaseObjectExport = forward("planDatabaseObjectExport");
 export const cancelDatabaseExport = forward("cancelDatabaseExport");
 export const clearDatabaseExportCancellation = forward("clearDatabaseExportCancellation");
 export const databaseExportDestinationNeedsConfirmation = forward("databaseExportDestinationNeedsConfirmation");
@@ -1289,7 +1291,6 @@ export type {
   MongoExportSummary,
   DatabaseExportRequest,
   DatabaseExportSelectedObject,
-  PlannedDatabaseExportFile,
   ExportProgress,
   TableExportProgress,
   TableExportStatus,

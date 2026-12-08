@@ -5847,41 +5847,43 @@ mod tests {
         (format!("http://{address}"), server)
     }
 
-    async fn spawn_model_discovery_and_stream_server() -> (String, tokio::task::JoinHandle<CapturedJsonRequest>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn read_test_http_request(socket: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+        use tokio::io::AsyncReadExt;
 
-        async fn read_request(socket: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 4096];
-            let header_end = loop {
-                if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-                    break index + 4;
-                }
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0, "request ended before headers were complete");
-                request.extend_from_slice(&chunk[..read]);
-            };
-            let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or_default();
-            while request.len() < header_end + content_length {
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0, "request ended before body was complete");
-                request.extend_from_slice(&chunk[..read]);
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let header_end = loop {
+            if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
             }
-            (headers, request[header_end..header_end + content_length].to_vec())
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "request ended before headers were complete");
+            request.extend_from_slice(&chunk[..read]);
+        };
+        let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or_default();
+        while request.len() < header_end + content_length {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "request ended before body was complete");
+            request.extend_from_slice(&chunk[..read]);
         }
+        (headers, request[header_end..header_end + content_length].to_vec())
+    }
+
+    async fn spawn_model_discovery_and_stream_server() -> (String, tokio::task::JoinHandle<CapturedJsonRequest>) {
+        use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut model_socket, _) = listener.accept().await.unwrap();
-            let (model_headers, _) = read_request(&mut model_socket).await;
+            let (model_headers, _) = read_test_http_request(&mut model_socket).await;
             assert!(model_headers.starts_with("GET /v1/models "));
             let model_body = r#"{"data":[{"id":"discovered-model"}]}"#;
             let model_response = format!(
@@ -5891,7 +5893,7 @@ mod tests {
             model_socket.write_all(model_response.as_bytes()).await.unwrap();
 
             let (mut stream_socket, _) = listener.accept().await.unwrap();
-            let (stream_headers, stream_body) = read_request(&mut stream_socket).await;
+            let (stream_headers, stream_body) = read_test_http_request(&mut stream_socket).await;
             assert!(stream_headers.starts_with("POST /v1/messages "));
             let stream_response_body =
                 "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n";
@@ -9132,6 +9134,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_test_http_request(&mut socket).await;
+            assert!(headers.starts_with("POST /v1/chat/completions "));
+            assert!(!body.is_empty());
             let payload =
                 concat!("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},", "\"finish_reason\":\"stop\"}]}\n\n");
             let response = format!(
@@ -9217,7 +9222,7 @@ mod tests {
         .await
         .expect("stream should finish after the finish_reason grace period");
 
-        assert!(result.is_ok());
+        result.expect("stream should succeed after the finish_reason grace period");
         assert!(events
             .lock()
             .unwrap()

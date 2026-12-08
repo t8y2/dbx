@@ -27,12 +27,6 @@ use crate::transfer::{
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
 
-use super::database_export_files::{
-    object_kind, plan_export_files, ExportFileOptions, ExportFileRole, PlannedExportFile,
-};
-use super::database_export_grants::OracleExportGrantReader;
-use super::database_export_output::{ObjectExportDestination, ObjectExportFinishError, ObjectExportWriter};
-
 static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashSet::new()));
 
@@ -56,7 +50,7 @@ pub fn database_export_client_session_id(export_id: &str) -> String {
     task_client_session_id("database-export", export_id)
 }
 
-pub(super) async fn database_export_query_options(
+async fn database_export_query_options(
     state: &crate::connection::AppState,
     connection_id: &str,
     client_session_id: &str,
@@ -128,29 +122,6 @@ pub enum SqlInsertDialect {
     Standard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DatabaseExportObjectDestination {
-    Directory,
-    Zip,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatabaseExportObjectOutput {
-    pub destination: DatabaseExportObjectDestination,
-    #[serde(default)]
-    pub merge_package_body: bool,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct DatabaseExportSqlOptions {
-    pub include_grants: bool,
-    pub include_storage: bool,
-    pub omit_source_schema: bool,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseExportRequest {
@@ -167,9 +138,6 @@ pub struct DatabaseExportRequest {
     /// list is rejected instead of meaning the whole schema (#13940).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_objects: Option<Vec<DatabaseExportSelectedObject>>,
-    /// An explicit selection must not imply related objects, such as a selected package's body.
-    #[serde(default)]
-    pub exact_object_selection: bool,
     #[serde(default)]
     pub excluded_tables: Vec<String>,
     pub include_structure: bool,
@@ -241,34 +209,6 @@ pub struct DatabaseExportRequest {
     /// keeps the newest rows by that column.
     #[serde(default)]
     pub row_limit_sort_descending: bool,
-    /// Optional object files. Legacy requests use the original single-file or split ZIP writer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub object_output: Option<DatabaseExportObjectOutput>,
-    /// Advanced SQL options are opt-in for existing clients and scheduled backups.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sql_options: Option<DatabaseExportSqlOptions>,
-}
-
-impl DatabaseExportRequest {
-    fn uses_exact_object_selection(&self) -> bool {
-        self.exact_object_selection || self.object_output.is_some()
-    }
-
-    fn omit_source_schema(&self) -> bool {
-        self.sql_options.is_some_and(|options| options.omit_source_schema)
-    }
-
-    fn output_schema(&self) -> &str {
-        if self.omit_source_schema() {
-            ""
-        } else {
-            &self.schema
-        }
-    }
-
-    fn portable_table_ddl(&self) -> bool {
-        !self.sql_options.is_some_and(|options| options.include_storage)
-    }
 }
 
 /// One object picked in the object browser for "export selected".
@@ -293,8 +233,6 @@ enum DatabaseExportObjectKind {
     Function,
     Package,
     PackageBody,
-    Trigger,
-    Event,
 }
 
 impl DatabaseExportObjectKind {
@@ -304,8 +242,6 @@ impl DatabaseExportObjectKind {
             "PACKAGE" => Some(Self::Package),
             "PACKAGE BODY" | "PACKAGE_BODY" => Some(Self::PackageBody),
             "SEQUENCE" => Some(Self::Sequence),
-            "TRIGGER" => Some(Self::Trigger),
-            "EVENT" => Some(Self::Event),
             _ if object_type.contains("PROCEDURE") => Some(Self::Procedure),
             _ if object_type.contains("FUNCTION") => Some(Self::Function),
             _ if object_type.contains("TABLE") || object_type.contains("VIEW") => Some(Self::Relation),
@@ -326,7 +262,6 @@ enum DatabaseExportSelection {
     Objects {
         names: HashSet<(DatabaseExportObjectKind, String)>,
         signatures: HashSet<(DatabaseExportObjectKind, String, String)>,
-        exact_relations: Option<HashSet<(String, String)>>,
     },
 }
 
@@ -335,17 +270,10 @@ impl DatabaseExportSelection {
         if let Some(objects) = &request.selected_objects {
             let mut names = HashSet::new();
             let mut signatures = HashSet::new();
-            let exact_selection = request.uses_exact_object_selection();
-            let mut exact_relations = exact_selection.then(HashSet::new);
             for object in objects {
                 let Some(kind) = DatabaseExportObjectKind::from_object_type(&object.object_type) else {
                     continue;
                 };
-                if kind == DatabaseExportObjectKind::Relation {
-                    if let (Some(exact), Ok(kind)) = (&mut exact_relations, object_kind(&object.object_type)) {
-                        exact.insert((kind, object.name.clone()));
-                    }
-                }
                 match object.signature.as_deref().map(str::trim) {
                     Some(signature)
                         if matches!(kind, DatabaseExportObjectKind::Procedure | DatabaseExportObjectKind::Function) =>
@@ -357,11 +285,11 @@ impl DatabaseExportSelection {
                     }
                 }
                 // A package is exported with its body so the spec does not replay alone.
-                if kind == DatabaseExportObjectKind::Package && !exact_selection {
+                if kind == DatabaseExportObjectKind::Package {
                     names.insert((DatabaseExportObjectKind::PackageBody, object.name.clone()));
                 }
             }
-            return Self::Objects { names, signatures, exact_relations };
+            return Self::Objects { names, signatures };
         }
         if request.selected_tables.is_empty() {
             Self::WholeSchema
@@ -376,13 +304,6 @@ impl DatabaseExportSelection {
             Self::TableNames(names) => names.contains(name),
             Self::Objects { names, .. } => names.contains(&(DatabaseExportObjectKind::Relation, name.to_string())),
         }
-    }
-
-    fn includes_table_info(&self, table: &crate::types::TableInfo) -> bool {
-        if let Self::Objects { exact_relations: Some(relations), .. } = self {
-            return relations.contains(&(export_relation_kind(table).to_owned(), table.name.clone()));
-        }
-        self.includes_relation(&table.name)
     }
 
     /// Picked sequence names for an object browser selection; `None` otherwise.
@@ -416,7 +337,7 @@ impl DatabaseExportSelection {
         match self {
             Self::WholeSchema => true,
             Self::TableNames(names) => kind == DatabaseExportObjectKind::Sequence && names.contains(&object.name),
-            Self::Objects { names, signatures, .. } => {
+            Self::Objects { names, signatures } => {
                 names.contains(&(kind, object.name.clone()))
                     || signatures.contains(&(
                         kind,
@@ -433,23 +354,9 @@ enum DatabaseExportWriter {
     Gzip(Box<GzEncoder<BufWriter<std::fs::File>>>),
     SplitZip(Box<crate::export_split_zip::SplitZipExportWriter>),
     Nb3(Box<crate::navicat_nb3::Nb3ExportWriter>),
-    PendingObjects,
-    ObjectFiles { writer: Box<ObjectExportWriter>, destination_identity: Option<ExportDestinationIdentity> },
 }
 
 impl DatabaseExportWriter {
-    fn select_object(
-        &mut self,
-        kind: &str,
-        name: &str,
-        signature: Option<&str>,
-        role: ExportFileRole,
-    ) -> Result<(), String> {
-        if let Self::ObjectFiles { writer, .. } = self {
-            writer.select_object(kind, name, signature, role)?;
-        }
-        Ok(())
-    }
     fn begin_named_sql_part(&mut self, title: &str) {
         if let Self::SplitZip(writer) = self {
             writer.begin_named_sql_part(title);
@@ -462,8 +369,6 @@ impl DatabaseExportWriter {
             Self::Gzip(writer) => writer.write_all(unit),
             Self::SplitZip(writer) => writer.write_sql_unit(unit),
             Self::Nb3(writer) => writer.write_all(unit),
-            Self::ObjectFiles { writer, .. } => writer.write_all(unit),
-            Self::PendingObjects => Err(std::io::Error::other("Object export files have not been planned")),
         }
     }
 }
@@ -475,8 +380,6 @@ impl Write for DatabaseExportWriter {
             Self::Gzip(writer) => writer.write(buffer),
             Self::SplitZip(writer) => writer.write(buffer),
             Self::Nb3(writer) => writer.write(buffer),
-            Self::ObjectFiles { writer, .. } => writer.write(buffer),
-            Self::PendingObjects => Err(std::io::Error::other("Object export files have not been planned")),
         }
     }
 
@@ -492,8 +395,6 @@ impl Write for DatabaseExportWriter {
             Self::Gzip(writer) => writer.flush(),
             Self::SplitZip(writer) => writer.flush(),
             Self::Nb3(writer) => writer.flush(),
-            Self::ObjectFiles { writer, .. } => writer.flush(),
-            Self::PendingObjects => Ok(()),
         }
     }
 }
@@ -510,29 +411,7 @@ impl DatabaseExportWriter {
                 .map_err(|error| format!("Failed to finalize export file: {error}")),
             Self::SplitZip(writer) => writer.finish(source_file_name),
             Self::Nb3(writer) => writer.finish(),
-            Self::ObjectFiles { .. } | Self::PendingObjects => {
-                Err("Object export requires its own publication step".into())
-            }
         }
-    }
-}
-
-fn export_relation_kind(table: &crate::types::TableInfo) -> &'static str {
-    let kind = table.table_type.to_ascii_uppercase();
-    if kind.contains("MATERIALIZED") && kind.contains("VIEW") {
-        "MATERIALIZED_VIEW"
-    } else if kind.contains("VIEW") {
-        "VIEW"
-    } else {
-        "TABLE"
-    }
-}
-
-fn export_object(kind: &str, name: &str, signature: Option<&str>) -> DatabaseExportSelectedObject {
-    DatabaseExportSelectedObject {
-        object_type: kind.to_owned(),
-        name: name.to_owned(),
-        signature: signature.map(str::to_owned),
     }
 }
 
@@ -575,19 +454,10 @@ fn exports_package_objects(request: &DatabaseExportRequest, db_type: DatabaseTyp
         && matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
 }
 
-/// MySQL triggers and events are listed at schema level, even when selected individually.
+/// Schema-wide objects (MySQL triggers and events) are exported as a whole. An explicit
+/// table selection must not add unrelated objects to either execution or progress.
 fn exports_schema_wide_objects(request: &DatabaseExportRequest) -> bool {
-    request.include_objects
-        && (exports_whole_schema(request)
-            || (request.uses_exact_object_selection()
-                && request.selected_objects.as_ref().is_some_and(|objects| {
-                    objects.iter().any(|object| {
-                        matches!(
-                            DatabaseExportObjectKind::from_object_type(&object.object_type),
-                            Some(DatabaseExportObjectKind::Trigger | DatabaseExportObjectKind::Event)
-                        )
-                    })
-                })))
+    request.include_objects && exports_whole_schema(request)
 }
 
 /// MySQL lists triggers and events as schema-wide objects (see
@@ -601,12 +471,6 @@ fn exports_mysql_trigger_objects(db_type: DatabaseType) -> bool {
 /// Standalone sequences are exported before tables so the DDL
 /// and default expressions replay properly.
 fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
-    if request.object_output.is_some() && !request.include_objects {
-        return false;
-    }
-    if db_type == DatabaseType::OceanbaseOracle {
-        return request.include_objects && (request.sql_options.is_some() || request.uses_exact_object_selection());
-    }
     if db_type == DatabaseType::Sundb {
         return if exports_whole_schema(request) {
             request.include_objects || request.include_structure
@@ -647,8 +511,8 @@ fn database_export_total_objects(request: &DatabaseExportRequest, counts: &Datab
     }
     if request.include_structure {
         total += counts.sequences + counts.extensions + counts.enums;
-    } else if request.include_objects && (request.selected_objects.is_some() || request.object_output.is_some()) {
-        // Standalone PostgreSQL sequences can be exported without table structure.
+    } else if request.include_objects && request.selected_objects.is_some() {
+        // PostgreSQL sequences picked in the object browser, listed without the structure.
         total += counts.sequences;
     }
     total += counts.standalone_sequences + counts.packages;
@@ -2870,14 +2734,9 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
             // Qualify the ALTER from the statement's own relation name: whole-
             // database exports leave `schema` empty and rely on each statement
             // to carry its schema, so a mismatch here would fail the replay.
-            let qualified = crate::db::ddl_scan::parse_create_table_target(statement)
+            let qualified = crate::db::ddl_scan::parse_create_table_relation(statement)
                 .map(|(statement_schema, statement_table)| {
-                    crate::transfer::qualified_table(
-                        &statement_table,
-                        statement_schema.as_deref().unwrap_or_default(),
-                        &DatabaseType::Postgres,
-                        None,
-                    )
+                    crate::transfer::qualified_table(&statement_table, &statement_schema, &DatabaseType::Postgres, None)
                 })
                 .unwrap_or_else(|| fallback_qualified.clone());
             for clause in removed {
@@ -2890,9 +2749,6 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
 }
 
 fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String {
-    if schema.is_empty() {
-        return quote_identifier(sequence_name, &DatabaseType::Postgres);
-    }
     let db_type = DatabaseType::Postgres;
     if schema.trim().is_empty() {
         quote_identifier(sequence_name, &db_type)
@@ -3170,19 +3026,6 @@ async fn postgres_export_sequence_parameters_legacy(
     }))
 }
 
-fn lists_postgres_export_sequences(
-    request: &DatabaseExportRequest,
-    owner_tables: &[String],
-    selected_sequences: Option<&HashSet<String>>,
-) -> bool {
-    let whole_schema = exports_whole_schema(request);
-    let table_structure = request.include_structure && (whole_schema || !owner_tables.is_empty());
-    let standalone_objects = request.include_objects
-        && (selected_sequences.is_some_and(|names| !names.is_empty())
-            || (request.object_output.is_some() && whole_schema));
-    table_structure || standalone_objects
-}
-
 /// Table-owned sequences follow their table. Standalone sequences are exported with the
 /// whole schema's objects, or, for an object browser selection (`selected_sequences`),
 /// only when picked; a table-name selection never adds them.
@@ -3191,14 +3034,12 @@ fn exports_postgres_sequence(
     owner_table: Option<&str>,
     selected_tables: &HashSet<&str>,
     excluded_tables: &HashSet<&str>,
-    include_structure: bool,
     include_objects: bool,
     selected_sequences: Option<&HashSet<String>>,
 ) -> bool {
     match owner_table {
         Some(owner_table) => {
-            include_structure
-                && !excluded_tables.contains(owner_table)
+            !excluded_tables.contains(owner_table)
                 && ((selected_tables.is_empty() && selected_sequences.is_none())
                     || selected_tables.contains(owner_table))
         }
@@ -3219,7 +3060,6 @@ async fn list_postgres_export_sequences(
     selected_tables: &[String],
     selected_sequences: Option<&HashSet<String>>,
     excluded_tables: &[String],
-    include_structure: bool,
     include_objects: bool,
     fail_on_error: bool,
 ) -> Result<Vec<PostgresExportSequence>, String> {
@@ -3274,7 +3114,6 @@ async fn list_postgres_export_sequences(
                 sequence.owner_table.as_deref(),
                 &selected,
                 &excluded,
-                include_structure,
                 include_objects,
                 selected_sequences,
             )
@@ -3397,7 +3236,6 @@ async fn get_export_table_ddl_isolated(
     database: String,
     schema: String,
     table: String,
-    portable_oracle: bool,
     client_session_id: String,
     separately_exported_or_excluded_tables: Option<Arc<[String]>>,
 ) -> Result<String, String> {
@@ -3408,8 +3246,6 @@ async fn get_export_table_ddl_isolated(
             &database,
             &schema,
             &table,
-            None,
-            portable_oracle,
             Some(&client_session_id),
             separately_exported_or_excluded_tables.as_deref(),
         )
@@ -3845,8 +3681,6 @@ fn write_row_limit_sort_fallback_comment<W: Write>(
     else {
         return Ok(());
     };
-    let table = table.replace(['\r', '\n'], " ");
-    let requested = requested.replace(['\r', '\n'], " ");
     writeln!(file, "-- Table {table}: sort column '{requested}' not found; the row cap follows the default read order")
         .map_err(|error| format!("Failed to write file: {error}"))
 }
@@ -4711,32 +4545,6 @@ pub async fn export_database_sql_core(
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
-    Box::pin(run_database_export(state, request, on_progress, None)).await
-}
-
-pub async fn plan_database_object_export_core(
-    state: &Arc<crate::connection::AppState>,
-    request: &DatabaseExportRequest,
-) -> Result<Vec<PlannedExportFile>, String> {
-    if request.object_output.is_none() {
-        return Err("Object output settings are required to preview object files".into());
-    }
-    let request = DatabaseExportRequest {
-        export_id: format!("object-plan-{}", uuid::Uuid::new_v4()),
-        snapshot_session_id: None,
-        ..request.clone()
-    };
-    let mut plan = Vec::new();
-    Box::pin(run_database_export(state, &request, |_| {}, Some(&mut plan))).await?;
-    Ok(plan)
-}
-
-async fn run_database_export(
-    state: &Arc<crate::connection::AppState>,
-    request: &DatabaseExportRequest,
-    on_progress: impl Fn(ExportProgress) + Sync,
-    preview: Option<&mut Vec<PlannedExportFile>>,
-) -> Result<(), String> {
     if request.selected_objects.as_ref().is_some_and(Vec::is_empty) {
         return Err("No objects are selected for export".to_string());
     }
@@ -4759,38 +4567,6 @@ async fn run_database_export(
         .get(&request.connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-    let strict_request;
-    if let Some(options) = request.sql_options {
-        if (options.include_grants || options.include_storage)
-            && !matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-        {
-            return Err("Requested SQL metadata options are unavailable for this export connection".into());
-        }
-        if options.include_grants && request.schema.trim().is_empty() {
-            return Err("Select one schema before including object grants".into());
-        }
-        if options.omit_source_schema
-            && request.schema.trim().is_empty()
-            && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
-        {
-            return Err("Select one schema before omitting its prefix".into());
-        }
-    }
-    let request = if request.object_output.is_some() {
-        if request.split_max_mb.is_some() || request.output_compression != DatabaseExportOutputCompression::None {
-            return Err("Object files cannot be combined with SQL splitting or file compression".into());
-        }
-        if request.schema.trim().is_empty() && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
-            return Err("Select one Schema for object file export".into());
-        }
-        if request.include_create_database {
-            return Err("CREATE DATABASE and USE require single-file SQL output".into());
-        }
-        strict_request = DatabaseExportRequest { fail_on_error: true, ..request.clone() };
-        &strict_request
-    } else {
-        request
-    };
     if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
         if request.split_max_mb.is_some() {
             return Err("Choose either size-based splitting or table-based splitting".to_string());
@@ -4802,13 +4578,12 @@ async fn run_database_export(
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
-    let result = if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
-        && request.schema.trim().is_empty()
-    {
-        Box::pin(export_postgres_all_schemas_sql_core(state, request, &on_progress)).await
-    } else {
-        Box::pin(export_database_sql_core_inner_with_phases(state, request, &on_progress, None, preview, false)).await
-    };
+    let result =
+        if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) && request.schema.trim().is_empty() {
+            Box::pin(export_postgres_all_schemas_sql_core(state, request, &on_progress)).await
+        } else {
+            Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
+        };
     let metadata_session_id = database_export_client_session_id(&request.export_id);
     if let Err(error) =
         state.close_metadata_session_pool(&request.connection_id, Some(&request.database), &metadata_session_id).await
@@ -4828,90 +4603,6 @@ async fn run_database_export(
     } else {
         result
     }
-}
-
-// TDengine super tables own the schema and tags. Rows are exported from child tables.
-fn table_has_export_data(db_type: DatabaseType, table_type: &str) -> bool {
-    db_type != DatabaseType::Tdengine || !crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table_type))
-}
-
-fn plan_selected_export_objects(
-    request: &DatabaseExportRequest,
-    output: DatabaseExportObjectOutput,
-    objects: &[DatabaseExportSelectedObject],
-) -> Result<Vec<PlannedExportFile>, String> {
-    if let Some(selected) = &request.selected_objects {
-        for object in selected {
-            let kind = object_kind(&object.object_type)?;
-            if !objects.iter().any(|available| {
-                available.object_type == kind
-                    && available.name == object.name
-                    && object
-                        .signature
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|signature| !signature.is_empty())
-                        .is_none_or(|signature| available.signature.as_deref().map(str::trim) == Some(signature))
-            }) {
-                return Err(format!("Selected export object is unavailable: {kind} {}", object.name));
-            }
-        }
-    }
-    let schema = if request.schema.is_empty() { &request.database } else { &request.schema };
-    plan_export_files(
-        schema,
-        objects,
-        ExportFileOptions {
-            include_structure: request.include_structure,
-            include_data: request.include_data,
-            include_objects: request.include_objects,
-            omit_source_schema: request.omit_source_schema(),
-            merge_package_body: output.merge_package_body,
-        },
-    )
-}
-
-async fn read_unlisted_package_sources<Fut>(
-    packages: &[crate::types::ObjectInfo],
-    package_bodies: &mut Vec<crate::types::ObjectInfo>,
-    mut read_source: impl FnMut(String, Option<String>) -> Fut,
-) -> Result<HashMap<String, String>, String>
-where
-    Fut: std::future::Future<Output = Result<String, String>> + Send,
-{
-    let listed_bodies: HashSet<String> = package_bodies.iter().map(|body| body.name.clone()).collect();
-    let mut sources = HashMap::new();
-    for package in packages {
-        if listed_bodies.contains(&package.name) {
-            continue;
-        }
-        let source = read_source(package.name.clone(), package.signature.clone()).await?;
-        if crate::object_source_sql::split_package_spec_and_body(&source).1.is_some() {
-            package_bodies.push(crate::types::ObjectInfo { object_type: "PACKAGE_BODY".into(), ..package.clone() });
-        }
-        sources.insert(package.name.clone(), source);
-    }
-    Ok(sources)
-}
-
-async fn create_object_export_writer(
-    state: &Arc<crate::connection::AppState>,
-    request: &DatabaseExportRequest,
-    output: DatabaseExportObjectOutput,
-    plan: &[PlannedExportFile],
-) -> Result<DatabaseExportWriter, String> {
-    let path = std::path::Path::new(&request.file_path);
-    let (destination, parent) = match output.destination {
-        DatabaseExportObjectDestination::Directory => (ObjectExportDestination::Directory(path), path),
-        DatabaseExportObjectDestination::Zip => (
-            ObjectExportDestination::Zip(path),
-            export_destination_parent_dir(&request.file_path).unwrap_or_else(|| std::path::Path::new(".")),
-        ),
-    };
-    verify_export_destination_identity(state, parent).await?;
-    let destination_identity = export_destination_identity_for_path(parent);
-    let writer = ObjectExportWriter::new(destination, plan)?;
-    Ok(DatabaseExportWriter::ObjectFiles { writer: Box::new(writer), destination_identity })
 }
 
 /// Destination directory that must exist (and stay on the same filesystem)
@@ -5403,7 +5094,6 @@ async fn export_postgres_all_schemas_sql_core(
                 &schema_request,
                 child_progress,
                 phases.as_mut(),
-                None,
                 true,
             ))
             .await?;
@@ -5590,12 +5280,19 @@ async fn export_postgres_all_schemas_sql_core(
     result
 }
 
+async fn export_database_sql_core_inner(
+    state: &Arc<crate::connection::AppState>,
+    request: &DatabaseExportRequest,
+    on_progress: impl Fn(ExportProgress) + Sync,
+) -> Result<(), String> {
+    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None, false)).await
+}
+
 async fn export_database_sql_core_inner_with_phases(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
     mut phases: Option<&mut PostgresSchemaExportPhases>,
-    preview: Option<&mut Vec<PlannedExportFile>>,
     preserve_table_boundaries: bool,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
@@ -5639,43 +5336,37 @@ async fn export_database_sql_core_inner_with_phases(
         None,
     ))
     .await?;
-    let object_files = request.object_output.is_some();
-    let mut file = if object_files {
-        DatabaseExportWriter::PendingObjects
+    // 4. Create file
+    let mut file = create_database_export_writer(state, request).await?;
+
+    let create_database_preamble = if request.include_create_database && matches!(db_type, DatabaseType::Mysql) {
+        Some(mysql_database_export_preamble_for_request(state, request, &client_session_id).await)
     } else {
-        create_database_export_writer(state, request).await?
+        None
     };
 
-    if !object_files {
-        let create_database_preamble = if request.include_create_database && matches!(db_type, DatabaseType::Mysql) {
-            Some(mysql_database_export_preamble_for_request(state, request, &client_session_id).await)
-        } else {
-            None
-        };
+    // 5. Write header
+    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
+    writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
+    writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
+    writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
 
-        // 5. Write header
-        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+    // Declare the script's encoding before the first statement that can carry non-ASCII
+    // text (the database name is written by the preamble right below, and table, column
+    // and DEFAULT values follow).
+    if matches!(db_type, DatabaseType::Mysql) {
+        writeln!(file, "{MYSQL_EXPORT_CHARSET_STATEMENT}").map_err(|e| format!("Failed to write file: {e}"))?;
+    }
 
-        // Declare the script's encoding before the first statement that can carry non-ASCII
-        // text (the database name is written by the preamble right below, and table, column
-        // and DEFAULT values follow).
-        if matches!(db_type, DatabaseType::Mysql) {
-            writeln!(file, "{MYSQL_EXPORT_CHARSET_STATEMENT}").map_err(|e| format!("Failed to write file: {e}"))?;
-        }
+    if let Some(preamble) = create_database_preamble {
+        writeln!(file, "-- Database setup").map_err(|e| format!("Failed to write file: {e}"))?;
+        writeln!(file, "{preamble}").map_err(|e| format!("Failed to write file: {e}"))?;
+    }
 
-        if let Some(preamble) = create_database_preamble {
-            writeln!(file, "-- Database setup").map_err(|e| format!("Failed to write file: {e}"))?;
-            writeln!(file, "{preamble}").map_err(|e| format!("Failed to write file: {e}"))?;
-        }
-
-        // 6. For MySQL: disable foreign key checks
-        if matches!(db_type, DatabaseType::Mysql) {
-            writeln!(file, "SET FOREIGN_KEY_CHECKS = 0;\n").map_err(|e| format!("Failed to write file: {e}"))?;
-        }
+    // 6. For MySQL: disable foreign key checks
+    if matches!(db_type, DatabaseType::Mysql) {
+        writeln!(file, "SET FOREIGN_KEY_CHECKS = 0;\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
     // 7. Separate tables and views
@@ -5696,10 +5387,7 @@ async fn export_database_sql_core_inner_with_phases(
         } else {
             PostgresExtensionMembers::default()
         };
-    let postgres_extensions = if request.include_structure
-        && matches!(db_type, DatabaseType::Postgres)
-        && (!object_files || (request.include_objects && exports_whole_schema(request)))
-    {
+    let postgres_extensions = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
         match crate::schema::list_extensions_core(
             state,
             &request.connection_id,
@@ -5728,10 +5416,7 @@ async fn export_database_sql_core_inner_with_phases(
     } else {
         Vec::new()
     };
-    let postgres_enums = if request.include_structure
-        && matches!(db_type, DatabaseType::Postgres)
-        && (!object_files || (request.include_objects && exports_whole_schema(request)))
-    {
+    let postgres_enums = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
         match await_export_operation(
             &request.export_id,
             Box::pin(list_postgres_export_enums(state, &pool_key, &request.schema)),
@@ -5761,12 +5446,12 @@ async fn export_database_sql_core_inner_with_phases(
     let mut tables: Vec<_> = all_tables
         .iter()
         .filter(|t| !t.table_type.contains("VIEW"))
-        .filter(|t| selection.includes_table_info(t))
+        .filter(|t| selection.includes_relation(&t.name))
         .collect();
     let mut views: Vec<_> = all_tables
         .iter()
         .filter(|t| t.table_type.contains("VIEW"))
-        .filter(|t| request.include_objects && selection.includes_table_info(t))
+        .filter(|t| request.include_objects && selection.includes_relation(&t.name))
         .collect();
     if db_type == DatabaseType::Tdengine {
         // TDengine child tables are declared with `USING <stable> TAGS (...)`, so the
@@ -5808,43 +5493,47 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
     }
-    // Table-owned sequences come with table structure. Standalone sequences can be exported separately.
+    // Table-owned sequences come with the table structure. An empty table list means
+    // the whole schema, so a selection without tables or views lists none of them.
+    // Standalone sequences picked in the object browser are objects of their own.
     let selected_sequence_names = selection.sequence_names();
     let sequence_owner_tables = if request.include_structure { selection.relation_names() } else { Vec::new() };
-    let postgres_sequences = if matches!(db_type, DatabaseType::Postgres)
-        && lists_postgres_export_sequences(request, &sequence_owner_tables, selected_sequence_names.as_ref())
-    {
-        match await_export_operation(
-            &request.export_id,
-            Box::pin(list_postgres_export_sequences(
-                state,
-                &pool_key,
-                &request.schema,
-                &sequence_owner_tables,
-                selected_sequence_names.as_ref(),
-                &request.excluded_tables,
-                request.include_structure,
-                request.include_objects,
-                request.fail_on_error,
-            )),
-        )
-        .await
-        {
-            Ok(sequences) => sequences,
-            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
-            Err(e) => {
-                record_export_error(
-                    &mut file,
+    let lists_table_sequences =
+        request.include_structure && (exports_whole_schema(request) || !sequence_owner_tables.is_empty());
+    let lists_picked_sequences =
+        request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
+    let postgres_sequences =
+        if matches!(db_type, DatabaseType::Postgres) && (lists_table_sequences || lists_picked_sequences) {
+            match await_export_operation(
+                &request.export_id,
+                Box::pin(list_postgres_export_sequences(
+                    state,
+                    &pool_key,
+                    &request.schema,
+                    &sequence_owner_tables,
+                    selected_sequence_names.as_ref(),
+                    &request.excluded_tables,
+                    request.include_objects,
                     request.fail_on_error,
-                    format!("exporting sequences: {e}"),
-                    &mut lenient_errors,
-                )?;
-                Vec::new()
+                )),
+            )
+            .await
+            {
+                Ok(sequences) => sequences,
+                Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+                Err(e) => {
+                    record_export_error(
+                        &mut file,
+                        request.fail_on_error,
+                        format!("exporting sequences: {e}"),
+                        &mut lenient_errors,
+                    )?;
+                    Vec::new()
+                }
             }
-        }
-    } else {
-        Vec::new()
-    };
+        } else {
+            Vec::new()
+        };
 
     // Sort tables by foreign key dependency so referenced (parent) tables are
     // exported before referencing (child) tables. MySQL exports always emit
@@ -5883,7 +5572,7 @@ async fn export_database_sql_core_inner_with_phases(
     let mut packages: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut package_bodies: Vec<crate::types::ObjectInfo> = Vec::new();
     let collects_routines = exports_database_routines(request);
-    let collects_schema_wide_objects = exports_schema_wide_objects(request) && exports_mysql_trigger_objects(db_type);
+    let collects_schema_wide_objects = exports_schema_wide_objects(request);
     let collects_standalone_sequences = exports_standalone_sequence_objects(request, db_type);
     let collects_packages = exports_package_objects(request, db_type);
 
@@ -5960,9 +5649,15 @@ async fn export_database_sql_core_inner_with_phases(
                         procedures.push(obj.clone());
                     } else if collects_routines && ot.contains("FUNCTION") {
                         functions.push(obj.clone());
-                    } else if collects_schema_wide_objects && ot.contains("TRIGGER") {
+                    } else if collects_schema_wide_objects
+                        && exports_mysql_trigger_objects(db_type)
+                        && ot.contains("TRIGGER")
+                    {
                         triggers.push(obj.clone());
-                    } else if collects_schema_wide_objects && ot.contains("EVENT") {
+                    } else if collects_schema_wide_objects
+                        && exports_mysql_trigger_objects(db_type)
+                        && ot.contains("EVENT")
+                    {
                         events.push(obj.clone());
                     }
                 }
@@ -5981,99 +5676,6 @@ async fn export_database_sql_core_inner_with_phases(
     ] {
         objects.retain(|object| selection.includes_object(kind, object));
     }
-
-    triggers.retain(|object| selection.includes_object(DatabaseExportObjectKind::Trigger, object));
-    events.retain(|object| selection.includes_object(DatabaseExportObjectKind::Event, object));
-    // Some catalogs list only the package spec, whose source also carries the body.
-    // Discover such bodies before planning files, and reuse the same source during export.
-    let mut package_sources = HashMap::new();
-    if let Some(output) = request.object_output {
-        if exports_whole_schema(request) {
-            package_sources =
-                read_unlisted_package_sources(&packages, &mut package_bodies, |name, signature| async move {
-                    await_export_operation(
-                        &request.export_id,
-                        Box::pin(crate::schema::get_object_source_core(
-                            state,
-                            &request.connection_id,
-                            &request.database,
-                            &request.schema,
-                            &name,
-                            ObjectSourceKind::Package,
-                            signature.as_deref(),
-                            None,
-                        )),
-                    )
-                    .await
-                    .map(|source| source.source)
-                })
-                .await?;
-        }
-        let mut objects = Vec::new();
-        if exports_database_tables(request) {
-            objects.extend(tables.iter().map(|table| export_object("TABLE", &table.name, None)));
-        }
-        objects.extend(views.iter().map(|view| export_object(export_relation_kind(view), &view.name, None)));
-        objects.extend(postgres_extensions.iter().map(|extension| export_object("EXTENSION", &extension.name, None)));
-        objects.extend(postgres_enums.iter().map(|definition| export_object("TYPE", &definition.name, None)));
-        objects.extend(
-            postgres_sequences
-                .iter()
-                .filter(|sequence| sequence.owner_table.is_none())
-                .map(|sequence| export_object("SEQUENCE", &sequence.name, None)),
-        );
-        for (kind, items) in [
-            ("SEQUENCE", &standalone_sequences),
-            ("PROCEDURE", &procedures),
-            ("FUNCTION", &functions),
-            ("PACKAGE", &packages),
-            ("PACKAGE_BODY", &package_bodies),
-            ("TRIGGER", &triggers),
-            ("EVENT", &events),
-        ] {
-            objects.extend(items.iter().map(|object| export_object(kind, &object.name, object.signature.as_deref())));
-        }
-        let mut plan = plan_selected_export_objects(request, output, &objects)?;
-        if db_type == DatabaseType::Tdengine && request.include_data {
-            let schema_only_tables = tables
-                .iter()
-                .filter(|table| !table_has_export_data(db_type, table.table_type.as_str()))
-                .map(|table| table.name.as_str())
-                .collect::<HashSet<_>>();
-            plan.retain(|file| {
-                file.role != ExportFileRole::Data
-                    || !file.objects.iter().any(|object| schema_only_tables.contains(object.name.as_str()))
-            });
-            if plan.is_empty() {
-                return Err("No exportable tables or objects for the selected output".into());
-            }
-        }
-        if let Some(preview) = preview {
-            *preview = plan;
-            return Ok(());
-        }
-        file = create_object_export_writer(state, request, output, &plan).await?;
-    }
-
-    let grant_reader = if request.sql_options.is_some_and(|options| options.include_grants)
-        && (request.include_structure || request.include_objects)
-    {
-        Some(
-            await_export_operation(
-                &request.export_id,
-                Box::pin(OracleExportGrantReader::open(
-                    state,
-                    request,
-                    db_type,
-                    &client_session_id,
-                    (request.include_structure && !tables.is_empty()) || !views.is_empty(),
-                )),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
 
     // A determinate total must describe the same object categories guarded by
     // the execution branches below, not every object discovered in the schema.
@@ -6173,7 +5775,6 @@ async fn export_database_sql_core_inner_with_phases(
                                 request.database.clone(),
                                 request.schema.clone(),
                                 table_name.clone(),
-                                request.portable_table_ddl(),
                                 client_session_id.clone(),
                                 separately_exported_or_excluded_tables,
                             )),
@@ -6254,7 +5855,6 @@ async fn export_database_sql_core_inner_with_phases(
             total_rows_exported,
             false,
         );
-        file.select_object("EXTENSION", &extension.name, None, ExportFileRole::Definition)?;
         writeln!(file, "{}\n", generate_postgres_extension_ddl(extension))
             .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
@@ -6273,10 +5873,8 @@ async fn export_database_sql_core_inner_with_phases(
             total_rows_exported,
             false,
         );
-        file.select_object("TYPE", &enum_type.name, None, ExportFileRole::Definition)?;
-        let ddl = generate_postgres_enum_ddl(enum_type);
-        let ddl = rewrite_export_declaration(request, db_type, &ddl, &enum_type.name)?;
-        writeln!(file, "{ddl}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+        writeln!(file, "{}\n", generate_postgres_enum_ddl(enum_type))
+            .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
 
@@ -6295,8 +5893,7 @@ async fn export_database_sql_core_inner_with_phases(
             false,
         );
 
-        file.select_object("SEQUENCE", &sequence.name, None, ExportFileRole::Definition)?;
-        writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, request.output_schema()))
+        writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, &request.schema))
             .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
@@ -6316,7 +5913,6 @@ async fn export_database_sql_core_inner_with_phases(
             false,
         );
 
-        file.select_object("SEQUENCE", &sequence.name, None, ExportFileRole::Definition)?;
         match crate::schema::get_object_source_core(
             state,
             &request.connection_id,
@@ -6330,24 +5926,16 @@ async fn export_database_sql_core_inner_with_phases(
         .await
         {
             Ok(obj_source) => {
-                let source = build_request_object_source_sql(
+                let source = build_database_export_object_source_sql(
                     db_type,
                     &ObjectSourceKind::Sequence,
                     &sequence.name,
                     &obj_source.source,
-                    request,
-                )?;
+                    &request.schema,
+                    request.drop_table_if_exists,
+                );
                 if !source.is_empty() {
                     writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
-                    write_requested_object_grants(
-                        &mut file,
-                        grant_reader.as_ref(),
-                        request,
-                        &sequence.name,
-                        false,
-                        &mut lenient_errors,
-                    )
-                    .await?;
                 }
             }
             Err(e) => {
@@ -6406,9 +5994,8 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export structure
         if request.include_structure {
-            file.select_object("TABLE", table_name, None, ExportFileRole::Definition)?;
             if request.drop_table_if_exists {
-                writeln!(file, "{}\n", drop_table_if_exists_sql(table_name, request.output_schema(), &db_type))
+                writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
             for sequence in postgres_sequences.iter().filter(|sequence| {
@@ -6428,7 +6015,7 @@ async fn export_database_sql_core_inner_with_phases(
                     error_summary: None,
                 });
 
-                writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, request.output_schema()))
+                writeln!(file, "{};", generate_postgres_sequence_create_ddl(sequence, &request.schema))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
                 object_index += 1;
             }
@@ -6447,7 +6034,6 @@ async fn export_database_sql_core_inner_with_phases(
                             request.database.clone(),
                             request.schema.clone(),
                             table_name.clone(),
-                            request.portable_table_ddl(),
                             client_session_id.clone(),
                             separately_exported_or_excluded_tables.clone(),
                         )),
@@ -6461,54 +6047,25 @@ async fn export_database_sql_core_inner_with_phases(
             match ddl_result {
                 Ok(ddl) => {
                     table_ddl_text = Some(ddl.clone());
+                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
+                    deferred_postgres_indexes.extend(indexes);
+                    deferred_postgres_triggers.extend(triggers);
+                    // Defer inline foreign keys so restore never has to satisfy
+                    // the dependency graph's order (cycles included).
+                    let ddl = if db_type == DatabaseType::Postgres {
+                        let (stripped, deferred) =
+                            extract_postgres_deferred_foreign_keys(&ddl, &request.schema, table_name);
+                        deferred_postgres_foreign_keys.extend(deferred);
+                        stripped
+                    } else {
+                        ddl
+                    };
                     let ddl = format_export_table_ddl(
                         &ddl,
                         Some(db_type),
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
-                    let ddl = if let Some(options) = request
-                        .sql_options
-                        .filter(|_| matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
-                    {
-                        crate::object_source_sql::prepare_oracle_family_export_table_ddl(
-                            &ddl,
-                            db_type,
-                            options.include_storage,
-                        )?
-                    } else {
-                        ddl
-                    };
-                    let ddl = if request.omit_source_schema() {
-                        crate::object_source_sql::omit_export_table_schema(db_type, &ddl, &request.schema, table_name)?
-                    } else {
-                        ddl
-                    };
-                    let ddl = if object_files {
-                        ddl
-                    } else {
-                        let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
-                        deferred_postgres_indexes.extend(indexes);
-                        deferred_postgres_triggers.extend(triggers);
-                        // Use the same target as CREATE when constraints are written later.
-                        if db_type == DatabaseType::Postgres {
-                            let (stripped, deferred) =
-                                extract_postgres_deferred_foreign_keys(&ddl, request.output_schema(), table_name);
-                            deferred_postgres_foreign_keys.extend(deferred);
-                            stripped
-                        } else {
-                            ddl
-                        }
-                    };
-                    writeln!(file, "{ddl}\n").map_err(|e| format!("Failed to write file: {e}"))?;
-                    write_requested_object_grants(
-                        &mut file,
-                        grant_reader.as_ref(),
-                        request,
-                        table_name,
-                        true,
-                        &mut lenient_errors,
-                    )
-                    .await?;
+                    writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
                             phases.table_structures.push(PostgresExportRelation {
@@ -6530,8 +6087,12 @@ async fn export_database_sql_core_inner_with_phases(
         }
 
         // Export data
-        if request.include_data && table_has_export_data(db_type, table_info.table_type.as_str()) {
-            file.select_object("TABLE", table_name, None, ExportFileRole::Data)?;
+        // A TDengine super table only carries the shared schema and tags; its rows
+        // belong to the child tables, which are exported individually.
+        if request.include_data
+            && !(db_type == DatabaseType::Tdengine
+                && crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table_info.table_type.as_str())))
+        {
             // Get columns
             let columns_result = match prefetched_table_metadata
                 .get_mut(table_index)
@@ -6609,7 +6170,6 @@ async fn export_database_sql_core_inner_with_phases(
                         request.database.clone(),
                         request.schema.clone(),
                         table_name.clone(),
-                        request.portable_table_ddl(),
                         client_session_id.clone(),
                         None,
                     )),
@@ -6635,7 +6195,7 @@ async fn export_database_sql_core_inner_with_phases(
                         .row_limit_sort_column
                         .as_deref()
                         .map(str::trim)
-                        .filter(|value| request.row_limit_per_table.is_some() && !value.is_empty())
+                        .filter(|value| !value.is_empty())
                         .and_then(|name| col_names.iter().find(|column| column.eq_ignore_ascii_case(name)).cloned());
                     let mut sql =
                         database_export_select_sql(&col_names, &col_types, table_name, &request.schema, &db_type);
@@ -6691,7 +6251,7 @@ async fn export_database_sql_core_inner_with_phases(
                                     &col_types,
                                     &col_extras,
                                     table_name,
-                                    request.output_schema(),
+                                    &request.schema,
                                     &db_type,
                                     request.insert_dialect,
                                     request.insert_mode,
@@ -6875,7 +6435,7 @@ async fn export_database_sql_core_inner_with_phases(
                             &col_types,
                             &col_extras,
                             table_name,
-                            request.output_schema(),
+                            &request.schema,
                             &db_type,
                             request.insert_dialect,
                             request.insert_mode,
@@ -6932,25 +6492,15 @@ async fn export_database_sql_core_inner_with_phases(
     }
 
     file.begin_named_sql_part("postamble");
-    // Apply sequence ownership and values after the table definitions are written.
+    // Only listed for the table structure or for picked standalone sequences.
     if !postgres_sequences.is_empty() {
         for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, request.output_schema()) {
-                let (kind, name) = sequence
-                    .owner_table
-                    .as_deref()
-                    .map_or(("SEQUENCE", sequence.name.as_str()), |owner| ("TABLE", owner));
-                file.select_object(kind, name, None, ExportFileRole::Definition)?;
+            if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
                 writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
         for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_setval_sql(sequence, request.output_schema()) {
-                let (kind, name) = sequence
-                    .owner_table
-                    .as_deref()
-                    .map_or(("SEQUENCE", sequence.name.as_str()), |owner| ("TABLE", owner));
-                file.select_object(kind, name, None, ExportFileRole::Definition)?;
+            if let Some(sql) = generate_postgres_sequence_setval_sql(sequence, &request.schema) {
                 writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
@@ -6973,13 +6523,6 @@ async fn export_database_sql_core_inner_with_phases(
             }
 
             let view_name = &view_info.name;
-            let kind = export_relation_kind(view_info);
-            file.select_object(kind, view_name, None, ExportFileRole::Definition)?;
-            let source_kind = if object_files && kind == "MATERIALIZED_VIEW" {
-                ObjectSourceKind::MaterializedView
-            } else {
-                ObjectSourceKind::View
-            };
 
             on_progress(ExportProgress {
                 export_id: request.export_id.clone(),
@@ -7001,15 +6544,21 @@ async fn export_database_sql_core_inner_with_phases(
                 &request.database,
                 &request.schema,
                 view_name,
-                source_kind.clone(),
+                crate::db::ObjectSourceKind::View,
                 None,
                 None,
             )
             .await
             {
                 Ok(obj_source) => {
-                    let source =
-                        build_request_object_source_sql(db_type, &source_kind, view_name, &obj_source.source, request)?;
+                    let source = build_database_export_object_source_sql(
+                        db_type,
+                        &ObjectSourceKind::View,
+                        view_name,
+                        &obj_source.source,
+                        &request.schema,
+                        request.drop_table_if_exists,
+                    );
                     let source = if db_type == DatabaseType::Postgres && !source.is_empty() {
                         let result = await_export_operation(
                             &request.export_id,
@@ -7018,7 +6567,6 @@ async fn export_database_sql_core_inner_with_phases(
                                 &request.connection_id,
                                 &request.database,
                                 &request.schema,
-                                request.output_schema(),
                                 view_name,
                                 &source,
                                 None,
@@ -7044,15 +6592,6 @@ async fn export_database_sql_core_inner_with_phases(
                             phases.push_view(&request.schema, view_info, &source)?;
                         } else {
                             writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
-                            write_requested_object_grants(
-                                &mut file,
-                                grant_reader.as_ref(),
-                                request,
-                                view_name,
-                                true,
-                                &mut lenient_errors,
-                            )
-                            .await?;
                         }
                     }
                 }
@@ -7086,13 +6625,6 @@ async fn export_database_sql_core_inner_with_phases(
             }
 
             let routine_name = &routine.name;
-            let kind = match object_type {
-                ObjectSourceKind::Package => "PACKAGE",
-                ObjectSourceKind::PackageBody => "PACKAGE_BODY",
-                ObjectSourceKind::Procedure => "PROCEDURE",
-                _ => "FUNCTION",
-            };
-            file.select_object(kind, routine_name, routine.signature.as_deref(), ExportFileRole::Definition)?;
 
             on_progress(ExportProgress {
                 export_id: request.export_id.clone(),
@@ -7108,13 +6640,13 @@ async fn export_database_sql_core_inner_with_phases(
                 error_summary: None,
             });
 
-            let cached_source = match object_type {
-                ObjectSourceKind::Package => package_sources.remove(routine_name),
-                ObjectSourceKind::PackageBody => deferred_package_bodies.remove(routine_name),
-                _ => None,
+            let deferred_body = if object_type == ObjectSourceKind::PackageBody {
+                deferred_package_bodies.remove(routine_name)
+            } else {
+                None
             };
-            let routine_source = match cached_source {
-                Some(source) => Ok(source),
+            let routine_source = match deferred_body {
+                Some(body) => Ok(body),
                 None => crate::schema::get_object_source_core(
                     state,
                     &request.connection_id,
@@ -7139,21 +6671,16 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         routine_source
                     };
-                    let source =
-                        build_request_object_source_sql(db_type, &object_type, routine_name, &routine_source, request)?;
+                    let source = build_database_export_object_source_sql(
+                        db_type,
+                        &object_type,
+                        routine_name,
+                        &routine_source,
+                        &request.schema,
+                        request.drop_table_if_exists,
+                    );
                     if !source.is_empty() {
                         writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
-                        if object_type != ObjectSourceKind::PackageBody {
-                            write_requested_object_grants(
-                                &mut file,
-                                grant_reader.as_ref(),
-                                request,
-                                routine_name,
-                                false,
-                                &mut lenient_errors,
-                            )
-                            .await?;
-                        }
                     }
                 }
                 Err(e) => {
@@ -7169,15 +6696,17 @@ async fn export_database_sql_core_inner_with_phases(
             object_index += 1;
         }
         // A body that arrived with its spec but has no listed slot of its own is still written.
-        let mut unlisted_package_bodies: Vec<_> = if request.uses_exact_object_selection() {
-            Vec::new()
-        } else {
-            deferred_package_bodies.into_iter().collect()
-        };
+        let mut unlisted_package_bodies: Vec<_> = deferred_package_bodies.into_iter().collect();
         unlisted_package_bodies.sort();
         for (name, body) in unlisted_package_bodies {
-            let source =
-                build_request_object_source_sql(db_type, &ObjectSourceKind::PackageBody, &name, &body, request)?;
+            let source = build_database_export_object_source_sql(
+                db_type,
+                &ObjectSourceKind::PackageBody,
+                &name,
+                &body,
+                &request.schema,
+                request.drop_table_if_exists,
+            );
             if !source.is_empty() {
                 writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
             }
@@ -7211,7 +6740,6 @@ async fn export_database_sql_core_inner_with_phases(
             });
 
             let kind_label = if object_type == ObjectSourceKind::Trigger { "trigger" } else { "event" };
-            file.select_object(kind_label, object_name, None, ExportFileRole::Definition)?;
             match crate::schema::get_object_source_core(
                 state,
                 &request.connection_id,
@@ -7225,13 +6753,14 @@ async fn export_database_sql_core_inner_with_phases(
             .await
             {
                 Ok(obj_source) => {
-                    let source = build_request_object_source_sql(
+                    let source = build_database_export_object_source_sql(
                         db_type,
                         &object_type,
                         object_name,
                         &obj_source.source,
-                        request,
-                    )?;
+                        &request.schema,
+                        request.drop_table_if_exists,
+                    );
                     if !source.is_empty() {
                         writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
                     }
@@ -7270,50 +6799,11 @@ async fn export_database_sql_core_inner_with_phases(
     }
 
     // For MySQL: re-enable foreign key checks
-    if !object_files && matches!(db_type, DatabaseType::Mysql) {
+    if matches!(db_type, DatabaseType::Mysql) {
         writeln!(file, "SET FOREIGN_KEY_CHECKS = 1;").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
-    match file {
-        DatabaseExportWriter::ObjectFiles { writer, destination_identity } => {
-            match writer.finish(
-                || is_export_cancelled_now(&request.export_id),
-                |directory| {
-                    let actual = export_destination_identity_for_path(directory);
-                    if export_destination_identity_mismatch(destination_identity.as_ref(), actual.as_ref()) {
-                        return Err(format!(
-                            "Export destination now resolves to a different filesystem: {}",
-                            directory.display()
-                        ));
-                    }
-                    Ok(())
-                },
-            ) {
-                Ok(()) => (),
-                Err(ObjectExportFinishError::Cancelled { published: 0 }) => return Err(EXPORT_CANCELLED_ERROR.into()),
-                Err(ObjectExportFinishError::Cancelled { published }) => {
-                    on_progress(ExportProgress {
-                        export_id: request.export_id.clone(),
-                        current_object: String::new(),
-                        object_index,
-                        total_objects,
-                        rows_exported: total_rows_exported,
-                        total_rows: None,
-                        status: ExportStatus::Cancelled,
-                        error: Some(format!("Export cancelled after publishing {published} files")),
-                        preparing: false,
-                        error_count: 0,
-                        error_summary: None,
-                    });
-                    return Ok(());
-                }
-                Err(ObjectExportFinishError::Failed { published, message }) => {
-                    return Err(format!("Object export failed after publishing {published} files: {message}"));
-                }
-            }
-        }
-        writer => writer.finish(&export_source_file_name(&request.file_path))?,
-    }
+    file.finish(&export_source_file_name(&request.file_path))?;
     if let Some(phases) = phases {
         if let Some(mut spool) = phases.view_spool.take() {
             spool.flush().map_err(|e| format!("Failed to finalize view spool: {e}"))?;
@@ -7353,144 +6843,8 @@ fn filter_export_table_infos(
 }
 
 fn drop_table_if_exists_sql(table_name: &str, schema: &str, db_type: &DatabaseType) -> String {
-    if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
-        return oracle_export_drop_sql(*db_type, "TABLE", table_name, schema, 942);
-    }
-    let table = crate::transfer::qualified_table(table_name, schema, db_type, None);
     let cascade = if db_type == &DatabaseType::Postgres { " CASCADE" } else { "" };
-    format!("DROP TABLE IF EXISTS {table}{cascade};")
-}
-
-fn oracle_export_drop_sql(
-    database_type: DatabaseType,
-    kind: &str,
-    name: &str,
-    schema: &str,
-    missing_code: u16,
-) -> String {
-    let literal = |value: &str| format!("'{}'", value.replace('\'', "''"));
-    let target = crate::transfer::qualified_table(name, schema, &database_type, None);
-    let statement = literal(&format!("DROP {kind} {target}"));
-    if database_type == DatabaseType::OceanbaseOracle {
-        // OceanBase 4.4.2 can report missing object errors outside the PL/SQL exception handler.
-        let owner =
-            if schema.is_empty() { "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_owned() } else { literal(schema) };
-        let name = literal(name);
-        return format!(
-            "DECLARE\n  object_count NUMBER;\nBEGIN\n  SELECT COUNT(*) INTO object_count FROM ALL_OBJECTS\n    WHERE OWNER = {owner} AND OBJECT_NAME = {name} AND OBJECT_TYPE = '{kind}';\n  IF object_count > 0 THEN EXECUTE IMMEDIATE {statement}; END IF;\nEND;\n/"
-        );
-    }
-    format!(
-        "BEGIN\n  EXECUTE IMMEDIATE {statement};\nEXCEPTION\n  WHEN OTHERS THEN\n    IF SQLCODE != -{missing_code} THEN RAISE; END IF;\nEND;\n/"
-    )
-}
-
-fn rewrite_export_declaration<'a>(
-    request: &DatabaseExportRequest,
-    database_type: DatabaseType,
-    ddl: &'a str,
-    name: &str,
-) -> Result<std::borrow::Cow<'a, str>, String> {
-    if request.omit_source_schema() {
-        crate::object_source_sql::omit_export_source_schema(database_type, ddl, &request.schema, name)
-    } else {
-        Ok(std::borrow::Cow::Borrowed(ddl))
-    }
-}
-
-async fn write_requested_object_grants(
-    file: &mut DatabaseExportWriter,
-    reader: Option<&OracleExportGrantReader<'_>>,
-    request: &DatabaseExportRequest,
-    name: &str,
-    columns: bool,
-    warnings: &mut LenientExportErrors,
-) -> Result<(), String> {
-    let Some(reader) = reader else { return Ok(()) };
-    let grants =
-        await_export_operation(&request.export_id, Box::pin(reader.read(name, columns, request.output_schema())))
-            .await
-            .map_err(|error| {
-                if error == EXPORT_CANCELLED_ERROR {
-                    error
-                } else {
-                    format!("Reading grants for {name}: {error}")
-                }
-            })?;
-    if !grants.complete {
-        writeln!(file, "-- Grant visibility is limited to grants visible to the export session.")
-            .map_err(|error| format!("Failed to write object grants: {error}"))?;
-        warnings.record(format!("Grant visibility is limited for {name}"));
-    }
-    for statement in grants.statements {
-        writeln!(file, "{statement}").map_err(|error| format!("Failed to write object grants: {error}"))?;
-    }
-    Ok(())
-}
-
-fn build_request_object_source_sql(
-    database_type: DatabaseType,
-    object_type: &ObjectSourceKind,
-    name: &str,
-    source: &str,
-    request: &DatabaseExportRequest,
-) -> Result<String, String> {
-    let normalized;
-    let source = if request.omit_source_schema() && crate::data::transfer::is_mysql_family_target(&database_type) {
-        normalized = crate::data::transfer::strip_mysql_definer(source);
-        &normalized
-    } else {
-        source
-    };
-    let source = if matches!(object_type, ObjectSourceKind::View | ObjectSourceKind::MaterializedView)
-        && !source.trim_start().get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("CREATE"))
-    {
-        std::borrow::Cow::Borrowed(source)
-    } else if matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-        && matches!(
-            object_type,
-            ObjectSourceKind::View
-                | ObjectSourceKind::MaterializedView
-                | ObjectSourceKind::Procedure
-                | ObjectSourceKind::Function
-                | ObjectSourceKind::Sequence
-                | ObjectSourceKind::Package
-                | ObjectSourceKind::PackageBody
-        )
-        && !request.omit_source_schema()
-        && (request.sql_options.is_some() || request.object_output.is_some() || request.drop_table_if_exists)
-    {
-        crate::object_source_sql::qualify_export_source_schema(database_type, source, request.output_schema(), name)?
-    } else {
-        rewrite_export_declaration(request, database_type, source, name)?
-    };
-    let source = build_database_export_object_source_sql(
-        database_type,
-        object_type,
-        name,
-        &source,
-        request.output_schema(),
-        request.drop_table_if_exists,
-    );
-    if !request.drop_table_if_exists
-        || source.is_empty()
-        || !matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-    {
-        return Ok(source);
-    }
-    let (kind, missing_code) = match object_type {
-        ObjectSourceKind::View => ("VIEW", 942),
-        ObjectSourceKind::Procedure => ("PROCEDURE", 4043),
-        ObjectSourceKind::Function => ("FUNCTION", 4043),
-        ObjectSourceKind::Sequence => ("SEQUENCE", 2289),
-        ObjectSourceKind::Package => ("PACKAGE", 4043),
-        ObjectSourceKind::PackageBody => ("PACKAGE BODY", 4043),
-        _ => return Ok(source),
-    };
-    Ok(format!(
-        "{}\n{source}",
-        oracle_export_drop_sql(database_type, kind, name, request.output_schema(), missing_code)
-    ))
+    format!("DROP TABLE IF EXISTS {}{};", crate::transfer::qualified_table(table_name, schema, db_type, None), cascade)
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -7727,7 +7081,6 @@ mod tests {
             file_path: scratch_dir.join("should-not-exist.sql").to_string_lossy().into_owned(),
             selected_tables: Vec::new(),
             selected_objects: None,
-            exact_object_selection: false,
             excluded_tables: Vec::new(),
             include_structure: false,
             include_data: true,
@@ -7745,8 +7098,6 @@ mod tests {
             snapshot_session_id: None,
             batch_size: 100,
             split_max_mb: None,
-            object_output: None,
-            sql_options: None,
             row_limit_per_table: Some(0),
             row_limit_sort_column: None,
             row_limit_sort_descending: false,
@@ -7974,7 +7325,6 @@ mod tests {
             file_path: "export.sql".to_string(),
             selected_tables,
             selected_objects: None,
-            exact_object_selection: false,
             excluded_tables: Vec::new(),
             include_structure,
             include_data,
@@ -7991,43 +7341,11 @@ mod tests {
             snapshot_session_id: None,
             batch_size: 1000,
             split_max_mb: None,
-            object_output: None,
-            sql_options: None,
             row_limit_per_table: None,
             row_limit_sort_column: None,
             row_limit_sort_descending: false,
             preserve_original_language: false,
         }
-    }
-
-    #[test]
-    fn oracle_dictionary_export_drop_and_create_use_the_same_target() {
-        let source = "PROCEDURE P AS BEGIN APP.HELPER; END;";
-        let mut request = export_request(true, false, true, Vec::new());
-        request.schema = "APP".to_owned();
-        let render = |request: &DatabaseExportRequest| {
-            super::build_request_object_source_sql(
-                DatabaseType::Oracle,
-                &super::ObjectSourceKind::Procedure,
-                "P",
-                source,
-                request,
-            )
-            .unwrap()
-        };
-        assert!(render(&request).starts_with("CREATE OR REPLACE PROCEDURE P "));
-        request.drop_table_if_exists = true;
-        request.sql_options = Some(super::DatabaseExportSqlOptions::default());
-        let native = render(&request);
-        assert!(native.contains("DROP PROCEDURE \"APP\".\"P\""));
-        assert!(native.contains("CREATE OR REPLACE PROCEDURE \"APP\".P "));
-        assert!(native.contains("BEGIN APP.HELPER; END;"));
-
-        request.sql_options.as_mut().unwrap().omit_source_schema = true;
-        let portable = render(&request);
-        assert!(portable.contains("DROP PROCEDURE \"P\""));
-        assert!(portable.contains("CREATE OR REPLACE PROCEDURE P "));
-        assert!(portable.contains("BEGIN APP.HELPER; END;"));
     }
 
     #[test]
@@ -8431,141 +7749,11 @@ mod tests {
         ];
         for (name, sequence, owner, selected_tables, include_objects, selected_sequences, expected) in cases {
             assert_eq!(
-                exports_postgres_sequence(
-                    sequence,
-                    owner,
-                    selected_tables,
-                    &none,
-                    true,
-                    include_objects,
-                    selected_sequences,
-                ),
+                exports_postgres_sequence(sequence, owner, selected_tables, &none, include_objects, selected_sequences),
                 expected,
                 "{name}"
             );
         }
-    }
-
-    #[test]
-    fn object_file_sequence_collection_matches_the_plan_and_writer() {
-        use super::{
-            exports_postgres_sequence, exports_standalone_sequence_objects, lists_postgres_export_sequences,
-            plan_selected_export_objects, DatabaseExportObjectDestination, DatabaseExportObjectOutput, ExportFileRole,
-            ObjectExportDestination, ObjectExportWriter,
-        };
-        use std::collections::HashSet;
-
-        let output = DatabaseExportObjectOutput {
-            destination: DatabaseExportObjectDestination::Directory,
-            merge_package_body: false,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        for db_type in [DatabaseType::Oracle, DatabaseType::Sundb] {
-            let mut request = export_request(true, false, false, Vec::new());
-            assert!(exports_standalone_sequence_objects(&request, db_type));
-            request.object_output = Some(output);
-            let mut collected = vec![selected_object("TABLE", "orders", None)];
-            if exports_standalone_sequence_objects(&request, db_type) {
-                collected.push(selected_object("SEQUENCE", "invoice_seq", None));
-            }
-            let plan = plan_selected_export_objects(&request, output, &collected).unwrap();
-            assert_eq!(plan.len(), 1);
-            let root = tempfile::tempdir_in(directory.path()).unwrap();
-            let mut writer = ObjectExportWriter::new(ObjectExportDestination::Directory(root.path()), &plan).unwrap();
-            for object in collected {
-                writer.select_object(&object.object_type, &object.name, None, ExportFileRole::Definition).unwrap();
-                writer.write_all(b"object DDL").unwrap();
-            }
-            writer.finish(|| false, |_| Ok(())).unwrap();
-        }
-
-        let mut request = export_request(false, false, true, Vec::new());
-        assert!(!lists_postgres_export_sequences(&request, &[], None));
-        request.object_output = Some(output);
-        assert!(lists_postgres_export_sequences(&request, &[], None));
-        let mut owned = postgres_sequence("orders_id_seq");
-        owned.owner_table = Some("orders".into());
-        let standalone =
-            PostgresExportSequence { owner_table: None, owner_column: None, ..postgres_sequence("invoice_seq") };
-        let no_tables = HashSet::new();
-        let sequences = [standalone, owned]
-            .into_iter()
-            .filter(|sequence| {
-                exports_postgres_sequence(
-                    &sequence.name,
-                    sequence.owner_table.as_deref(),
-                    &no_tables,
-                    &no_tables,
-                    request.include_structure,
-                    request.include_objects,
-                    None,
-                )
-            })
-            .collect::<Vec<_>>();
-        let collected =
-            sequences.iter().map(|sequence| selected_object("SEQUENCE", &sequence.name, None)).collect::<Vec<_>>();
-        let plan = plan_selected_export_objects(&request, output, &collected).unwrap();
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].objects, [selected_object("SEQUENCE", "invoice_seq", None)]);
-        let counts = DatabaseExportObjectCounts { sequences: sequences.len(), ..Default::default() };
-        assert_eq!(database_export_total_objects(&request, &counts), 1);
-        let mut writer = ObjectExportWriter::new(ObjectExportDestination::Directory(directory.path()), &plan).unwrap();
-        for sequence in &sequences {
-            writer.select_object("SEQUENCE", &sequence.name, None, ExportFileRole::Definition).unwrap();
-            writeln!(writer, "{};", generate_postgres_sequence_create_ddl(sequence, request.output_schema())).unwrap();
-        }
-        writer.finish(|| false, |_| Ok(())).unwrap();
-        assert!(std::fs::read_to_string(directory.path().join(&plan[0].path)).unwrap().contains("invoice_seq"));
-    }
-
-    #[tokio::test]
-    async fn whole_schema_object_files_plan_bundled_package_bodies_from_source() {
-        use super::{
-            plan_selected_export_objects, read_unlisted_package_sources, DatabaseExportObjectDestination,
-            DatabaseExportObjectOutput,
-        };
-        let packages = [
-            routine_object("PACKAGE", "p", None),
-            routine_object("PACKAGE", "spec_only", None),
-            routine_object("PACKAGE", "listed", None),
-        ];
-        let mut bodies = vec![routine_object("PACKAGE_BODY", "listed", None)];
-        let spec = "CREATE OR REPLACE PACKAGE p AS\n  x NUMBER;\nEND p;";
-        let body = "CREATE OR REPLACE PACKAGE BODY p AS\nBEGIN NULL; END p;";
-        let mut calls = Vec::new();
-        let sources = read_unlisted_package_sources(&packages, &mut bodies, |name, _| {
-            let source = if name == "p" { format!("{spec}\n/\n{body}") } else { spec.replace(" p", " spec_only") };
-            calls.push(name);
-            std::future::ready(Ok(source))
-        })
-        .await
-        .unwrap();
-        assert_eq!(calls, ["p", "spec_only"]);
-        assert_eq!(bodies.iter().map(|object| object.name.as_str()).collect::<Vec<_>>(), ["listed", "p"]);
-        let (cached_spec, cached_body) = crate::object_source_sql::split_package_spec_and_body(&sources["p"]);
-        assert_eq!(cached_spec, spec);
-        assert_eq!(cached_body, Some(body));
-
-        let objects = packages
-            .iter()
-            .chain(&bodies)
-            .map(|object| selected_object(&object.object_type, &object.name, object.signature.as_deref()))
-            .collect::<Vec<_>>();
-        let mut request = export_request(false, false, true, Vec::new());
-        let mut output =
-            DatabaseExportObjectOutput { destination: DatabaseExportObjectDestination::Zip, merge_package_body: false };
-        request.object_output = Some(output);
-        let separate = plan_selected_export_objects(&request, output, &objects).unwrap();
-        assert!(separate.iter().any(|file| file.path.ends_with(".p-body.sql")));
-        assert!(!separate.iter().any(|file| file.path.ends_with(".spec_only-body.sql")));
-        output.merge_package_body = true;
-        request.object_output = Some(output);
-        let merged = plan_selected_export_objects(&request, output, &objects).unwrap();
-        let bundled = merged.iter().find(|file| file.path.ends_with(".p.sql")).unwrap();
-        assert_eq!(
-            bundled.objects,
-            [selected_object("PACKAGE", "p", None), selected_object("PACKAGE_BODY", "p", None)]
-        );
     }
 
     #[test]
@@ -8632,46 +7820,6 @@ mod tests {
         assert!(is_oracle_identity_sequence("ISEQ$$_115126"));
         assert!(!is_oracle_identity_sequence("ORDER_SEQ"));
         assert!(!is_oracle_identity_sequence("iseq$$_custom"));
-    }
-
-    #[test]
-    fn exact_object_selection_is_independent_of_output_organization() {
-        use super::{
-            exports_schema_wide_objects, exports_standalone_sequence_objects, DatabaseExportObjectDestination,
-            DatabaseExportObjectKind, DatabaseExportObjectOutput,
-        };
-
-        for (split_max_mb, object_output) in [
-            (None, None),
-            (Some(1), None),
-            (
-                None,
-                Some(DatabaseExportObjectOutput {
-                    destination: DatabaseExportObjectDestination::Zip,
-                    merge_package_body: false,
-                }),
-            ),
-        ] {
-            let mut request = object_selection_request(vec![
-                selected_object("PACKAGE", "P", None),
-                selected_object("SEQUENCE", "S", None),
-                selected_object("TRIGGER", "T", None),
-                selected_object("EVENT", "E", None),
-            ]);
-            request.exact_object_selection = true;
-            request.split_max_mb = split_max_mb;
-            request.object_output = object_output;
-            assert!(exports_schema_wide_objects(&request));
-            assert!(exports_standalone_sequence_objects(&request, DatabaseType::OceanbaseOracle));
-            let selection = super::DatabaseExportSelection::from_request(&request);
-            assert!(selection.includes_object(DatabaseExportObjectKind::Package, &routine_object("PACKAGE", "P", None)));
-            assert!(!selection
-                .includes_object(DatabaseExportObjectKind::PackageBody, &routine_object("PACKAGE_BODY", "P", None)));
-            assert!(selection.includes_object(DatabaseExportObjectKind::Trigger, &routine_object("TRIGGER", "T", None)));
-            assert!(!selection
-                .includes_object(DatabaseExportObjectKind::Trigger, &routine_object("TRIGGER", "OTHER", None)));
-            assert!(selection.includes_object(DatabaseExportObjectKind::Event, &routine_object("EVENT", "E", None)));
-        }
     }
 
     #[test]
@@ -9020,25 +8168,6 @@ mod tests {
     }
 
     #[test]
-    fn postgres_deferred_exports_keep_target_qualifiers_consistent() {
-        let ddl = r#"CREATE TABLE "app"."orders" (
-  "id" integer,
-  CONSTRAINT orders_fk FOREIGN KEY ("id") REFERENCES "other"."customers" ("id")
-);
-CREATE INDEX "app"."orders_idx" ON ONLY "app"."orders" ("id");
-CREATE TRIGGER audit_order AFTER INSERT ON "app"."orders" FOR EACH ROW EXECUTE FUNCTION "app"."audit"();"#;
-        let ddl =
-            crate::object_source_sql::omit_export_table_schema(DatabaseType::Postgres, ddl, "app", "orders").unwrap();
-        let (ddl, indexes, triggers) = super::split_postgres_export_table_ddl(&ddl, DatabaseType::Postgres);
-        let (ddl, foreign_keys) = super::extract_postgres_deferred_foreign_keys(&ddl, "", "orders");
-        assert!(ddl.contains("CREATE TABLE \"orders\""));
-        assert!(indexes[0].contains("CREATE INDEX \"orders_idx\" ON ONLY \"orders\""));
-        assert!(triggers[0].contains("ON \"orders\" FOR EACH ROW EXECUTE FUNCTION \"app\".\"audit\"()"));
-        assert!(foreign_keys[0].starts_with("ALTER TABLE \"orders\""));
-        assert!(foreign_keys[0].contains("REFERENCES \"other\".\"customers\""));
-    }
-
-    #[test]
     fn postgres_export_defers_inline_foreign_keys_to_file_tail_statements() {
         let ddl = "CREATE TABLE \"public\".\"child_versions\" (\n  \"id\" uuid NOT NULL,\n  \"parent_id\" uuid NOT NULL,\n  CONSTRAINT \"child_versions_pkey\" PRIMARY KEY (id),\n  CONSTRAINT \"fk_child_parent\" FOREIGN KEY (\"parent_id\") REFERENCES \"public\".\"parent_entities\"(\"id\")\n);";
 
@@ -9114,25 +8243,6 @@ CREATE TRIGGER audit_order AFTER INSERT ON "app"."orders" FOR EACH ROW EXECUTE F
             vec![
                 "ALTER TABLE \"inventory\".\"orders\" ADD CONSTRAINT \"orders_product_fk\" FOREIGN KEY (\"product_id\") REFERENCES \"inventory\".\"products\"(\"id\");".to_string()
             ]
-        );
-    }
-
-    #[test]
-    fn postgres_export_defers_portable_partition_foreign_keys_to_the_child() {
-        let ddl = r#"CREATE TABLE "root" ("id" integer) PARTITION BY RANGE ("id");
-CREATE TABLE "child" PARTITION OF "root" (
-  CONSTRAINT child_fk FOREIGN KEY ("id") REFERENCES "other"."lookup" ("id")
-) FOR VALUES FROM (0) TO (10);"#;
-        let (stripped, deferred) = extract_postgres_deferred_foreign_keys(ddl, "", "root");
-
-        assert_eq!(
-            stripped,
-            r#"CREATE TABLE "root" ("id" integer) PARTITION BY RANGE ("id");
-CREATE TABLE "child" PARTITION OF "root" FOR VALUES FROM (0) TO (10);"#
-        );
-        assert_eq!(
-            deferred,
-            [r#"ALTER TABLE "child" ADD CONSTRAINT child_fk FOREIGN KEY ("id") REFERENCES "other"."lookup" ("id");"#]
         );
     }
 
@@ -9466,18 +8576,6 @@ CREATE TABLE "child" PARTITION OF "root" FOR VALUES FROM (0) TO (10);"#
     }
 
     #[test]
-    fn oracle_family_drop_table_handles_only_missing_tables() {
-        let oracle = drop_table_if_exists_sql("customer's table", "APP", &DatabaseType::Oracle);
-        assert!(oracle.contains("EXECUTE IMMEDIATE 'DROP TABLE \"APP\".\"customer''s table\"';"));
-        assert!(oracle.contains("IF SQLCODE != -942 THEN RAISE; END IF;"));
-        let oceanbase = drop_table_if_exists_sql("customer's table", "", &DatabaseType::OceanbaseOracle);
-        assert!(oceanbase.contains("OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND OBJECT_NAME = 'customer''s table' AND OBJECT_TYPE = 'TABLE'"));
-        assert!(oceanbase
-            .contains("IF object_count > 0 THEN EXECUTE IMMEDIATE 'DROP TABLE \"customer''s table\"'; END IF;"));
-        assert!(oracle.ends_with("END;\n/") && oceanbase.ends_with("END;\n/"));
-    }
-
-    #[test]
     fn mysql_export_adds_drop_if_exists_for_views_and_escapes_names() {
         let sql = build_database_export_object_source_sql(
             DatabaseType::Mysql,
@@ -9724,10 +8822,7 @@ CREATE TABLE "child" PARTITION OF "root" FOR VALUES FROM (0) TO (10);"#
             Some("text".into()),
         ];
         let sql = database_export_select_sql(&columns, &types, "places", "public", &DatabaseType::Postgres);
-        assert_eq!(
-            sql,
-            "SELECT \"id\", 'DBX_PG_EWKB:' || \"shape\"\"quoted\"::text, 'DBX_PG_EWKB:' || \"location\"::text, \"label\" FROM \"public\".\"places\""
-        );
+        assert_eq!(sql, "SELECT \"id\", 'DBX_PG_EWKB:' || \"shape\"\"quoted\"::text, 'DBX_PG_EWKB:' || \"location\"::text, \"label\" FROM \"public\".\"places\"");
         let paged = crate::transfer::keyset_pagination_sql_with_identifier_quote(
             &columns,
             "places",

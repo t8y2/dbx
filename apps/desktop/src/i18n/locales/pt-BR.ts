@@ -11717,6 +11717,10 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    dataGridStructuralColumnColors: "Cor de fundo das colunas estruturais",
+    dataGridStructuralColumnColorsDescription: "Colore a coluna inteira conforme a definição da coluna na página de dados da tabela e nos resultados de consulta com metadados de colunas resolvidos. Quando duas regras se aplicam ao mesmo tempo, a cor da chave primária prevalece.",
+    dataGridPrimaryKeyColumnColor: "Coluna de chave primária",
+    dataGridNotNullColumnColor: "Coluna não nula (NOT NULL)",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

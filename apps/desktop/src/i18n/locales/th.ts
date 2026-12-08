@@ -13279,6 +13279,10 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "ไปยังตำแหน่งที่แก้ไขล่าสุด",
     shortcutToggleLineCommentAndAdvance: "สลับคอมเมนต์บรรทัดและย้ายไปยังบรรทัดถัดไป",
     mcpToolQuery: "ดำเนินการคิวรี SQL แบบอ่านอย่างเดียว",
+    dataGridStructuralColumnColors: "สีพื้นหลังคอลัมน์โครงสร้าง",
+    dataGridStructuralColumnColorsDescription: "ในหน้าแสดงข้อมูลตารางและผลลัพธ์คิวรีที่มีเมทาดาทาคอลัมน์ที่แยกวิเคราะห์แล้ว ให้ระบายสีทั้งคอลัมน์ตามคำจำกัดความของคอลัมน์ เมื่อตรงตามกฎทั้งสองข้อพร้อมกัน ให้ใช้สีของคีย์หลักเป็นหลัก",
+    dataGridPrimaryKeyColumnColor: "คอลัมน์คีย์หลัก",
+    dataGridNotNullColumnColor: "คอลัมน์ที่ไม่เป็นค่าว่าง (NOT NULL)",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

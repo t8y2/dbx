@@ -9695,6 +9695,10 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Seçimin hərf registrini dəyiş",
     shortcutConvertNamingStyle: "Adlandırma üslubunu dəyiş",
     shortcutExPasteSqlInCondition: "ExPaste: IN şərti kimi yerləşdir",
+    dataGridStructuralColumnColors: "Struktur sütunların fon rəngi",
+    dataGridStructuralColumnColorsDescription: "Cədvəl məlumatları səhifəsində və təhlil edilmiş sütun metaməlumatları olan sorğu nəticələrində bütün sütunu sütun tərifinə uyğun olaraq rəngləndirin. Eyni anda hər iki qayda təmin edildikdə, əsas açarın rəngi əsas götürülür.",
+    dataGridPrimaryKeyColumnColor: "Əsas açar sütunu",
+    dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

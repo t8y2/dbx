@@ -11881,6 +11881,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "打开 Schema 选择器",
     shortcutNavigateTabHistoryBack: "全局后退",
     shortcutTabSwitcher: "标签页切换器（按住显示，松开切换）",
+    shortcutTabSwitcherReverseHint: "反向切换：{shortcut}",
     shortcutNavigateTabHistoryForward: "全局前进",
     shortcutSwitchToPreviousTab: "切换到左侧标签页",
     shortcutSwitchToNextTab: "切换到右侧标签页",

@@ -280,7 +280,7 @@ import {
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
-import { eventToModifierOnlyShortcut, eventToShortcut } from "@/lib/editor/keyboardShortcuts";
+import { eventToModifierOnlyShortcut, eventToShortcut, tabSwitcherReverseShortcut } from "@/lib/editor/keyboardShortcuts";
 import { shortcutRecorderAction } from "@/lib/editor/shortcutRecorder";
 import {
   SHORTCUT_DEFINITIONS,
@@ -2811,6 +2811,12 @@ const formatterEditorShortcutIds: ShortcutActionId[] = [
   "unfoldAll",
 ];
 const formatterEditorShortcutDefinitions = computed(() => formatterEditorShortcutIds.map((id) => SHORTCUT_DEFINITIONS.find((definition) => definition.id === id)).filter((definition): definition is (typeof SHORTCUT_DEFINITIONS)[number] => !!definition));
+function shortcutReverseHint(definition: ShortcutDefinition): string {
+  if (definition.id !== "tabSwitcher") return "";
+  const reverse = tabSwitcherReverseShortcut(editShortcuts.value.tabSwitcher);
+  return reverse ? formatShortcutPill(reverse) : "";
+}
+
 const filteredShortcutDefinitions = computed(() => {
   const query = shortcutSearchQuery.value.trim().toLowerCase();
   if (!query) return SHORTCUT_DEFINITIONS;
@@ -2821,6 +2827,8 @@ const filteredShortcutDefinitions = computed(() => {
     const scope = t(shortcutScopeLabelKey(definition.scope));
     const shortcut = formatShortcutPill(editShortcuts.value[definition.id]);
     if (normalizeShortcutSearch(shortcut).includes(shortcutQuery)) return true;
+    const reverseShortcut = shortcutReverseHint(definition);
+    if (reverseShortcut && normalizeShortcutSearch(reverseShortcut).includes(shortcutQuery)) return true;
     return [definition.id, t(definition.labelKey), scope].some((value) => value.toLowerCase().includes(query));
   });
 });
@@ -12393,6 +12401,9 @@ onUnmounted(() => {
                               </span>
                             </LightTooltip>
                           </div>
+                          <p v-if="shortcutReverseHint(definition)" class="mt-1 truncate text-[11px] text-muted-foreground" data-shortcut-reverse-hint>
+                            {{ t("settings.shortcutTabSwitcherReverseHint", { shortcut: shortcutReverseHint(definition) }) }}
+                          </p>
                         </div>
                         <div class="settings-shortcut-actions min-w-0 text-right">
                           <div class="settings-shortcut-controls flex items-center justify-end gap-1.5">

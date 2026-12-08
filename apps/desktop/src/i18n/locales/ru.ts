@@ -12000,6 +12000,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Открыть выбор схемы",
     shortcutNavigateTabHistoryBack: "Назад по навигации",
     shortcutTabSwitcher: "Переключатель вкладок (удерживайте, чтобы показать, отпустите, чтобы переключиться)",
+    shortcutTabSwitcherReverseHint: "В обратном порядке: {shortcut}",
     shortcutNavigateTabHistoryForward: "Вперёд по навигации",
     shortcutSwitchToPreviousTab: "Переключиться на предыдущую вкладку",
     shortcutSwitchToNextTab: "Переключиться на следующую вкладку",

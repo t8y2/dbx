@@ -9671,6 +9671,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Buka pemilih skema",
     shortcutNavigateTabHistoryBack: "Navigasi mundur",
     shortcutTabSwitcher: "Pengalih tab (tahan untuk menampilkan, lepas untuk beralih)",
+    shortcutTabSwitcherReverseHint: "Mundur: {shortcut}",
     shortcutNavigateTabHistoryForward: "Navigasi maju",
     shortcutSwitchToPreviousTab: "Beralih ke tab sebelumnya",
     shortcutSwitchToNextTab: "Beralih ke tab berikutnya",

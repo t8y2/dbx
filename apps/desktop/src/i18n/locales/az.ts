@@ -8846,6 +8846,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Sxem seçicisini aç",
     shortcutNavigateTabHistoryBack: "Qlobal geri",
     shortcutTabSwitcher: "Vərəq dəyişdiricisi (göstərmək üçün basılı saxla, keçmək üçün burax)",
+    shortcutTabSwitcherReverseHint: "Əks istiqamət: {shortcut}",
     shortcutNavigateTabHistoryForward: "Qlobal irəli",
     shortcutSwitchToPreviousTab: "Əvvəlki vərəqə keç",
     shortcutSwitchToNextTab: "Növbəti vərəqə keç",

@@ -13,6 +13,8 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import { openSidebarDangerDialog } from "@/lib/sidebar/sidebarDangerDialog";
 import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";
 import { canClearDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
+import DatabaseDdlDialog from "@/components/objects/DatabaseDdlDialog.vue";
 import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDialect";
 import { objectBrowserTargetForNamespaceRow } from "@/lib/database/objectBrowserTarget";
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
@@ -305,16 +307,16 @@ function databaseContextMenuItems(row: DatabaseRow): ContextMenuItem[] {
     [
       ...(usesLightweightMysqlBrowser(props.connection) ? [capacityItem] : []),
       { sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: () => openDatabase(row.name), icon: Database },
-      {
-        sidebarActionId: "contextMenu.viewDdl",
-        label: t("contextMenu.viewDdl"),
-        action: () => {
-          const dbType = props.connection.db_type;
-          const sql = dbType === "mysql" ? `SHOW CREATE DATABASE \`${row.name.replaceAll("`", "``")}\`;` : `-- ${row.name}\n-- Database DDL is not available for this driver.`;
-          queryStore.createTab(props.connection.id, target.database, `${row.name} - ${t("contextMenu.viewDdl")}`, "query", target.schema, sql, undefined, { forceNew: true });
-        },
-        icon: Copy,
-      },
+      ...(supportsShowCreateDatabase(props.connection)
+        ? [
+            {
+              sidebarActionId: "contextMenu.viewDdl",
+              label: t("contextMenu.viewDdl"),
+              action: () => openDatabaseDdl({ database: target.database, schema: target.schema }),
+              icon: Copy,
+            },
+          ]
+        : []),
       {
         sidebarActionId: "contextMenu.newQuery",
         label: t("contextMenu.newQuery"),
@@ -353,6 +355,22 @@ function removeUnsupportedDatabaseItems(items: ContextMenuItem[]): ContextMenuIt
 
 function openDatabaseFromSidebar(node: TreeNode) {
   if (node.database) openDatabase(node.database);
+}
+
+const databaseDdlTarget = ref<{ database: string; catalog?: string; schema?: string } | null>(null);
+const databaseDdlOpen = ref(false);
+
+function openDatabaseDdl(target: { database: string; catalog?: string; schema?: string }) {
+  databaseDdlTarget.value = target;
+  databaseDdlOpen.value = true;
+}
+
+watch(databaseDdlOpen, (open) => {
+  if (!open) databaseDdlTarget.value = null;
+});
+
+function openSidebarDatabaseDdl(node: TreeNode) {
+  if (node.database) openDatabaseDdl({ database: node.database, catalog: node.catalog, schema: node.schema });
 }
 
 function openSidebarTableStructure(node: TreeNode) {
@@ -1138,9 +1156,11 @@ defineExpose({ focusSearch, refresh });
       @open-danger-dialog="openSidebarDangerDialog"
       @open-data="openDatabaseFromSidebar"
       @open-ddl="openDatabaseFromSidebar"
+      @open-database-ddl="openSidebarDatabaseDdl"
       @peek-structure="openSidebarTableStructure"
       @open-dialog-controller="sidebarDialogController = $event"
     />
+    <DatabaseDdlDialog v-if="databaseDdlTarget" v-model:open="databaseDdlOpen" :connection-id="connection.id" :database="databaseDdlTarget.database" :catalog="databaseDdlTarget.catalog" :schema="databaseDdlTarget.schema" />
     <SidebarTreeItemDialogs v-if="sidebarDialogController" :controller="sidebarDialogController" @closed="sidebarDialogController = null" />
     <TableStructurePeekDialog
       v-if="tableStructureTarget"

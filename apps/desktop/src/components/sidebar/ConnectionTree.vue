@@ -123,7 +123,7 @@ import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion
 import { openSidebarDangerDialog } from "@/lib/sidebar/sidebarDangerDialog";
 import { resetSidebarTreeDialogState } from "./sidebarTreeDialogState";
 import type { OracleTriggerSqlBinding } from "@/lib/database/oracleTriggerSql";
-import { SidebarDdlViewDialog, SidebarElasticsearchIndexMetadataDialog, SidebarObjectSourceDialog, SidebarPostgresSequenceDialog, SidebarProcedureExecutionDialog, SidebarVisibleNacosNamespacesDialog } from "./sidebarAsyncDialogs";
+import { SidebarDatabaseDdlDialog, SidebarDdlViewDialog, SidebarElasticsearchIndexMetadataDialog, SidebarObjectSourceDialog, SidebarPostgresSequenceDialog, SidebarProcedureExecutionDialog, SidebarVisibleNacosNamespacesDialog } from "./sidebarAsyncDialogs";
 import { sortConnectionListForDisplay } from "@/lib/sidebar/connectionListSort";
 import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
@@ -203,6 +203,8 @@ const sidebarTreeRuntime = createSidebarTreeRuntime();
 const sidebarTreeRuntimeInitialNode: TreeNode = { id: "__sidebar-runtime__", label: "", type: "connection-group" };
 const sidebarDdlTarget = ref<TreeNode | null>(null);
 const sidebarDdlOpen = ref(false);
+const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
+const sidebarDatabaseDdlOpen = ref(false);
 const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
@@ -1989,7 +1991,17 @@ async function focusSidebarTreeNode(nodeId: string) {
 }
 
 function sidebarDialogOpen(): boolean {
-  return sidebarMenuPreferencesOpen.value || sidebarDdlOpen.value || sidebarElasticsearchIndexMetadataOpen.value || sidebarObjectSourceOpen.value || sidebarPostgresSequenceOpen.value || sidebarProcedureOpen.value || sidebarVisibleNacosNamespacesOpen.value || sidebarTableNameFilterOpen.value;
+  return (
+    sidebarMenuPreferencesOpen.value ||
+    sidebarDdlOpen.value ||
+    sidebarDatabaseDdlOpen.value ||
+    sidebarElasticsearchIndexMetadataOpen.value ||
+    sidebarObjectSourceOpen.value ||
+    sidebarPostgresSequenceOpen.value ||
+    sidebarProcedureOpen.value ||
+    sidebarVisibleNacosNamespacesOpen.value ||
+    sidebarTableNameFilterOpen.value
+  );
 }
 
 function restoreSidebarTreeFocusAfterDialog(nodeId: string | null | undefined) {
@@ -2613,6 +2625,7 @@ async function openSidebarEventTriggerDetails(node: TreeNode) {
 function beginSidebarAction(): number {
   sidebarActionGeneration += 1;
   sidebarDdlOpen.value = false;
+  sidebarDatabaseDdlOpen.value = false;
   sidebarElasticsearchIndexMetadataOpen.value = false;
   sidebarObjectSourceOpen.value = false;
   sidebarPostgresSequenceOpen.value = false;
@@ -2622,6 +2635,7 @@ function beginSidebarAction(): number {
   sidebarVisibleNacosNamespacesOpen.value = false;
   sidebarTableNameFilterOpen.value = false;
   sidebarDdlTarget.value = null;
+  sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sidebarPostgresSequenceTarget.value = null;
@@ -2642,6 +2656,13 @@ function openSidebarDdl(node: TreeNode) {
   beginSidebarAction();
   sidebarDdlTarget.value = createSidebarActionTarget(node);
   sidebarDdlOpen.value = true;
+}
+
+function openSidebarDatabaseDdl(node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  beginSidebarAction();
+  sidebarDatabaseDdlTarget.value = createSidebarActionTarget(node);
+  sidebarDatabaseDdlOpen.value = true;
 }
 
 function openSidebarStructurePeek(node: TreeNode) {
@@ -2850,6 +2871,10 @@ async function refreshSidebarActionTarget() {
 
 watch(sidebarDdlOpen, (open) => {
   if (!open) sidebarDdlTarget.value = null;
+});
+
+watch(sidebarDatabaseDdlOpen, (open) => {
+  if (!open) sidebarDatabaseDdlTarget.value = null;
 });
 
 watch(sidebarElasticsearchIndexMetadataOpen, (open) => {
@@ -3356,6 +3381,7 @@ onUnmounted(() => {
   sidebarContextMenuTarget.value = null;
   sidebarContextMenuItems.value = [];
   sidebarDdlTarget.value = null;
+  sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sidebarPostgresSequenceTarget.value = null;
@@ -3402,6 +3428,7 @@ defineExpose({
       @search-toggle="onSearchToggle"
       @node-toggled="handleTreeNodeToggled"
       @open-ddl="openSidebarDdl"
+      @open-database-ddl="openSidebarDatabaseDdl"
       @peek-structure="openSidebarStructurePeek"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
@@ -3665,6 +3692,7 @@ defineExpose({
         {{ t("sidebar.disconnectAllActiveConnections") }}
       </Button>
     </div>
+    <SidebarDatabaseDdlDialog v-if="sidebarDatabaseDdlTarget" v-model:open="sidebarDatabaseDdlOpen" :connection-id="sidebarDatabaseDdlTarget.connectionId!" :database="sidebarDatabaseDdlTarget.database!" :catalog="sidebarDatabaseDdlTarget.catalog" :schema="sidebarDatabaseDdlTarget.schema" />
     <SidebarDdlViewDialog
       v-if="sidebarDdlTarget"
       v-model:open="sidebarDdlOpen"

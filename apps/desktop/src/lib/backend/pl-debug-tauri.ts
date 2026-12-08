@@ -206,6 +206,7 @@ export interface PlDebugStatus {
   exceptionBreakpoint?: boolean;
   capabilities?: Record<string, { status?: string; canAttempt?: boolean; message?: string; evidence?: string }>;
   breakpointRulesOwner?: "agent";
+  logicalBreakpointRestore?: boolean;
   breakpointRuleEvents?: Array<{ sequence: number; stopRevision: number; breakpointNumber: number; message?: string; warning?: string }>;
   sourceRef?: PlDebugSourceRef | null;
   sourceMappingState?: string;

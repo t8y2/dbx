@@ -154,6 +154,61 @@ func TestPLDebugRetainedCursorPagesAtLimit(t *testing.T) {
 	}
 }
 
+func TestPLDebugRetainedCursorKeepsWideCellAndFollowingPages(t *testing.T) {
+	wideText := strings.Repeat("中😀", 16000)
+	values := make([][]driver.Value, 151)
+	values[0] = []driver.Value{int64(1), []byte(wideText)}
+	for i := 1; i < len(values); i++ {
+		values[i] = []driver.Value{int64(i + 1), "after"}
+	}
+	rows := &plDebugTestCursorRows{values: values}
+	output := newPLDebugCursorOutput(true, &sql.NullInt64{Valid: true, Int64: 1})
+	output.paged, output.oci = true, rows
+	output.collect(context.Background(), &plDebugAllocation{}, plDebugCursorRetainedBytes)
+	if output.err != nil || !output.released || rows.closes != 1 {
+		t.Fatalf("capture did not release the cursor once: %+v", output)
+	}
+
+	var cache plDebugResultCache
+	ref, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+	if err != nil || ref["length"] != len(values) || ref["complete"] != true {
+		t.Fatalf("wide result lost its rows: %v, %v", ref, err)
+	}
+	generation, id := ref["generation"].(string), ref["resultId"].(string)
+	first, err := cache.page(generation, id, 0, plDebugCursorPageRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := first["rows"].([]json.RawMessage)
+	var cells []plDebugCursorCell
+	if err := json.Unmarshal(data[0], &cells); err != nil {
+		t.Fatal(err)
+	}
+	child := cells[1].ResultRef
+	if child["generation"] != generation || child["encoding"] != "utf16" || child["complete"] != true {
+		t.Fatalf("wide cell did not get a same-generation text reference: %v", child)
+	}
+	var got strings.Builder
+	for offset := 0; ; {
+		page, err := cache.page(generation, child["resultId"].(string), offset, 32000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.WriteString(page["data"].(string))
+		if page["eof"] == true {
+			break
+		}
+		offset = page["nextOffset"].(int)
+	}
+	if got.String() != wideText {
+		t.Fatal("retained cell was truncated or corrupted")
+	}
+	next, err := cache.page(generation, id, first["nextOffset"].(int), plDebugCursorPageRows)
+	if err != nil || next["eof"] != true || len(next["rows"].([]json.RawMessage)) != 51 {
+		t.Fatalf("later page was lost: %v, %v", next, err)
+	}
+}
+
 func TestPLDebugRetainedCursorDistinguishesUnopenedAndReadFailure(t *testing.T) {
 	unopened := sql.NullInt64{Valid: true, Int64: 0}
 	output := newPLDebugCursorOutput(false, &unopened)

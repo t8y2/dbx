@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -139,9 +140,13 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 	if available < 0 {
 		return nil, errors.New("debugger result cache budget exhausted")
 	}
-	if cache.generation == "" {
+	// Publish the cursor and its nested values together. A row which does not
+	// fit must not leave readable orphan values in the existing result cache.
+	staged := *cache
+	staged.entries = staged.entries[:len(staged.entries):len(staged.entries)]
+	if staged.generation == "" {
 		var err error
-		cache.generation, err = plDebugResultToken()
+		staged.generation, err = plDebugResultToken()
 		if err != nil {
 			return nil, err
 		}
@@ -150,14 +155,34 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 	if err != nil {
 		return nil, err
 	}
-	length, bytes := 0, 0
-	for _, row := range captured.rows {
-		if bytes+len(row)+1 > available {
+	rows := make([]json.RawMessage, 0, len(captured.rows))
+rowLoop:
+	for rowIndex, capturedCells := range captured.rows {
+		used, count := staged.used, len(staged.entries)
+		cells := append([]plDebugCursorCell(nil), capturedCells...)
+		for column, cell := range cells {
+			if cell.payload == nil {
+				continue
+			}
+			ref, err := staged.retain(cell.payload, cell.binary, fmt.Sprintf("%s[%d][%d]", path, rowIndex, column))
+			if err != nil || ref["complete"] != true {
+				staged.used, staged.entries = used, staged.entries[:count]
+				break rowLoop
+			}
+			cells[column].ResultRef = ref
+		}
+		row, err := json.Marshal(cells)
+		if err != nil {
+			return nil, err
+		}
+		if staged.used-cache.used+len(row)+1 > available || len(row)+2 > plDebugCursorPageBytes {
+			staged.used, staged.entries = used, staged.entries[:count]
 			break
 		}
-		length++
-		bytes += len(row) + 1
+		staged.used += len(row) + 1
+		rows = append(rows, row)
 	}
+	length := len(rows)
 	truncated := captured.truncated || length < len(captured.rows)
 	complete := captured.reachedEOF && !captured.hasCellError && !truncated && readError == nil && released
 	state := "available"
@@ -165,7 +190,7 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 		state = "partial"
 	}
 	manifest := map[string]interface{}{
-		"generation": cache.generation, "resultId": id, "kind": "rows", "columns": captured.columns,
+		"generation": staged.generation, "resultId": id, "kind": "rows", "columns": captured.columns,
 		"length": length, "lengthUnit": "rows", "complete": complete, "truncated": truncated, "state": state, "errorPath": path,
 	}
 	if captured.hasCellError {
@@ -182,11 +207,12 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 	if err != nil {
 		return nil, err
 	}
-	if len(metadata) > reserve || bytes+len(metadata) > plDebugTypedResultBytes-cache.used {
+	if len(metadata) > reserve || len(metadata) > plDebugTypedResultBytes-staged.used {
 		return nil, errors.New("debugger cursor result metadata exceeds cache budget")
 	}
-	cache.used += bytes + len(metadata)
-	cache.entries = append(cache.entries, plDebugRetainedResult{manifest: manifest, rows: captured.rows[:length]})
+	staged.used += len(metadata)
+	staged.entries = append(staged.entries, plDebugRetainedResult{manifest: manifest, rows: rows})
+	*cache = staged
 	return plDebugCopyResultMap(manifest), nil
 }
 

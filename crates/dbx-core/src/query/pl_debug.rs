@@ -1506,7 +1506,7 @@ pub async fn pl_debug_operate_core(
 
 fn legacy_breakpoint_request(request: &PlDebugOperation) -> bool {
     let params = &request.params;
-    if ["registrationId", "sourceRefId", "sourceRevision", "nativeFrameId", "line", "rules"]
+    if ["registrationId", "sourceRefId", "sourceRevision", "nativeFrameId", "line", "rules", "logicalSource"]
         .iter()
         .any(|key| params.get(key).is_some())
     {

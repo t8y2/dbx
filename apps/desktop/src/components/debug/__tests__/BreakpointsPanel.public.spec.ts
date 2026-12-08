@@ -37,6 +37,7 @@ let loseResponse: boolean;
 let failInventory: boolean;
 let coreError: Record<string, unknown> | null;
 let nextSource: PlDebugSourceRef | null;
+let rejectChangedLogicalSource: boolean;
 const receipts = new Map<string, PlDebugReceipt>();
 const requests: Array<{ path: string; body: Record<string, any> }> = [];
 const source: PlDebugSourceRef = {
@@ -51,6 +52,7 @@ const source: PlDebugSourceRef = {
   owner: "Exact Owner",
   name: "Mixed.Name\n",
   objectId: "123",
+  namespace: 1,
   source: "PROCEDURE exact AS\nBEGIN NULL;\nEND;",
 };
 
@@ -95,6 +97,7 @@ beforeEach(() => {
   failCommand = loseResponse = failInventory = false;
   coreError = null;
   nextSource = null;
+  rejectChangedLogicalSource = false;
   requests.length = 0;
   receipts.clear();
   vi.stubGlobal(
@@ -130,14 +133,15 @@ beforeEach(() => {
       else if (path === "operation") result = body.operationId === "start" ? { serverEpoch: "epoch", sessionId: "session", operationId: "start", generation: 1, revision: 2, state: "succeeded", dispatched: true, result: snapshot, error: null } : receipts.get(body.operationId);
       else if (path === "operate") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1 };
-        if (!failCommand) {
+        const stale = body.params?.logicalSource !== undefined && rejectChangedLogicalSource;
+        if (!failCommand && !stale) {
           if (body.action === "set_breakpoints" && body.params.rules && body.params.registrationId) inventory = inventory.map((item) => (item.breakpointNumber === body.params.breakpointNumber && item.registrationId === body.params.registrationId ? { ...item, ...body.params.rules } : item));
           else if (body.action === "set_breakpoints")
             inventory.push({
               owned: true,
               registrationId: body.operationId,
-              sourceRefId: body.params.sourceRefId,
-              sourceRevision: body.params.sourceRevision,
+              sourceRefId: body.params.logicalSource ? `logical:${body.operationId}` : body.params.sourceRefId,
+              sourceRevision: body.params.logicalSource ? 1 : body.params.sourceRevision,
               breakpointNumber: 77 + inventory.length,
               line: body.params.line,
               nativeLine: body.params.line,
@@ -159,10 +163,10 @@ beforeEach(() => {
           operationId: body.operationId,
           generation: 1,
           revision: snapshot.revision,
-          state: failCommand ? "failed" : "succeeded",
-          dispatched: true,
-          result: coreError ? null : { ok: !failCommand, result: failCommand ? 77 : 0, message: failCommand ? "native breakpoint refused" : "", snapshot },
-          error: coreError,
+          state: failCommand || stale ? "failed" : "succeeded",
+          dispatched: !stale,
+          result: coreError || stale ? null : { ok: !failCommand, result: failCommand ? 77 : 0, message: failCommand ? "native breakpoint refused" : "", snapshot },
+          error: stale ? { code: "agent_call_failed", operationOutcome: "not_started", detail: { message: "logical breakpoint source changed; confirm its location again" } } : coreError,
         };
         receipts.set(body.operationId, result as PlDebugReceipt);
         if (loseResponse) {
@@ -209,6 +213,74 @@ it("restores verified same-source breakpoint settings against the new native ses
   expect(restored[0]?.body).toMatchObject({ action: "set_breakpoints", params: { sourceRefId: "reopened:target", sourceRevision: 2, nativeFrameId: 1, stopRevision: 1, line: 2, rules } });
   expect(store.breakpoints.find((entry) => entry.line === 2)).toMatchObject(rules);
   expect(store.nativeBreakpointLines).toEqual([2, 3]);
+});
+
+it("restores a different verified routine with its rules before the first resume", async () => {
+  snapshot = { ...snapshot, logicalBreakpointRestore: true };
+  store.publicSnapshot = snapshot;
+  store.status = { ...store.status!, logicalBreakpointRestore: true };
+  const rules = { condition: "n > 10", ignoreCount: 2, message: "callee" };
+  await store.toggleSourceBreakpoint(2);
+  await store.updateOwnedBreakpointRules(store.breakpoints[0]!, rules);
+
+  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
+  await store.resume();
+
+  const operations = writes().filter((call) => call.body.sessionId === "reopened");
+  expect(operations.map((call) => call.body.action)).toEqual(["set_breakpoints", "resume"]);
+  expect(operations[0]?.body.params).toEqual({
+    line: 2,
+    stopRevision: 1,
+    rules,
+    logicalSource: { owner: source.owner, name: source.name, objectId: source.objectId, objectType: source.objectType, namespace: 1, source: source.source, program: source.name },
+  });
+  const callee = { ...source, stopRevision: 8, id: "current:callee" };
+  store.status = { ...store.status!, sourceRef: callee, sourceMappingState: "verified" };
+  await store.refreshBreakpoints();
+  expect(store.nativeBreakpointLines).toEqual([2]);
+  const restoredRegistration = store.breakpoints[0]!.registrationId;
+  await store.toggleSourceBreakpoint(2);
+  expect(writes().at(-1)?.body).toMatchObject({ action: "delete_breakpoints", params: { registrationId: restoredRegistration } });
+});
+
+it("keeps a changed callee breakpoint available for explicit confirmation", async () => {
+  snapshot = { ...snapshot, logicalBreakpointRestore: true };
+  store.publicSnapshot = snapshot;
+  store.status = { ...store.status!, logicalBreakpointRestore: true };
+  await store.toggleSourceBreakpoint(2);
+  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
+  rejectChangedLogicalSource = true;
+  await store.resume();
+  expect(
+    writes()
+      .filter((call) => call.body.sessionId === "reopened")
+      .map((call) => call.body.action),
+  ).toEqual(["set_breakpoints", "resume"]);
+
+  const changedCallee = { ...source, stopRevision: 8, sourceRevision: 3, source: "PROCEDURE exact AS\nBEGIN OTHER_CALL;\nEND;" };
+  snapshot = { ...snapshot, sourceRef: changedCallee };
+  store.publicSnapshot = snapshot;
+  store.status = { ...store.status!, sourceRef: changedCallee, sourceMappingState: "verified" };
+  await store.refreshBreakpoints();
+  const saved = store.pendingNativeBreakpoints[0]!;
+  expect(saved.sourceChanged).toBe(true);
+  await store.restoreNativeBreakpoint(saved, () => true);
+  expect(writes().at(-1)?.body).toMatchObject({ action: "set_breakpoints", params: { line: 2, sourceRefId: changedCallee.id, sourceRevision: 3 } });
+});
+
+it("does not re-register a callee after recovering the same paused generation", async () => {
+  snapshot = { ...snapshot, logicalBreakpointRestore: true };
+  store.publicSnapshot = snapshot;
+  store.status = { ...store.status!, logicalBreakpointRestore: true };
+  await store.toggleSourceBreakpoint(2);
+  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
+  await store.restoreSameSourceBreakpoints();
+  store.publicSnapshot = null;
+  store.recoveryRequired = true;
+  await store.recover();
+  await store.refreshBreakpoints();
+  await store.restoreSameSourceBreakpoints();
+  expect(writes().filter((call) => call.body.sessionId === "reopened" && call.body.action === "set_breakpoints")).toHaveLength(1);
 });
 
 it("requires the original line to be confirmed on the real panel after the source changes", async () => {

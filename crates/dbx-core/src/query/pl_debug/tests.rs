@@ -1029,7 +1029,7 @@ def handle(req):
             with output_lock: print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-1,'message':'original response lost'}}),flush=True)
             return
     elif method in ('pl_debug_set_breakpoints','pl_debug_delete_breakpoints','pl_debug_set_breakpoint_enabled'):
-        event('breakpoint_binding',operationId=params.get('operationId'),debugId=params.get('debugId'),stopRevision=params.get('stopRevision'))
+        event('breakpoint_binding',operationId=params.get('operationId'),debugId=params.get('debugId'),stopRevision=params.get('stopRevision'),logicalSource=params.get('logicalSource'))
         code=77 if mode=='breakpoint_rejected' else 0
         result={'ok':code==0,'result':code,'operationId':params['operationId'],'stopRevision':snapshot['stopRevision'],'snapshot':dict(snapshot)}
         if mode=='breakpoint_invalid': result['ok']=False
@@ -3105,6 +3105,29 @@ async fn breakpoint_legacy_requests_freeze_the_admitted_stop_without_changing_re
         assert_eq!(fixture.count(action.method()), 1);
         fixture.close(&access, &reference).await;
     }
+}
+
+#[tokio::test]
+async fn breakpoint_logical_source_keeps_current_stop_and_exact_rpc_payload() {
+    let fixture = Fixture::new("breakpoint_success").await;
+    let access = PlDebugAccess::desktop();
+    let started = pl_debug_start_core(&fixture.state, &access, fixture.start_request("logical-start")).unwrap();
+    let reference = fixture.reference(&started);
+    fixture.receipt(&access, &reference, "logical-start").await;
+    let mut request = fixture.operation(&access, &reference, "logical-command", PlDebugAction::SetBreakpoints).await;
+    let source = json!({"owner":" Other ","name":"CALLEE","objectId":"100","objectType":"PROCEDURE","namespace":1,"program":"CALLEE","source":"exact body"});
+    request.params = json!({"line":2,"logicalSource":source});
+    assert!(pl_debug_operate_core(&fixture.state, &access, request.clone()).await.is_err());
+    assert_eq!(fixture.count(PlDebugAction::SetBreakpoints.method()), 0);
+    request.params["stopRevision"] = json!(1);
+    pl_debug_operate_core(&fixture.state, &access, request.clone()).await.unwrap();
+    assert!(fixture.receipt(&access, &reference, "logical-command").await.state == OperationState::Succeeded);
+    pl_debug_operate_core(&fixture.state, &access, request).await.unwrap();
+    assert_eq!(fixture.count(PlDebugAction::SetBreakpoints.method()), 1);
+    let event = fixture.events().into_iter().find(|event| event["method"] == "breakpoint_binding").unwrap();
+    assert_eq!(event["logicalSource"], source);
+    assert_eq!(event["stopRevision"], 1);
+    fixture.close(&access, &reference).await;
 }
 
 #[tokio::test]

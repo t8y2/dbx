@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	go_ora "github.com/sijms/go-ora/v2"
 )
@@ -32,16 +34,19 @@ type plDebugCursorPreview struct {
 
 type plDebugCursorRows struct {
 	columns      []map[string]string
-	rows         []json.RawMessage
+	rows         [][]plDebugCursorCell
 	reachedEOF   bool
 	truncated    bool
 	hasCellError bool
 }
 
 type plDebugCursorCell struct {
-	State string  `json:"state"`
-	Value *string `json:"value,omitempty"`
-	Error string  `json:"error,omitempty"`
+	State     string                 `json:"state"`
+	Value     *string                `json:"value,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	ResultRef map[string]interface{} `json:"resultRef,omitempty"`
+	payload   []byte
+	binary    bool
 }
 
 type plDebugCursorOutput struct {
@@ -145,7 +150,7 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 	if len(names) == 0 || len(names) > plDebugCursorPreviewColumns {
 		return nil, 0, fmt.Errorf("debug cursor supports between 1 and %d columns", plDebugCursorPreviewColumns)
 	}
-	captured := &plDebugCursorRows{columns: make([]map[string]string, len(names)), rows: []json.RawMessage{}}
+	captured := &plDebugCursorRows{columns: make([]map[string]string, len(names))}
 	metadata, hasTypes := rows.(driver.RowsColumnTypeDatabaseTypeName)
 	types := make([]string, len(names))
 	for index, name := range names {
@@ -163,7 +168,12 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 	}
 	used := len(header)
 	values := make([]driver.Value, len(names))
-	cells := make([]plDebugCursorCell, len(names))
+	// JSON escaping can use six bytes per inline byte. Leave room for cell
+	// metadata so a single row can always fit in a bounded result page.
+	inlineLimit := (plDebugCursorPageBytes - 4096) / (6 * len(names))
+	if inlineLimit > 1024 {
+		inlineLimit = 1024
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return captured, used, err
@@ -180,7 +190,8 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 			captured.truncated = true
 			return captured, used, nil
 		}
-		remaining := budget - used
+		cells := make([]plDebugCursorCell, len(names))
+		payloadCost := 0
 		rowHasCellError := false
 		for index, value := range values {
 			cells[index] = plDebugCursorCell{State: "null"}
@@ -189,12 +200,17 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 			}
 			switch value := value.(type) {
 			case []byte:
-				if len(value) > remaining || len(value) >= plDebugCursorPageBytes {
+				if len(value) > budget-used-payloadCost {
 					captured.truncated = true
 					return captured, used, nil
 				}
+				if len(value) > inlineLimit/2 && isOracleBinaryColumnType(types[index]) {
+					payloadCost += base64.StdEncoding.EncodedLen(len(value)) + 1024
+					cells[index] = plDebugCursorCell{State: "value", payload: append([]byte(nil), value...), binary: true}
+					continue
+				}
 			case string:
-				if len(value) > remaining || len(value) >= plDebugCursorPageBytes {
+				if len(value) > budget-used-payloadCost {
 					captured.truncated = true
 					return captured, used, nil
 				}
@@ -209,10 +225,19 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 				return captured, used, fmt.Errorf("cursor column %d (%s) could not be displayed", index+1, types[index])
 			}
 			text := fmt.Sprint(normalizeValue(value, types[index]))
-			remaining -= len(text)
-			if remaining < 0 {
+			if len(text) > budget-used-payloadCost {
 				captured.truncated = true
 				return captured, used, nil
+			}
+			if len(text) > inlineLimit {
+				if !utf8.ValidString(text) {
+					cells[index] = plDebugCursorCell{State: "error", Error: "Cursor column text is not UTF-8"}
+					rowHasCellError = true
+					continue
+				}
+				payloadCost += len(text) + 1024
+				cells[index] = plDebugCursorCell{State: "value", payload: []byte(text)}
+				continue
 			}
 			cells[index] = plDebugCursorCell{State: "value", Value: &text}
 		}
@@ -220,12 +245,12 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 		if err != nil {
 			return captured, used, err
 		}
-		if used+len(row)+1 > budget || len(row)+2 > plDebugCursorPageBytes {
+		if used+len(row)+1+payloadCost > budget || len(row)+2 > plDebugCursorPageBytes {
 			captured.truncated = true
 			return captured, used, nil
 		}
-		used += len(row) + 1
-		captured.rows = append(captured.rows, row)
+		used += len(row) + 1 + payloadCost
+		captured.rows = append(captured.rows, cells)
 		captured.hasCellError = captured.hasCellError || rowHasCellError
 	}
 }

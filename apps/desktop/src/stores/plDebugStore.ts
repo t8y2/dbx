@@ -111,11 +111,22 @@ export interface PlDebugLocalBreakpoint extends PlDebugBreakpoint {
   message?: string;
 }
 
+interface LogicalBreakpointSource {
+  owner: string;
+  name: string;
+  objectId: string;
+  objectType: "PROCEDURE" | "FUNCTION" | "PACKAGE BODY";
+  source: string;
+  namespace: number;
+  program: string;
+}
+
 interface SavedNativeBreakpointSource {
   scope: string;
   unit: string;
   version: string;
   objectName: string;
+  logicalSource?: LogicalBreakpointSource;
 }
 
 interface SavedNativeBreakpoint extends SavedNativeBreakpointSource {
@@ -313,10 +324,12 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   const breakpointLocals = ref<Record<number, PlDebugBreakpointLocals>>({});
   const savedNativeBreakpoints = ref<SavedNativeBreakpoint[]>([]);
   const nativeBreakpointSources = new Map<string, SavedNativeBreakpointSource>();
+  const logicalBreakpointRegistrations = new Map<string, SavedNativeBreakpointSource>();
   const attemptedBreakpointRestores = new Set<string>();
   let breakpointRead = 0;
   let confirmedBreakpointInventory: { reference: PlDebugSessionRef; generation: number; stopRevision: number | undefined | null } | null = null;
-  let restoringBreakpoints = false;
+  let breakpointRestore: Promise<void> | null = null;
+  let breakpointInventoryOwner: (PlDebugSessionRef & { generation: number }) | null = null;
   const variables = ref<PlDebugVariable[]>([]);
   const variablesState = ref<"unread" | "loading" | "ready" | "error">("unread");
   const variableError = ref<string | null>(null);
@@ -400,8 +413,12 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     if (next.frames !== undefined) invalidateFrameSource(status.value?.frames, nextFrames);
     if (previous?.sessionId !== next.sessionId || previous.generation !== next.generation) {
       probe.value = preparedProbe?.connectionId === next.connectionId && preparedProbe.database === next.database ? preparedProbe.result : null;
+    }
+    if (!breakpointInventoryOwner || !sameDebugReference(breakpointInventoryOwner, next) || breakpointInventoryOwner.generation !== next.generation) {
       nativeBreakpointSources.clear();
+      logicalBreakpointRegistrations.clear();
       attemptedBreakpointRestores.clear();
+      breakpointInventoryOwner = { ...reference, generation: next.generation };
     }
     if (traceReference && (!sameDebugReference(traceReference, next) || traceReference.generation !== next.generation)) clearTrace();
     publicSnapshot.value = next;
@@ -543,7 +560,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     return receipt;
   }
 
-  async function runPublicOperation(action: PlDebugAction, params: Record<string, unknown> = {}, confirmationCurrent?: () => boolean, verifySource?: () => Promise<void>): Promise<PlDebugReceipt> {
+  async function runPublicOperation(action: PlDebugAction, params: Record<string, unknown> = {}, confirmationCurrent?: () => boolean, verifySource?: () => Promise<void>, onDispatch?: (operationId: string) => void): Promise<PlDebugReceipt> {
     const current = publicSnapshot.value;
     const reference = sessionRef.value ? { ...sessionRef.value } : null;
     if (!current || !reference || recoveryRequired.value) throw new Error("Restore the original debug state before operating");
@@ -585,6 +602,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
         throw new Error("The debug stop or selected frame changed during confirmation; submit a new operation");
       }
       operationId = uuid();
+      onDispatch?.(operationId);
       pendingOperations.value[operationId] = { reference, generation: current.generation, action };
       persistRecovery();
       readSerial += 1;
@@ -1184,12 +1202,16 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     const program = status.value.frames?.[currentFrame.value]?.program ?? status.value.program;
     if (source.objectType !== "ANONYMOUS" && (!source.owner || !source.name || !source.objectId)) return null;
     if (source.objectType === "PACKAGE BODY" && !program) return null;
-    const revision = useConnectionStore().connectionStateRevision(reference.connectionId);
+    const logicalSource: LogicalBreakpointSource | undefined =
+      source.owner && source.name && source.objectId && typeof source.namespace === "number" && (source.objectType === "PROCEDURE" || source.objectType === "FUNCTION" || source.objectType === "PACKAGE BODY")
+        ? { owner: source.owner, name: source.name, objectId: source.objectId, objectType: source.objectType, source: source.source, namespace: source.namespace, program: program ?? source.name }
+        : undefined;
     return {
-      scope: JSON.stringify([reference.serverEpoch, reference.clientSessionId, reference.connectionId, snapshot.database, revision]),
+      scope: nativeBreakpointScope(reference, snapshot.database),
       unit: JSON.stringify([source.owner, source.name, source.objectType, source.namespace, source.objectType === "PACKAGE BODY" ? program : null, source.objectType === "ANONYMOUS" ? (workspaceTarget.value?.sourceTabId ?? source.source) : null]),
       version: JSON.stringify([source.objectId, source.lineBasis, source.lineOffset ?? 0, source.source]),
       objectName: source.name ?? source.objectType,
+      logicalSource,
     };
   });
   const pendingNativeBreakpoints = computed(() => {
@@ -1202,13 +1224,37 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     return left.scope === right.scope && left.unit === right.unit;
   }
 
+  function nativeBreakpointScope(reference: PlDebugSessionRef, database: string) {
+    return JSON.stringify([reference.serverEpoch, reference.clientSessionId, reference.connectionId, database, useConnectionStore().connectionStateRevision(reference.connectionId)]);
+  }
+
+  function isBreakpointForSavedSource(breakpoint: PlDebugLocalBreakpoint, reference: PlDebugSessionRef, generation: number, saved: SavedNativeBreakpointSource) {
+    if (!breakpoint.sourceRefId || breakpoint.sourceRevision === undefined) return false;
+    const known = nativeBreakpointSources.get(nativeBreakpointSourceKey(reference, generation, breakpoint.sourceRefId, breakpoint.sourceRevision));
+    return !!known && sameSavedBreakpointUnit(known, saved) && known.version === saved.version;
+  }
+
   function nativeBreakpointSourceKey(reference: PlDebugSessionRef, generation: number, id: string, revision: number): string {
     return JSON.stringify([reference.sessionId, generation, id, revision]);
   }
 
+  function logicalBreakpointRegistrationKey(reference: PlDebugSessionRef, generation: number, id: string): string {
+    return JSON.stringify([reference.sessionId, generation, id]);
+  }
+
   function hasBreakpointOnCurrentSource(line: number): boolean {
     const source = currentSourceRef.value;
-    return Boolean(source && breakpoints.value.some((breakpoint) => breakpoint.line === line && (breakpoint.sourceRefId === source.id || (!breakpoint.sourceRefId && breakpoint.owner === source.owner && breakpoint.name === source.name))));
+    return Boolean(source && breakpoints.value.some((breakpoint) => breakpoint.line === line && (matchesCurrentBreakpointSource(breakpoint) || (!breakpoint.sourceRefId && breakpoint.owner === source.owner && breakpoint.name === source.name))));
+  }
+
+  function matchesCurrentBreakpointSource(breakpoint: PlDebugLocalBreakpoint) {
+    const source = currentSourceRef.value;
+    if (!source) return false;
+    if (breakpoint.sourceRefId === source.id && breakpoint.sourceRevision === source.sourceRevision) return true;
+    const saved = savedBreakpointSource.value;
+    const reference = sessionRef.value;
+    const generation = publicSnapshot.value?.generation;
+    return !!saved && !!reference && generation !== undefined && isBreakpointForSavedSource(breakpoint, reference, generation, saved);
   }
 
   function hasCurrentBreakpointInventory(): boolean {
@@ -1227,8 +1273,10 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     for (const breakpoint of breakpoints.value) {
       const line = breakpoint.line;
       if (breakpoint.owned !== true || !breakpoint.registrationId || !breakpoint.sourceRefId || breakpoint.sourceRevision === undefined || typeof line !== "number" || !Number.isSafeInteger(line) || line < 1) continue;
-      const known = nativeBreakpointSources.get(nativeBreakpointSourceKey(reference, generation, breakpoint.sourceRefId, breakpoint.sourceRevision));
+      const key = nativeBreakpointSourceKey(reference, generation, breakpoint.sourceRefId, breakpoint.sourceRevision);
+      const known = nativeBreakpointSources.get(key) ?? logicalBreakpointRegistrations.get(logicalBreakpointRegistrationKey(reference, generation, breakpoint.registrationId));
       if (!known) continue;
+      nativeBreakpointSources.set(key, known);
       const saved = { ...known, line, enabled: breakpoint.localActive !== false, rules: { ignoreCount: breakpoint.ignoreCount ?? 0, condition: breakpoint.condition ?? "", message: breakpoint.message ?? "" } };
       savedNativeBreakpoints.value = [...savedNativeBreakpoints.value.filter((entry) => !sameSavedBreakpointUnit(entry, saved) || entry.line !== line), saved];
     }
@@ -1255,30 +1303,46 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     if (saved.version !== unit.version && !confirmOriginalLine?.()) return;
     if (!isCurrent() || !canChangeNativeBreakpoints.value || !hasCurrentBreakpointInventory() || hasBreakpointOnCurrentSource(saved.line)) return;
     if (saved.line > source.source.replace(/\n$/, "").split("\n").length) throw new Error("The original line is outside the current source");
-    const attempt = JSON.stringify([reference.sessionId, generation, unit.unit, saved.line]);
+    const attempt = JSON.stringify([reference.sessionId, generation, "frame", unit.unit, unit.version, saved.line]);
     if (attemptedBreakpointRestores.has(attempt)) return;
     attemptedBreakpointRestores.add(attempt);
     await changeNativeBreakpoint("set_breakpoints", { sourceRefId: source.id, sourceRevision: source.sourceRevision, nativeFrameId: source.nativeFrameId, line: saved.line, rules: saved.rules }, isCurrent);
   }
 
-  async function restoreSameSourceBreakpoints() {
+  function restoreSameSourceBreakpoints(): Promise<void> {
+    if (breakpointRestore) return breakpointRestore;
+    breakpointRestore = restoreBreakpointsAtCurrentStop().finally(() => {
+      breakpointRestore = null;
+    });
+    return breakpointRestore;
+  }
+
+  async function restoreBreakpointsAtCurrentStop() {
     const source = savedBreakpointSource.value;
     const reference = sessionRef.value;
     const snapshot = publicSnapshot.value;
-    if (!source || !reference || !snapshot || !canChangeNativeBreakpoints.value || restoringBreakpoints || !hasCurrentBreakpointInventory()) return;
+    if (!source || !reference || !snapshot || !canChangeNativeBreakpoints.value || !hasCurrentBreakpointInventory()) return;
     const sameStop = () => sameDebugReference(sessionRef.value, reference) && publicSnapshot.value?.generation === snapshot.generation && publicSnapshot.value.stopRevision === snapshot.stopRevision;
     const pending = savedNativeBreakpoints.value.filter((saved) => saved.enabled && sameSavedBreakpointUnit(saved, source) && saved.version === source.version && !hasBreakpointOnCurrentSource(saved.line));
-    if (!pending.length) return;
-    restoringBreakpoints = true;
-    try {
-      for (const saved of pending) {
-        const latest = savedBreakpointSource.value;
-        if (!sameStop() || !latest || !sameSavedBreakpointUnit(latest, source) || latest.version !== source.version || !canChangeNativeBreakpoints.value) break;
-        await restoreNativeBreakpoint(saved);
-        if (sameStop() && !currentSourceRef.value) await refreshStack();
-      }
-    } finally {
-      restoringBreakpoints = false;
+    for (const saved of pending) {
+      const latest = savedBreakpointSource.value;
+      if (!sameStop() || !latest || !sameSavedBreakpointUnit(latest, source) || latest.version !== source.version || !canChangeNativeBreakpoints.value) return;
+      await restoreNativeBreakpoint(saved);
+      if (sameStop() && !currentSourceRef.value) await refreshStack();
+    }
+    if (status.value?.logicalBreakpointRestore !== true) return;
+    for (const saved of savedNativeBreakpoints.value) {
+      if (!saved.logicalSource || !saved.enabled || saved.scope !== source.scope || sameSavedBreakpointUnit(saved, source)) continue;
+      const isCurrent = () => sameStop() && savedBreakpointSource.value?.scope === saved.scope && savedNativeBreakpoints.value.includes(saved);
+      if (!isCurrent() || !canChangeNativeBreakpoints.value || !hasCurrentBreakpointInventory()) return;
+      if (breakpoints.value.some((entry) => entry.line === saved.line && isBreakpointForSavedSource(entry, reference, snapshot.generation, saved))) continue;
+      const attempt = JSON.stringify([reference.sessionId, snapshot.generation, "logical", saved.unit, saved.version, saved.line]);
+      if (attemptedBreakpointRestores.has(attempt)) continue;
+      attemptedBreakpointRestores.add(attempt);
+      await changeNativeBreakpoint("set_breakpoints", { logicalSource: saved.logicalSource, line: saved.line, rules: saved.rules }, isCurrent, undefined, (operationId) => {
+        logicalBreakpointRegistrations.set(logicalBreakpointRegistrationKey(reference, snapshot.generation, operationId), saved);
+      });
+      if (sameStop() && !currentSourceRef.value) await refreshStack();
     }
   }
 
@@ -1287,18 +1351,25 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   }
   const nativeBreakpointLines = computed(() =>
     breakpoints.value
-      .filter((breakpoint) => breakpoint.owned === true && breakpoint.sourceRefId === currentSourceRef.value?.id && breakpoint.sourceRevision === currentSourceRef.value?.sourceRevision && breakpoint.localActive !== false)
+      .filter((breakpoint) => breakpoint.owned === true && matchesCurrentBreakpointSource(breakpoint) && breakpoint.localActive !== false)
       .map(breakpointLine)
       .filter((line): line is number => line !== null),
   );
 
-  async function changeNativeBreakpoint(action: "set_breakpoints" | "delete_breakpoints" | "set_breakpoint_enabled", params: Record<string, unknown>, isCurrent: () => boolean, onSuccess?: () => void) {
+  async function changeNativeBreakpoint(action: "set_breakpoints" | "delete_breakpoints" | "set_breakpoint_enabled", params: Record<string, unknown>, isCurrent: () => boolean, onSuccess?: () => void, onDispatch?: (operationId: string) => void) {
     if (!hasSession.value || busy.value || recoveryRequired.value || publicSnapshot.value?.state !== "paused" || !isCurrent()) throw new Error("Read the current owned breakpoint context before changing it");
     rememberNativeBreakpoints();
     busy.value = true;
     try {
-      const receipt = await runPublicOperation(action, params, isCurrent);
+      const receipt = await runPublicOperation(action, params, isCurrent, undefined, onDispatch);
       if (receipt.state !== "succeeded") {
+        const rejection = receipt.error;
+        const detail = normalizeBackendError(rejection?.detail);
+        const message = detail?.detail ?? (rejection?.detail as { message?: unknown } | undefined)?.message ?? rejection?.message;
+        if (params.logicalSource && receipt.state === "failed" && rejection?.operationOutcome === "not_started" && typeof message === "string" && message.includes("logical breakpoint source changed")) {
+          pushHistory("WARN", message);
+          return;
+        }
         if (receipt.state !== "failed") {
           recoveryRequired.value = true;
           stopHeartbeat();
@@ -1327,7 +1398,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   async function toggleSourceBreakpoint(line: number) {
     const source = currentSourceRef.value;
     if (!canChangeNativeBreakpoints.value || !source || !Number.isInteger(line) || line < 1) throw new Error("Read the current native source before changing its breakpoint");
-    const existing = breakpoints.value.find((breakpoint) => breakpoint.owned === true && breakpoint.sourceRefId === source.id && breakpoint.sourceRevision === source.sourceRevision && breakpoint.line === line);
+    const existing = breakpoints.value.find((breakpoint) => breakpoint.owned === true && matchesCurrentBreakpointSource(breakpoint) && breakpoint.line === line);
     if (existing) return deleteOwnedBreakpoint(existing);
     return changeNativeBreakpoint("set_breakpoints", { sourceRefId: source.id, sourceRevision: source.sourceRevision, nativeFrameId: source.nativeFrameId, line }, () => {
       const current = currentSourceRef.value;
@@ -1780,7 +1851,25 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     traceReference = null;
   }
 
-  const resume = () => continueWith(() => publicControl("resume"), "resume", true);
+  async function resume() {
+    const reference = sessionRef.value;
+    const snapshot = publicSnapshot.value;
+    if (reference && snapshot?.state === "paused" && status.value?.logicalBreakpointRestore === true) {
+      const scope = nativeBreakpointScope(reference, snapshot.database);
+      if (savedNativeBreakpoints.value.some((saved) => saved.enabled && saved.scope === scope && saved.logicalSource)) {
+        if (breakpointRestore) await breakpointRestore;
+        else {
+          if (!savedBreakpointSource.value) await refreshStack();
+          if (!hasCurrentBreakpointInventory()) await refreshBreakpoints();
+          await restoreSameSourceBreakpoints();
+        }
+        if (busy.value || recoveryRequired.value || !sameDebugReference(sessionRef.value, reference) || publicSnapshot.value?.generation !== snapshot.generation || publicSnapshot.value.stopRevision !== snapshot.stopRevision) {
+          throw new Error("The original debug stop changed before resuming");
+        }
+      }
+    }
+    return continueWith(() => publicControl("resume"), "resume", true);
+  }
   /** Runs the debuggee to completion, ignoring every remaining breakpoint. */
   const resumeIgnoreBreakpoints = () => continueWith(() => publicControl("run_to_end"), "resume (ignore breakpoints)", true);
   const stepOver = () => continueWith(() => publicControl("step_over"), "step over");
@@ -2188,6 +2277,8 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     // The local breakpoint properties die with the session that owned them.
     breakpointLocals.value = {};
     nativeBreakpointSources.clear();
+    logicalBreakpointRegistrations.clear();
+    breakpointInventoryOwner = null;
     attemptedBreakpointRestores.clear();
     variables.value = [];
     variablesState.value = "unread";

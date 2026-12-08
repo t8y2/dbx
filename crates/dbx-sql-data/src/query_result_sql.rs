@@ -10211,4 +10211,242 @@ WHERE u.id = picked.id;
         );
         assert!(!plan.sql_to_execute.contains("`dbx_page`"));
     }
+
+    #[test]
+    fn split_sql_server_variable_preamble_handles_declare_set_and_assignment_select() {
+        let single_declare =
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM esomaster WHERE SO_NUM = @so_num;";
+        assert_eq!(
+            split_sql_server_variable_preamble(single_declare),
+            Some((
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';".to_string(),
+                "SELECT * FROM esomaster WHERE SO_NUM = @so_num".to_string(),
+            ))
+        );
+
+        let multi_preamble = "DECLARE @so_num VARCHAR(50);\nSET @so_num = '07SO2608280001';\nDECLARE @inv_num VARCHAR(50);\nSELECT TOP (1) @inv_num = INVOICE_NUM FROM einvoice WHERE LINK_SO_NUM = @so_num;\n-- query target\nSELECT * FROM einvoiceitem WHERE INVOICE_NUM = @inv_num;";
+        assert_eq!(
+            split_sql_server_variable_preamble(multi_preamble),
+            Some((
+                "DECLARE @so_num VARCHAR(50);\nSET @so_num = '07SO2608280001';\nDECLARE @inv_num VARCHAR(50);\nSELECT TOP (1) @inv_num = INVOICE_NUM FROM einvoice WHERE LINK_SO_NUM = @so_num;".to_string(),
+                "SELECT * FROM einvoiceitem WHERE INVOICE_NUM = @inv_num".to_string(),
+            ))
+        );
+
+        let newline_without_semicolons =
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001'\nSET @so_num += ''\nSELECT * FROM esomaster WHERE SO_NUM = @so_num";
+        assert_eq!(
+            split_sql_server_variable_preamble(newline_without_semicolons),
+            Some((
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num += '';".to_string(),
+                "SELECT * FROM esomaster WHERE SO_NUM = @so_num".to_string(),
+            ))
+        );
+
+        // Non-variable or unsafe statements must never be split as a replayable preamble.
+        for rejected in [
+            "SELECT * FROM esomaster",
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nGO\nSELECT * FROM esomaster WHERE SO_NUM = @so_num;",
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM esomaster;\nSELECT * FROM esoitem;",
+            "DECLARE cur CURSOR FOR SELECT id FROM esomaster;\nSELECT * FROM esomaster;",
+            "DECLARE @ids TABLE (id INT);\nSELECT * FROM @ids;",
+            "SET NOCOUNT ON;\nSELECT * FROM esomaster;",
+            "DECLARE @id INT = 1;\nUPDATE esomaster SET status = 1 WHERE id = @id;\nSELECT * FROM esomaster;",
+            "DECLARE @id INT = 1;\nSELECT @id;\nSELECT * FROM esomaster;",
+        ] {
+            assert_eq!(split_sql_server_variable_preamble(rejected), None, "expected None for: {rejected}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_sorted_query_keeps_declare_and_set_preamble_outside_derived_table() {
+        let sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num = LTRIM(@so_num);\nSELECT * FROM esomaster WHERE SO_NUM = @so_num ORDER BY ID ASC;";
+        let built = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            result_columns: vec!["ID".to_string(), "SO_NUM".to_string()],
+            column_index: 1,
+            column: "SO_NUM".to_string(),
+            direction: QuerySortDirection::Desc,
+            identifier_quote: Some("[".to_string()),
+            tie_breaker_column_indexes: vec![0],
+        });
+        assert!(built.ok, "unexpected failure: {:?}", built.reason);
+        let sorted = built.sql.unwrap();
+        assert_eq!(
+            sorted,
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num = LTRIM(@so_num);\nSELECT * FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) t([ID], [SO_NUM]) ORDER BY [SO_NUM] DESC, [ID] ASC;"
+        );
+        assert!(sorted.starts_with("DECLARE @so_num"));
+        assert!(!sorted.contains("FROM (DECLARE"));
+    }
+
+    #[test]
+    fn sqlserver_sorted_cte_query_keeps_declare_preamble_outside_with_clause() {
+        let sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nWITH target AS (SELECT ID, SO_NUM FROM esomaster WHERE SO_NUM = @so_num)\nSELECT ID, SO_NUM FROM target;";
+        let built = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            result_columns: vec!["ID".to_string(), "SO_NUM".to_string()],
+            column_index: 0,
+            column: "ID".to_string(),
+            direction: QuerySortDirection::Desc,
+            identifier_quote: None,
+            tie_breaker_column_indexes: vec![],
+        });
+        assert!(built.ok, "unexpected failure: {:?}", built.reason);
+        assert_eq!(
+            built.sql.as_deref(),
+            Some(
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nWITH target AS (SELECT ID, SO_NUM FROM esomaster WHERE SO_NUM = @so_num)\nSELECT ID, SO_NUM FROM target ORDER BY 1 DESC;"
+            )
+        );
+    }
+
+    #[test]
+    fn sqlserver_pagination_and_count_keep_declare_preamble_outside_wrappers() {
+        let base_sql =
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM esomaster WHERE SO_NUM = @so_num";
+
+        let page1 = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: base_sql.to_string(),
+            query_base_sql: base_sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(
+            page1.sql_to_execute,
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP (100) * FROM esomaster WHERE SO_NUM = @so_num"
+        );
+        assert_eq!(page1.page_sql.as_deref(), Some(page1.sql_to_execute.as_str()));
+        assert_eq!(
+            page1.count_sql.as_deref(),
+            Some(
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) [dbx_count];"
+            )
+        );
+        assert!(!page1.count_sql.as_deref().unwrap().contains("FROM (DECLARE"));
+
+        let page2 = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT SO_NUM, ITEM_ID FROM esoitem WHERE SO_NUM = @so_num".to_string(),
+            query_base_sql: "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT SO_NUM, ITEM_ID FROM esoitem WHERE SO_NUM = @so_num".to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(
+            page2.sql_to_execute,
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS [__dbx_row_num] FROM (SELECT SO_NUM, ITEM_ID FROM esoitem WHERE SO_NUM = @so_num) dbx_page_source) dbx_page WHERE [__dbx_row_num] > 100 AND [__dbx_row_num] <= 200 ORDER BY [__dbx_row_num];"
+        );
+        assert!(!page2.sql_to_execute.contains("FROM (DECLARE"));
+    }
+
+    #[test]
+    fn sqlserver_rowcount_fallback_keeps_declare_preamble_inside_sp_executesql_before_rowcount() {
+        let sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM esomaster m JOIN esoitem i ON i.SO_NUM = m.SO_NUM WHERE m.SO_NUM = @so_num";
+        let page2 = build_paginated_query_sql(PaginatedQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            limit: 100,
+            offset: 100,
+        });
+        assert!(page2.ok, "unexpected error: {:?}", page2.reason);
+        let generated = page2.sql.unwrap();
+        assert_eq!(
+            generated,
+            "EXEC sys.sp_executesql N'DECLARE @so_num VARCHAR(50) = ''07SO2608280001'';\nSET ROWCOUNT 200; SELECT * FROM esomaster m JOIN esoitem i ON i.SO_NUM = m.SO_NUM WHERE m.SO_NUM = @so_num'; /*__dbx_result_offset=100__*/"
+        );
+        assert_eq!(sqlserver_result_offset(&generated), 100);
+    }
+
+    #[test]
+    fn sqlserver_declare_query_preserves_top_bound_and_cte_guards_while_paginating_sorted_sql() {
+        let top_sql =
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP 25 * FROM esomaster WHERE SO_NUM = @so_num";
+        let top_plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: top_sql.to_string(),
+            query_base_sql: top_sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(top_plan.exact_query_row_bound, Some(25));
+
+        let cte_sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nWITH cte AS (SELECT * FROM esomaster WHERE SO_NUM = @so_num) SELECT * FROM cte";
+        let cte_plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: cte_sql.to_string(),
+            query_base_sql: cte_sql.to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(cte_plan.count_sql, None);
+        assert_eq!(cte_plan.page_sql, None);
+
+        let sorted_sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) t([SO_NUM]) ORDER BY [SO_NUM] DESC;";
+        let sorted_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sorted_sql.to_string(),
+            query_base_sql:
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT * FROM esomaster WHERE SO_NUM = @so_num"
+                    .to_string(),
+            database_type: Some(DatabaseType::SqlServer),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(
+            sorted_page.sql_to_execute,
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP (100) * FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) t([SO_NUM]) ORDER BY [SO_NUM] DESC"
+        );
+        assert_eq!(
+            sorted_page.count_sql.as_deref(),
+            Some(
+                "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) [dbx_count];"
+            )
+        );
+    }
+
+    #[test]
+    fn non_sqlserver_dialects_keep_rejecting_declare_prefix_for_sort_and_pagination() {
+        let sql = "DECLARE @x INT = 1;\nSELECT * FROM users WHERE id = @x";
+        let mysql_sort = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Mysql),
+            result_columns: vec!["id".to_string()],
+            column_index: 0,
+            column: "id".to_string(),
+            direction: QuerySortDirection::Asc,
+            identifier_quote: None,
+            tie_breaker_column_indexes: vec![],
+        });
+        assert!(!mysql_sort.ok);
+
+        let pg_page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+            original_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Postgres),
+            limit: 100,
+            offset: 0,
+        });
+        assert!(!pg_page.ok);
+    }
 }

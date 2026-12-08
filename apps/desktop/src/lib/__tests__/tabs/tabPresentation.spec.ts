@@ -8,6 +8,7 @@ import {
   middleEllipsis,
   queryResultBaseSql,
   queryResultExecutionSql,
+  queryResultSqlWithPreamble,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -113,6 +114,26 @@ describe("query result SQL selection", () => {
 
     expect(queryResultBaseSql(tab)).toBe("SELECT * FROM users");
     expect(queryResultExecutionSql(tab)).toBe("SELECT * FROM users");
+  });
+
+  it("prepends SQL Server DECLARE/SET sourcePreamble for grid base and execution SQL while keeping sourceStatement clean", () => {
+    const preamble = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';";
+    const statement = "SELECT * FROM esoitem WHERE SO_NUM = @so_num";
+    const tab = queryTab({
+      resultBaseSql: `${preamble}\nSELECT * FROM esomaster WHERE SO_NUM = @so_num;\n${statement};`,
+      result: {
+        columns: ["SO_NUM"],
+        rows: [["07SO2608280001"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+        sourceStatement: statement,
+        sourcePreamble: preamble,
+      },
+    });
+
+    expect(queryResultSqlWithPreamble(tab.result)).toBe(`${preamble}\n${statement}`);
+    expect(queryResultBaseSql(tab)).toBe(`${preamble}\n${statement}`);
+    expect(queryResultExecutionSql(tab)).toBe(`${preamble}\n${statement}`);
   });
 });
 

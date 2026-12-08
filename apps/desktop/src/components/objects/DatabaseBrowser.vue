@@ -37,6 +37,7 @@ import type { ConnectionConfig, TreeNode } from "@/types/database";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { editableDatabasePropertyGroups } from "@/lib/database/databasePropertyEditing";
@@ -263,6 +264,12 @@ function setListScroller(instance: unknown) {
 
 function setGridScroller(instance: unknown) {
   gridScrollerRef.value = recycleScrollerElement(instance);
+}
+
+function onDatabaseRowMousedown(event: MouseEvent) {
+  // The row is focusable, so macOS WebKit moves focus to it when a trigger is
+  // pressed; Reka then dismisses the picker as a focus-outside (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
 }
 
 function openDatabase(database: string) {
@@ -1033,6 +1040,7 @@ defineExpose({ focusSearch, refresh });
               tabindex="0"
               class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
               :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
+              @mousedown="onDatabaseRowMousedown"
               @dblclick="openDatabase(row.name)"
               @keydown.enter.prevent="openDatabase(row.name)"
             >

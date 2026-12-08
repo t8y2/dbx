@@ -287,6 +287,7 @@ import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -1768,6 +1769,12 @@ function selectTableRangeFromAnchor(row: ObjectBrowserRow) {
   const anchorId = objectBrowserTableSelectionAnchor(filteredRows.value, tableSelectionAnchorId.value, row.id);
   tableSelectionAnchorId.value = anchorId;
   setSelectedTableIds(new Set(objectBrowserTableSelectionRange(filteredRows.value, anchorId, row.id)));
+}
+
+function onObjectRowMousedown(event: MouseEvent) {
+  // macOS WebKit moves focus to the row / tab panel on a trigger press and the
+  // resulting focus-outside dismisses the picker the click just opened (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
 }
 
 function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
@@ -7817,6 +7824,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     'hover:bg-accent/40': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                   }"
                   :style="{ gridTemplateColumns, boxShadow: (sidePanelRow?.id === item.id || selectedRowId === item.id) && !selectedTableIds.has(item.id) ? 'inset 3px 0 0 var(--primary)' : undefined }"
+                  @mousedown="onObjectRowMousedown"
                   @click="onRowClick(item, $event)"
                   @contextmenu="onContextMenu"
                 >

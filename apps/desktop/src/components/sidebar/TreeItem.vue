@@ -1705,14 +1705,6 @@ function onTreeItemContextMenu(event: MouseEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  const row = rowRef.value;
-  if (row && event.target === row && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
-    event.preventDefault();
-    event.stopPropagation();
-    const bounds = row.getBoundingClientRect();
-    onTreeItemContextMenu(new MouseEvent("contextmenu", { clientX: bounds.left + 16, clientY: bounds.bottom }));
-    return;
-  }
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);

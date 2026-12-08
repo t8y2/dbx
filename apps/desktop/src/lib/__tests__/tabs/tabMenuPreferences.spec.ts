@@ -11,7 +11,6 @@ const items: TabMenuItem[] = [
   { tabActionId: "close", label: "Close" },
   {
     label: "Batch Close",
-    executeFirstChild: true,
     children: [
       { tabActionId: "closeOthers", label: "Close Others", action: closeOthers },
       { tabActionId: "closeAll", label: "Close All" },
@@ -32,7 +31,6 @@ describe("tab menu preferences", () => {
     const menu = render({ placements: { closeOthers: "top", saveAll: "hidden", rename: "group" }, order: ["closeOthers", "pin", "close"] });
     expect(menu.map((item) => item.label)).toEqual(["Split", "", "Close Others", "Unpin", "Close", "Batch Close", "", "More"]);
     expect(menu.find((item) => item.label === "Batch Close")?.children?.map((item) => item.label)).toEqual(["Close All"]);
-    expect(menu.find((item) => item.label === "Batch Close")?.executeFirstChild).toBe(false);
     expect(menu.find((item) => item.label === "More")?.children?.map((item) => item.label)).toEqual(["Rename"]);
     menu.find((item) => item.tabActionId === "closeOthers")?.action?.();
     expect(closeOthers).toHaveBeenCalledOnce();

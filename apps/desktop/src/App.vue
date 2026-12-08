@@ -5994,7 +5994,6 @@ onUnmounted(() => {
                 @export="dialogs.onExportClick"
                 @start-resize="startSidebarResize"
                 @collapse="setSidebarOpen(false)"
-                @new-connection="showConnectionDialog = true"
                 @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
                 @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
                 @add-to-ai="addToAi"

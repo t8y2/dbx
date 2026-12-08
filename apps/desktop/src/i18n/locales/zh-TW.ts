@@ -1,4 +1,3 @@
-import { menuCustomization } from "./menuCustomization.zh-TW";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -71,7 +70,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  menuCustomization,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",

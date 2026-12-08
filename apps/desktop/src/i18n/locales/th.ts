@@ -1,4 +1,3 @@
-import { menuCustomization } from "./menuCustomization.th";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -51,7 +50,6 @@ const damengDump = {
 };
 
 export default withEnglishFallback({
-  menuCustomization,
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",

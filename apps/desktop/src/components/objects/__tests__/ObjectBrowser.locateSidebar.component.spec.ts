@@ -152,22 +152,11 @@ async function openMenu(host: HTMLElement, name: string) {
   await nextTick();
 }
 
-async function menuButton(label: string): Promise<HTMLButtonElement> {
-  const find = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((button) => button.dataset.menuAction === label || button.textContent?.trim() === label || button.textContent?.trim().endsWith(" · " + label));
-  let found = find();
-  if (!found) {
-    const parents = [...document.querySelectorAll<HTMLButtonElement>('[data-menu-action^="menu.navigation."]')];
-    for (const parent of parents) {
-      if (parent.disabled) continue;
-      parent.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-      await nextTick();
-      found = find();
-      if (found) break;
-    }
-  }
-  expect(found, label).toBeDefined();
-  expect(found!.disabled).toBe(false);
-  return found!;
+function menuButton(label: string): HTMLButtonElement {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].filter((button) => button.textContent?.trim() === label);
+  expect(buttons, label).toHaveLength(1);
+  expect(buttons[0]!.disabled).toBe(false);
+  return buttons[0]!;
 }
 
 it("reflows compact rows immediately when changing width and keeps names and row height", async () => {
@@ -245,7 +234,7 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     expect(mocks.locateTable).not.toHaveBeenCalled();
     mocks.ensureConnected.mockClear();
 
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("Locate in sidebar").click();
     await nextTick();
 
     expect(mocks.locateTable).toHaveBeenCalledExactlyOnceWith({ tableName, tableType, schema: "row_schema", catalog: "external_catalog" });
@@ -259,7 +248,7 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE" }]);
     const host = await mountBrowser({});
     await openMenu(host, "orders");
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("Locate in sidebar").click();
 
     expect(mocks.locateTable).toHaveBeenCalledExactlyOnceWith({ tableName: "orders", tableType: "TABLE", schema: undefined, catalog: undefined });
     expect(mocks.openTable).not.toHaveBeenCalled();
@@ -269,7 +258,7 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE" }]);
     const host = await mountBrowser();
     await openMenu(host, "orders");
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("Locate in sidebar").click();
 
     expect(mocks.locateTable).toHaveBeenCalledExactlyOnceWith({ tableName: "orders", tableType: "TABLE", schema: "browser_schema", catalog: "external_catalog" });
   });
@@ -282,8 +271,8 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     connection.db_type = dbType;
     const host = await mountBrowser();
     await openMenu(host, name);
-    await menuButton("contextMenu.viewData");
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("contextMenu.viewData");
+    menuButton("Locate in sidebar").click();
 
     expect(mocks.locateTable).toHaveBeenCalledOnce();
     expect(mocks.locateTable.mock.calls[0]![0].tableName).toBe(name);
@@ -297,7 +286,7 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     connection.db_type = "mongodb";
     const host = await mountBrowser({});
     await openMenu(host, tableName);
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("Locate in sidebar").click();
 
     expect(mocks.locateTable).toHaveBeenCalledExactlyOnceWith({ tableName, tableType, schema: undefined, catalog: undefined });
     expect(mocks.openTable).not.toHaveBeenCalled();
@@ -309,25 +298,28 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     for (const name of ["orders", "customers"]) rowFor(host, name).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
     await nextTick();
     await openMenu(host, "orders");
-    (await menuButton("Locate in sidebar")).click();
+    menuButton("Locate in sidebar").click();
     await nextTick();
 
     expect(mocks.locateTable).toHaveBeenCalledExactlyOnceWith({ tableName: "orders", tableType: "TABLE", schema: "row_schema", catalog: "external_catalog" });
     for (const name of ["orders", "customers"]) expect(rowFor(host, name).classList.contains("bg-accent")).toBe(true);
     await openMenu(host, "orders");
-    await menuButton("contextMenu.batchDrop");
-    await menuButton("contextMenu.batchEmpty");
+    menuButton(layout === "full" ? "common.more" : "sidebarMenu.groups.danger").dispatchEvent(new MouseEvent("mouseenter"));
+    await nextTick();
+    menuButton("contextMenu.batchDrop");
+    menuButton("contextMenu.batchEmpty");
     expect(mocks.openTable).not.toHaveBeenCalled();
   });
 
-  it("uses the import-export classification and retains all export formats", async () => {
+  it("uses the saved table preferences to show export directly in the browser", async () => {
+    mocks.pinnedActions = ["contextMenu.exportData"];
     const host = await mountBrowser();
     await openMenu(host, "orders");
-    (await menuButton("menuCustomization.importExport")).click();
+    menuButton("contextMenu.exportData").click();
     await nextTick();
-    await menuButton("CSV");
-    await menuButton("JSON");
-    await menuButton("XLSX");
+    menuButton("CSV");
+    menuButton("JSON");
+    menuButton("XLSX");
     expect(mocks.openTable).not.toHaveBeenCalled();
   });
 
@@ -337,7 +329,7 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
   ])("preserves the view-data menu and double-click action for %s", async (tableName, tableType) => {
     const host = await mountBrowser();
     await openMenu(host, tableName);
-    (await menuButton("contextMenu.viewData")).click();
+    menuButton("contextMenu.viewData").click();
     await nextTick();
     rowFor(host, tableName).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
 
@@ -346,11 +338,11 @@ describe.each(["list", "grid", "compact"] as const)("ObjectBrowser locate in sid
     expect(mocks.locateTable).not.toHaveBeenCalled();
   });
 
-  it("preserves non-table actions without adding table-only locate", async () => {
+  it("keeps non-table object menus unchanged", async () => {
     const host = await mountBrowser();
     await openMenu(host, "refresh_orders");
     expect(document.querySelector("[data-dbx-context-menu]")?.textContent).not.toContain("Locate in sidebar");
-    await menuButton("contextMenu.viewSource");
-    await menuButton("contextMenu.executeProcedure");
+    menuButton("contextMenu.viewSource");
+    menuButton("contextMenu.executeProcedure");
   });
 });

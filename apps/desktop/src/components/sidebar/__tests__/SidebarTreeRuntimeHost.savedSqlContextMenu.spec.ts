@@ -15,8 +15,6 @@ import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { buildSidebarMenuLayout } from "@/lib/sidebar/sidebarMenuLayout";
-import { buildUniversalNavigationMenu } from "@/lib/sidebar/universalMenuLayout";
-import { emptyMenuCustomizationProfile } from "@/lib/sidebar/menuCustomization";
 
 const mysqlConnection = {
   id: "conn-mysql",
@@ -79,61 +77,6 @@ function menuLabels(items: ContextMenuItem[]): string[] {
 }
 
 const tr = (key: string) => i18n.global.t(key);
-
-describe("semantic preferences for sidebar commands", () => {
-  it("applies copy and paste preferences to real view clipboard commands", async () => {
-    const host = await mountHost();
-    const connectionId = mysqlConnection.id;
-    const view: TreeNode = { id: "app:view", label: "active_users", type: "view", connectionId, database: "app" };
-    const target: TreeNode = { id: "reporting:database", label: "reporting", type: "database", connectionId, database: "reporting" };
-    const rawView = host.buildContextMenu(view);
-    const copy = rawView.find((item) => item.sidebarActionId === "contextMenu.copyView");
-    expect(copy?.action).toEqual(expect.any(Function));
-    copy?.action?.();
-    const rawTarget = host.buildContextMenu(target);
-    expect(rawTarget.find((item) => item.sidebarActionId === "contextMenu.pasteView")?.action).toEqual(expect.any(Function));
-
-    const profile = emptyMenuCustomizationProfile();
-    for (const [items, node, id, hidden] of [
-      [rawView, view, "contextMenu.copyView", "copyObject"],
-      [rawTarget, target, "contextMenu.pasteView", "pasteObject"],
-    ] as const) {
-      profile.hidden = [];
-      expect(buildUniversalNavigationMenu(items, node.type, tr, profile).some((item) => item.sidebarActionId === id)).toBe(true);
-      profile.hidden = [hidden];
-      expect(menuLabels(buildUniversalNavigationMenu(items, node.type, tr, profile))).not.toContain(tr(id));
-    }
-  });
-
-  it("includes the native job entry in the Oracle tools preference", async () => {
-    const host = await mountHost({ ...mysqlConnection, db_type: "oracle", driver_profile: "oracle" });
-    const profile = emptyMenuCustomizationProfile();
-    for (const type of ["connection", "database-job-admin"] as const) {
-      const target: TreeNode = { id: `sample:${type}`, label: "Sample", type, connectionId: mysqlConnection.id };
-      const raw = host.buildContextMenu(target);
-      expect(raw.find((item) => item.sidebarActionId === "nativeJobs.title")?.action).toEqual(expect.any(Function));
-      profile.hidden = [];
-      expect(menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile))).toContain(tr("nativeJobs.title"));
-      profile.hidden = ["tools"];
-      expect(menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile))).not.toContain(tr("nativeJobs.title"));
-    }
-  });
-
-  it.each([
-    ["postgres", "schema", "rename", ["contextMenu.renameSchema"]],
-    ["oracle", "database", "transfer", ["oracleDatapump.menuExport", "oracleDatapump.menuImport"]],
-  ] as const)("hides the real %s %s commands through the %s preference", async (dbType, type, hidden, ids) => {
-    const host = await mountHost({ ...mysqlConnection, db_type: dbType, driver_profile: dbType });
-    const target: TreeNode = { id: `sample:${type}`, label: "reports", type, connectionId: mysqlConnection.id, database: "app", schema: type === "schema" ? "reports" : undefined };
-    const raw = host.buildContextMenu(target);
-    const profile = emptyMenuCustomizationProfile();
-    const visible = menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile));
-    for (const id of ids) expect(visible).toContain(tr(id));
-    profile.hidden = [hidden];
-    const concealed = menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile));
-    for (const id of ids) expect(concealed).not.toContain(tr(id));
-  });
-});
 
 describe("SidebarTreeRuntimeHost saved SQL context menu (#9127)", () => {
   it.each(["mysql", "oracle"])("shares the primary visible-filter preference for %s connections", async (dbType) => {

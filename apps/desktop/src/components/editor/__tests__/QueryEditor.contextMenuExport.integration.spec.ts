@@ -7,6 +7,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
 const apiMocks = vi.hoisted(() => ({ findStatementAtCursor: vi.fn() }));
@@ -35,6 +36,8 @@ afterEach(() => {
 async function mountEditor(overrides: Partial<QueryEditorProps> = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
+  const settingsStore = useSettingsStore();
+  settingsStore.editorSettings.sidebarMenuLayout = "full";
   useConnectionStore();
   const props = reactive<QueryEditorProps>({ modelValue: "", tabId: "context-menu-export", databaseType: "clickhouse", dialect: "clickhouse", autoFocus: false, ...overrides });
   const editor = shallowRef<InstanceType<typeof QueryEditor>>();
@@ -79,7 +82,7 @@ describe("QueryEditor context-menu query export", () => {
 
     host.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
     await nextTick();
-    menuButton("menuCustomization.exportResults").click();
+    menuButton("editor.contextMenu.export").click();
     await nextTick();
     menuButton("editor.contextMenu.exportQueryResultTo").click();
 

@@ -247,9 +247,9 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             icon: Download,
             disabled: !canExecuteContextSql,
             children: [
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.csv", label: t("editor.contextMenu.exportQueryResultTo", { format: "CSV" }), action: () => actions.exportQueryFromContextMenu("csv") },
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.xlsx", label: t("editor.contextMenu.exportQueryResultTo", { format: "XLSX" }), action: () => actions.exportQueryFromContextMenu("xlsx") },
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.txt", label: t("editor.contextMenu.exportQueryResultTo", { format: "TXT" }), action: () => actions.exportQueryFromContextMenu("txt") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "CSV" }), action: () => actions.exportQueryFromContextMenu("csv") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "XLSX" }), action: () => actions.exportQueryFromContextMenu("xlsx") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "TXT" }), action: () => actions.exportQueryFromContextMenu("txt") },
             ],
           },
         ]),

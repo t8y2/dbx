@@ -1,22 +1,33 @@
-import type { ConnectionConfig, DatabaseType, SidebarLayout } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, SidebarLayout, SshTunnelConfig } from "@/types/database";
 import type { ConnectionConfigBundle } from "@/lib/connection/connectionConfigTransfer";
 import { uuid } from "@/lib/common/utils";
 import { buildSidebarLayoutFromFolderPaths } from "@/lib/sidebar/sidebarLayout";
 import { DEFAULT_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 
 /**
- * SQLark (https://www.sqlark.com) "导出配置" support.
+ * SQLark (https://www.sqlark.com) connection & configuration import support.
  *
- * The export is a ZIP that holds `sqlark_setting.bak`: one base64 line per row of
- * SQLark's internal H2 database, each line being an AES-256-ECB/PKCS5 encrypted
- * `INSERT INTO ... VALUES (...)` statement. The key below is the constant SQLark
- * derives at runtime (a fixed string passed through a Caesar shift); it is the
- * same for every installation and every export, so an export is portable.
- *
- * Connection passwords are encrypted a second time with a per-connection 16-char
- * `salt` stored in the row itself: AES-128-CBC, key = salt, iv = reversed salt.
+ * SQLark offers two export formats:
+ * 1. "导出配置" (`.zip`): holds `sqlark_setting.bak`, one base64 line per row of
+ *    SQLark's internal H2 database, each line being an AES-256-ECB/PKCS5
+ *    encrypted `INSERT INTO ... VALUES (...)` statement. Connection passwords
+ *    are encrypted a second time with a per-connection 16-char `salt` stored
+ *    in the row itself: AES-128-CBC, key = salt, iv = reversed salt.
+ * 2. "导出连接" / "批量导出连接" (`.xml`, e.g. `connection-server.xml`):
+ *    a `<CONNECTIONS version="2.0">` XML document with `<CONNECTION>` entries
+ *    and nested `<GROUP>` / `<SUB_GROUP>` trees referencing connections via
+ *    `<CONNECTION_REF>`. Detail blobs (`connectionDetail`, `sshDetail`,
+ *    `sslDetail`, `superAttr`) are AES-128-CBC encrypted with SQLark's fixed
+ *    XML key (`XML_DETAIL_AES_KEY`, iv = reversed key). Starting in SQLark 4.5,
+ *    credentials (`userName`, revealed `connectionDetail`, revealed `sshDetail`)
+ *    are sealed in `<sec>exp:v1:k:...</sec>` using AES-256-GCM with AAD
+ *    `SQLARK-EXPORT-V1` and a fixed key derived via HKDF-SHA256.
  */
 const BACKUP_AES_KEY = "0123456789abcdef0123456789abcdef";
+const XML_DETAIL_AES_KEY = "fudih4xp113znwp7";
+const XML_EXPORT_SEAL_PREFIX = "exp:v1:k:";
+const XML_EXPORT_SEAL_AAD = "SQLARK-EXPORT-V1";
+const XML_EXPORT_SEAL_KEY_HEX = "4dee06710b992e027dc2dccdab8f5c59bafb9dd51e49b8cc2ea9318b69110ccc";
 const SQLARK_SUPPORTED_MAJOR = 4;
 /** Refuse pathological archives instead of inflating them into an unbounded parse. */
 const MAX_BACKUP_BYTES = 128 * 1024 * 1024;
@@ -25,12 +36,15 @@ type PartialConnection = Omit<ConnectionConfig, "id">;
 
 type Profile = { dbType: DatabaseType; profile: string; label: string; port: number; user: string };
 
-/** SQLark `DB_TYPE` values, keyed by the string its H2 rows carry. */
+/** SQLark `DB_TYPE` / `<dbType>` values. */
 const typeMap: Record<string, Profile> = {
   DM: { dbType: "dameng", profile: "dm", label: "达梦 Dameng", port: 5236, user: "SYSDBA" },
+  DM7: { dbType: "dameng", profile: "dm", label: "达梦 Dameng", port: 5236, user: "SYSDBA" },
+  DM8: { dbType: "dameng", profile: "dm", label: "达梦 Dameng", port: 5236, user: "SYSDBA" },
   DAMENG: { dbType: "dameng", profile: "dm", label: "达梦 Dameng", port: 5236, user: "SYSDBA" },
   MYSQL: { dbType: "mysql", profile: "mysql", label: "MySQL", port: 3306, user: "root" },
   MARIADB: { dbType: "mysql", profile: "mariadb", label: "MariaDB", port: 3306, user: "root" },
+  TIDB: { dbType: "mysql", profile: "tidb", label: "TiDB", port: 4000, user: "root" },
   ORACLE: { dbType: "oracle", profile: "oracle", label: "Oracle", port: 1521, user: "system" },
   POSTGRESQL: { dbType: "postgres", profile: "postgres", label: "PostgreSQL", port: 5432, user: "postgres" },
   POSTGRES: { dbType: "postgres", profile: "postgres", label: "PostgreSQL", port: 5432, user: "postgres" },
@@ -41,26 +55,33 @@ const typeMap: Record<string, Profile> = {
   OCEANBASE_MYSQL_MODE: { dbType: "mysql", profile: "oceanbase", label: "OceanBase", port: 2883, user: "root" },
   OCEANBASE_ORACLE: { dbType: "oceanbase-oracle", profile: "oceanbase-oracle", label: "OceanBase Oracle Mode", port: 2883, user: "root" },
   KINGBASE: { dbType: "kingbase", profile: "kingbase", label: "KingbaseES", port: 54321, user: "SYSTEM" },
+  KING_BASE: { dbType: "kingbase", profile: "kingbase", label: "KingbaseES", port: 54321, user: "SYSTEM" },
   KINGBASEES: { dbType: "kingbase", profile: "kingbase", label: "KingbaseES", port: 54321, user: "SYSTEM" },
   GAUSSDB: { dbType: "gaussdb", profile: "gaussdb", label: "GaussDB", port: 8000, user: "root" },
+  HWOPENGAUSS: { dbType: "opengauss", profile: "opengauss", label: "openGauss", port: 5432, user: "omm" },
+  OPENGAUSS: { dbType: "opengauss", profile: "opengauss", label: "openGauss", port: 5432, user: "omm" },
+  GBASE_A: { dbType: "gbase", profile: "gbase", label: "南大通用 GBase", port: 5258, user: "root" },
+  GBASE: { dbType: "gbase", profile: "gbase", label: "南大通用 GBase", port: 5258, user: "root" },
+  OSCAR: { dbType: "oscar", profile: "oscar", label: "神通 OSCAR", port: 2003, user: "SYSDBA" },
   SQLITE: { dbType: "sqlite", profile: "sqlite", label: "SQLite", port: 0, user: "" },
 };
 
-export type SqlarkImportPayload = { format: "sqlark-import"; zipBase64: string };
+export type SqlarkImportPayload = { format: "sqlark-import"; zipBase64: string } | { format: "sqlark-import"; xmlContent: string };
 
 export type SqlarkImportResult = ConnectionConfigBundle & {
   /** How many imported connections carry a recovered password. */
   passwordCount: number;
   /** Connections that were present but of an unsupported/unknown database type. */
   skippedCount: number;
-  /** `-- VERSION:` from the backup header, for diagnostics. */
+  /** `-- VERSION:` from the backup header or `version` attribute from XML, for diagnostics. */
   version: string;
 };
 
 export function isSqlarkImportPayload(value: unknown): value is SqlarkImportPayload {
   if (!value || typeof value !== "object") return false;
-  const payload = value as Partial<SqlarkImportPayload>;
-  return payload.format === "sqlark-import" && typeof payload.zipBase64 === "string" && payload.zipBase64.length > 0;
+  const payload = value as { format?: unknown; zipBase64?: unknown; xmlContent?: unknown };
+  if (payload.format !== "sqlark-import") return false;
+  return (typeof payload.zipBase64 === "string" && payload.zipBase64.length > 0) || (typeof payload.xmlContent === "string" && payload.xmlContent.trim().length > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +157,14 @@ function base64ToBytes(value: string): Uint8Array {
   return bytes;
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let index = 0; index < hex.length; index += 2) {
+    bytes[index / 2] = Number.parseInt(hex.slice(index, index + 2), 16);
+  }
+  return bytes;
+}
+
 let aesModule: Promise<typeof import("@noble/ciphers/aes.js")> | undefined;
 
 /** One reusable AES-256-ECB decryptor; noble applies and validates PKCS#5 padding. */
@@ -146,18 +175,25 @@ async function createBackupDecryptor(): Promise<(line: string) => string> {
   return (line: string) => decoder.decode(cipher.decrypt(base64ToBytes(line)));
 }
 
-async function decryptConnectionPassword(encrypted: string, salt: string): Promise<string> {
-  if (!encrypted || !salt) return "";
+async function decryptAes128CbcBase64(encrypted: string, keyText: string): Promise<string> {
+  if (!encrypted || !keyText) return "";
   let key: Uint8Array;
   let iv: Uint8Array;
   try {
-    key = new TextEncoder().encode(salt);
-    iv = new TextEncoder().encode(Array.from(salt).reverse().join(""));
+    key = new TextEncoder().encode(keyText);
+    iv = new TextEncoder().encode(Array.from(keyText).reverse().join(""));
   } catch {
     return "";
   }
   if (key.length !== 16 || iv.length !== 16) return "";
-  const data = base64ToBytes(encrypted);
+
+  let data: Uint8Array;
+  try {
+    data = base64ToBytes(encrypted);
+  } catch {
+    return "";
+  }
+  if (data.length === 0 || data.length % 16 !== 0) return "";
 
   try {
     const subtle = globalThis.crypto?.subtle;
@@ -169,10 +205,67 @@ async function decryptConnectionPassword(encrypted: string, salt: string): Promi
     const { cbc } = await (aesModule ??= import("@noble/ciphers/aes.js"));
     return new TextDecoder().decode(cbc(key, iv).decrypt(data));
   } catch {
-    // A password that cannot be decrypted stays empty, so the user is prompted
-    // for it on first connect instead of importing a wrong secret.
     return "";
   }
+}
+
+async function decryptConnectionPassword(encrypted: string, salt: string): Promise<string> {
+  // A password that cannot be decrypted stays empty, so the user is prompted
+  // for it on first connect instead of importing a wrong secret.
+  return decryptAes128CbcBase64(encrypted, salt);
+}
+
+/**
+ * Decrypts SQLark 4.5+ `<sec>exp:v1:k:...</sec>` blocks sealed by ExportCodec
+ * (AES-256-GCM with 12-byte nonce prefix, 128-bit tag, AAD = `SQLARK-EXPORT-V1`).
+ */
+async function unsealXmlExportPayload(sealed: string): Promise<Record<string, unknown> | null> {
+  const trimmed = sealed.trim();
+  if (!trimmed.startsWith(XML_EXPORT_SEAL_PREFIX)) return null;
+
+  let raw: Uint8Array;
+  try {
+    raw = base64ToBytes(trimmed.slice(XML_EXPORT_SEAL_PREFIX.length));
+  } catch {
+    return null;
+  }
+  if (raw.byteLength < 12 + 16) return null;
+
+  const key = hexToBytes(XML_EXPORT_SEAL_KEY_HEX);
+  const iv = raw.subarray(0, 12);
+  const ciphertextWithTag = raw.subarray(12);
+  const aad = new TextEncoder().encode(XML_EXPORT_SEAL_AAD);
+
+  try {
+    let plaintextBytes: Uint8Array;
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle) {
+      const cryptoKey = await subtle.importKey("raw", key as Uint8Array<ArrayBuffer>, { name: "AES-GCM" }, false, ["decrypt"]);
+      const plain = await subtle.decrypt({ name: "AES-GCM", iv: iv as Uint8Array<ArrayBuffer>, additionalData: aad as Uint8Array<ArrayBuffer>, tagLength: 128 }, cryptoKey, ciphertextWithTag as Uint8Array<ArrayBuffer>);
+      plaintextBytes = new Uint8Array(plain);
+    } else {
+      const { gcm } = await (aesModule ??= import("@noble/ciphers/aes.js"));
+      plaintextBytes = gcm(key, iv, aad).decrypt(ciphertextWithTag);
+    }
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(plaintextBytes);
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function decryptXmlDetailField(raw: string): Promise<Record<string, unknown>> {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith("{")) return parseDetailJson(trimmed);
+  const decrypted = await decryptAes128CbcBase64(trimmed, XML_DETAIL_AES_KEY);
+  return parseDetailJson(decrypted || trimmed);
+}
+
+function isSealedCredentialToken(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.startsWith("lf:v1:") || trimmed.startsWith("exp:v1:");
 }
 
 // ---------------------------------------------------------------------------
@@ -298,9 +391,10 @@ function inferProfile(dbType: string): Profile | null {
     .trim()
     .toUpperCase()
     .replace(/[\s-]+/g, "_");
+  if (!key) return null;
   if (typeMap[key]) return typeMap[key];
   for (const [needle, profile] of Object.entries(typeMap)) {
-    if (key.includes(needle)) return profile;
+    if (needle.length >= 3 ? key.includes(needle) : key.startsWith(needle)) return profile;
   }
   return null;
 }
@@ -308,6 +402,74 @@ function inferProfile(dbType: string): Profile | null {
 function normalizePort(value: string, fallback: number): number {
   const port = Number(value);
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : fallback;
+}
+
+function detailRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") return parseDetailJson(value);
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function truthyFlag(value: string): boolean {
+  return /^(1|true|yes|y|on)$/i.test(value.trim());
+}
+
+async function resolveSqlarkSecret(rawValue: string, salt: string, allowPlaintextWhenUnsalted: boolean): Promise<string> {
+  if (!rawValue) return "";
+  if (isSealedCredentialToken(rawValue)) return "";
+  if (salt) return decryptConnectionPassword(rawValue, salt);
+  return allowPlaintextWhenUnsalted ? rawValue : "";
+}
+
+async function parseSqlarkSshTunnel(detail: Record<string, unknown>, sshOverride: Record<string, unknown>, openSshRaw: string, allowPlaintextWhenUnsalted: boolean): Promise<({ type: "ssh" } & SshTunnelConfig) | null> {
+  const enabled = openSshRaw ? truthyFlag(openSshRaw) : detailFlag(detail, "sshOpen");
+  if (!enabled) return null;
+
+  const sshModel: Record<string, unknown> = {
+    ...detailRecord(detail.sshConnModel),
+    ...sshOverride,
+  };
+  const host = detailString(sshModel, "sshHost", "host");
+  const user = detailString(sshModel, "sshUser", "user", "username");
+  if (!host || !user) return null;
+
+  const port = normalizePort(detailString(sshModel, "sshPort", "port"), 22);
+  const authWay = detailString(sshModel, "authWay").toLowerCase();
+  const keyPath = detailString(sshModel, "privateKeyPath", "keyPath");
+  const usesKey = authWay === "publickey" || (authWay === "passwordandpublickey" && Boolean(keyPath)) || (!authWay && Boolean(keyPath));
+  const sshSalt = detailString(sshModel, "salt");
+  const savePassword = !("savePassword" in sshModel) || detailFlag(sshModel, "savePassword");
+  const savePassphrase = !("savePassphrase" in sshModel) || detailFlag(sshModel, "savePassphrase");
+
+  const password = !usesKey && savePassword ? await resolveSqlarkSecret(detailString(sshModel, "sshPassword", "password"), sshSalt, allowPlaintextWhenUnsalted) : "";
+  const keyPassphrase = usesKey && savePassphrase ? await resolveSqlarkSecret(detailString(sshModel, "passphrase"), sshSalt, allowPlaintextWhenUnsalted) : "";
+
+  return {
+    type: "ssh",
+    id: uuid(),
+    enabled: true,
+    host,
+    port,
+    user,
+    password,
+    key_path: usesKey ? keyPath : "",
+    key_passphrase: keyPassphrase,
+    auth_method: usesKey ? "key" : "password",
+  };
+}
+
+function resolveDatabaseAndOracleType(profile: Profile, detail: Record<string, unknown>): { database?: string; oracleConnectionType?: "service_name" | "sid" } {
+  if (profile.dbType === "oracle") {
+    const serviceName = detailString(detail, "serviceName");
+    if (serviceName) return { database: serviceName, oracleConnectionType: "service_name" };
+    const sid = detailString(detail, "sid");
+    if (sid) return { database: sid, oracleConnectionType: "sid" };
+  }
+  if (profile.dbType === "redis") {
+    const dbIndex = detailString(detail, "databaseIndex", "database");
+    return { database: dbIndex || undefined };
+  }
+  const database = detailString(detail, "database", "dbName", "defaultSchema");
+  return { database: database || undefined };
 }
 
 // ---------------------------------------------------------------------------
@@ -333,11 +495,358 @@ function groupPaths(groups: Map<string, GroupNode>): Map<string, string> {
 }
 
 // ---------------------------------------------------------------------------
+// XML parsing (connection-server.xml / connectionInfo.xml)
+// ---------------------------------------------------------------------------
+
+type XmlNode = {
+  tag: string;
+  attributes: Record<string, string>;
+  text: string;
+  children: XmlNode[];
+};
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function parseXmlAttributes(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrPattern = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrPattern.exec(raw)) !== null) {
+    attrs[match[1]] = decodeXmlEntities(match[2] ?? match[3] ?? "");
+  }
+  return attrs;
+}
+
+function parseXmlDocument(xml: string): XmlNode {
+  const input = xml.replace(/^\uFEFF/, "");
+  const stack: XmlNode[] = [];
+  let root: XmlNode | null = null;
+  let cursor = 0;
+  const length = input.length;
+
+  while (cursor < length) {
+    const nextTag = input.indexOf("<", cursor);
+    if (nextTag < 0) {
+      if (stack.length > 0) stack[stack.length - 1]!.text += decodeXmlEntities(input.slice(cursor));
+      break;
+    }
+
+    if (nextTag > cursor && stack.length > 0) {
+      stack[stack.length - 1]!.text += decodeXmlEntities(input.slice(cursor, nextTag));
+    }
+
+    if (input.startsWith("<!--", nextTag)) {
+      const end = input.indexOf("-->", nextTag + 4);
+      if (end < 0) throw new Error("Invalid SQLark XML file");
+      cursor = end + 3;
+      continue;
+    }
+    if (input.startsWith("<![CDATA[", nextTag)) {
+      const end = input.indexOf("]]>", nextTag + 9);
+      if (end < 0) throw new Error("Invalid SQLark XML file");
+      if (stack.length > 0) stack[stack.length - 1]!.text += input.slice(nextTag + 9, end);
+      cursor = end + 3;
+      continue;
+    }
+    if (input.startsWith("<?", nextTag)) {
+      const end = input.indexOf("?>", nextTag + 2);
+      if (end < 0) throw new Error("Invalid SQLark XML file");
+      cursor = end + 2;
+      continue;
+    }
+    if (input.startsWith("<!", nextTag)) {
+      const end = input.indexOf(">", nextTag + 2);
+      if (end < 0) throw new Error("Invalid SQLark XML file");
+      cursor = end + 1;
+      continue;
+    }
+
+    if (input.startsWith("</", nextTag)) {
+      const end = input.indexOf(">", nextTag + 2);
+      if (end < 0) throw new Error("Invalid SQLark XML file");
+      const closeTag = input.slice(nextTag + 2, end).trim();
+      const top = stack.pop();
+      if (!top || top.tag !== closeTag) throw new Error("Invalid SQLark XML file");
+      cursor = end + 1;
+      continue;
+    }
+
+    // Find tag end outside quoted attribute values.
+    let end = nextTag + 1;
+    let quote: string | null = null;
+    while (end < length) {
+      const ch = input.charAt(end);
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      end += 1;
+    }
+    if (end >= length) throw new Error("Invalid SQLark XML file");
+
+    let header = input.slice(nextTag + 1, end).trim();
+    const selfClosing = header.endsWith("/");
+    if (selfClosing) header = header.slice(0, -1).trim();
+
+    const spaceIdx = header.search(/\s/);
+    const tag = spaceIdx < 0 ? header : header.slice(0, spaceIdx);
+    if (!tag) throw new Error("Invalid SQLark XML file");
+    const attrRaw = spaceIdx < 0 ? "" : header.slice(spaceIdx + 1);
+
+    const node: XmlNode = {
+      tag,
+      attributes: attrRaw ? parseXmlAttributes(attrRaw) : {},
+      text: "",
+      children: [],
+    };
+
+    if (stack.length > 0) {
+      stack[stack.length - 1]!.children.push(node);
+    } else if (!root) {
+      root = node;
+    }
+    if (!selfClosing) stack.push(node);
+    cursor = end + 1;
+  }
+
+  if (!root || stack.length > 0) throw new Error("Invalid SQLark XML file");
+  return root;
+}
+
+function xmlChildElements(node: XmlNode, tagName: string): XmlNode[] {
+  const target = tagName.toUpperCase();
+  return node.children.filter((child) => child.tag.toUpperCase() === target);
+}
+
+const SQLARK_XML_CHILD_MARKERS = new Set(["connectionName", "dbType", "connectionDetail", "sec"]);
+
+/**
+ * Distinguishes SQLark's `connection-server.xml` (`<CONNECTIONS><CONNECTION><connectionName>...`)
+ * from Navicat `.ncx` (`<Connections><Connection ConnectionName="..." .../>`), which stores
+ * connection fields as XML attributes instead of SQLark's child elements.
+ */
+export function isSqlarkXmlDocument(xml: string): boolean {
+  if (!xml || !xml.trimStart().startsWith("<")) return false;
+  try {
+    const root = parseXmlDocument(xml);
+    if (root.tag.toUpperCase() !== "CONNECTIONS") return false;
+    const connections = xmlChildElements(root, "CONNECTION");
+    if (connections.length === 0) return false;
+    return connections.some((conn) => conn.children.some((child) => SQLARK_XML_CHILD_MARKERS.has(child.tag)));
+  } catch {
+    return false;
+  }
+}
+
+function extractXmlGroupPaths(root: XmlNode): Map<string, string> {
+  const connectionNameToPath = new Map<string, string>();
+  const topGroups = xmlChildElements(root, "GROUP");
+
+  // Support both nested `<GROUP><GROUP>` / `<GROUP><SUB_GROUP>` (SQLark 4.x/4.5)
+  // and flat `<GROUP id="..." pid="..." name="...">` lists.
+  const flatMeta = new Map<string, { id: string; parentId: string; name: string }>();
+  for (const group of topGroups) {
+    const id = group.attributes.id?.trim() ?? "";
+    const name = group.attributes.name?.trim() ?? "";
+    const parentId = group.attributes.pid?.trim() ?? "";
+    if (id && name) flatMeta.set(id, { id, parentId, name });
+  }
+
+  const resolveFlatPrefix = (group: XmlNode): string[] => {
+    const parentId = group.attributes.pid?.trim() ?? "";
+    if (!parentId || parentId === "0" || parentId.toUpperCase() === "ROOT") return [];
+    const segments: string[] = [];
+    const seen = new Set<string>();
+    const selfId = group.attributes.id?.trim() ?? "";
+    if (selfId) seen.add(selfId);
+    let current = flatMeta.get(parentId);
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (current.name) segments.unshift(current.name);
+      current = current.parentId && current.parentId !== "0" && current.parentId.toUpperCase() !== "ROOT" ? flatMeta.get(current.parentId) : undefined;
+    }
+    return segments;
+  };
+
+  const walkGroup = (node: XmlNode, ancestorSegments: string[]) => {
+    const name = node.attributes.name?.trim() ?? "";
+    const segments = name ? [...ancestorSegments, name] : ancestorSegments;
+    const path = segments.join("/");
+    if (path) {
+      for (const ref of xmlChildElements(node, "CONNECTION_REF")) {
+        const connectionName = ref.text.trim();
+        if (connectionName && !connectionNameToPath.has(connectionName)) {
+          connectionNameToPath.set(connectionName, path);
+        }
+      }
+    }
+    for (const child of node.children) {
+      const upper = child.tag.toUpperCase();
+      if (upper === "GROUP" || upper === "SUB_GROUP") {
+        walkGroup(child, segments);
+      }
+    }
+  };
+
+  for (const group of topGroups) {
+    walkGroup(group, resolveFlatPrefix(group));
+  }
+
+  // Legacy `<GROUPS><GROUP><groupName>...</groupName><cName>...</cName></GROUP></GROUPS>`.
+  for (const groupsContainer of xmlChildElements(root, "GROUPS")) {
+    for (const group of xmlChildElements(groupsContainer, "GROUP")) {
+      const groupName = xmlChildElements(group, "groupName")[0]?.text.trim() ?? "";
+      if (!groupName) continue;
+      for (const connRef of xmlChildElements(group, "cName")) {
+        const connectionName = connRef.text.trim();
+        if (connectionName && !connectionNameToPath.has(connectionName)) {
+          connectionNameToPath.set(connectionName, groupName);
+        }
+      }
+    }
+  }
+
+  return connectionNameToPath;
+}
+
+export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkImportResult> {
+  if (xmlContent.length > MAX_BACKUP_BYTES) throw new Error("SQLark XML file is too large to import");
+  const root = parseXmlDocument(xmlContent);
+  if (root.tag.toUpperCase() !== "CONNECTIONS") {
+    throw new Error("Not a SQLark connection export XML (<CONNECTIONS> root element is missing)");
+  }
+
+  const version = (root.attributes.version ?? "").trim();
+  const connectionElements = xmlChildElements(root, "CONNECTION");
+  if (connectionElements.length === 0) {
+    throw new Error("The SQLark XML export contains no database connections");
+  }
+
+  const groupPathByName = extractXmlGroupPaths(root);
+  const configs: ConnectionConfig[] = [];
+  const connectionFolderPaths = new Map<string, string>();
+  const seen = new Set<string>();
+  let passwordCount = 0;
+  let skippedCount = 0;
+
+  for (const element of connectionElements) {
+    const fields: Record<string, string> = {};
+    let sealedRaw = "";
+    for (const child of element.children) {
+      if (child.tag === "sec") {
+        sealedRaw = child.text.trim();
+      } else if (child.children.length === 0) {
+        fields[child.tag] = child.text.trim();
+      }
+    }
+
+    const baseDetail = fields.connectionDetail ? await decryptXmlDetailField(fields.connectionDetail) : {};
+    const baseSshDetail = fields.sshDetail ? await decryptXmlDetailField(fields.sshDetail) : {};
+    const unsealed = sealedRaw ? await unsealXmlExportPayload(sealedRaw) : null;
+    if (sealedRaw && !unsealed) {
+      console.warn(`[SQLark Import] Could not unseal <sec> credentials for "${fields.connectionName || fields.host || "unnamed"}"; importing connection without saved credentials.`);
+    }
+
+    const sealedDetail = unsealed ? detailRecord(unsealed.connectionDetail) : {};
+    const sealedSshDetail = unsealed ? detailRecord(unsealed.sshDetail) : {};
+    const detail: Record<string, unknown> = { ...baseDetail, ...sealedDetail };
+    const sshOverride: Record<string, unknown> = { ...baseSshDetail, ...sealedSshDetail };
+
+    const rawType = fields.dbType || detailString(detail, "dbType");
+    const profile = inferProfile(rawType);
+    if (!profile) {
+      skippedCount += 1;
+      console.warn(`[SQLark Import] Skipped connection with unsupported type: "${fields.connectionName || ""}" (type="${rawType}")`);
+      continue;
+    }
+
+    const host = fields.host || detailString(detail, "host");
+    const port = normalizePort(fields.port || detailString(detail, "port"), profile.port);
+    const sealedUser = unsealed && typeof unsealed.userName === "string" ? unsealed.userName.trim() : "";
+    const username = sealedUser || fields.userName || detailString(detail, "user") || profile.user;
+    const rawName = fields.connectionName || "";
+    const name = rawName || `${host}:${port}`;
+
+    const rememberPassword = fields.rememberPassword ? truthyFlag(fields.rememberPassword) : !("rememberPassword" in detail) || detailFlag(detail, "rememberPassword");
+    const salt = detailString(detail, "salt");
+    const rawPassword = detailString(detail, "password");
+    // In SQLark 4.5+, `<sec>` carries revealed plaintext passwords (with `salt` stripped).
+    // Legacy XML exports encrypt `password` with `salt` or omit `salt` for plaintext values.
+    const password = rememberPassword ? await resolveSqlarkSecret(rawPassword, salt, true) : "";
+    if (password) passwordCount += 1;
+
+    const dedupeKey = [name, profile.dbType, host, port, username].join("\u0000");
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const keepaliveSeconds = detailFlag(detail, "keepAlive", "needKeepAlive", "keepAliveEnabled") ? (detailNumber(detail, "keepAliveInterval") ?? detailNumber(detail, "keepAliveIntervalSeconds") ?? 0) : 0;
+    const { database, oracleConnectionType } = resolveDatabaseAndOracleType(profile, detail);
+    const sshTunnel = await parseSqlarkSshTunnel(detail, sshOverride, fields.openSsh || "", true);
+    const ssl = fields.openSsl ? truthyFlag(fields.openSsl) : detailFlag(detail, "sslOpen");
+
+    const config: PartialConnection = {
+      name,
+      db_type: profile.dbType,
+      driver_profile: profile.profile,
+      driver_label: profile.label,
+      url_params: "",
+      host,
+      port,
+      username,
+      password,
+      database,
+      color: fields.color || "",
+      transport_layers: sshTunnel ? [sshTunnel] : [],
+      connect_timeout_secs: 10,
+      query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
+      keepalive_interval_secs: keepaliveSeconds,
+      ssl,
+      oracle_connection_type: oracleConnectionType,
+      connection_string: undefined,
+      jdbc_driver_class: undefined,
+      jdbc_driver_paths: [],
+    };
+
+    const configWithId: ConnectionConfig = { ...config, id: uuid() };
+    configs.push(configWithId);
+
+    const groupPath = groupPathByName.get(rawName) ?? groupPathByName.get(name);
+    if (groupPath) connectionFolderPaths.set(configWithId.id, groupPath);
+  }
+
+  const layout: SidebarLayout | undefined = buildSidebarLayoutFromFolderPaths(
+    configs.map((config) => config.id),
+    new Set(connectionFolderPaths.values()),
+    connectionFolderPaths,
+  );
+
+  return { connections: configs, layout, passwordCount, skippedCount, version };
+}
+
+// ---------------------------------------------------------------------------
 // Import entry point
 // ---------------------------------------------------------------------------
 
-export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<SqlarkImportResult> {
-  const entries = await readZipEntries(base64ToBytes(payload.zipBase64)).catch(() => {
+async function parseSqlarkZipImport(zipBase64: string): Promise<SqlarkImportResult> {
+  const entries = await readZipEntries(base64ToBytes(zipBase64)).catch(() => {
     throw new Error("Invalid SQLark backup archive");
   });
   const backupEntry = entryBySuffix(entries, "sqlark_setting.bak");
@@ -432,8 +941,10 @@ export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<S
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    const keepaliveSeconds = detailFlag(detail, "keepAlive", "needKeepAlive") ? (detailNumber(detail, "keepAliveInterval") ?? 0) : 0;
-    const database = detailString(detail, "database", "dbName", "defaultSchema");
+    const keepaliveSeconds = detailFlag(detail, "keepAlive", "needKeepAlive", "keepAliveEnabled") ? (detailNumber(detail, "keepAliveInterval") ?? detailNumber(detail, "keepAliveIntervalSeconds") ?? 0) : 0;
+    const { database, oracleConnectionType } = resolveDatabaseAndOracleType(profile, detail);
+    const sshTunnel = await parseSqlarkSshTunnel(detail, {}, "", false);
+    const ssl = detailFlag(detail, "sslOpen");
 
     const config: PartialConnection = {
       name,
@@ -445,14 +956,14 @@ export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<S
       port,
       username,
       password,
-      database: database || undefined,
+      database,
       color: rowText(row, "COLOR"),
-      transport_layers: [],
+      transport_layers: sshTunnel ? [sshTunnel] : [],
       connect_timeout_secs: 10,
       query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
       keepalive_interval_secs: keepaliveSeconds,
-      ssl: false,
-      oracle_connection_type: undefined,
+      ssl,
+      oracle_connection_type: oracleConnectionType,
       connection_string: undefined,
       jdbc_driver_class: undefined,
       jdbc_driver_paths: [],
@@ -473,6 +984,13 @@ export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<S
   );
 
   return { connections: configs, layout, passwordCount, skippedCount, version };
+}
+
+export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<SqlarkImportResult> {
+  if ("xmlContent" in payload) {
+    return parseSqlarkXmlImport(payload.xmlContent);
+  }
+  return parseSqlarkZipImport(payload.zipBase64);
 }
 
 /** Password-free convenience wrapper, mirroring the other importers. */

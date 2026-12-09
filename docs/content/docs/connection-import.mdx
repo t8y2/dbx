@@ -12,7 +12,7 @@ DBX can import connections from other database tools, saving you from manually r
 | Navicat | `.ncx` export files            | Host, port, username, database type, connection name |
 | DBeaver | Connection configuration files | Host, port, username, database type, connection name |
 | DataGrip | Project or global files such as `dataSources.xml` | JDBC URL, driver, connection name, groups, and readable credentials |
-| SQLark | `V4.1_SQLark配置_*.zip` configuration backup | Host, port, username, database type, name, colour, groups, and saved passwords |
+| SQLark | `connection-server.xml` connection export or `V4.x_SQLark配置_*.zip` configuration backup | Host, port, username, database type, name, colour, groups, SSH tunnels, and saved passwords |
 | RedisDesktopManager | JSON export | Redis connections, nested groups, authentication, TLS, and SSH settings |
 | Another Redis Desktop Manager | `.ano` export | Redis connections, groups, ACL, SSH/TLS, Sentinel, and Cluster settings |
 
@@ -111,7 +111,9 @@ DBX can import connections from other database tools, saving you from manually r
   <Step>
     ### Export from SQLark
 
-    In SQLark, open the configuration export, select at least the database connections category, and save the generated `.zip`.
+    DBX supports both SQLark export formats:
+    - **Export Connections / Batch Export Connections**: saves a `.xml` file (typically `connection-server.xml`).
+    - **Export Configuration**: select at least the database connections category and save the generated `.zip` archive (such as `V4.1_SQLark配置_*.zip`).
 
   </Step>
   <Step>
@@ -121,9 +123,9 @@ DBX can import connections from other database tools, saving you from manually r
 
   </Step>
   <Step>
-    ### Select the Backup Archive
+    ### Select the Export File
 
-    Choose the `V4.1_SQLark配置_*.zip` file. DBX decrypts `sqlark_setting.bak` inside the archive and restores the connections, their group tree, and the passwords SQLark remembered.
+    Choose either the `.xml` connection export or the `.zip` configuration backup. DBX restores the connections, nested group tree, SSH tunnel settings, and passwords SQLark remembered (including SQLark 4.5 `<sec>` sealed credentials).
 
   </Step>
   <Step>
@@ -134,7 +136,7 @@ DBX can import connections from other database tools, saving you from manually r
   </Step>
 </Steps>
 
-The archive is only encrypted, not signed, and DBX reads the layout SQLark 4.1 writes: a backup from another major version fails with an explicit message instead of importing partial data. The export contains only the categories selected in SQLark, so a backup without the database-connections category has nothing to import. SSH tunnels, driver files, and user preferences stored in the archive are not imported.
+For `.zip` configuration archives, DBX reads the SQLark 4.x layout: a backup from another major version fails with an explicit message instead of importing partial data, and an archive exported without the database-connections category has nothing to import. Driver files and user preferences stored in the archive are not imported.
 
 ## Import RedisDesktopManager Connections
 

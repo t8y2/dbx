@@ -12,7 +12,7 @@ DBX 可以从其他数据库工具导入连接，在切换工具时无需手动�
 | Navicat | `.ncx` 导出文件 | 主机、端口、用户名、数据库类型、连接名称 |
 | DBeaver | 连接配置文件    | 主机、端口、用户名、数据库类型、连接名称 |
 | DataGrip | `dataSources.xml` 等项目/全局配置 | JDBC URL、驱动、连接名称、分组和可读取凭据 |
-| SQLark | `V4.1_SQLark配置_*.zip` 配置备份包 | 主机、端口、用户名、数据库类型、名称、颜色、分组和已保存的密码 |
+| SQLark | `connection-server.xml` 导出连接或 `V4.x_SQLark配置_*.zip` 配置备份包 | 主机、端口、用户名、数据库类型、名称、颜色、分组、SSH 隧道和已保存的密码 |
 | RedisDesktopManager | JSON 导出文件 | Redis 连接、嵌套分组、认证、TLS 和 SSH 配置 |
 | Another Redis Desktop Manager | `.ano` 导出文件 | Redis 连接、分组、ACL、SSH/TLS、Sentinel 和 Cluster 配置 |
 
@@ -111,7 +111,9 @@ DBX 可以从其他数据库工具导入连接，在切换工具时无需手动�
   <Step>
     ### 从 SQLark 导出
 
-    在 SQLark 中使用「导出配置」，至少勾选数据库连接这一类，保存生成的 `.zip` 文件。
+    支持 SQLark 的两种导出方式：
+    - **导出连接 / 批量导出连接**：保存为 `.xml` 文件（默认文件名 `connection-server.xml`）。
+    - **导出配置**：至少勾选数据库连接这一类，保存生成的 `.zip` 备份包（如 `V4.1_SQLark配置_*.zip`）。
 
   </Step>
   <Step>
@@ -121,9 +123,9 @@ DBX 可以从其他数据库工具导入连接，在切换工具时无需手动�
 
   </Step>
   <Step>
-    ### 选择备份包
+    ### 选择导出文件
 
-    选择 `V4.1_SQLark配置_*.zip` 文件。DBX 会解密包内的 `sqlark_setting.bak`，还原连接、连接分组以及 SQLark 记住的密码。
+    选择 `.xml` 连接导出文件或 `.zip` 配置备份包。DBX 会解析并还原连接、嵌套连接分组、SSH 隧道以及 SQLark 记住的密码（包含 SQLark 4.5 的 `<sec>` 加密段）。
 
   </Step>
   <Step>
@@ -134,7 +136,7 @@ DBX 可以从其他数据库工具导入连接，在切换工具时无需手动�
   </Step>
 </Steps>
 
-该备份包只做了加密、没有签名，DBX 读取的是 SQLark 4.1 的格式：其他大版本的备份会直接报错，而不是导入残缺数据。备份包只包含导出时勾选的类别，没有勾选数据库连接的备份无法导入。包内的 SSH 隧道、驱动文件和偏好设置不会导入。
+对于 `.zip` 配置备份包，DBX 读取的是 SQLark 4.x 格式：其他大版本的备份会直接报错，而不是导入残缺数据；没有勾选数据库连接的备份无法导入。包内的驱动文件和偏好设置不会导入。
 
 ## 导入 RedisDesktopManager 连接
 

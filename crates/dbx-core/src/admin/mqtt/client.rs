@@ -1386,6 +1386,7 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
             let key = rustls_pemfile::private_key(&mut key_reader)
                 .map_err(|e| format!("解析 MQTT 客户端私钥失败: {e}"))?
                 .ok_or("MQTT 客户端私钥文件不包含有效私钥")?;
+            let key = super::tls_key::normalize_client_private_key_for_rustls(key);
             builder.with_client_auth_cert(certs, key).map_err(|e| format!("构建 MQTT 客户端 TLS 配置失败: {e}"))?
         }
     };
@@ -1854,6 +1855,200 @@ mod tests {
 
         assert_eq!(missing_cert_error, "MQTT 证书认证缺少客户端证书路径");
         assert_eq!(missing_key_error, "MQTT 证书认证缺少客户端私钥路径");
+    }
+
+    #[test]
+    fn certificate_auth_accepts_ec_pkcs8_and_sec1_keys_without_optional_public_key() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, encode_ec_pkcs8_v1_der, encode_pem, encode_sec1_ec_private_key_der,
+            generate_ec_key_pair, TestEcCurve,
+        };
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::Ed25519KeyPair;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (p256_pair, p256_scalar, _) = generate_ec_key_pair(TestEcCurve::P256);
+        let (p384_pair, p384_scalar, _) = generate_ec_key_pair(TestEcCurve::P384);
+
+        let ca_path = temp.path().join("ca.crt");
+        let p256_cert_path = temp.path().join("client-p256.crt");
+        let p384_cert_path = temp.path().join("client-p384.crt");
+        std::fs::write(
+            &ca_path,
+            encode_pem("CERTIFICATE", &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-ca")),
+        )
+        .unwrap();
+        std::fs::write(
+            &p256_cert_path,
+            encode_pem(
+                "CERTIFICATE",
+                &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-client-p256"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &p384_cert_path,
+            encode_pem(
+                "CERTIFICATE",
+                &build_self_signed_ec_cert_der(TestEcCurve::P384, &p384_pair, "dbx-mqtt-client-p384"),
+            ),
+        )
+        .unwrap();
+
+        let key_cases = [
+            (
+                "p256-pkcs8-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, false, None)),
+            ),
+            (
+                "p256-pkcs8-inner-params-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, true, None)),
+            ),
+            (
+                "p384-pkcs8-no-pubkey.key",
+                &p384_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P384, &p384_scalar, false, None)),
+            ),
+            (
+                "p256-sec1-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem(
+                    "EC PRIVATE KEY",
+                    &encode_sec1_ec_private_key_der(&p256_scalar, Some(TestEcCurve::P256.curve_oid()), None),
+                ),
+            ),
+            (
+                "p384-sec1-no-pubkey.key",
+                &p384_cert_path,
+                encode_pem(
+                    "EC PRIVATE KEY",
+                    &encode_sec1_ec_private_key_der(&p384_scalar, Some(TestEcCurve::P384.curve_oid()), None),
+                ),
+            ),
+            (
+                "p256-pkcs8-with-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", p256_pair.to_pkcs8v1().unwrap().as_ref()),
+            ),
+            (
+                "ed25519-pkcs8.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()),
+            ),
+        ];
+
+        for (file_name, cert_path, key_pem) in key_cases {
+            let key_path = temp.path().join(file_name);
+            std::fs::write(&key_path, key_pem).unwrap();
+
+            let auth = MqttAuth::Certificate {
+                username: String::new(),
+                password: String::new(),
+                ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                client_cert_path: Some(cert_path.to_string_lossy().into_owned()),
+                client_key_path: Some(key_path.to_string_lossy().into_owned()),
+            };
+
+            let tcp_verified =
+                build_transport(MqttTransport::Tcp, Some(MqttTlsVerificationMode::VerifyServerCert), &auth)
+                    .unwrap_or_else(|e| panic!("{file_name} (VerifyServerCert) 应成功构建 mTLS 配置: {e}"));
+            assert!(matches!(tcp_verified, Transport::Tls(TlsConfiguration::Rustls(_))));
+
+            let wss_insecure = build_transport(
+                MqttTransport::WebSocket,
+                Some(MqttTlsVerificationMode::SkipServerCertVerification),
+                &auth,
+            )
+            .unwrap_or_else(|e| panic!("{file_name} (SkipServerCertVerification) 应成功构建 mTLS 配置: {e}"));
+            assert!(matches!(wss_insecure, Transport::Wss(TlsConfiguration::Rustls(_))));
+        }
+    }
+
+    #[test]
+    fn certificate_auth_preserves_errors_for_invalid_and_encrypted_client_keys() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, encode_ec_pkcs8_v1_der, encode_pem, generate_ec_key_pair, TestEcCurve,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let (p256_pair, p256_scalar, _) = generate_ec_key_pair(TestEcCurve::P256);
+        let (_, _, other_public_key) = generate_ec_key_pair(TestEcCurve::P256);
+
+        let ca_path = temp.path().join("ca.crt");
+        let cert_path = temp.path().join("client.crt");
+        let cert_pem = encode_pem(
+            "CERTIFICATE",
+            &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-invalid-key-test"),
+        );
+        std::fs::write(&ca_path, &cert_pem).unwrap();
+        std::fs::write(&cert_path, &cert_pem).unwrap();
+
+        let make_auth = |key_path: &std::path::Path| MqttAuth::Certificate {
+            username: String::new(),
+            password: String::new(),
+            ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+            client_cert_path: Some(cert_path.to_string_lossy().into_owned()),
+            client_key_path: Some(key_path.to_string_lossy().into_owned()),
+        };
+
+        // 1. 无效 DER 私钥应保留 rustls 原有错误前缀与详情
+        let invalid_key_path = temp.path().join("invalid.key");
+        std::fs::write(&invalid_key_path, encode_pem("PRIVATE KEY", &[0x30, 0x03, 0x01, 0x02, 0x03])).unwrap();
+        let invalid_err =
+            certificate_tls_configuration(&make_auth(&invalid_key_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert!(
+            invalid_err.starts_with("构建 MQTT 客户端 TLS 配置失败:")
+                && invalid_err.contains("failed to parse private key as RSA, ECDSA, or EdDSA"),
+            "unexpected error for invalid DER key: {invalid_err}"
+        );
+
+        // 2. 公钥点与私钥标量不一致的 EC PKCS#8 应继续被拒绝
+        let mismatched_key_path = temp.path().join("mismatched.key");
+        let mismatched_der = encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, false, Some(&other_public_key));
+        std::fs::write(&mismatched_key_path, encode_pem("PRIVATE KEY", &mismatched_der)).unwrap();
+        let mismatched_err =
+            certificate_tls_configuration(&make_auth(&mismatched_key_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert!(
+            mismatched_err.starts_with("构建 MQTT 客户端 TLS 配置失败:"),
+            "unexpected error for mismatched EC key: {mismatched_err}"
+        );
+
+        // 3. PKCS#8 加密私钥应保留"不包含有效私钥"错误路径
+        let encrypted_pkcs8_path = temp.path().join("encrypted-pkcs8.key");
+        std::fs::write(
+            &encrypted_pkcs8_path,
+            encode_pem("ENCRYPTED PRIVATE KEY", &[0x30, 0x04, 0x04, 0x02, 0xaa, 0xbb]),
+        )
+        .unwrap();
+        let encrypted_pkcs8_err =
+            certificate_tls_configuration(&make_auth(&encrypted_pkcs8_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert_eq!(encrypted_pkcs8_err, "MQTT 客户端私钥文件不包含有效私钥");
+
+        // 4. 传统 PEM 加密头私钥应保留 PEM 解析错误路径
+        let legacy_encrypted_path = temp.path().join("legacy-encrypted.key");
+        std::fs::write(
+            &legacy_encrypted_path,
+            "-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nAAAA\n-----END EC PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let legacy_encrypted_err = certificate_tls_configuration(
+            &make_auth(&legacy_encrypted_path),
+            MqttTlsVerificationMode::VerifyServerCert,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            legacy_encrypted_err.starts_with("解析 MQTT 客户端私钥失败:"),
+            "unexpected error for legacy encrypted PEM: {legacy_encrypted_err}"
+        );
     }
 
     #[tokio::test]

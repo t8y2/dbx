@@ -28,6 +28,7 @@ import {
   type DataCompareRow,
   type DataCompareModifiedRow,
   type DataCompareSyncPlan,
+  type ValueComparison,
 } from "@/lib/dataGrid/dataCompare";
 import {
   buildDataCompareSyncPlanTables,
@@ -44,6 +45,7 @@ import {
 } from "@/composables/useDataCompareSession";
 import CompareKeyColumnsSelect from "@/components/diff/CompareKeyColumnsSelect.vue";
 import DataCompareConfigSelector from "@/components/diff/DataCompareConfigSelector.vue";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { useDataCompareConfig, type DataCompareConfig, type DataCompareConfigSnapshot } from "@/composables/useDataCompareConfig";
 import * as api from "@/lib/backend/api";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -141,6 +143,18 @@ const keyColumnOverrides = ref<Record<string, string[]>>({});
  */
 const globalIgnoredColumns = ref<string[]>([]);
 const ignoredColumnOverrides = ref<Record<string, string[]>>({});
+/**
+ * How cell values are compared for the whole run: raw representation (`strict`,
+ * the desktop default) or by column type (`normalized`, which treats `"1504"`
+ * and `1504` as the same number). One setting per compare, not per table.
+ */
+const valueComparison = ref<ValueComparison>("strict");
+/**
+ * Raw-representation compares can include encoding-only differences, so executing
+ * their sync SQL asks for confirmation through an in-app dialog (WKWebView does not
+ * reliably present synchronous `window.confirm`, and the desktop default is `strict`).
+ */
+const strictSyncConfirmOpen = ref(false);
 /** Column metadata per source table, keyed by table name; cleared with the source endpoint. */
 const tableColumns = ref<Record<string, CompareKeyColumnOption[]>>({});
 const tableColumnErrors = ref<Record<string, string>>({});
@@ -275,6 +289,12 @@ const totalAdded = computed(() => batchResults.value.reduce((sum, item) => sum +
 const totalRemoved = computed(() => batchResults.value.reduce((sum, item) => sum + item.removed, 0));
 const totalModified = computed(() => batchResults.value.reduce((sum, item) => sum + item.modified, 0));
 const totalIgnoredOnlyCount = computed(() => batchResults.value.reduce((sum, item) => sum + item.ignoredOnlyCount, 0));
+/**
+ * Rows whose only differences are representational, reported by a type-aware
+ * (`normalized`) compare. They are identical for diff and sync purposes, so
+ * they are surfaced as a summary line instead of as modifications.
+ */
+const totalRepresentationOnlyCount = computed(() => batchResults.value.reduce((sum, item) => sum + (item.diff.representationOnlyCount ?? 0), 0));
 // An ignored name that matches no compared table is almost certainly a typo:
 // the compare would silently run with the ignore doing nothing. A name missing
 // from a single table stays silent, as required by multi-table compares.
@@ -612,6 +632,7 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
     globalIgnoredColumns.value = normalizeKeyColumns(config.globalIgnoredColumns ?? []);
     ignoredColumnOverrides.value = normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable);
+    valueComparison.value = config.valueComparison ?? "strict";
     resetTableColumnMetadata();
     batchResults.value = session.batchResults;
     syncPlan.value = session.syncPlan;
@@ -642,6 +663,7 @@ function dataCompareConfigSnapshot(): DataCompareConfigSnapshot {
     keyColumnsByTable: buildSessionKeyColumnsByTable(),
     globalIgnoredColumns: [...globalIgnoredColumns.value],
     ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
+    valueComparison: valueComparison.value,
   };
 }
 
@@ -698,6 +720,7 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
     globalIgnoredColumns.value = normalizeKeyColumns(config.globalIgnoredColumns);
     ignoredColumnOverrides.value = normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable);
+    valueComparison.value = config.valueComparison;
     resetTableColumnMetadata();
     if (config.detailPreviewLimit) detailPreviewLimit.value = config.detailPreviewLimit;
     void prefetchSelectedTableColumns(selectedSourceTableNames.value);
@@ -1117,6 +1140,7 @@ function startCompare(): void {
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
       globalIgnoredColumns: [...globalIgnoredColumns.value],
       ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
+      valueComparison: valueComparison.value,
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
     },
     tasks,
@@ -1133,6 +1157,20 @@ function startCompare(): void {
   applyDataCompareSession(session);
 }
 
+/**
+ * Switching the comparison mode invalidates a finished result: the existing
+ * rows were compared under the previous mode, so re-run the compare in place.
+ * The table selection and every other option stay untouched; the guards match
+ * the manual "Compare Again" button (a running compare or an open execution
+ * transaction must never be restarted behind the user's back).
+ */
+function handleValueComparisonChange(event: Event) {
+  const next = (event.target as HTMLInputElement | null)?.value;
+  if (next === "strict" || next === "normalized") valueComparison.value = next;
+  if (!hasResults.value || comparing.value || executionLocked.value) return;
+  startCompare();
+}
+
 async function copySql() {
   try {
     await copyToClipboard(syncPlan.value.syncSql);
@@ -1142,8 +1180,25 @@ async function copySql() {
   }
 }
 
+/** Whether the sync plan can be executed right now (mirrors the execute button's guards). */
+const canExecuteSync = computed(() => !!syncPlan.value.syncSql.trim() && syncPlan.value.syncStatements.length > 0 && !planningSync.value && !comparing.value && !executionLocked.value);
+
+/**
+ * Raw-representation compares can include encoding-only differences and can report
+ * numeric key columns as added + removed (the key itself is compared raw). Execution
+ * is destructive, so strict mode confirms through an in-app dialog before running.
+ */
+function requestExecuteSync() {
+  if (!canExecuteSync.value) return;
+  if (valueComparison.value === "strict") {
+    strictSyncConfirmOpen.value = true;
+    return;
+  }
+  void executeSql();
+}
+
 async function executeSql() {
-  if (!syncPlan.value.syncSql.trim() || syncPlan.value.syncStatements.length === 0 || planningSync.value || comparing.value || executionLocked.value) return;
+  if (!canExecuteSync.value) return;
   const connectionId = targetConnectionId.value;
   const database = targetDatabase.value;
   const schema = targetSchema.value;
@@ -1295,8 +1350,42 @@ function formatRowValues(values: Record<string, DataCompareCellValue>): string {
   );
 }
 
+/**
+ * Raw-representation formatting used by strict mode: unlike `formatValue`, a
+ * string keeps its quotes so `"1504"` and `1504` are visibly different, which
+ * is exactly the difference strict mode reports.
+ */
+function formatRepresentationValue(value: DataCompareCellValue): string {
+  return typeof value === "string" ? JSON.stringify(value) : formatValue(value);
+}
+
+/** A modified row whose every change is representational only: the data itself matches. */
+function isRepresentationOnlyRow(row: DataCompareModifiedRow): boolean {
+  return row.changes.length > 0 && row.changes.every((change) => change.representationOnly === true);
+}
+
+/**
+ * Row summary of a modified row. Under strict comparison a change the backend
+ * flagged `representationOnly` is rendered with its raw representation plus the
+ * badge; when every change of the row is representational the badge is stated
+ * once at the end instead of once per cell.
+ */
 function formatModifiedSummary(row: DataCompareModifiedRow): string {
-  return truncateText(row.changes.map((change) => `${change.column}: ${formatValue(change.target)} -> ${formatValue(change.source)}`).join(", "), 220);
+  const strict = valueComparison.value === "strict";
+  const representationOnlyRow = strict && isRepresentationOnlyRow(row);
+  const summary = truncateText(
+    row.changes
+      .map((change) => {
+        const representationOnly = strict && change.representationOnly === true;
+        const source = representationOnly ? formatRepresentationValue(change.source) : formatValue(change.source);
+        const target = representationOnly ? formatRepresentationValue(change.target) : formatValue(change.target);
+        const badge = representationOnly && !representationOnlyRow ? ` ${t("dataCompare.representationOnlyBadge")}` : "";
+        return `${change.column}: ${target} -> ${source}${badge}`;
+      })
+      .join(", "),
+    220,
+  );
+  return representationOnlyRow ? `${summary} · ${t("dataCompare.representationOnlyBadge")}` : summary;
 }
 
 watch(sourceConnectionId, (id) => {
@@ -1386,7 +1475,7 @@ watch(targetTable, () => {
 // Keep the selected config in sync with the form so "saved" really means the
 // current selection. Debounced because table multi-select toggles fire rapidly.
 watch(
-  () => [sourceConnectionId.value, sourceDatabase.value, sourceSchema.value, sourceTableSelection.value.join("\u0000"), targetConnectionId.value, targetDatabase.value, targetSchema.value, targetTable.value, detailPreviewLimit.value, JSON.stringify(keyColumnOverrides.value)],
+  () => [sourceConnectionId.value, sourceDatabase.value, sourceSchema.value, sourceTableSelection.value.join("\u0000"), targetConnectionId.value, targetDatabase.value, targetSchema.value, targetTable.value, detailPreviewLimit.value, JSON.stringify(keyColumnOverrides.value), valueComparison.value],
   () => {
     if (suppressConfigSave || initializingPrefill || !dataCompareConfigId.value) return;
     if (configSaveTimer) clearTimeout(configSaveTimer);
@@ -1724,6 +1813,21 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div class="space-y-1" data-value-comparison-section>
+            <div class="flex flex-wrap items-center gap-4">
+              <Label class="text-xs font-medium">{{ t("dataCompare.valueComparison") }}</Label>
+              <label class="flex cursor-pointer items-center gap-2 text-xs">
+                <input v-model="valueComparison" type="radio" name="data-compare-value-comparison" value="strict" class="h-3.5 w-3.5 accent-primary" data-value-comparison="strict" :disabled="comparing || executionLocked" @change="handleValueComparisonChange" />
+                {{ t("dataCompare.valueComparisonStrict") }}
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 text-xs">
+                <input v-model="valueComparison" type="radio" name="data-compare-value-comparison" value="normalized" class="h-3.5 w-3.5 accent-primary" data-value-comparison="normalized" :disabled="comparing || executionLocked" @change="handleValueComparisonChange" />
+                {{ t("dataCompare.valueComparisonNormalized") }}
+              </label>
+            </div>
+            <div class="text-[11px] text-muted-foreground">{{ t("dataCompare.valueComparisonHint") }}</div>
+          </div>
+
           <div v-if="comparing" class="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
             <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />
             <span>{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
@@ -1737,6 +1841,9 @@ onBeforeUnmount(() => {
                   <div class="text-xs text-muted-foreground">{{ selectedSummary }}</div>
                   <div v-if="totalIgnoredOnlyCount > 0" class="text-xs text-muted-foreground" data-ignored-only-summary>
                     {{ t("dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
+                  </div>
+                  <div v-if="valueComparison === 'normalized' && totalRepresentationOnlyCount > 0" class="text-xs text-muted-foreground" data-representation-only-summary>
+                    {{ t("dataCompare.representationOnlySummary", { count: totalRepresentationOnlyCount }) }}
                   </div>
                   <div v-if="unmatchedIgnoredColumns.length" class="text-xs text-amber-700 dark:text-amber-400" data-ignored-columns-warning>
                     {{ t("dataCompare.ignoredColumnsNotFound", { columns: unmatchedIgnoredColumns.join(", ") }) }}
@@ -1988,7 +2095,7 @@ onBeforeUnmount(() => {
           <input v-model="manualTransaction" type="checkbox" :disabled="executionLocked" />
           {{ t("toolbar.manualTransaction") }}
         </label>
-        <Button v-if="!txnSessionId" size="sm" :disabled="planningSync || comparing || executionLocked || syncPlan.statementCount === 0" @click="executeSql">
+        <Button v-if="!txnSessionId" size="sm" :disabled="!canExecuteSync" @click="requestExecuteSync">
           <Loader2 v-if="executing" class="w-3 h-3 animate-spin mr-1" />
           <Play v-else class="w-3 h-3 mr-1" />
           {{ t("diff.executeSync") }}
@@ -1996,4 +2103,5 @@ onBeforeUnmount(() => {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+  <DangerConfirmDialog v-model:open="strictSyncConfirmOpen" :title="t('dataCompare.valueComparisonStrict')" :message="t('dataCompare.strictSyncWarning')" :confirm-label="t('dataCompare.strictSyncConfirmAction')" @confirm="executeSql" />
 </template>

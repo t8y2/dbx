@@ -9475,6 +9475,15 @@ export default withEnglishFallback({
     exportDiffKind: "Tipo de diferencia",
     exportChangedFields: "Campos modificados",
     exportDiffSuccess: "Diferencias exportadas: {path}",
+    valueComparison: "Modo de comparación",
+    valueComparisonStrict: "Comparar representación original",
+    valueComparisonNormalized: "Comparar por tipo de columna",
+    valueComparisonHint:
+      'Comparar por tipo de columna trata "1504" y 1504 como el mismo número y se recomienda para comparaciones entre bases de datos; comparar la representación original exige una codificación idéntica, por lo que una diferencia que solo cambia la codificación también se notifica.',
+    representationOnlySummary: "{count} filas más difieren solo en la representación y cuentan como idénticas",
+    representationOnlyBadge: "Solo representación",
+    strictSyncWarning: "Comparar la representación original puede notificar como modificadas diferencias que solo cambian la codificación, y las claves numéricas pueden aparecer a la vez como añadidas y eliminadas. Revisa las diferencias antes de ejecutar el SQL de sincronización.",
+    strictSyncConfirmAction: "Ejecutar de todos modos",
   },
   settings: {
     snippetsImport: "Importar",

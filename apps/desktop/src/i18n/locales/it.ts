@@ -9222,6 +9222,16 @@ export default withEnglishFallback({
     exportDiffKind: "Tipo di differenza",
     exportChangedFields: "Campi modificati",
     exportDiffSuccess: "Differenze esportate: {path}",
+    valueComparison: "Modalità di confronto",
+    valueComparisonStrict: "Confronta la rappresentazione originale",
+    valueComparisonNormalized: "Confronta per tipo di colonna",
+    valueComparisonHint:
+      'Confrontare per tipo di colonna considera "1504" e 1504 lo stesso numero ed è consigliato per i confronti tra database diversi; confrontare la rappresentazione originale richiede una codifica identica, quindi una differenza che cambia solo la codifica viene comunque segnalata.',
+    representationOnlySummary: "{count} righe differiscono solo nella rappresentazione e sono considerate identiche",
+    representationOnlyBadge: "Solo rappresentazione",
+    strictSyncWarning:
+      "Il confronto della rappresentazione originale può segnalare come modificati valori che differiscono solo nella codifica, e le chiavi numeriche possono comparire sia tra le righe aggiunte sia tra quelle rimosse. Controlla le differenze prima di eseguire l'SQL di sincronizzazione.",
+    strictSyncConfirmAction: "Esegui comunque",
   },
   settings: {
     snippetsImport: "Importa",

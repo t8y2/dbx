@@ -218,6 +218,26 @@ test("uses a per-table override for a source table whose target table is missing
   assert.deepEqual(apiMock.prepareDataCompareMissingTarget.mock.calls[0]?.[0].keyColumns, ["email"]);
 });
 
+test("sends the configured value comparison mode with the from-tables compare", async () => {
+  await runSession(baseConfig({ selectedSourceTables: ["users"], targetTable: "users", valueComparison: "normalized" }), [{ sourceTable: "users", targetTable: "users" }]);
+
+  assert.equal(apiMock.prepareDataCompareFromTables.mock.calls[0]?.[0].valueComparison, "normalized");
+});
+
+test("leaves the value comparison mode out when the caller did not configure one", async () => {
+  await runSession(baseConfig({ selectedSourceTables: ["users"], targetTable: "users" }), [{ sourceTable: "users", targetTable: "users" }]);
+
+  assert.equal("valueComparison" in (apiMock.prepareDataCompareFromTables.mock.calls[0]?.[0] ?? {}), false);
+});
+
+test("does not pass the value comparison mode to the missing-target compare", async () => {
+  apiMock.prepareDataCompareMissingTarget.mockResolvedValue(preparationFor("users"));
+
+  await runSession(baseConfig({ selectedSourceTables: ["users"], targetTable: "users", targetTables: ["orders"], valueComparison: "strict" }), [{ sourceTable: "users", targetTable: "users" }]);
+
+  assert.equal("valueComparison" in (apiMock.prepareDataCompareMissingTarget.mock.calls[0]?.[0] ?? {}), false);
+});
+
 test("keeps the configured per-table match columns after cloning the session config", async () => {
   const input = baseConfig({ selectedSourceTables: ["users"], targetTable: "users", keyColumnsByTable: { users: [" user_id ", "USER_ID", "email"] } });
   const session = await runSession(input, [{ sourceTable: "users", targetTable: "users" }]);

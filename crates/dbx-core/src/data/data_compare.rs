@@ -6,7 +6,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::connection::AppState;
-use crate::data_grid_sql::{format_grid_sql_literal as format_data_grid_sql_literal, DataGridColumnInfo};
+use crate::data_grid_sql::{
+    format_grid_sql_literal as format_data_grid_sql_literal, is_numeric_type, DataGridColumnInfo,
+};
 use crate::models::connection::DatabaseType;
 use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
@@ -41,6 +43,35 @@ async fn compare_query_options(
     QueryExecutionOptions { max_rows, timeout_secs, ..Default::default() }
 }
 
+/// How two cell values are judged equal during a data compare.
+///
+/// `Strict` compares the raw JSON representation the driver produced, so a MySQL
+/// text-protocol cell `"1504"` and a JDBC cell `1504` are different. `Normalized`
+/// projects numeric columns to a canonical decimal form first, so the same logical
+/// number compares equal regardless of which driver produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueComparison {
+    #[default]
+    Normalized,
+    Strict,
+}
+
+/// Per-compare semantics layered on top of [`CompareDataRowsOptions`].
+///
+/// Kept separate so `compare_data_rows` keeps its original signature (and every
+/// existing caller/test keeps strict behaviour when no column types are known).
+#[derive(Debug, Clone, Default)]
+pub struct CompareSemantics {
+    pub value_comparison: ValueComparison,
+    /// Database type names parallel to `columns` for the source side. Empty or
+    /// shorter means "unknown"; a numeric column is only projected when at least
+    /// one side reports a numeric type.
+    pub source_column_types: Vec<String>,
+    /// Same as `source_column_types`, for the target side.
+    pub target_column_types: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompareDataRowsOptions {
@@ -64,6 +95,16 @@ pub struct DataComparePreparationOptions {
     pub key_columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_columns: Vec<String>,
+    /// Defaults to `Normalized` on the wire so older callers (Web/CLI/MCP) get the
+    /// cross-database fix; the desktop dialog passes its own selection explicitly.
+    #[serde(default)]
+    pub value_comparison: ValueComparison,
+    /// Database type names parallel to `columns`, for the source and target sides.
+    /// Empty/short means unknown; the target side falls back to `column_info`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_column_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_column_types: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_info: Vec<DataGridColumnInfo>,
     #[serde(default)]
@@ -89,6 +130,8 @@ pub struct DataCompareFromTablesOptions {
     pub key_columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_columns: Vec<String>,
+    #[serde(default)]
+    pub value_comparison: ValueComparison,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_columns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +171,11 @@ pub struct DataCompareChangedCell {
     pub source: Value,
     #[serde(serialize_with = "crate::types::serialize_js_safe_value")]
     pub target: Value,
+    /// Strict mode only: the two values are equal once numeric columns are
+    /// normalized, so this cell is a representation difference, not a value
+    /// difference. Re-syncing it would be a no-op at best.
+    #[serde(default)]
+    pub representation_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +212,11 @@ pub struct DataCompareResult {
     /// is surfaced so an ignore list cannot silently hide real divergence.
     #[serde(default)]
     pub ignored_only_count: usize,
+    /// Rows whose differences vanish once numeric columns are normalized, i.e.
+    /// every difference is a representation difference. Counted in both modes:
+    /// in `Strict` these rows are also reported as modified.
+    #[serde(default)]
+    pub representation_only_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,18 +401,41 @@ pub fn prepare_data_compare(options: DataComparePreparationOptions) -> Result<Da
         columns,
         key_columns,
         ignored_columns,
+        value_comparison,
+        source_column_types,
+        target_column_types,
         column_info,
         source_rows,
         target_rows,
         database_type,
     } = options;
-    let result = compare_data_rows(CompareDataRowsOptions {
-        columns: columns.clone(),
-        key_columns: key_columns.clone(),
-        ignored_columns,
-        source_rows,
-        target_rows,
-    })?;
+    // The rows-entry path may not know the driver-reported types; the column
+    // metadata it already carries is the fallback for the target side.
+    let target_column_types = if target_column_types.len() == columns.len() {
+        target_column_types
+    } else {
+        columns
+            .iter()
+            .map(|column| {
+                column_info
+                    .iter()
+                    .find(|info| info.name.eq_ignore_ascii_case(column))
+                    .map(|info| info.data_type.clone())
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let semantics = CompareSemantics { value_comparison, source_column_types, target_column_types };
+    let result = compare_data_rows_with_semantics(
+        CompareDataRowsOptions {
+            columns: columns.clone(),
+            key_columns: key_columns.clone(),
+            ignored_columns,
+            source_rows,
+            target_rows,
+        },
+        &semantics,
+    )?;
     let sync_plan = build_data_compare_sync_plan_from_refs(&[DataCompareSyncPlanTableRef {
         table_name: &table_name,
         schema: schema.as_deref(),
@@ -425,7 +501,7 @@ pub async fn prepare_data_compare_from_tables(
     // is capped: the degradation thresholds decide the level, the budget bounds the fetch.
     let row_budget = rows_read_budget(&degradation_level, &threshold);
 
-    let (source_rows, target_rows, sampling_rate, verification_method, source_truncated, target_truncated) =
+    let (source_fetched, target_fetched, sampling_rate, verification_method, source_truncated, target_truncated) =
         match &degradation_level {
             DegradationLevel::Full => {
                 let (src, tgt) = tokio::try_join!(
@@ -487,23 +563,64 @@ pub async fn prepare_data_compare_from_tables(
                         threshold.sample_size,
                     )
                 )?;
+                // Pair sampled rows on the same keys the comparison will use, so a
+                // numeric key encoded differently on the two sides is not dropped.
                 let column_indexes = column_index_map(&options.columns);
-                let (src, tgt) = retain_shared_sample_rows_by_key(src, tgt, |row| {
-                    key_for_row(row, &options.key_columns, &column_indexes)
-                });
+                let sample_numeric_columns =
+                    numeric_column_flags(&options.columns, &src.column_types, &tgt.column_types);
+                let strict = options.value_comparison == ValueComparison::Strict;
+                let pairing_key = |row: &Vec<Value>| {
+                    if strict {
+                        key_for_row(row, &options.key_columns, &column_indexes)
+                    } else {
+                        let projected =
+                            project_rows(&options.columns, &sample_numeric_columns, std::slice::from_ref(row));
+                        let projected_row = projected.first().cloned().unwrap_or_default();
+                        key_for_row(&projected_row, &options.key_columns, &column_indexes)
+                    }
+                };
+                let (src_rows, tgt_rows) = retain_shared_sample_rows_by_key(src.rows, tgt.rows, pairing_key);
                 let max_count = source_row_count.max(target_row_count);
                 let sample_rate = if max_count > 0 { threshold.sample_size as f64 / max_count as f64 } else { 1.0 };
                 let method = "paired_key_sample".to_string();
-                let source_truncated = source_row_count > src.len() as u64;
-                let target_truncated = target_row_count > tgt.len() as u64;
-                (src, tgt, sample_rate.min(1.0), method, source_truncated, target_truncated)
+                let source_truncated = source_row_count > src_rows.len() as u64;
+                let target_truncated = target_row_count > tgt_rows.len() as u64;
+                (
+                    FetchedCompareRows { rows: src_rows, column_types: src.column_types },
+                    FetchedCompareRows { rows: tgt_rows, column_types: tgt.column_types },
+                    sample_rate.min(1.0),
+                    method,
+                    source_truncated,
+                    target_truncated,
+                )
             }
-            DegradationLevel::SkipWithRisk => {
-                (Vec::new(), Vec::new(), 0.0, "skipped".to_string(), source_row_count > 0, target_row_count > 0)
-            }
+            DegradationLevel::SkipWithRisk => (
+                FetchedCompareRows::default(),
+                FetchedCompareRows::default(),
+                0.0,
+                "skipped".to_string(),
+                source_row_count > 0,
+                target_row_count > 0,
+            ),
         };
 
     let sync_eligible = matches!(degradation_level, DegradationLevel::Full) && !source_truncated && !target_truncated;
+    let source_column_types = source_fetched.column_types;
+    let target_column_types = target_fetched.column_types;
+    let source_rows = source_fetched.rows;
+    let target_rows = target_fetched.rows;
+    let strict = options.value_comparison == ValueComparison::Strict;
+    let numeric_columns = numeric_column_flags(&options.columns, &source_column_types, &target_column_types);
+    // Checksums must judge the same shape the diff judges, otherwise a normalized
+    // compare can report "identical" while the checksum says the tables differ.
+    let (source_projected, target_projected) = if strict {
+        (None, None)
+    } else {
+        (
+            Some(project_rows(&options.columns, &numeric_columns, &source_rows)),
+            Some(project_rows(&options.columns, &numeric_columns, &target_rows)),
+        )
+    };
 
     let target_columns = get_columns_core(
         state,
@@ -517,14 +634,18 @@ pub async fn prepare_data_compare_from_tables(
     // Checksums must judge the same scope the diff judges: an ignored column's value
     // difference is tolerated by the diff, so it cannot flip the checksum verdict.
     let ignored_set = resolve_ignored_columns(&options.columns, &options.ignored_columns, &options.key_columns);
+    let checksum_columns =
+        options.columns.iter().filter(|column| !ignored_set.contains(column.as_str())).cloned().collect::<Vec<_>>();
 
     let source_checksums = if enable_checksum && !source_rows.is_empty() {
-        Some(compute_column_checksums(&options.columns, &source_rows, &ignored_set))
+        let checksum_rows = source_projected.as_deref().unwrap_or(&source_rows);
+        Some(compute_column_checksums(&options.columns, &checksum_columns, checksum_rows))
     } else {
         None
     };
     let target_checksums = if enable_checksum && !target_rows.is_empty() {
-        Some(compute_column_checksums(&options.columns, &target_rows, &ignored_set))
+        let checksum_rows = target_projected.as_deref().unwrap_or(&target_rows);
+        Some(compute_column_checksums(&options.columns, &checksum_columns, checksum_rows))
     } else {
         None
     };
@@ -539,6 +660,9 @@ pub async fn prepare_data_compare_from_tables(
         columns: options.columns,
         key_columns: options.key_columns,
         ignored_columns: options.ignored_columns,
+        value_comparison: options.value_comparison,
+        source_column_types,
+        target_column_types,
         column_info: target_columns.into_iter().map(data_grid_column_info).collect(),
         source_rows,
         target_rows,
@@ -621,7 +745,7 @@ pub async fn prepare_data_compare_missing_target(
     .await?;
     let source_truncated = source_row_count > row_budget as u64;
     let sync_eligible = !source_truncated;
-    let result = missing_target_diff(&column_names, &options.key_columns, source_rows);
+    let result = missing_target_diff(&column_names, &options.key_columns, source_rows.rows);
     let mut pre_sync_statements = Vec::new();
     pre_sync_statements.push(format!(
         "{};",
@@ -751,36 +875,102 @@ fn missing_target_diff(columns: &[String], key_columns: &[String], source_rows: 
         })
         .collect();
 
-    DataCompareResult { added, removed: Vec::new(), modified: Vec::new(), ignored_only_count: 0 }
+    DataCompareResult {
+        added,
+        removed: Vec::new(),
+        modified: Vec::new(),
+        ignored_only_count: 0,
+        representation_only_count: 0,
+    }
 }
 
 pub fn compare_data_rows(options: CompareDataRowsOptions) -> Result<DataCompareResult, String> {
+    compare_data_rows_with_semantics(options, &CompareSemantics::default())
+}
+
+/// Compares two row sets under the given comparison semantics.
+///
+/// `Strict` keeps the historical behaviour: values are compared by their raw JSON
+/// representation and keys are built from raw values. `Normalized` compares (and
+/// keys) numeric columns by their canonical decimal projection, so the same logical
+/// number matches regardless of which driver encoded it. Either way, both the raw
+/// and the projected rows are kept: the diff payload always reports raw values, and
+/// a "representation-only" difference is detected by comparing the projections.
+pub fn compare_data_rows_with_semantics(
+    options: CompareDataRowsOptions,
+    semantics: &CompareSemantics,
+) -> Result<DataCompareResult, String> {
     if options.key_columns.is_empty() {
         return Err("At least one key column is required for data comparison".to_string());
     }
 
     let column_indexes = column_index_map(&options.columns);
-    let (source, source_order) =
-        collect_compare_rows(&options.columns, &options.key_columns, &column_indexes, options.source_rows, "source")?;
-    let (target, target_order) =
-        collect_compare_rows(&options.columns, &options.key_columns, &column_indexes, options.target_rows, "target")?;
+    let numeric_columns =
+        numeric_column_flags(&options.columns, &semantics.source_column_types, &semantics.target_column_types);
+    let source_projected = project_rows(&options.columns, &numeric_columns, &options.source_rows);
+    let target_projected = project_rows(&options.columns, &numeric_columns, &options.target_rows);
+    let strict = semantics.value_comparison == ValueComparison::Strict;
+
+    // The current comparison shape decides row identity: strict pairs rows by their
+    // raw key, normalized pairs them by the canonical projection of the key.
+    let (source_key_rows, target_key_rows) =
+        if strict { (&options.source_rows, &options.target_rows) } else { (&source_projected, &target_projected) };
+    let source = collect_compare_side(
+        &options.columns,
+        &options.key_columns,
+        &column_indexes,
+        source_key_rows,
+        &options.source_rows,
+        &source_projected,
+        "source",
+    )?;
+    let target = collect_compare_side(
+        &options.columns,
+        &options.key_columns,
+        &column_indexes,
+        target_key_rows,
+        &options.target_rows,
+        &target_projected,
+        "target",
+    )?;
+
     let key_columns: HashSet<&str> = options.key_columns.iter().map(String::as_str).collect();
     let ignored_columns = resolve_ignored_columns(&options.columns, &options.ignored_columns, &options.key_columns);
 
     let mut added = Vec::new();
     let mut modified = Vec::new();
     let mut ignored_only_count = 0usize;
+    let mut representation_only_count = 0usize;
 
-    for key in &source_order {
-        let source_values = source.get(key).expect("source key should exist");
-        let Some(target_values) = target.get(key) else {
+    for key in &source.order {
+        let source_raw = source.raw.get(key).expect("source key should exist");
+        let Some(target_raw) = target.raw.get(key) else {
             added.push(DataCompareRow {
                 key: key.clone(),
-                key_values: key_values_for_row(source_values, &options.key_columns, &column_indexes),
-                values: row_object(&options.columns, source_values),
+                key_values: key_values_for_row(source_raw, &options.key_columns, &column_indexes),
+                values: row_object(&options.columns, source_raw),
             });
             continue;
         };
+        let source_proj = source.projected.get(key).expect("source projection should exist");
+        let target_proj = target.projected.get(key).expect("target projection should exist");
+
+        // A row whose differences all disappear under normalization is a
+        // representation-only row. Counted in both modes: strict also reports it as
+        // modified (with per-cell flags), normalized folds it into this counter.
+        let raw_differs = options
+            .columns
+            .iter()
+            .enumerate()
+            .any(|(index, _)| row_value(source_raw, index) != row_value(target_raw, index));
+        let projected_differs = options
+            .columns
+            .iter()
+            .enumerate()
+            .any(|(index, _)| row_value(source_proj, index) != row_value(target_proj, index));
+        if raw_differs && !projected_differs {
+            representation_only_count += 1;
+        }
 
         let changes = options
             .columns
@@ -788,12 +978,19 @@ pub fn compare_data_rows(options: CompareDataRowsOptions) -> Result<DataCompareR
             .filter(|column| !key_columns.contains(column.as_str()))
             .filter_map(|column| {
                 let index = column_indexes.get(column.as_str()).copied()?;
-                let source_value = row_value(source_values, index);
-                let target_value = row_value(target_values, index);
-                (source_value != target_value).then(|| DataCompareChangedCell {
+                let (source_value, target_value) = if strict {
+                    (row_value(source_raw, index), row_value(target_raw, index))
+                } else {
+                    (row_value(source_proj, index), row_value(target_proj, index))
+                };
+                if source_value == target_value {
+                    return None;
+                }
+                Some(DataCompareChangedCell {
                     column: column.clone(),
-                    source: source_value.clone(),
-                    target: target_value.clone(),
+                    source: row_value(source_raw, index).clone(),
+                    target: row_value(target_raw, index).clone(),
+                    representation_only: strict && row_value(source_proj, index) == row_value(target_proj, index),
                 })
             })
             .collect::<Vec<_>>();
@@ -815,26 +1012,26 @@ pub fn compare_data_rows(options: CompareDataRowsOptions) -> Result<DataCompareR
         if !visible_changes.is_empty() {
             modified.push(DataCompareModifiedRow {
                 key: key.clone(),
-                key_values: key_values_for_row(source_values, &options.key_columns, &column_indexes),
-                source_values: row_object(&options.columns, source_values),
-                target_values: row_object(&options.columns, target_values),
+                key_values: key_values_for_row(source_raw, &options.key_columns, &column_indexes),
+                source_values: row_object(&options.columns, source_raw),
+                target_values: row_object(&options.columns, target_raw),
                 changes: visible_changes,
             });
         }
     }
 
     let mut removed = Vec::new();
-    for key in &target_order {
-        if let Some(target_values) = target.get(key).filter(|_| !source.contains_key(key)) {
+    for key in &target.order {
+        if let Some(target_raw) = target.raw.get(key).filter(|_| !source.raw.contains_key(key)) {
             removed.push(DataCompareRow {
                 key: key.clone(),
-                key_values: key_values_for_row(target_values, &options.key_columns, &column_indexes),
-                values: row_object(&options.columns, target_values),
+                key_values: key_values_for_row(target_raw, &options.key_columns, &column_indexes),
+                values: row_object(&options.columns, target_raw),
             });
         }
     }
 
-    Ok(DataCompareResult { added, removed, modified, ignored_only_count })
+    Ok(DataCompareResult { added, removed, modified, ignored_only_count, representation_only_count })
 }
 
 /// Resolves user-supplied ignored column names against the columns being compared.
@@ -872,26 +1069,190 @@ fn column_index_map(columns: &[String]) -> HashMap<&str, usize> {
     indexes
 }
 
-fn collect_compare_rows(
+/// One side of a compare with both representations kept:
+/// `raw` is what the driver produced (shown in the UI and used for sync SQL),
+/// `projected` is the current comparison shape (identical to `raw` for strict
+/// rows, canonicalized for numeric columns in normalized rows).
+struct CompareSide {
+    raw: CompareRowMap,
+    projected: CompareRowMap,
+    order: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_compare_side(
     columns: &[String],
     key_columns: &[String],
     column_indexes: &HashMap<&str, usize>,
-    rows: Vec<Vec<Value>>,
+    key_rows: &[Vec<Value>],
+    raw_rows: &[Vec<Value>],
+    projected_rows: &[Vec<Value>],
     label: &str,
-) -> Result<(CompareRowMap, Vec<String>), String> {
-    let mut items = HashMap::with_capacity(rows.len());
-    let mut order = Vec::with_capacity(rows.len());
+) -> Result<CompareSide, String> {
+    let mut raw = HashMap::with_capacity(raw_rows.len());
+    let mut projected = HashMap::with_capacity(raw_rows.len());
+    let mut order = Vec::with_capacity(raw_rows.len());
 
-    for row in rows {
-        let key = key_for_row(&row, key_columns, column_indexes);
-        if items.contains_key(&key) {
+    for (index, raw_row) in raw_rows.iter().enumerate() {
+        let key_row = key_rows.get(index).map_or(&[][..], Vec::as_slice);
+        let key = key_for_row(key_row, key_columns, column_indexes);
+        if raw.contains_key(&key) {
             return Err(duplicate_key_error(label, key_columns, &key));
         }
         order.push(key.clone());
-        items.insert(key, normalize_row_len(row, columns.len()));
+        raw.insert(key.clone(), normalize_row_len(raw_row.clone(), columns.len()));
+        let projected_row = projected_rows.get(index).cloned().unwrap_or_default();
+        projected.insert(key, normalize_row_len(projected_row, columns.len()));
     }
 
-    Ok((items, order))
+    Ok(CompareSide { raw, projected, order })
+}
+
+/// Marks the columns that must be compared numerically.
+///
+/// A column is numeric when at least one side reports a numeric database type;
+/// unknown types (missing/shorter type vectors) keep the strict, representation-based
+/// comparison so a driver that cannot report types never silently changes verdicts.
+fn numeric_column_flags(columns: &[String], source_types: &[String], target_types: &[String]) -> Vec<bool> {
+    (0..columns.len())
+        .map(|index| {
+            let numeric = |types: &[String]| types.get(index).is_some_and(|data_type| is_numeric_type(data_type));
+            numeric(source_types) || numeric(target_types)
+        })
+        .collect()
+}
+
+/// Canonical decimal form: `(-1)^negative * digits * 10^exponent`.
+///
+/// `digits` has no leading or trailing zeros (and `"0"` for zero), so numerically
+/// equal values produce the same triple: `1504`, `1504.00`, `1.504e3` and `"1504"`
+/// all canonicalize to `4 digits 1504e0`. Equality is therefore exact decimal
+/// comparison with no f64 round-trip and no epsilon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CanonicalNumber {
+    negative: bool,
+    digits: String,
+    exponent: i64,
+}
+
+impl CanonicalNumber {
+    fn parse(text: &str) -> Option<Self> {
+        // Numeric cells never carry surrounding whitespace; rejecting it keeps a
+        // padded string from silently equaling a number.
+        if text.is_empty() || text.trim() != text {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let mut index = 0usize;
+        let mut negative = false;
+        match bytes[0] {
+            b'+' => index = 1,
+            b'-' => {
+                negative = true;
+                index = 1;
+            }
+            _ => {}
+        }
+
+        let mut digits = String::new();
+        let mut fraction_len: i64 = 0;
+        let mut seen_point = false;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'0'..=b'9' => {
+                    digits.push(bytes[index] as char);
+                    if seen_point {
+                        fraction_len += 1;
+                    }
+                    index += 1;
+                }
+                b'.' if !seen_point => {
+                    seen_point = true;
+                    index += 1;
+                }
+                _ => break,
+            }
+        }
+        if digits.is_empty() {
+            return None;
+        }
+
+        let mut exponent: i64 = 0;
+        if index < bytes.len() {
+            if !matches!(bytes[index], b'e' | b'E') {
+                return None;
+            }
+            index += 1;
+            let mut exponent_negative = false;
+            if index < bytes.len() {
+                match bytes[index] {
+                    b'+' => index += 1,
+                    b'-' => {
+                        exponent_negative = true;
+                        index += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let exponent_start = index;
+            let mut exponent_value: i64 = 0;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                exponent_value = exponent_value.checked_mul(10)?.checked_add(i64::from(bytes[index] - b'0'))?;
+                index += 1;
+            }
+            if index == exponent_start || index != bytes.len() {
+                return None;
+            }
+            exponent = if exponent_negative { -exponent_value } else { exponent_value };
+        }
+        exponent = exponent.checked_sub(fraction_len)?;
+
+        let significant = digits.trim_start_matches('0');
+        if significant.is_empty() {
+            return Some(CanonicalNumber { negative: false, digits: "0".to_string(), exponent: 0 });
+        }
+        let without_trailing_zeros = significant.trim_end_matches('0');
+        let trailing = significant.len() - without_trailing_zeros.len();
+        exponent = exponent.checked_add(i64::try_from(trailing).ok()?)?;
+        Some(CanonicalNumber { negative, digits: without_trailing_zeros.to_string(), exponent })
+    }
+
+    fn to_text(&self) -> String {
+        format!("{}{}e{}", if self.negative { "-" } else { "" }, self.digits, self.exponent)
+    }
+}
+
+fn canonical_number_text(value: &Value) -> Option<String> {
+    let text = match value {
+        // `arbitrary_precision` is enabled for this crate, so `to_string` yields the
+        // raw numeric text the driver produced (e.g. "1504" or "1504.00").
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => return None,
+    };
+    CanonicalNumber::parse(&text).map(|number| number.to_text())
+}
+
+fn project_value(value: &Value, numeric_column: bool) -> Value {
+    if !numeric_column {
+        return value.clone();
+    }
+    match canonical_number_text(value) {
+        Some(canonical) => Value::String(canonical),
+        // A declared numeric column holding something unparseable keeps its raw
+        // value, so the difference is still reported instead of being hidden.
+        None => value.clone(),
+    }
+}
+
+fn project_rows(columns: &[String], numeric_columns: &[bool], rows: &[Vec<Value>]) -> Vec<Vec<Value>> {
+    rows.iter()
+        .map(|row| {
+            (0..columns.len())
+                .map(|index| project_value(row_value(row, index), numeric_columns.get(index).copied().unwrap_or(false)))
+                .collect()
+        })
+        .collect()
 }
 
 /// Formats a duplicate-key error so the user can tell which side (source or
@@ -1430,6 +1791,15 @@ fn build_rownum_data_compare_select_sql(
     )
 }
 
+/// Rows read for one side of a compare plus the database type names the driver
+/// reported for the projection. The types are what lets normalization tell a numeric
+/// column from a textual one without re-reading table metadata.
+#[derive(Debug, Default)]
+struct FetchedCompareRows {
+    rows: Vec<Vec<Value>>,
+    column_types: Vec<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Fetches the rows a comparison needs, stopping after `row_budget` rows.
 ///
@@ -1455,13 +1825,13 @@ async fn fetch_compare_rows(
     fetch_batch_size: usize,
     row_budget: usize,
     expected_rows: u64,
-) -> Result<Vec<Vec<Value>>, String> {
+) -> Result<FetchedCompareRows, String> {
     if let Some(key_indexes) = keyset_key_indexes(database_type, columns, key_columns) {
         // A keyset page error (e.g. a key column whose rendered text literal does
         // not implicitly cast in a `>` predicate, such as PostgreSQL money/bytea)
         // falls back to offset paging instead of failing a compare that the
         // offset path can still serve.
-        let rows = match fetch_compare_rows_by_key(
+        let fetched = match fetch_compare_rows_by_key(
             state,
             connection_id,
             database,
@@ -1476,7 +1846,7 @@ async fn fetch_compare_rows(
         )
         .await
         {
-            Ok(rows) => rows,
+            Ok(fetched) => fetched,
             Err(error) => {
                 log::warn!(
                     "[data-compare:keyset-fallback] database_type={database_type:?} table={table_name} error={error}"
@@ -1484,10 +1854,10 @@ async fn fetch_compare_rows(
                 None
             }
         };
-        if let Some(rows) = rows {
+        if let Some(fetched) = fetched {
             let expected = expected_rows.min(row_budget as u64);
-            if rows.len() as u64 == expected {
-                return Ok(rows);
+            if fetched.rows.len() as u64 == expected {
+                return Ok(fetched);
             }
         }
     }
@@ -1503,8 +1873,6 @@ async fn fetch_compare_rows(
         database_type,
         fetch_batch_size,
         row_budget,
-        0,
-        Vec::new(),
     )
     .await
 }
@@ -1521,9 +1889,10 @@ async fn fetch_compare_rows_by_offset(
     database_type: DatabaseType,
     fetch_batch_size: usize,
     row_budget: usize,
-    mut offset: usize,
-    mut rows: Vec<Vec<Value>>,
-) -> Result<Vec<Vec<Value>>, String> {
+) -> Result<FetchedCompareRows, String> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut column_types: Vec<String> = Vec::new();
+    let mut offset = 0usize;
     while rows.len() < row_budget {
         let batch_size = fetch_batch_size.min(row_budget - rows.len());
         let sql =
@@ -1538,6 +1907,9 @@ async fn fetch_compare_rows_by_offset(
             compare_query_options(state, connection_id, Some(batch_size)).await,
         )
         .await?;
+        if column_types.is_empty() {
+            column_types = result.column_types;
+        }
         let fetched = result.rows.len();
         if fetched == 0 {
             break;
@@ -1549,7 +1921,7 @@ async fn fetch_compare_rows_by_offset(
         offset += fetched;
     }
 
-    Ok(rows)
+    Ok(FetchedCompareRows { rows, column_types })
 }
 
 /// Reads pages by key. Returns `None` when a page boundary cannot be expressed as a key
@@ -1567,8 +1939,9 @@ async fn fetch_compare_rows_by_key(
     database_type: DatabaseType,
     fetch_batch_size: usize,
     row_budget: usize,
-) -> Result<Option<Vec<Vec<Value>>>, String> {
+) -> Result<Option<FetchedCompareRows>, String> {
     let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut column_types: Vec<String> = Vec::new();
     let mut after: Option<Vec<String>> = None;
 
     while rows.len() < row_budget {
@@ -1592,6 +1965,9 @@ async fn fetch_compare_rows_by_key(
             compare_query_options(state, connection_id, Some(batch_size)).await,
         )
         .await?;
+        if column_types.is_empty() {
+            column_types = result.column_types;
+        }
         let fetched = result.rows.len();
         if fetched == 0 {
             break;
@@ -1607,7 +1983,7 @@ async fn fetch_compare_rows_by_key(
         after = Some(boundary);
     }
 
-    Ok(Some(rows))
+    Ok(Some(FetchedCompareRows { rows, column_types }))
 }
 
 /// Positions of the key columns in `columns`, when this database pages compares by key.
@@ -2136,9 +2512,9 @@ async fn fetch_sampled_compare_rows(
     database_type: DatabaseType,
     strategy: &SamplingStrategy,
     sample_size: usize,
-) -> Result<Vec<Vec<Value>>, String> {
+) -> Result<FetchedCompareRows, String> {
     if sample_size == 0 {
-        return Ok(Vec::new());
+        return Ok(FetchedCompareRows::default());
     }
 
     let sql = build_sampling_select_sql(database_type, schema, table_name, columns, key_columns, strategy, sample_size);
@@ -2147,32 +2523,30 @@ async fn fetch_sampled_compare_rows(
         state,
         connection_id,
         database,
-        &sql,
+        sql.as_str(),
         Some(schema),
         None,
         compare_query_options(state, connection_id, Some(sample_size)).await,
     )
     .await?;
 
-    if key_columns.is_empty() {
-        Ok(result.rows)
-    } else {
-        Ok(sampled_rows_for(strategy, result.rows))
-    }
+    let rows = if key_columns.is_empty() { result.rows } else { sampled_rows_for(strategy, result.rows) };
+    Ok(FetchedCompareRows { rows, column_types: result.column_types })
 }
 
+/// Column checksums over a set of rows.
+///
+/// `columns` is the full projection of the rows (the rows are full width) while
+/// `checksum_columns` lists the columns that participate; indexing is done against
+/// the full list so an ignored column never shifts another column's values.
 fn compute_column_checksums(
     columns: &[String],
+    checksum_columns: &[String],
     rows: &[Vec<Value>],
-    ignored_columns: &HashSet<String>,
 ) -> HashMap<String, String> {
-    // Rows still follow the full SELECT column order after exclusions.
     let column_indexes = column_index_map(columns);
-    let mut column_hashers: HashMap<String, Sha256> = columns
-        .iter()
-        .filter(|column| !ignored_columns.contains(column.as_str()))
-        .map(|column| (column.clone(), Sha256::new()))
-        .collect();
+    let mut column_hashers: HashMap<&str, Sha256> =
+        checksum_columns.iter().map(|column| (column.as_str(), Sha256::new())).collect();
 
     for row in rows {
         for (column_name, index) in &column_indexes {
@@ -2184,13 +2558,7 @@ fn compute_column_checksums(
         }
     }
 
-    column_hashers
-        .into_iter()
-        .map(|(name, hasher)| {
-            let hash = format!("{:x}", hasher.finalize());
-            (name, hash)
-        })
-        .collect()
+    column_hashers.into_iter().map(|(name, hasher)| (name.to_string(), format!("{:x}", hasher.finalize()))).collect()
 }
 
 fn compute_confidence(
@@ -2225,6 +2593,7 @@ pub async fn verify_data(state: &AppState, options: VerifyDataOptions) -> Result
     let enable_checksum = options.enable_checksum.unwrap_or(true);
 
     let from_tables_options = DataCompareFromTablesOptions {
+        value_comparison: Default::default(),
         source_connection_id: options.source_connection_id,
         source_database: options.source_database,
         source_schema: options.source_schema,
@@ -2391,7 +2760,7 @@ mod tests {
     #[test]
     fn checksums_distinguish_adjacent_full_width_unsigned_integers() {
         let columns = vec!["amount".to_string()];
-        let checksums = |amount: u64| compute_column_checksums(&columns, &[vec![json!(amount)]], &HashSet::new());
+        let checksums = |amount: u64| compute_column_checksums(&columns, &columns, &[vec![json!(amount)]]);
         assert_ne!(checksums(u64::MAX - 1), checksums(u64::MAX));
     }
 
@@ -2506,6 +2875,9 @@ mod tests {
     #[test]
     fn sync_sql_skips_ignored_columns_on_update_but_keeps_them_on_insert() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             table_name: "items".to_string(),
             schema: Some("public".to_string()),
             columns: vec!["id".to_string(), "name".to_string(), "version".to_string()],
@@ -2542,6 +2914,9 @@ mod tests {
         // batched list raised `ORA-00933: SQL command not properly ended` (#15442).
         for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
             let preparation = prepare_data_compare(DataComparePreparationOptions {
+                source_column_types: Vec::new(),
+                target_column_types: Vec::new(),
+                value_comparison: Default::default(),
                 table_name: "role_oper_func".to_string(),
                 schema: Some("HOPS".to_string()),
                 columns: vec!["ROLE_ID".to_string(), "OPER_ID".to_string(), "FUNC_ID".to_string()],
@@ -2576,6 +2951,9 @@ mod tests {
     #[test]
     fn generates_data_synchronization_sql() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "users".to_string(),
             schema: Some("public".to_string()),
@@ -2606,6 +2984,9 @@ mod tests {
     #[test]
     fn postgres_sync_omits_generated_columns_but_keeps_identity_columns() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "generated_column_sync_test".to_string(),
             schema: Some("public".to_string()),
@@ -2640,6 +3021,9 @@ mod tests {
     #[test]
     fn postgres_sync_resets_serial_sequences_after_inserts() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "migration".to_string(),
             schema: Some("public".to_string()),
@@ -2674,6 +3058,9 @@ mod tests {
         // A nextval-backed column does not have to be an integer column; without the
         // ::bigint cast COALESCE(MAX(text), 0) fails to resolve types at run time.
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "legacy_shapes".to_string(),
             schema: Some("public".to_string()),
@@ -2706,6 +3093,9 @@ mod tests {
     #[test]
     fn postgres_sync_skips_sequence_reset_without_inserts() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "migration".to_string(),
             schema: Some("public".to_string()),
@@ -2727,6 +3117,9 @@ mod tests {
     #[test]
     fn sqlserver_sync_wraps_identity_inserts_with_identity_insert() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "migration".to_string(),
             schema: Some("dbo".to_string()),
@@ -2752,6 +3145,9 @@ mod tests {
     #[test]
     fn sqlserver_sync_skips_identity_insert_without_identity_columns() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "migration".to_string(),
             schema: Some("dbo".to_string()),
@@ -2785,6 +3181,7 @@ mod tests {
                 )],
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![
                         DataCompareRow {
                             key: "0".to_string(),
@@ -2835,6 +3232,7 @@ mod tests {
                 ],
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: Vec::new(),
                     removed: Vec::new(),
                     modified: vec![DataCompareModifiedRow {
@@ -2846,6 +3244,7 @@ mod tests {
                             column: "total_price".to_string(),
                             source: json!(7.0),
                             target: json!(8.0),
+                            representation_only: false,
                         }],
                     }],
                 },
@@ -2872,6 +3271,7 @@ mod tests {
                     column: "quantity".to_string(),
                     source: json!(id + 1),
                     target: json!(id),
+                    representation_only: false,
                 }],
             })
             .collect::<Vec<_>>();
@@ -2884,6 +3284,7 @@ mod tests {
                 column: "total_price".to_string(),
                 source: json!(7.0),
                 target: json!(8.0),
+                representation_only: false,
             }],
         });
         let plan = build_data_compare_sync_plan(DataCompareSyncPlanOptions {
@@ -2901,7 +3302,13 @@ mod tests {
                         "generated always as (quantity * unit_price) stored",
                     ),
                 ],
-                diff: DataCompareResult { added: Vec::new(), removed: Vec::new(), modified, ignored_only_count: 0 },
+                diff: DataCompareResult {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    modified,
+                    ignored_only_count: 0,
+                    representation_only_count: 0,
+                },
                 database_type: Some(DatabaseType::Postgres),
                 pre_sync_statements: Vec::new(),
                 sync_eligible: true,
@@ -2917,6 +3324,9 @@ mod tests {
     #[test]
     fn sync_keeps_legacy_writes_when_column_metadata_is_missing() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "generated_column_sync_test".to_string(),
             schema: Some("public".to_string()),
@@ -2936,6 +3346,9 @@ mod tests {
     #[test]
     fn generates_mysql_bit_synchronization_literals_without_string_quotes() {
         let preparation = prepare_data_compare(DataComparePreparationOptions {
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            value_comparison: Default::default(),
             ignored_columns: Vec::new(),
             table_name: "users".to_string(),
             schema: None,
@@ -2966,6 +3379,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![DataCompareRow {
                         key: "1".to_string(),
                         key_values: HashMap::from([(String::from("id"), json!(1))]),
@@ -2987,6 +3401,7 @@ mod tests {
                             column: "name".to_string(),
                             source: json!("Bob"),
                             target: json!("Bobby"),
+                            representation_only: false,
                         }],
                     }],
                 },
@@ -3013,6 +3428,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![DataCompareRow {
                         key: "1".to_string(),
                         key_values: HashMap::from([(String::from("id"), json!(1))]),
@@ -3043,6 +3459,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![
                         DataCompareRow {
                             key: "1".to_string(),
@@ -3086,6 +3503,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: Vec::new(),
                     removed: Vec::new(),
                     modified: vec![
@@ -3098,6 +3516,7 @@ mod tests {
                                 column: "name".to_string(),
                                 source: json!("Ada"),
                                 target: json!("Ada old"),
+                                representation_only: false,
                             }],
                         },
                         DataCompareModifiedRow {
@@ -3110,11 +3529,13 @@ mod tests {
                                     column: "name".to_string(),
                                     source: json!("Bob"),
                                     target: json!("Bob old"),
+                                    representation_only: false,
                                 },
                                 DataCompareChangedCell {
                                     column: "active".to_string(),
                                     source: json!(false),
                                     target: json!(true),
+                                    representation_only: false,
                                 },
                             ],
                         },
@@ -3145,6 +3566,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: Vec::new(),
                     removed: vec![
                         DataCompareRow {
@@ -3179,6 +3601,7 @@ mod tests {
         let pre_sync_statements = vec!["CREATE TABLE \"public\".\"users\" (\"id\" integer);".to_string()];
         let diff = DataCompareResult {
             ignored_only_count: 0,
+            representation_only_count: 0,
             added: vec![DataCompareRow {
                 key: "1".to_string(),
                 key_values: HashMap::from([(String::from("id"), json!(1))]),
@@ -3198,6 +3621,7 @@ mod tests {
                     column: "name".to_string(),
                     source: json!("Bob"),
                     target: json!("Bobby"),
+                    representation_only: false,
                 }],
             }],
         };
@@ -3245,6 +3669,7 @@ mod tests {
                 column_info: Vec::new(),
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![DataCompareRow {
                         key: "0".to_string(),
                         key_values: HashMap::new(),
@@ -3284,6 +3709,7 @@ mod tests {
                 ],
                 diff: DataCompareResult {
                     ignored_only_count: 0,
+                    representation_only_count: 0,
                     added: vec![DataCompareRow {
                         key: "0".to_string(),
                         key_values: HashMap::new(),
@@ -4247,5 +4673,283 @@ mod tests {
 
         let unknown = aligned_source_key_columns(&columns, &source_columns, &["missing".to_string()]);
         assert_eq!(unknown, vec!["missing".to_string()]);
+    }
+
+    fn value_semantics(mode: ValueComparison, types: &[&str]) -> CompareSemantics {
+        CompareSemantics {
+            value_comparison: mode,
+            source_column_types: types.iter().map(|data_type| data_type.to_string()).collect(),
+            target_column_types: types.iter().map(|data_type| data_type.to_string()).collect(),
+        }
+    }
+
+    fn compare_rows(
+        columns: &[&str],
+        key_columns: &[&str],
+        semantics: &CompareSemantics,
+        source_rows: Vec<Vec<Value>>,
+        target_rows: Vec<Vec<Value>>,
+    ) -> DataCompareResult {
+        compare_data_rows_with_semantics(
+            CompareDataRowsOptions {
+                columns: columns.iter().map(|column| column.to_string()).collect(),
+                key_columns: key_columns.iter().map(|column| column.to_string()).collect(),
+                ignored_columns: Vec::new(),
+                source_rows,
+                target_rows,
+            },
+            semantics,
+        )
+        .expect("data comparison should succeed")
+    }
+
+    #[test]
+    fn normalized_mode_pairs_rows_whose_numeric_key_representation_differs() {
+        // MySQL's text protocol reports the same integer as a JSON string while a JDBC
+        // agent reports a JSON number. Normalized mode must still see one row, strict
+        // mode keeps reporting the pair as added + removed (no row identity).
+        let columns = ["id", "priority"];
+        let source = vec![vec![json!("1"), json!("1504")]];
+        let target = vec![vec![json!(1), json!(1504)]];
+
+        let normalized = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &["bigint", "integer"]),
+            source.clone(),
+            target.clone(),
+        );
+        assert_eq!(normalized.added.len(), 0);
+        assert_eq!(normalized.removed.len(), 0);
+        assert_eq!(normalized.modified.len(), 0);
+        assert_eq!(normalized.representation_only_count, 1);
+
+        let strict = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Strict, &["bigint", "integer"]),
+            source,
+            target,
+        );
+        assert_eq!(strict.added.len(), 1);
+        assert_eq!(strict.removed.len(), 1);
+        assert_eq!(strict.modified.len(), 0);
+    }
+
+    #[test]
+    fn strict_mode_reports_equal_numbers_as_representation_only_changes() {
+        let columns = ["id", "priority", "level", "is_master"];
+        let source = vec![vec![json!(1), json!("1504"), json!("5"), json!("1")]];
+        let target = vec![vec![json!(1), json!(1504), json!(5), json!(1)]];
+        let types = ["bigint", "integer", "integer", "smallint"];
+
+        let strict = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Strict, &types),
+            source.clone(),
+            target.clone(),
+        );
+        assert_eq!(strict.modified.len(), 1);
+        assert_eq!(strict.modified[0].changes.len(), 3);
+        assert!(strict.modified[0].changes.iter().all(|change| change.representation_only));
+        assert_eq!(strict.modified[0].changes[0].source, json!("1504"));
+        assert_eq!(strict.modified[0].changes[0].target, json!(1504));
+        // One row, three representation-only cells: counted once per row.
+        assert_eq!(strict.representation_only_count, 1);
+
+        let normalized =
+            compare_rows(&columns, &["id"], &value_semantics(ValueComparison::Normalized, &types), source, target);
+        assert_eq!(normalized.modified.len(), 0);
+        assert_eq!(normalized.representation_only_count, 1);
+    }
+
+    #[test]
+    fn normalized_mode_compares_decimals_exactly_without_float_round_trips() {
+        let columns = ["id", "amount"];
+        let types = ["bigint", "numeric(12,2)"];
+        let source = vec![
+            vec![json!(1), json!("1504.00")],
+            vec![json!(2), json!("1e3")],
+            vec![json!(3), json!("-0.0")],
+            vec![json!(4), json!("9007199254740993")],
+        ];
+        let target = vec![
+            vec![json!(1), json!(1504)],
+            vec![json!(2), json!(1000)],
+            vec![json!(3), json!(0)],
+            vec![json!(4), json!("9007199254740993.0")],
+        ];
+
+        let normalized =
+            compare_rows(&columns, &["id"], &value_semantics(ValueComparison::Normalized, &types), source, target);
+        assert_eq!(normalized.modified.len(), 0, "{:?}", normalized.modified);
+        assert_eq!(normalized.representation_only_count, 4);
+    }
+
+    #[test]
+    fn text_columns_stay_strict_even_when_one_side_looks_numeric() {
+        let columns = ["id", "code"];
+        let source = vec![vec![json!(1), json!("007")]];
+        let target = vec![vec![json!(1), json!(7)]];
+
+        let text = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &["bigint", "varchar"]),
+            source.clone(),
+            target.clone(),
+        );
+        assert_eq!(text.modified.len(), 1);
+        assert!(!text.modified[0].changes[0].representation_only);
+        assert_eq!(text.representation_only_count, 0);
+
+        // A numeric column holding "007" is a number: that is the intended trade-off of
+        // comparing by declared column type.
+        let numeric = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &["bigint", "integer"]),
+            source,
+            target,
+        );
+        assert_eq!(numeric.modified.len(), 0);
+    }
+
+    #[test]
+    fn unparseable_numeric_values_fall_back_to_strict_comparison() {
+        let columns = ["id", "amount"];
+        let types = ["bigint", "numeric"];
+        let equal = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &types),
+            vec![vec![json!(1), json!("abc")]],
+            vec![vec![json!(1), json!("abc")]],
+        );
+        assert_eq!(equal.modified.len(), 0);
+
+        let different = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &types),
+            vec![vec![json!(1), json!("abc")]],
+            vec![vec![json!(1), json!("abd")]],
+        );
+        assert_eq!(different.modified.len(), 1);
+        assert!(!different.modified[0].changes[0].representation_only);
+    }
+
+    #[test]
+    fn null_values_stay_distinct_from_zero_after_normalization() {
+        let columns = ["id", "amount"];
+        let types = ["bigint", "numeric"];
+        let null_equal = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &types),
+            vec![vec![json!(1), Value::Null]],
+            vec![vec![json!(1), Value::Null]],
+        );
+        assert_eq!(null_equal.modified.len(), 0);
+
+        let null_vs_zero = compare_rows(
+            &columns,
+            &["id"],
+            &value_semantics(ValueComparison::Normalized, &types),
+            vec![vec![json!(1), Value::Null]],
+            vec![vec![json!(1), json!(0)]],
+        );
+        assert_eq!(null_vs_zero.modified.len(), 1);
+    }
+
+    #[test]
+    fn ignored_columns_do_not_swallow_representation_only_rows() {
+        let semantics = value_semantics(ValueComparison::Normalized, &["bigint", "integer"]);
+        let diff = compare_data_rows_with_semantics(
+            CompareDataRowsOptions {
+                columns: vec!["id".to_string(), "priority".to_string()],
+                key_columns: vec!["id".to_string()],
+                ignored_columns: vec!["priority".to_string()],
+                source_rows: vec![vec![json!(1), json!("1504")]],
+                target_rows: vec![vec![json!(1), json!(1504)]],
+            },
+            &semantics,
+        )
+        .expect("compare should succeed");
+        assert_eq!(diff.modified.len(), 0);
+        assert_eq!(diff.ignored_only_count, 0);
+        assert_eq!(diff.representation_only_count, 1);
+    }
+
+    #[test]
+    fn normalized_checksums_agree_across_representations() {
+        let columns = vec!["id".to_string(), "amount".to_string()];
+        let types = ["bigint", "numeric"];
+        let source = vec![vec![json!("1"), json!("1504.00")]];
+        let target = vec![vec![json!(1), json!(1504)]];
+        let numeric_columns = numeric_column_flags(&columns, &types.map(str::to_string), &types.map(str::to_string));
+
+        let projected_source = project_rows(&columns, &numeric_columns, &source);
+        let projected_target = project_rows(&columns, &numeric_columns, &target);
+        assert_eq!(
+            compute_column_checksums(&columns, &columns, &projected_source),
+            compute_column_checksums(&columns, &columns, &projected_target)
+        );
+        // Strict (raw) checksums still disagree: the modes are genuinely different.
+        assert_ne!(
+            compute_column_checksums(&columns, &columns, &source),
+            compute_column_checksums(&columns, &columns, &target)
+        );
+    }
+
+    #[test]
+    fn checksums_index_full_width_rows_when_columns_are_skipped() {
+        // Regression: the checksum column list used to build indices against the
+        // filtered list while reading full-width rows, hashing the wrong column.
+        let columns = vec!["name".to_string(), "amount".to_string()];
+        let rows = vec![vec![json!("alice"), json!(7)]];
+        let checksums = compute_column_checksums(&columns, &["amount".to_string()], &rows);
+        let expected = compute_column_checksums(&["amount".to_string()], &["amount".to_string()], &[vec![json!(7)]]);
+        assert_eq!(checksums, expected);
+    }
+
+    #[test]
+    fn value_comparison_defaults_to_normalized_on_the_wire() {
+        let options: DataCompareFromTablesOptions = serde_json::from_value(json!({
+            "sourceConnectionId": "a",
+            "sourceDatabase": "d",
+            "sourceSchema": "s",
+            "sourceTable": "t",
+            "targetConnectionId": "b",
+            "targetDatabase": "d",
+            "targetSchema": "s",
+            "targetTable": "t",
+            "columns": ["id"],
+            "keyColumns": ["id"],
+        }))
+        .expect("options without valueComparison should deserialize");
+        assert_eq!(options.value_comparison, ValueComparison::Normalized);
+    }
+
+    #[test]
+    fn rows_entry_compare_uses_column_info_types_as_fallback() {
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            table_name: "t".to_string(),
+            schema: None,
+            columns: vec!["id".to_string(), "priority".to_string()],
+            key_columns: vec!["id".to_string()],
+            ignored_columns: Vec::new(),
+            value_comparison: ValueComparison::Normalized,
+            source_column_types: Vec::new(),
+            target_column_types: Vec::new(),
+            column_info: vec![data_compare_column("id", "bigint"), data_compare_column("priority", "integer")],
+            source_rows: vec![vec![json!("1"), json!("1504")]],
+            target_rows: vec![vec![json!(1), json!(1504)]],
+            database_type: Some(DatabaseType::Postgres),
+        })
+        .expect("compare should succeed");
+        assert_eq!(preparation.result.modified.len(), 0);
+        assert_eq!(preparation.result.representation_only_count, 1);
     }
 }

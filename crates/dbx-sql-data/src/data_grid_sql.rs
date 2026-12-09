@@ -5286,7 +5286,7 @@ fn unwrap_matching_quotes(text: &str) -> String {
     }
 }
 
-fn is_numeric_type(data_type: &str) -> bool {
+pub fn is_numeric_type(data_type: &str) -> bool {
     let lower = data_type.to_ascii_lowercase();
     const NUMERIC_TOKENS: &[&str] = &[
         "int",

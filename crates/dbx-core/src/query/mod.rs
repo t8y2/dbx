@@ -2268,11 +2268,13 @@ async fn do_execute_typed(
             let cancel_token = Some(operation_cancel);
             let sql = sql.to_string();
             let database = database.map(str::to_string);
+            let schema = schema.map(str::to_string);
             let max_rows = options.max_rows;
             let result = if let Some(page_size) = options.page_size.filter(|_| !is_write_sql(&sql)) {
                 client
-                    .execute_query_page(
+                    .execute_query_page_with_schema(
                         database,
+                        schema,
                         sql,
                         max_rows,
                         page_size,
@@ -2283,7 +2285,7 @@ async fn do_execute_typed(
                     .await
                     .map_err(db::duckdb_worker_protocol::DuckDbWorkerError::from)
             } else {
-                client.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await
+                client.execute_typed_with_schema(database, schema, sql, max_rows, cancel_token, query_timeout).await
             };
             match result {
                 Ok(result) => Ok(result),
@@ -4885,6 +4887,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         // therefore reads a bounded first page without retaining those cursors.
         let statement_options = options_for_sequential_statements(&options, statements.len(), db_type);
         let mut results = Vec::with_capacity(statements.len());
+        let mut duckdb_context_overridden = false;
         for (statement_index, stmt) in statements.iter().enumerate() {
             if is_canceled(&cancel_token) {
                 let error = canceled_query_execution_error();
@@ -4895,13 +4898,18 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 ));
                 break;
             }
+            let (stmt_database, stmt_schema) = if db_type == Some(DatabaseType::DuckDb) && duckdb_context_overridden {
+                ("", None)
+            } else {
+                (database, schema)
+            };
             let execution = if complete_sqlserver_agent_batch {
                 Box::pin(sqlserver_agent_batch::execute(
                     state,
                     &pool_key,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 ))
@@ -4910,9 +4918,9 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 execute_sql_statement_with_options_typed(
                     state,
                     connection_id,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 )
@@ -4921,6 +4929,11 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             };
             match execution {
                 Ok(batch_results) => {
+                    if db_type == Some(DatabaseType::DuckDb)
+                        && db::duckdb_sql::statement_changes_duckdb_session_namespace(stmt)
+                    {
+                        duckdb_context_overridden = true;
+                    }
                     for result in batch_results {
                         report_execute_multi_progress(
                             progress.as_ref(),

@@ -1,7 +1,7 @@
 import { type RoutineCompletionTarget } from "./useQueryEditorCompletionMetadata";
 import { computed } from "vue";
 import { pickedCompletion, type CompletionContext } from "@codemirror/autocomplete";
-import { EditorSelection, StateEffect, Transaction, type ChangeSet } from "@codemirror/state";
+import { EditorSelection, StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { type QueryCompletionItem, type BatchColumnSelectionActionItem } from "./useQueryEditorBatchSelection";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
@@ -339,6 +339,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   let suppressNextSqlCompletionAutoStartUntil = 0;
 
   let activeCompletionOrigin: SqlCompletionTriggerOrigin | null = null;
+  let whitespaceOnlyInputDoc: Text | null = null;
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
@@ -438,9 +439,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (/\p{Script=Han}/u.test(prefix)) return true;
     if (/^[a-z0-9]+$/i.test(prefix) && items.some(itemHasHanText)) return true;
     const matchMode = typeof settingsStore !== "undefined" ? settingsStore?.editorSettings?.completionMatchMode : undefined;
+    const normalizedPrefix = prefix.toLowerCase();
     return items.some((item) => {
       const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
-      if (renderedLabel.toLowerCase().startsWith(prefix.toLowerCase())) return false;
+      if (renderedLabel.toLowerCase().startsWith(normalizedPrefix)) return false;
+      const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+      if (filterText?.toLowerCase().startsWith(normalizedPrefix)) return false;
       if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, matchMode)) return true;
       if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, matchMode)) return true;
       return false;
@@ -455,6 +459,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
         if (completionMatchRanges(renderedLabel, prefix, "contains").length > 0) return true;
         if (renderedLabel !== item.label && completionMatchRanges(item.label, prefix, "contains").length > 0) return true;
+        const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+        if (filterText && completionMatchRanges(filterText, prefix, "contains").length > 0) return true;
         if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, "contains")) return true;
         if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, "contains")) return true;
         return false;
@@ -468,6 +474,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       if (isBatchColumnSelectionAction(item)) return true;
       const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
       if (renderedLabel.toLowerCase().startsWith(normalized)) return true;
+      const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+      if (filterText?.toLowerCase().startsWith(normalized)) return true;
       if (itemHasHanText(item)) return true;
       if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, matchMode)) return true;
       if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, matchMode)) return true;
@@ -911,7 +919,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     try {
       activeCompletionOrigin = originForSqlCompletionProvider(activeCompletionOrigin, context.explicit);
       const origin = activeCompletionOrigin;
-      if (origin !== "explicit" && settingsStore.editorSettings.completionTriggerMode === "manual") return null;
+      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || whitespaceOnlyInputDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
       if (!analysis || context.aborted || epoch !== completionEpoch) return null;
       const localSchema = analysis.localSchema;
@@ -1210,6 +1218,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const delay = settingsStore.editorSettings.completionAutoActivationDelayMs;
     const mode = settingsStore.editorSettings.completionTriggerMode;
     const compositionEnded = insertedText === undefined;
+    // Both auto-open paths use the document from the whitespace-only edit.
+    whitespaceOnlyInputDoc = insertedText && /^[ \t]+$/.test(insertedText) ? expectedDoc : null;
     // CodeMirror can start an implicit query immediately after composition ends.
     compositionCompletionNotBefore = compositionEnded ? Date.now() + delay : 0;
     const stillCurrent = () =>
@@ -1260,6 +1270,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     });
   }
 
+  function isSqlIndentation(doc: Text, position: number): boolean {
+    return /^[ \t]+$/.test(doc.sliceString(doc.lineAt(position).from, position));
+  }
+
   async function shouldStartSqlCompletionAfterInput(insertedText: string, removedText: string, currentView: EditorViewType): Promise<boolean> {
     const position = currentView.state.selection.main.head;
     const fullDoc = currentView.state.doc.toString();
@@ -1288,7 +1302,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       return isTableNameCompletionContext(completionContext) || shouldAutoOpenSqlCompletion(fullDoc, position, sqlCompletionDialectOptions());
     }
 
-    // SQL providers: use unified trigger mode policy.
+    if (props.databaseType !== "salesforce" && !isGraphQueryDatabase(props.databaseType) && whitespaceOnlyInputDoc === currentView.state.doc) return false;
+
     return shouldTriggerSqlCompletionForPosition(fullDoc, position);
   }
 
@@ -2179,6 +2194,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     clearDeferredCompletionTrigger,
     invalidateRequests() {
       clearDeferredCompletionTrigger();
+      whitespaceOnlyInputDoc = null;
       completionEpoch++;
       cancelEditorSqlCompletionAnalysis();
     },

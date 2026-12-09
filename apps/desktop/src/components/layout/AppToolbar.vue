@@ -32,10 +32,12 @@ import {
   RefreshCw,
   AppWindow,
   PanelsTopLeft,
+  Pencil,
   ChevronsLeft,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import LightDropdown, { type LightDropdownItem } from "@/components/ui/LightDropdown.vue";
 import WindowControls from "@/components/layout/WindowControls.vue";
 import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue";
@@ -67,6 +69,7 @@ const props = defineProps<{
   themeMode: AppThemeMode;
   workspaceWindowLabel?: string;
   workspaceWindowTargets?: Array<{ label: string; title: string }>;
+  workspaceWindowNames?: Readonly<Record<string, string>>;
   showSidebarExpand?: boolean;
   showAiPanel: boolean;
   activeAiRunCount: number;
@@ -122,6 +125,7 @@ const emit = defineEmits<{
   "focus-workspace-window": [label: string];
   "refresh-workspace-windows": [];
   "consolidate-workspace-windows": [];
+  "rename-workspace-window": [label: string, name: string];
   "immediate-sync": [];
   logout: [];
 }>();
@@ -142,15 +146,15 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
-const workspaceWindowCaption = computed(() => {
-  if (!isDesktop) return "";
-  if (props.workspaceWindowLabel === "main") return t("contextMenu.mainWindow");
-  if (props.workspaceWindowLabel?.startsWith("dbx-tab-") && !props.workspaceWindowLabel.startsWith("dbx-tab-drag-preview")) {
-    const labels = [props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)].filter((label, index, all) => label !== "main" && all.indexOf(label) === index).sort();
-    return t("contextMenu.detachedWindow", { number: labels.indexOf(props.workspaceWindowLabel) + 1 });
-  }
-  return "";
-});
+const workspaceWindowLabels = computed(() => [...new Set([props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)])].filter((label): label is string => !!label));
+const detachedWindowLabels = computed(() => workspaceWindowLabels.value.filter((label) => label !== "main").sort());
+function defaultWorkspaceWindowName(label: string) {
+  return label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedWindowLabels.value.indexOf(label) + 1 });
+}
+function workspaceWindowName(label: string) {
+  return props.workspaceWindowNames?.[label] || defaultWorkspaceWindowName(label);
+}
+const workspaceWindowCaption = computed(() => (isDesktop && props.workspaceWindowLabel ? workspaceWindowName(props.workspaceWindowLabel) : ""));
 const workspaceWindowMenuVisible = computed(() => {
   if (!isDesktop || !props.workspaceWindowLabel) return false;
   if (props.workspaceWindowLabel === "main" && !settingsStore.editorSettings.crossWindowTabDragPreviewEnabled) return false;
@@ -158,22 +162,18 @@ const workspaceWindowMenuVisible = computed(() => {
 });
 const workspaceWindowItems = computed<LightDropdownItem[]>(() => {
   if (!props.workspaceWindowLabel) return [];
-  const windows = [{ label: props.workspaceWindowLabel, title: "" }, ...(props.workspaceWindowTargets ?? [])].filter((window, index, all) => all.findIndex((candidate) => candidate.label === window.label) === index);
-  const detachedLabels = windows
-    .filter((window) => window.label !== "main")
-    .map((window) => window.label)
-    .sort();
-  const items: LightDropdownItem[] = windows.map((window) => {
-    const label = window.label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedLabels.indexOf(window.label) + 1 });
+  const items: LightDropdownItem[] = workspaceWindowLabels.value.map((value) => {
+    const label = workspaceWindowName(value);
     return {
       label,
-      value: window.label,
+      value,
       title: label,
-      icon: window.label === "main" ? AppWindow : PanelsTopLeft,
-      disabled: window.label === props.workspaceWindowLabel,
+      icon: value === "main" ? AppWindow : PanelsTopLeft,
+      disabled: value === props.workspaceWindowLabel,
+      trailingAction: { label: t("contextMenu.renameWorkspaceWindow", { name: label }), icon: Pencil },
     };
   });
-  if (props.workspaceWindowLabel === "main" && detachedLabels.length > 0) {
+  if (props.workspaceWindowLabel === "main" && detachedWindowLabels.value.length > 0) {
     items.push({
       label: t("contextMenu.consolidateWorkspaceWindows"),
       value: CONSOLIDATE_WORKSPACE_WINDOWS,
@@ -187,6 +187,22 @@ const workspaceWindowItems = computed<LightDropdownItem[]>(() => {
 function handleWorkspaceWindowSelection(value: string) {
   if (value === CONSOLIDATE_WORKSPACE_WINDOWS) emit("consolidate-workspace-windows");
   else emit("focus-workspace-window", value);
+}
+const workspaceWindowRenameTarget = ref<string>();
+const workspaceWindowRenameDraft = ref("");
+
+function openWorkspaceWindowRename(label: string) {
+  workspaceWindowRenameDraft.value = workspaceWindowName(label);
+  workspaceWindowRenameTarget.value = label;
+}
+
+function saveWorkspaceWindowRename() {
+  const label = workspaceWindowRenameTarget.value;
+  if (label && workspaceWindowLabels.value.includes(label)) {
+    const name = workspaceWindowRenameDraft.value.trim();
+    emit("rename-workspace-window", label, name === defaultWorkspaceWindowName(label) ? "" : name);
+  }
+  workspaceWindowRenameTarget.value = undefined;
 }
 // The always-on-top control is opt-in (外观 → 工具栏): the right side of the
 // toolbar is the most crowded strip in the app. It stays visible while the
@@ -883,7 +899,7 @@ function isRightItemVisible(key: string) {
 }
 
 const toolbarTextButtonClass = "h-8 px-2 text-xs gap-1 leading-none";
-const toolbarTextLabelClass = "inline-flex translate-y-px items-center leading-none";
+const toolbarTextLabelClass = ["inline-flex translate-y-px items-center leading-none", !isDesktop && "max-[760px]:sr-only"];
 const toolbarDropdownTriggerClass = `app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0`;
 const toolbarStyle = computed(() => {
   if (!shouldReserveTrafficLightInset.value) return undefined;
@@ -921,7 +937,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       data-testid="web-brand-logo"
     >
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px">DBX</span>
+      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">DBX</span>
     </a>
     <Tooltip v-if="showSidebarExpand">
       <TooltipTrigger as-child>
@@ -992,15 +1008,43 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
           :trigger-title="workspaceWindowCaption"
           :trigger-label="workspaceWindowCaption"
           trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          content-class="max-w-[min(18rem,calc(100vw-16px))]"
           :trigger-icon="PanelsTopLeft"
           :show-trigger-label="true"
           :show-chevron="true"
           check-position="none"
           :match-trigger-width="false"
           @update:model-value="handleWorkspaceWindowSelection"
-        />
+          @item-action="openWorkspaceWindowRename"
+        >
+          <template #trigger-label>
+            <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
+          </template>
+        </LightDropdown>
       </span>
     </div>
+
+    <Dialog :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
+      <DialogContent>
+        <DialogHeader class="pr-8">
+          <DialogTitle class="wrap-anywhere">{{ t("contextMenu.renameWorkspaceWindow", { name: workspaceWindowRenameTarget ? workspaceWindowName(workspaceWindowRenameTarget) : "" }) }}</DialogTitle>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="saveWorkspaceWindowRename">
+          <input
+            v-model="workspaceWindowRenameDraft"
+            :aria-label="t('contextMenu.workspaceWindowName')"
+            :placeholder="workspaceWindowRenameTarget ? defaultWorkspaceWindowName(workspaceWindowRenameTarget) : undefined"
+            maxlength="48"
+            class="h-8 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring"
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="workspaceWindowRenameTarget = undefined">{{ t("common.cancel") }}</Button>
+            <Button type="submit">{{ t("common.save") }}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <!-- Right-side items wrapped in overflow-aware container -->
     <div ref="rightWrapper" data-toolbar-right-actions class="flex min-w-0 items-center gap-0.5 overflow-hidden">
@@ -1222,7 +1266,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       data-testid="web-brand-logo"
     >
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px">DBX</span>
+      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">DBX</span>
     </a>
 
     <template v-for="toolbarKey in orderedToolbarKeys.controls" :key="toolbarKey"

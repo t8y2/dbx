@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
@@ -83,6 +84,7 @@ import {
 } from "@/lib/plugins/frontendPlugin";
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
 import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "@/lib/connection/connectionUrl";
@@ -150,7 +152,8 @@ import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEven
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
-import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysqlPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
+import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
 import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
@@ -214,6 +217,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  X,
 } from "@lucide/vue";
 import { buildDraftVisibleDatabasesConnectionId, connectionCanChooseVisibleDatabases, visibleObjectFiltersNeedReset } from "@/lib/connection/connectionVisibleDatabases";
 import { initialVisibleDatabaseDialogSelection, resolveVisibleDatabaseSaveAction, visibleDatabaseFilterShowsNothing, visibleDatabasePatternMatches, visibleDatabasePatternsWithoutMatchAll } from "@/components/sidebar/visibleDatabasesDialogState";
@@ -379,6 +383,8 @@ const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalK
 const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValuePreviewLimitKiB);
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
+const sqlSaveDirectory = ref("");
+let initialSqlSaveDirectory = "";
 
 const props = defineProps<{
   editConfig?: ConnectionConfig;
@@ -447,8 +453,10 @@ const pluginActionStatus = ref<PluginActionStatus | null>(null);
 const draftTestConnectionId = ref(uuid());
 const showVisibleDatabasesDialog = ref(false);
 const isLoadingVisibleDatabases = ref(false);
-const visibleDatabaseNames = ref<string[]>([]);
-const visibleDatabaseSelection = ref<Set<string>>(new Set());
+// Replaced wholesale, never mutated: shallow refs keep tens of thousands of
+// names (ProxySQL) out of deep reactivity.
+const visibleDatabaseNames = shallowRef<string[]>([]);
+const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
 const visibleDatabaseSearchText = ref("");
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
@@ -811,34 +819,32 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const gaussdbHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
 watch(
-  () => form.value.db_type,
-  (dbType) => {
-    if (dbType === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(form.value.host, form.value.port);
+  () => [form.value.db_type, form.value.host, form.value.port] as const,
+  ([, host, port]) => {
+    if (showMultiHostList.value) {
+      multiHostEntries.value = parseGaussdbHosts(host, port);
     }
   },
+  // Testing or saving can submit immediately after applying a pasted URL.
+  { flush: "sync" },
 );
 
-watch(
-  () => [form.value.host, form.value.port] as const,
-  ([host, port]) => {
-    if (form.value.db_type === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(host, port);
-    }
-  },
-);
-
-function addGaussdbHostEntry() {
-  const lastPort = gaussdbHostEntries.value.length > 0 ? gaussdbHostEntries.value[gaussdbHostEntries.value.length - 1].port : 5432;
-  gaussdbHostEntries.value.push({ host: "", port: lastPort });
+function addMultiHostEntry() {
+  const entries = multiHostEntries.value;
+  const lastPort = entries[entries.length - 1]?.port ?? 5432;
+  entries.push({ host: "", port: lastPort });
+  resetTestState();
 }
 
-function removeGaussdbHostEntry(idx: number) {
-  if (gaussdbHostEntries.value.length <= 1) return;
-  gaussdbHostEntries.value.splice(idx, 1);
+function removeMultiHostEntry(idx: number) {
+  if (multiHostEntries.value.length <= 1) return;
+  multiHostEntries.value.splice(idx, 1);
+  resetTestState();
 }
 
 function resizeNoteTextarea() {
@@ -3344,8 +3350,12 @@ function connectionUpdateExternalConfigPreserved(config: Pick<ConnectionConfig, 
 
 watch(
   [() => props.editConfig, open],
-  ([savedConfig, isOpen]) => {
+  ([savedConfig, isOpen], [, wasOpen]) => {
     const syncAction = connectionEditDraftSyncAction(savedConfig?.id ?? null, isOpen, editingId.value);
+    if (isDesktop && isOpen && (!wasOpen || syncAction !== "preserve")) {
+      initialSqlSaveDirectory = getSqlFileDefaultSaveDirectory(savedConfig?.id) ?? "";
+      sqlSaveDirectory.value = initialSqlSaveDirectory;
+    }
     if (syncAction === "preserve") return;
     showConnectionUrlCopyConfirm.value = false;
     // Hydrate a detached edit draft before form watchers observe it. Do not
@@ -3371,6 +3381,8 @@ watch(
       const oceanbasePatch = profile === "oceanbase" ? oceanbaseModeConnectionPatch(oceanbaseMode) : null;
       editingId.value = config.id;
       const profileConfig = driverProfiles[profile];
+      // Only the legacy MySQL-backed TDengine profile treated 6030 as a migration default.
+      const useTdengineDefaultPort = profile === "tdengine" && (config.port === 0 || (config.db_type === "mysql" && config.port === 6030));
       form.value = {
         name: config.name,
         note: config.note || "",
@@ -3380,7 +3392,7 @@ watch(
         ...savedMysqlTlsFormFields(config),
         agent_java_options: config.agent_java_options || [],
         host: config.db_type === "sqlserver" ? parseSqlServerHostPort(config.host, config.port).host : config.db_type === "h2" && h2FilePathFromJdbcUrl(config.connection_string) ? h2FilePathFromJdbcUrl(config.connection_string) : config.host,
-        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : profile === "tdengine" && (config.port === 0 || config.port === 6030) ? 6041 : config.port,
+        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : useTdengineDefaultPort ? CONNECTION_PROFILES.tdengine.port : config.port,
         username: config.username,
         password: config.password,
         // Show the index the backend actually connects with; legacy dirty values
@@ -3680,7 +3692,7 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
 }
 
-const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: form.value.host }, t, transportLayerDisplayName));
+const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: formWithCurrentEndpoints.value.host }, t, transportLayerDisplayName));
 
 function defaultDatabaseForProfile() {
   if (form.value.db_type === "redshift") return "dev";
@@ -4778,7 +4790,7 @@ const hasRequiredConnectionTarget = computed(() => {
   // Cloud Spanner has no host to fall back on: the resource path is the target.
   if (isSpannerConnection(form.value)) return hasSpannerResourcePath(form.value);
   if (isH2FileMode.value) return !!(form.value.host.trim() || h2FilePathFromJdbcUrl(form.value.connection_string));
-  return !!(form.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
+  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
 });
 const mongoAuthDatabase = computed({
   get: () => mongoUrlParam(form.value.url_params, "authSource"),
@@ -4891,7 +4903,53 @@ async function testConnection() {
     clearEditedConnectionErrorAfterSuccessfulTest();
   } catch (e: any) {
     if (runId !== testRunId) return;
-    const rawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
+    const initialRawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
+    if (config && isMysqlPasswordExpiredFailure(config, initialRawMessage)) {
+      const expiredConfig = config;
+      const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
+      const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
+        connectionId: expiredConfig.id,
+        connectionName: submittedSourceName || expiredConfig.name || expiredConfig.host,
+        username: expiredConfig.username || undefined,
+        defaultUpdateSavedPassword: form.value.save_password !== false,
+        onSubmit: (newPassword) => api.changeExpiredPassword(expiredConfig, newPassword),
+      });
+      if (runId !== testRunId) return;
+      if (prompted) {
+        form.value.password = prompted.newPassword;
+        if (prompted.updateSavedPassword) {
+          form.value.save_password = true;
+          const existing = editingId.value ? store.getConfig(editingId.value) : undefined;
+          // Only sync immediately into the saved entry when the tested draft still targets
+          // the same account; otherwise leave the new password in the draft until explicit save.
+          if (existing && isSameConnectionPasswordTarget(existing, expiredConfig)) {
+            try {
+              await store.updateConnection({ ...existing, password: prompted.newPassword, save_password: true });
+            } catch {
+              // Keep the new password in the dialog form and continue retrying the connection test.
+            }
+          }
+        }
+        const refreshedConfig: ConnectionConfig = { ...expiredConfig, password: prompted.newPassword };
+        try {
+          const retryResult = await testConnectionWithTimeout(refreshedConfig, runId);
+          if (runId !== testRunId) return;
+          applySuccessfulConnectionTest(retryResult, refreshedConfig, submittedSourceName);
+          void persistSuccessfulConnectionTest(retryResult, refreshedConfig, submittedSourceName, runId);
+          clearEditedConnectionErrorAfterSuccessfulTest();
+          return;
+        } catch (retryError: any) {
+          if (runId !== testRunId) return;
+          const retryRaw = mongodbAuthFailureHint(translateBackendError(t, errorMessage(retryError)));
+          const retryMessage = connectionErrorWithDriverUpdateHint(refreshedConfig, retryRaw);
+          clearTestedConnectionInfo();
+          testResult.value = { ok: false, message: retryMessage };
+          showConnectionError(retryMessage);
+          return;
+        }
+      }
+    }
+    const rawMessage = initialRawMessage;
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
     const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
@@ -5049,7 +5107,7 @@ function hasPendingConnectionUrlInput(): boolean {
 
 const generatedConnectionUrl = computed(() => {
   if (hasPendingConnectionUrlInput()) return null;
-  const config = form.value;
+  const config = formWithCurrentEndpoints.value;
   // Oracle's JDBC form distinguishes a SID from a service name.
   const standardUrl = config.db_type === "oracle" ? null : buildConnectionUrlCopy(config, "url");
   const text = standardUrl ?? buildConnectionUrlCopy(config, "jdbcUrl");
@@ -5090,7 +5148,7 @@ function ensureConnectionHostResolvedFromUrl(): boolean {
 }
 
 function formValueForSubmit(): Omit<ConnectionConfig, "id"> {
-  const config = { ...form.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
+  const config = { ...formWithCurrentEndpoints.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
   const url = connectionUrlInput.value.trim();
   if (url && url !== appliedConnectionUrlInput.value) {
     const update = parseConnectionDeepLinkUpdate(url);
@@ -5318,11 +5376,6 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     if (!config.username || !config.password) {
       throw new Error(t("connection.dynamodbCredentialsRequired"));
     }
-  }
-  if (config.db_type === "gaussdb") {
-    const serialized = serializeGaussdbHosts(gaussdbHostEntries.value);
-    config.host = serialized.host;
-    config.port = serialized.port;
   }
   // Hostnames and usernames cannot contain leading/trailing whitespace, so a
   // stray space (typically from copy-pasting) can only be a mistake — but it
@@ -6617,7 +6670,7 @@ function applyConnectionUrl() {
 async function copyGeneratedConnectionUrl(includePassword = false) {
   const preview = generatedConnectionUrl.value;
   if (!preview) return;
-  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(form.value, preview.secretFormat) : null) : preview.text;
+  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(formWithCurrentEndpoints.value, preview.secretFormat) : null) : preview.text;
   if (!text) return;
   try {
     await copyToClipboard(text);
@@ -7340,6 +7393,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
     return false;
   }
   const wasEditing = !!editingId.value;
+  const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
   const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
   const closeOnSuccess = options.closeOnSuccess ?? true;
   const databaseInfoForSave = visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value;
@@ -7358,6 +7412,10 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await store.updateConnection(updated);
       savedConfig = updated;
       connectionSaved = true;
+      if (changedSqlSaveDirectory !== undefined) {
+        saveSqlFileDefaultSaveDirectory(updated.id, changedSqlSaveDirectory);
+        initialSqlSaveDirectory = changedSqlSaveDirectory;
+      }
       await persistConnectionNoteVisibilityDraft();
     } else {
       const config = withSavedDatabaseInfo(connectionConfigForSubmit(draftTestConnectionId.value), databaseInfoForSave);
@@ -7401,6 +7459,14 @@ const sshConfigHostAliases = computed(() => sshConfigHosts.value.map((entry) => 
 
 function applySshConfigHostAliasPrefill(target: SshTunnelConfig) {
   prefillSshConfigHostAlias(target, sshConfigHosts.value);
+}
+
+async function chooseSqlSaveDirectory() {
+  const connectionId = editingId.value;
+  if (!isDesktop || !connectionId) return;
+  const { open: selectDirectory } = await import("@tauri-apps/plugin-dialog");
+  const directory = await selectDirectory({ title: t("connection.chooseSqlSaveDirectory"), directory: true, multiple: false, defaultPath: sqlSaveDirectory.value || undefined });
+  if (typeof directory === "string" && open.value && editingId.value === connectionId) sqlSaveDirectory.value = directory;
 }
 
 async function browseSshKeyPath(target?: SshTunnelConfig | null) {
@@ -9972,19 +10038,18 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
-                    <!-- GaussDB: multi-host dynamic list -->
-                    <template v-if="form.db_type === 'gaussdb'">
+                    <template v-if="showMultiHostList">
                       <div class="grid grid-cols-4 items-start gap-4">
                         <Label :class="connectionLabelTopClass">{{ t("connection.host") }}</Label>
                         <div class="col-span-3 space-y-2">
-                          <div v-for="(entry, idx) in gaussdbHostEntries" :key="idx" class="flex items-start gap-2">
-                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" />
-                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" />
-                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="gaussdbHostEntries.length <= 1" @click="removeGaussdbHostEntry(idx)">
+                          <div v-for="(entry, idx) in multiHostEntries" :key="idx" class="flex items-start gap-2">
+                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" @update:model-value="resetTestState" />
+                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" @update:model-value="resetTestState" />
+                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="multiHostEntries.length <= 1" @click="removeMultiHostEntry(idx)">
                               <Trash2 class="h-4 w-4" />
                             </Button>
                           </div>
-                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addGaussdbHostEntry">
+                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addMultiHostEntry">
                             <Plus class="mr-1 h-3.5 w-3.5" />
                             {{ t("connection.addHost") }}
                           </Button>
@@ -10979,6 +11044,16 @@ function openExternalUrl(url: string) {
 
             <TabsContent value="advanced" class="m-0 flex min-h-0 flex-1 flex-col overflow-hidden">
               <div class="connection-form-body grid min-h-0 flex-1 scroll-pb-6 gap-4 overflow-y-auto pt-4 pr-2 pb-6" :class="{ 'connection-form-body--nacos': form.db_type === 'nacos' }">
+                <div v-if="isDesktop && editingId" class="grid grid-cols-4 items-center gap-4">
+                  <Label for="connection-default-sql-save-directory" :class="connectionLabelSmallClass">{{ t("connection.defaultSqlSaveDirectory") }}</Label>
+                  <div class="col-span-3 flex min-w-0 items-center gap-2">
+                    <Input id="connection-default-sql-save-directory" :model-value="sqlSaveDirectory" class="min-w-0 flex-1" :title="sqlSaveDirectory" readonly />
+                    <Button variant="outline" type="button" @click="chooseSqlSaveDirectory">{{ t("connection.chooseSqlSaveDirectory") }}</Button>
+                    <Button v-if="sqlSaveDirectory" variant="ghost" type="button" size="icon" :aria-label="t('connection.clearSqlSaveDirectory')" :title="t('connection.clearSqlSaveDirectory')" @click="sqlSaveDirectory = ''">
+                      <X class="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
                 <div v-if="form.db_type === 'elasticsearch'" class="grid grid-cols-4 items-center gap-4">
                   <div class="flex items-center gap-1">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.elasticsearchConnectivityCheckDisabled") }}</Label>
@@ -12138,7 +12213,7 @@ function openExternalUrl(url: string) {
         <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-y-auto rounded-md border bg-background/50 p-1">
+      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoadingVisibleDatabases" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
@@ -12147,23 +12222,7 @@ function openExternalUrl(url: string) {
         <div v-else-if="!filteredVisibleDatabaseNames.length" class="p-3 text-sm text-muted-foreground">
           {{ t("grid.noSearchResults") }}
         </div>
-        <template v-else>
-          <button
-            v-for="database in filteredVisibleDatabaseNames"
-            :key="database"
-            type="button"
-            class="flex h-8 w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-default"
-            :aria-disabled="visibleDatabasePatternMatchedNames.has(database) || undefined"
-            :title="visibleDatabasePatternMatchedNames.has(database) ? t('visibleDatabases.patternsHint') : undefined"
-            @click="toggleVisibleDatabase(database)"
-          >
-            <CheckSquare v-if="visibleDatabasePatternMatchedNames.has(database)" class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <CheckSquare v-else-if="visibleDatabaseSelection.has(database)" class="h-4 w-4 shrink-0 text-primary" />
-            <Square v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span class="truncate">{{ database }}</span>
-            <Asterisk v-if="visibleDatabasePatternMatchedNames.has(database)" class="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          </button>
-        </template>
+        <VisibleNameChecklist v-else :names="filteredVisibleDatabaseNames" :selected="visibleDatabaseSelection" :locked="visibleDatabasePatternMatchedNames" :locked-title="t('visibleDatabases.patternsHint')" @toggle="toggleVisibleDatabase" />
       </div>
 
       <DialogFooter>

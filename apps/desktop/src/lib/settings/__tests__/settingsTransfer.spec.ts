@@ -639,12 +639,14 @@ describe("settingsTransfer", () => {
     const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
     delete legacy.commaPosition;
     delete legacy.layoutStyle;
+    delete legacy.autoCaseKeywordsOnSpace;
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.editorSettings.sqlFormatter?.layoutStyle).toBe("dbx");
     expect(result.value.editorSettings.sqlFormatter?.commaPosition).toBe("after");
+    expect(result.value.editorSettings.sqlFormatter?.autoCaseKeywordsOnSpace).toBe(false);
   });
 
   it("imports a pre-custom-rules application backup without dropping existing settings", () => {
@@ -677,6 +679,13 @@ describe("settingsTransfer", () => {
 
   it("preserves custom rules and a 76-column width in application backups", () => {
     const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, customRulesEnabled: true, selectListLayout: "wrap", updateListLayout: "vertical", expressionWidth: 76 };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("preserves tabularRightFirstKeyword indent style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
@@ -883,5 +892,17 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWithSections({ desktop: { show_tray_icon: false } }), { includeDesktopSettings: false });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("empty-settings");
+  });
+
+  it("round-trips connectionTabTitleFormat under navigation and rejects invalid values", () => {
+    for (const format of ["connection", "user-at-connection"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, connectionTabTitleFormat: format }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.connectionTabTitleFormat).toBe(format);
+      expect(transferCategoryForKey("connectionTabTitleFormat")).toBe("navigation");
+    }
+    for (const invalid of ["user@connection", 1, true, null]) {
+      expect(parseSettingsTransferFile(fileWith({ connectionTabTitleFormat: invalid })).ok).toBe(false);
+    }
   });
 });

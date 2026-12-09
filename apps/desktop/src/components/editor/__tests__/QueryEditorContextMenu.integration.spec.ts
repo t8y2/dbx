@@ -21,6 +21,7 @@ function mountMenu(layout: "full" | "grouped" = "full") {
   const actions = {
     executeFromContextMenu: vi.fn(),
     executeAllFromContextMenu: vi.fn(),
+    executeAllWithoutClientTimeout: vi.fn(),
     executeScriptFromContextPosition: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
@@ -50,6 +51,8 @@ function mountMenu(layout: "full" | "grouped" = "full") {
     toggleFoldFromContextMenu: vi.fn(),
     foldAllFromContextMenu: vi.fn(),
     unfoldAllFromContextMenu: vi.fn(),
+    undoFromContextMenu: vi.fn(),
+    redoFromContextMenu: vi.fn(),
   } satisfies QueryEditorContextMenuActions;
   const onClose = vi.fn();
   let synchronize = () => {};
@@ -145,8 +148,18 @@ describe("QueryEditor extracted context menu", () => {
     const labels = [...submenu.querySelectorAll<HTMLButtonElement>("button")].map((entry) => entry.textContent ?? "");
     expect(labels[labels.length - 2]).toBe("editor.contextMenu.executeScriptFromHere");
     expect(labels[labels.length - 1]).toContain("toolbar.executeAllSql");
+    expect(labels.some((label) => label.includes("editor.contextMenu.executeAllWithoutTimeout"))).toBe(true);
     button("editor.contextMenu.executeScriptFromHere").click();
     expect(actions.executeScriptFromContextPosition).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("routes the no-client-timeout entry to its own menu action", async () => {
+    const { state, open, actions } = mountMenu("full");
+    state.executableSql = "DECLARE l_count NUMBER; BEGIN NULL; END;";
+    await open();
+
+    button("editor.contextMenu.executeAllWithoutTimeout").click();
+    expect(actions.executeAllWithoutClientTimeout).toHaveBeenCalledOnce();
   });
 
   it("places execute-script-from-here above execute-all in the full SQL editor menu", async () => {
@@ -334,6 +347,26 @@ describe("QueryEditor extracted context menu", () => {
     expect(button("editor.contextMenu.compareWithClipboard").disabled).toBe(false);
     button("editor.contextMenu.compareWithClipboard").click();
     expect(actions.openClipboardCompare).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["full", "grouped"] as const)("offers Undo and Redo only while there is something to step through (%s menu)", async (layout) => {
+    const { state, actions, open } = mountMenu(layout);
+    await open();
+    expect(button("settings.shortcutUndo").disabled).toBe(true);
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+
+    await open(() => {
+      state.canUndo = true;
+    });
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+    button("settings.shortcutUndo").click();
+    expect(actions.undoFromContextMenu).toHaveBeenCalledTimes(1);
+
+    await open(() => {
+      state.canRedo = true;
+    });
+    button("settings.shortcutRedo").click();
+    expect(actions.redoFromContextMenu).toHaveBeenCalledTimes(1);
   });
 
   it("enables explain plan only when executable SQL exists and explain is permitted", async () => {

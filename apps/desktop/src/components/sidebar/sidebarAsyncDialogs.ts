@@ -21,6 +21,7 @@ export const SidebarVisibleDatabasesDialog = lazySidebarDialog(() => import("@/c
 export const SidebarVisibleNacosNamespacesDialog = lazySidebarDialog(() => import("@/components/sidebar/VisibleNacosNamespacesDialog.vue"));
 export const SidebarVisibleSchemasDialog = lazySidebarDialog(() => import("@/components/sidebar/VisibleSchemasDialog.vue"));
 export const SidebarDdlViewDialog = lazySidebarDialog(() => import("@/components/objects/DdlViewDialog.vue"));
+export const SidebarDatabaseDdlDialog = lazySidebarDialog(() => import("@/components/objects/DatabaseDdlDialog.vue"));
 export const SidebarObjectSourceDialog = lazySidebarDialog(() => import("@/components/objects/ObjectSourceDialog.vue"));
 export const SidebarPostgresSequenceDialog = lazySidebarDialog(() => import("@/components/objects/PostgresSequenceDialog.vue"));
 export const SidebarElasticsearchIndexMetadataDialog = lazySidebarDialog(() => import("@/components/objects/ElasticsearchIndexMetadataDialog.vue"));

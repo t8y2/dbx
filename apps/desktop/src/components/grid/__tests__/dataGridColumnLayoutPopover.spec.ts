@@ -89,6 +89,38 @@ function createGrid(itemCount: number, optionsOverride: Partial<DataGridColumnLa
 
 // https://github.com/t8y2/dbx/issues/9813
 describe("column layout popover auto fit", () => {
+  it("applies a valid pixel width only to visible search matches", async () => {
+    const setColumnWidths = vi.fn();
+    const gridState = createGrid(4, { setColumnWidths }, [1]);
+    const { host } = await mountPopover(4, [1], gridState);
+    const search = host.querySelector<HTMLInputElement>('input[placeholder="Search columns..."]')!;
+    search.value = "column_";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const width = host.querySelector<HTMLInputElement>("[data-column-explicit-width]")!;
+    const form = width.closest("form")!;
+    const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    for (const input of ["", "59", "84.5", "1201"]) {
+      width.value = input;
+      width.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(form.querySelector("button")?.disabled).toBe(true);
+      submit();
+    }
+    expect(setColumnWidths).not.toHaveBeenCalled();
+    search.value = "column_2";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    width.value = "96";
+    width.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    submit();
+    expect(setColumnWidths).toHaveBeenCalledWith([2], 96);
+    search.value = "column_";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    submit();
+    expect(setColumnWidths).toHaveBeenLastCalledWith([0, 2, 3], 96);
+  });
+
   it("offers an auto fit action that fits every visible column", async () => {
     const { host, autoFitAllColumns } = await mountPopover(3);
 
@@ -145,8 +177,7 @@ describe("column layout popover auto fit", () => {
   });
 });
 
-async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = []) {
-  const gridState = createGrid(itemCount, {}, hiddenIndexes);
+async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = [], gridState = createGrid(itemCount, {}, hiddenIndexes)) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp(DataGridColumnLayoutPopover, { grid: gridState.grid });
@@ -157,6 +188,27 @@ async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = []
   await nextTick();
   return { ...gridState, host, app };
 }
+
+it("keeps comments off the column label and does not toggle visibility from the comment button", async () => {
+  const gridState = createGrid(2);
+  const options = gridState.grid.orderedColumnLayoutOptions;
+  options[0].column = "account_preferences_email_notification_frequency";
+  const commentText = "The cadence for email notifications";
+  options[0].comment = commentText;
+  const { host, toggleColumnVisibility } = await mountPopover(2, [], gridState);
+
+  const row = host.querySelector("[data-column-layout-row]")!;
+  const toggle = row.querySelector<HTMLButtonElement>("[data-column-visibility-toggle]")!;
+  expect(toggle.textContent?.trim()).toBe(options[0].column);
+  expect(toggle.querySelector("[title]")?.getAttribute("title")).toBe(options[0].column);
+  expect(row.textContent).not.toContain(commentText);
+  const comment = row.querySelector<HTMLButtonElement>('button[aria-label^="Comment:"]')!;
+  expect(comment.getAttribute("aria-label")).toBe(`Comment: ${commentText}`);
+  comment.click();
+  expect(toggleColumnVisibility).not.toHaveBeenCalled();
+  toggle.click();
+  expect(toggleColumnVisibility).toHaveBeenCalledWith(0);
+});
 
 function configureList(host: HTMLElement, itemCount: number) {
   const list = host.querySelector<HTMLElement>("[data-column-layout-list]")!;

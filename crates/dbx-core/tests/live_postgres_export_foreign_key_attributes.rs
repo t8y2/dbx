@@ -142,6 +142,7 @@ async fn live_postgres_export_preserves_foreign_key_actions_and_deferral() {
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
     dbx_core::sql_file_import::execute_sql_file_path(

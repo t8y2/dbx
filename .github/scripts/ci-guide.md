@@ -24,8 +24,15 @@ policy, so a maintainer retrigger cannot bypass contributor limits.
 up to 100 pending runs rather than replacing earlier pending PRs. Further runs
 beyond that limit are cancelled by GitHub. Superseded commits on the same
 contributor PR (base `main`) are cancelled by the separate
-`cancel-superseded-ci.yml` workflow: on `synchronize` it re-reads the PR and
-cancels that PR's older runs unless the event SHA is once again the head.
+`cancel-superseded-ci.yml` workflow. When a new PR CI run is requested, the
+default-branch workflow verifies that the run matches the open PR's current head
+and cancels only earlier runs for the same PR on different commits. Fork runs
+without a PR association require a unique PR in the source branch's history.
+Manual CI reruns do not emit the `requested` event.
+
+Closing a PR to `main` requests the read-only `PR closed` workflow outside the
+author queue. The same default-branch cleanup checks that the PR is still
+closed before cancelling each active CI run, including runs on the final commit.
 
 The repository owner (`t8y2` here, compared with `github.repository_owner`) is
 exempt from author-level limits. Owner PRs retain one cancellation group per PR,
@@ -36,6 +43,15 @@ paths use `queue: single`, never `queue: max` with in-progress cancellation.
 This limits main CI workflow runs, not the runner count inside one selected PR.
 Other PR workflows and all release workflows remain unchanged. Existing runs
 retain their original workflow configuration until a new event uses this policy.
+
+## Translation autofill
+
+The unprivileged `I18n Autofill Request` workflow starts for relevant PR changes.
+After it succeeds, `I18n Autofill` checks the current PR and reads locale data
+from its Git blobs using the translator on the default branch. It pushes only
+generated locale changes while the source branch still has the verified SHA.
+For fork runs without PR metadata, the source branch must identify one open PR.
+The request follows GitHub's ordinary fork approvals and requires a mergeable PR.
 
 ## Selection
 

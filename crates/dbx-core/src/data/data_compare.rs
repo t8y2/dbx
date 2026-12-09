@@ -517,16 +517,14 @@ pub async fn prepare_data_compare_from_tables(
     // Checksums must judge the same scope the diff judges: an ignored column's value
     // difference is tolerated by the diff, so it cannot flip the checksum verdict.
     let ignored_set = resolve_ignored_columns(&options.columns, &options.ignored_columns, &options.key_columns);
-    let checksum_columns =
-        options.columns.iter().filter(|column| !ignored_set.contains(column.as_str())).cloned().collect::<Vec<_>>();
 
     let source_checksums = if enable_checksum && !source_rows.is_empty() {
-        Some(compute_column_checksums(&checksum_columns, &source_rows))
+        Some(compute_column_checksums(&options.columns, &source_rows, &ignored_set))
     } else {
         None
     };
     let target_checksums = if enable_checksum && !target_rows.is_empty() {
-        Some(compute_column_checksums(&checksum_columns, &target_rows))
+        Some(compute_column_checksums(&options.columns, &target_rows, &ignored_set))
     } else {
         None
     };
@@ -2163,10 +2161,18 @@ async fn fetch_sampled_compare_rows(
     }
 }
 
-fn compute_column_checksums(columns: &[String], rows: &[Vec<Value>]) -> HashMap<String, String> {
-    let mut column_hashers: HashMap<String, Sha256> = columns.iter().map(|col| (col.clone(), Sha256::new())).collect();
-
+fn compute_column_checksums(
+    columns: &[String],
+    rows: &[Vec<Value>],
+    ignored_columns: &HashSet<String>,
+) -> HashMap<String, String> {
+    // Rows still follow the full SELECT column order after exclusions.
     let column_indexes = column_index_map(columns);
+    let mut column_hashers: HashMap<String, Sha256> = columns
+        .iter()
+        .filter(|column| !ignored_columns.contains(column.as_str()))
+        .map(|column| (column.clone(), Sha256::new()))
+        .collect();
 
     for row in rows {
         for (column_name, index) in &column_indexes {
@@ -2320,6 +2326,73 @@ mod tests {
         // silently dropping the timeout.
         let unknown = compare_query_options(&state, "missing", Some(500)).await;
         assert_eq!(unknown.timeout_secs, None);
+    }
+
+    #[tokio::test]
+    async fn verification_checksums_use_original_positions_after_ignored_columns() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, directory.path().join("plugins"));
+        let path = directory.path().join("compare.db");
+        crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "sqlite", "host": path.to_str().unwrap(),
+            "port": 0, "username": "", "password": "", "database": null,
+            "one_time": false, "save_password": false, "read_only": false,
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+
+        for sql in [
+            "CREATE TABLE source (note TEXT, id INTEGER PRIMARY KEY, stamp TEXT, amount INTEGER)",
+            "CREATE TABLE target (note TEXT, id INTEGER PRIMARY KEY, stamp TEXT, amount INTEGER)",
+            "INSERT INTO source VALUES ('before', 1, 'older', 9007199254740995)",
+            "INSERT INTO target VALUES ('after', 1, 'newer', 9007199254740995)",
+        ] {
+            execute_sql_statement_with_options(&state, "compare", "main", sql, None, None, Default::default())
+                .await
+                .unwrap();
+        }
+
+        let options: VerifyDataOptions = serde_json::from_value(json!({
+            "sourceConnectionId": "compare", "sourceDatabase": "main", "sourceSchema": "main", "sourceTable": "source",
+            "targetConnectionId": "compare", "targetDatabase": "main", "targetSchema": "main", "targetTable": "target",
+            "columns": ["note", "id", "stamp", "amount"], "keyColumns": ["id"], "ignoredColumns": ["NOTE", "id", "stamp"],
+        }))
+        .unwrap();
+        let ignored_change = verify_data(&state, options.clone()).await.unwrap();
+
+        execute_sql_statement_with_options(
+            &state,
+            "compare",
+            "main",
+            "UPDATE target SET note = 'before', stamp = 'older', amount = 9007199254740996",
+            None,
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let amount_change = verify_data(&state, options).await.unwrap();
+
+        assert_eq!((ignored_change.checksums_match, amount_change.checksums_match), (Some(true), Some(false)));
+        let checksums = ignored_change.preparation.source_checksums.unwrap();
+        assert_eq!(checksums.len(), 2);
+        assert!(checksums.contains_key("id"));
+        assert!(checksums.contains_key("amount"));
+        assert_eq!(ignored_change.preparation.result.ignored_only_count, 1);
+        let changes = &amount_change.preparation.result.modified[0].changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].column, "amount");
+        assert_eq!(changes[0].source, json!("9007199254740995"));
+        assert_eq!(changes[0].target, json!("9007199254740996"));
+    }
+
+    #[test]
+    fn checksums_distinguish_adjacent_full_width_unsigned_integers() {
+        let columns = vec!["amount".to_string()];
+        let checksums = |amount: u64| compute_column_checksums(&columns, &[vec![json!(amount)]], &HashSet::new());
+        assert_ne!(checksums(u64::MAX - 1), checksums(u64::MAX));
     }
 
     #[test]

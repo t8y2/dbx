@@ -5258,9 +5258,7 @@ fn gauss_partition_nodes(
         return Vec::new();
     };
     let mut sorted: Vec<&GaussPartitionRow> = children.iter().collect();
-    sorted.sort_by(|left, right| {
-        left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name))
-    });
+    sorted.sort_by(|left, right| left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name)));
     let modulus = i32::try_from(sorted.len()).unwrap_or(i32::MAX);
     let arity = key_arity.max(1);
     // Range partitions store only their upper bound; each partition's lower
@@ -5286,16 +5284,21 @@ fn gauss_partition_nodes(
         };
         let (bound, bound_definition) = match parent_kind {
             PgPartitionKind::Range => {
-                let upper: Vec<String> = if row.boundaries.is_empty() {
-                    vec!["MAXVALUE".to_string(); arity]
-                } else {
-                    row.boundaries
-                        .iter()
-                        .map(|value| {
-                            if value.eq_ignore_ascii_case("NULL") { "MAXVALUE".to_string() } else { value.clone() }
-                        })
-                        .collect()
-                };
+                let upper: Vec<String> =
+                    if row.boundaries.is_empty() {
+                        vec!["MAXVALUE".to_string(); arity]
+                    } else {
+                        row.boundaries
+                            .iter()
+                            .map(|value| {
+                                if value.eq_ignore_ascii_case("NULL") {
+                                    "MAXVALUE".to_string()
+                                } else {
+                                    value.clone()
+                                }
+                            })
+                            .collect()
+                    };
                 let from = previous_range_end.clone();
                 previous_range_end = upper.clone();
                 let from_display = from.iter().map(|value| gauss_partition_literal(value)).collect::<Vec<_>>();
@@ -5306,13 +5309,15 @@ fn gauss_partition_nodes(
                 )
             }
             PgPartitionKind::List => {
-                if row.boundaries.is_empty()
-                    || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL"))
-                {
+                if row.boundaries.is_empty() || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL")) {
                     (Some(PgPartitionBound::Default), "DEFAULT".to_string())
                 } else {
-                    let values: Vec<String> = row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
-                    (Some(PgPartitionBound::List { values: values.clone() }), format!("FOR VALUES IN ({})", values.join(", ")))
+                    let values: Vec<String> =
+                        row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
+                    (
+                        Some(PgPartitionBound::List { values: values.clone() }),
+                        format!("FOR VALUES IN ({})", values.join(", ")),
+                    )
                 }
             }
             PgPartitionKind::Hash => {
@@ -5382,8 +5387,7 @@ pub async fn get_table_partitioning_gaussdb(
         return Ok(PgTablePartitioning::default());
     };
     let partkey = root.try_get::<_, String>(2).map(|value| parse_gauss_partkey(&value)).unwrap_or_default();
-    let key_expression =
-        root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
+    let key_expression = root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
 
     let column_rows = postgres_query_cached(
         client,
@@ -5426,11 +5430,7 @@ pub async fn get_table_partitioning_gaussdb(
                 .flatten()
                 .map(|value| parse_gauss_partkey(&value))
                 .unwrap_or_default(),
-            key_expression: row
-                .try_get::<_, Option<String>>(6)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
+            key_expression: row.try_get::<_, Option<String>>(6).ok().flatten().filter(|value| !value.trim().is_empty()),
             row_estimate: row
                 .try_get::<_, Option<f32>>(7)
                 .ok()
@@ -5451,10 +5451,8 @@ pub async fn get_table_partitioning_gaussdb(
         schema,
         &mut HashSet::new(),
     );
-    let default_partition = partitions
-        .iter()
-        .find(|node| node.bound == Some(PgPartitionBound::Default))
-        .map(|node| node.name.clone());
+    let default_partition =
+        partitions.iter().find(|node| node.bound == Some(PgPartitionBound::Default)).map(|node| node.name.clone());
     let key_columns = partkey.iter().filter_map(|attnum| columns.get(attnum).cloned()).collect();
     Ok(PgTablePartitioning {
         is_partitioned: true,
@@ -5464,12 +5462,7 @@ pub async fn get_table_partitioning_gaussdb(
         parent_table: None,
         own_bound: None,
         strategy: Some(kind),
-        key_definition: Some(gauss_partition_key_definition(
-            kind,
-            &partkey,
-            key_expression.as_deref(),
-            &columns,
-        )),
+        key_definition: Some(gauss_partition_key_definition(kind, &partkey, key_expression.as_deref(), &columns)),
         key_columns,
         key_expression,
         default_partition,
@@ -7155,6 +7148,26 @@ fn like_fuzzy_pattern(value: &str) -> String {
     })
 }
 
+/// How the relation branch types its `signature` placeholder.
+///
+/// The routine branch returns `pg_catalog.text` from
+/// `pg_get_function_identity_arguments()`, so the placeholder must resolve to
+/// the same type for the `UNION ALL`. KingbaseES in SQL Server compatibility
+/// mode (`database_mode = sqlserver`) resolves an unqualified `text` to
+/// `sys.text` (base type `sys.varcharbyte`) and then rejects the union with
+/// SQLSTATE 42846 (#16104), so the placeholder is schema-qualified by default.
+///
+/// Amazon Redshift keeps the unqualified placeholder: its `pg_catalog` is
+/// incomplete and does not guarantee schema-qualified type names, and
+/// `list_redshift_objects` queries the relation branch on its own (routines
+/// come from `svv_redshift_functions`), never in a union with the routine
+/// branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignatureText {
+    Qualified,
+    Unqualified,
+}
+
 /// Relation branch of the object list.
 ///
 /// The timestamp variant calls `pg_stat_file` in `FROM` without the explicit
@@ -7179,7 +7192,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        ) AS updated_at, \
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
-       NULL::text AS signature, \
+       NULL::pg_catalog.text AS signature, \
        CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -7204,7 +7217,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        NULL::text AS updated_at, \
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
-       NULL::text AS signature, \
+       NULL::pg_catalog.text AS signature, \
        CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -7500,6 +7513,7 @@ fn list_objects_sql(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        SignatureText::Qualified,
     )
 }
 
@@ -7512,6 +7526,7 @@ fn list_objects_sql_with_timestamps(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if include_relations {
@@ -7536,6 +7551,12 @@ fn list_objects_sql_with_timestamps(
     let mut sql = parts.join(" UNION ALL ");
     if !parts.is_empty() {
         sql = format!("{sql} ORDER BY sort_order, object_name");
+    }
+    if signature_text == SignatureText::Unqualified {
+        // Redshift keeps the unqualified placeholder: its pg_catalog is
+        // incomplete and its relation branch is never unioned with the routine
+        // branch, so it does not need to match pg_catalog.text here.
+        sql = sql.replace("NULL::pg_catalog.text AS signature", "NULL::text AS signature");
     }
     if has_function_identity_arguments {
         sql
@@ -7658,6 +7679,7 @@ async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<b
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list_objects_rows(
     client: &deadpool_postgres::Client,
     schema: &str,
@@ -7669,6 +7691,7 @@ async fn list_objects_rows(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
 ) -> Result<Vec<Row>, String> {
     let client = &EncodingClient::new(client);
     let sql = list_objects_sql_with_timestamps(
@@ -7680,6 +7703,7 @@ async fn list_objects_rows(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        signature_text,
     );
     if sql.is_empty() {
         // No branch was selected (e.g. an object_types filter the catalog
@@ -7713,6 +7737,7 @@ async fn list_objects_rows_with_timestamp_fallback(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
     fallback_label: &str,
 ) -> Result<Vec<Row>, String> {
     match list_objects_rows(
@@ -7726,6 +7751,7 @@ async fn list_objects_rows_with_timestamp_fallback(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        signature_text,
     )
     .await
     {
@@ -7743,6 +7769,7 @@ async fn list_objects_rows_with_timestamp_fallback(
                 include_routines,
                 include_custom_types,
                 exclude_package_members,
+                signature_text,
             )
             .await
             .map_err(|fallback_error| format!("{primary_error}; timestamp fallback failed: {fallback_error}"))
@@ -7801,6 +7828,7 @@ pub async fn list_objects(
         include_routines,
         include_custom_types,
         false,
+        SignatureText::Qualified,
         "list_objects",
     )
     .await?;
@@ -7851,6 +7879,7 @@ pub async fn list_opengauss_objects(
         include_routines,
         include_custom_types,
         true,
+        SignatureText::Qualified,
         "list_opengauss_objects",
     )
     .await?;
@@ -8239,6 +8268,7 @@ pub async fn list_redshift_objects(
             false,
             false,
             false,
+            SignatureText::Unqualified,
         )
         .await?;
     }
@@ -18108,7 +18138,7 @@ mod tests {
         assert!(sql.contains("pg_catalog.pg_inherits"));
         assert!(sql.contains("parent_schema"));
         assert!(sql.contains("parent_name"));
-        assert!(sql.contains("NULL::text AS signature"));
+        assert!(sql.contains("NULL::pg_catalog.text AS signature"));
         assert!(sql.contains("pg_get_function_identity_arguments(p.oid) AS signature"));
         assert!(sql.contains("pc.relkind = 'p'"));
         assert!(sql.contains("pg_stat_file"));
@@ -18116,6 +18146,38 @@ mod tests {
         assert!(sql.contains("'PROCEDURE'"));
         assert!(sql.contains("'FUNCTION'"));
         assert!(!sql.contains("pg_catalog.pg_type"));
+    }
+
+    /// KingbaseES in SQL Server compatibility mode resolves an unqualified
+    /// `text` to `sys.text`, which it cannot union with the routine branch's
+    /// `pg_catalog.text` (#16104). Both relation variants must name the type
+    /// explicitly.
+    #[test]
+    fn list_objects_signature_is_pg_catalog_text_in_both_timestamp_variants() {
+        for include_timestamps in [true, false] {
+            let sql = list_objects_sql(include_timestamps, true, false, true, true, true, true, false);
+            assert!(sql.contains("NULL::pg_catalog.text AS signature"), "{sql}");
+            assert!(!sql.contains("NULL::text AS signature"), "{sql}");
+        }
+    }
+
+    /// Redshift's incomplete `pg_catalog` keeps the unqualified placeholder;
+    /// `list_redshift_objects` never unions this branch with the routine branch.
+    #[test]
+    fn redshift_objects_sql_keeps_unqualified_signature_text() {
+        let sql = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport::default(),
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            SignatureText::Unqualified,
+        );
+        assert!(sql.contains("NULL::text AS signature"), "{sql}");
+        assert!(!sql.contains("NULL::pg_catalog.text AS signature"), "{sql}");
     }
 
     #[test]
@@ -18267,6 +18329,7 @@ mod tests {
             true,
             true,
             false,
+            SignatureText::Qualified,
         );
         assert!(!sql.contains("pg_stat_file"), "{sql}");
         assert!(!sql.contains("current_setting"), "{sql}");
@@ -18288,6 +18351,7 @@ mod tests {
             false,
             false,
             false,
+            SignatureText::Qualified,
         );
         assert!(relations_only.contains("pg_stat_file"), "{relations_only}");
         assert!(relations_only.contains("pg_xact_commit_timestamp"), "{relations_only}");
@@ -18302,6 +18366,7 @@ mod tests {
             true,
             false,
             false,
+            SignatureText::Qualified,
         );
         assert!(!routines_only.contains("pg_stat_file"), "{routines_only}");
         assert!(routines_only.contains("pg_xact_commit_timestamp(p.xmin)"), "{routines_only}");
@@ -19666,10 +19731,7 @@ mod tests {
         assert_eq!(nodes[0].strategy, Some(PgPartitionKind::List));
         assert_eq!(nodes[0].key_definition.as_deref(), Some("LIST (region)"));
         assert_eq!(nodes[0].children.len(), 1);
-        assert_eq!(
-            nodes[0].children[0].bound,
-            Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] })
-        );
+        assert_eq!(nodes[0].children[0].bound, Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] }));
         assert_eq!(nodes[0].children[0].bound_definition.as_deref(), Some("FOR VALUES IN (1, 2)"));
         assert!(nodes[0].children[0].is_leaf);
         assert_eq!(
@@ -19713,10 +19775,7 @@ mod tests {
         let nodes = gauss_partition_nodes(7, PgPartitionKind::Hash, 1, &rows, &columns, "public", &mut HashSet::new());
         assert_eq!(nodes[0].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 0 }));
         assert_eq!(nodes[1].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 1 }));
-        assert_eq!(
-            nodes[1].bound_definition.as_deref(),
-            Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)")
-        );
+        assert_eq!(nodes[1].bound_definition.as_deref(), Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)"));
 
         let mut list_rows: HashMap<i64, Vec<GaussPartitionRow>> = HashMap::new();
         list_rows.insert(

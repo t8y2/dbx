@@ -107,6 +107,7 @@ dbx-drivers = { path = "../dbx-drivers", default-features = false, features = ["
 dbx-plugin-runtime = { path = "../dbx-plugin-runtime", features = ["test-support"] }
 dbx-platform = { path = "../dbx-platform", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
+mysql_common = { git = "https://github.com/t8y2/rust_mysql_common.git", rev = "47740d85a8277167a5717afac785d37b46a36296", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "redox")))'.dependencies]
 nix = { version = "0.31.3", features = ["user"] }

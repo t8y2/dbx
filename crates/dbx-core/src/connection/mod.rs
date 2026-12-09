@@ -3208,7 +3208,10 @@ impl AppState {
             publication.oracle_connect_attempt = connection_attempt;
             // Publish the owner before releasing the routing lock. Closing the
             // previous handle must never overwrite the new owner's mark.
-            if let Some(owner) = owner.as_deref().filter(|owner| !owner.is_empty() && !config.save_password && config.db_type != DatabaseType::Redis) {
+            if let Some(owner) = owner
+                .as_deref()
+                .filter(|owner| !owner.is_empty() && !config.save_password && config.db_type != DatabaseType::Redis)
+            {
                 self.session_credentials.record_pool_owner(&pool_key, owner);
             } else {
                 self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));

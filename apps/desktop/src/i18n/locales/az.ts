@@ -6885,6 +6885,7 @@ export default withEnglishFallback({
       saveFailed: "Yadda saxlamaq alınmadı: {message}",
       deleteFailed: "Silmək alınmadı: {message}",
     },
+    batchSizeAuto: "Avtomatik",
   },
   tableImport: {
     title: "Cədvəl məlumatlarını idxal et",

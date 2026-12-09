@@ -7558,6 +7558,7 @@ export default withEnglishFallback({
       saveFailed: "Gagal menyimpan: {message}",
       deleteFailed: "Gagal menghapus: {message}",
     },
+    batchSizeAuto: "Otomatis",
   },
 
   tableImport: {

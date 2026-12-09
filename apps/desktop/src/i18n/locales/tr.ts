@@ -6772,6 +6772,7 @@ export default withEnglishFallback({
       saveFailed: "Kaydetme başarısız: {message}",
       deleteFailed: "Silme başarısız: {message}",
     },
+    batchSizeAuto: "Otomatik",
   },
   tableImport: {
     title: "Tablo Verisi İçe Aktar",

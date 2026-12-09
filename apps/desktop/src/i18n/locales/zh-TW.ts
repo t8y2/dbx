@@ -7257,6 +7257,7 @@ export default withEnglishFallback({
     modeReplaceExisting: "已有物件則取代",
     modeUpsert: "更新插入 (按主鍵 INSERT 或 UPDATE)",
     batchSize: "每批筆數",
+    batchSizeAuto: "自動",
     operationTimeout: "操作逾時（秒）",
     operationTimeoutInherit: "沿用連線設定",
     operationTimeoutCustom: "自訂",

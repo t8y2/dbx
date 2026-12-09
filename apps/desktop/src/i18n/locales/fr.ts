@@ -8792,6 +8792,7 @@ export default withEnglishFallback({
     tableRenameSave: "Enregistrer",
     tableRenameSet: "Renommer",
     tableRenameTitle: "Nom de table cible pour « {table} »",
+    batchSizeAuto: "Automatique",
   },
   tableImport: {
     title: "Importer des données de table",

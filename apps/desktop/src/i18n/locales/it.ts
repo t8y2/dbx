@@ -8301,6 +8301,7 @@ export default withEnglishFallback({
     tableRenameHint: "La tabella verrà creata e scritta sulla destinazione con questo nome. Se inserisci il nome della tabella di origine, rimane invariato.",
     tableRenameCollision: "Un'altra tabella già selezionata utilizza questo nome: «{table}».",
     tableRenameSave: "Salva",
+    batchSizeAuto: "Automatico",
   },
   tableImport: {
     title: "Importa Dati Tabella",

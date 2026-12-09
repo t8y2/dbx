@@ -10098,6 +10098,7 @@ export default withEnglishFallback({
     tableRenameHint: "ฝั่งปลายทางจะสร้างและเขียนตารางนี้ด้วยชื่อนี้ หากกรอกชื่อตารางต้นทาง จะคงไว้ตามเดิม",
     tableRenameCollision: "ตารางอื่นที่เลือกไว้ใช้ชื่อนี้แล้ว：「{table}」",
     tableRenameSave: "บันทึก",
+    batchSizeAuto: "อัตโนมัติ",
   },
   tableImport: {
     title: "นำเข้าข้อมูล Table",

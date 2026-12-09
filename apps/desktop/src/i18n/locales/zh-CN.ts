@@ -9404,6 +9404,7 @@ export default withEnglishFallback({
     tableNameCaseLower: "转为小写",
     tableNameCaseUpper: "转为大写",
     batchSize: "每批行数",
+    batchSizeAuto: "自动",
     operationTimeout: "操作超时（秒）",
     operationTimeoutInherit: "继承连接",
     operationTimeoutCustom: "自定义",

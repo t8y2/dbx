@@ -7592,6 +7592,7 @@ export default withEnglishFallback({
       saveFailed: "Nie udało się zapisać: {message}",
       deleteFailed: "Usuwanie nie powiodło się: {message}",
     },
+    batchSizeAuto: "Automatycznie",
   },
   tableImport: {
     title: "Aktualizacja zabezpieczeń danych",

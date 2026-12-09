@@ -13279,6 +13279,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "ไปยังตำแหน่งที่แก้ไขล่าสุด",
     shortcutToggleLineCommentAndAdvance: "สลับคอมเมนต์บรรทัดและย้ายไปยังบรรทัดถัดไป",
     mcpToolQuery: "ดำเนินการคิวรี SQL แบบอ่านอย่างเดียว",
+    tableExportStreamingEnabled: "ส่งออกแบบสตรีมมิ่ง (ทดลอง)",
+    tableExportStreamingEnabledDescription: "เมื่อส่งออกชุดผลลัพธ์ จะดำเนินการคิวรีเพียงครั้งเดียว และดึงข้อมูลเป็นชุดผ่านเคอร์เซอร์ฝั่งเซิร์ฟเวอร์ เพื่อหลีกเลี่ยงการรัน SQL ซ้ำในแต่ละหน้า ทำให้ข้อมูลปริมาณมากเร็วขึ้น ปัจจุบันมีผลเฉพาะกับ瀚高（HighGo）เท่านั้น หากพบข้อผิดพลาดสามารถปิดสวิตช์นี้เพื่อกลับไปใช้วิธีเดิม",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

@@ -125,6 +125,7 @@ import type {
 } from "@/types/database";
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
+import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities, type TableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
@@ -4693,6 +4694,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
+        streamingCursor: settings.tableExportStreamingEnabled && supportsStreamingTableExport(databaseType),
         skipCount: format === "sql",
         rowLimit,
       };

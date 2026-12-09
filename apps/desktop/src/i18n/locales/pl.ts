@@ -10590,6 +10590,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Przełącz wielkość liter zaznaczenia",
     shortcutConvertNamingStyle: "Zmień styl nazewnictwa",
     shortcutExPasteSqlInCondition: "ExPaste: wklej jako warunek IN",
+    tableExportStreamingEnabled: "Eksport strumieniowy (eksperymentalny)",
+    tableExportStreamingEnabledDescription: "Podczas eksportowania zestawu wyników zapytanie jest wykonywane tylko raz, a dane są pobierane partiami za pomocą kursora po stronie serwera, co pozwala uniknąć wielokrotnego wykonywania SQL dla każdej strony i przyspiesza pracę z dużymi ilościami danych. Obecnie działa tylko dla HighGo; w razie problemów można wyłączyć ten przełącznik i przywrócić poprzedni sposób.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

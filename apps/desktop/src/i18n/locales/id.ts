@@ -10529,6 +10529,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Alihkan huruf besar/kecil seleksi",
     shortcutConvertNamingStyle: "Alihkan gaya penamaan",
     shortcutExPasteSqlInCondition: "ExPaste: tempel sebagai kondisi IN",
+    tableExportStreamingEnabled: "Ekspor Streaming (Eksperimental)",
+    tableExportStreamingEnabledDescription: "Saat mengekspor set hasil, kueri hanya dijalankan sekali dan data diambil dalam batch melalui kursor sisi server, sehingga menghindari eksekusi SQL berulang per halaman dan lebih cepat untuk data berukuran besar. Saat ini hanya berlaku untuk HighGo; jika terjadi masalah, nonaktifkan sakelar ini untuk kembali ke cara sebelumnya.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

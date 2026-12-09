@@ -11598,6 +11598,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Ir a la última ubicación de edición",
     shortcutToggleLineCommentAndAdvance: "Alternar comentario de línea y pasar a la línea siguiente",
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
+    tableExportStreamingEnabled: "Exportación en streaming (experimental)",
+    tableExportStreamingEnabledDescription: "Al exportar un conjunto de resultados, se ejecuta la consulta una sola vez y los datos se recuperan por lotes mediante un cursor del servidor, evitando ejecutar SQL repetidamente por páginas; más rápido con grandes volúmenes de datos. Actualmente solo se aplica a HighGo; si se produce algún error, puede desactivar esta opción para volver al método original.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

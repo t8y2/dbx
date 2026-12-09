@@ -11422,6 +11422,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "마지막 편집 위치로 이동",
     shortcutToggleLineCommentAndAdvance: "줄 주석 전환 및 다음 줄로 이동",
     mcpToolQuery: "읽기 전용 SQL 쿼리 실행",
+    tableExportStreamingEnabled: "스트리밍 내보내기(실험적)",
+    tableExportStreamingEnabledDescription: "결과 집합을 내보낼 때 쿼리를 한 번만 실행하고 서버 측 커서에서 데이터를 배치로 가져와 페이지별 SQL 반복 실행을 피하므로 대용량 데이터에서 더 빠릅니다. 현재 瀚高(HighGo)에만 적용됩니다. 문제가 발생하면 이 스위치를 끄고 기존 방식으로 되돌릴 수 있습니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

@@ -195,6 +195,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "exportRowLimitEnabled",
   "exportRowLimit",
   "queryExportKeysetOptimizationEnabled",
+  "tableExportStreamingEnabled",
   "globalNumberGrouping",
   "globalDateTimeDisplayFormat",
   "globalDateTimeExportFormat",

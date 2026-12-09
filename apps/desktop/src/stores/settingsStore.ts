@@ -1350,6 +1350,9 @@ export interface EditorSettings {
   redisValuePreviewLimitKiB: number;
   exportRowLimitEnabled: boolean;
   exportRowLimit: number;
+  /** Experimental: export through a single query plus a server-side cursor session
+   *  instead of re-running a LIMIT/OFFSET query per batch. */
+  tableExportStreamingEnabled: boolean;
   queryExportKeysetOptimizationEnabled: boolean;
   updateDownloadSource: UpdateDownloadSource;
   updateChannel: UpdateChannel;
@@ -1785,6 +1788,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   redisValuePreviewLimitKiB: REDIS_VALUE_PREVIEW_LIMIT_KIB_DEFAULT,
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
+  tableExportStreamingEnabled: false,
   queryExportKeysetOptimizationEnabled: true,
   updateDownloadSource: "official",
   updateChannel: "stable",
@@ -2695,6 +2699,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
         : DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit,
     exportRowLimitEnabled: typeof settings.exportRowLimitEnabled === "boolean" ? settings.exportRowLimitEnabled : DEFAULT_EDITOR_SETTINGS.exportRowLimitEnabled,
     exportRowLimit: typeof settings.exportRowLimit === "number" && settings.exportRowLimit >= 100 && settings.exportRowLimit <= 2147483647 ? Math.round(settings.exportRowLimit) : DEFAULT_EDITOR_SETTINGS.exportRowLimit,
+    tableExportStreamingEnabled: typeof settings.tableExportStreamingEnabled === "boolean" ? settings.tableExportStreamingEnabled : DEFAULT_EDITOR_SETTINGS.tableExportStreamingEnabled,
     queryExportKeysetOptimizationEnabled: typeof settings.queryExportKeysetOptimizationEnabled === "boolean" ? settings.queryExportKeysetOptimizationEnabled : DEFAULT_EDITOR_SETTINGS.queryExportKeysetOptimizationEnabled,
     updateDownloadSource: normalizeUpdateDownloadSource(settings.updateDownloadSource),
     updateChannel: normalizeUpdateChannel(settings.updateChannel),
@@ -3728,6 +3733,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.redisDatabaseDisplayLimit !== undefined) editorSettings.value.redisDatabaseDisplayLimit = Math.min(REDIS_DATABASE_DISPLAY_LIMIT_MAX, Math.max(REDIS_DATABASE_DISPLAY_LIMIT_MIN, Math.round(partial.redisDatabaseDisplayLimit)));
     if (partial.exportRowLimitEnabled !== undefined) editorSettings.value.exportRowLimitEnabled = partial.exportRowLimitEnabled;
     if (partial.exportRowLimit !== undefined) editorSettings.value.exportRowLimit = Math.min(2147483647, Math.max(100, Math.round(partial.exportRowLimit)));
+    if (partial.tableExportStreamingEnabled !== undefined) editorSettings.value.tableExportStreamingEnabled = partial.tableExportStreamingEnabled;
     if (partial.queryExportKeysetOptimizationEnabled !== undefined) editorSettings.value.queryExportKeysetOptimizationEnabled = partial.queryExportKeysetOptimizationEnabled;
     if (partial.updateDownloadSource !== undefined) editorSettings.value.updateDownloadSource = normalizeUpdateDownloadSource(partial.updateDownloadSource);
     if (partial.updateChannel !== undefined) editorSettings.value.updateChannel = normalizeUpdateChannel(partial.updateChannel);

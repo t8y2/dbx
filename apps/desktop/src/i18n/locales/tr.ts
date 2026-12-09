@@ -9590,6 +9590,8 @@ export default withEnglishFallback({
     shortcutLowercaseSelection: "Seçimi küçük harfe dönüştür",
     shortcutToggleCaseSelection: "Seçimin büyük/küçük harf durumunu değiştir",
     shortcutExPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
+    tableExportStreamingEnabled: "Akışlı dışa aktarma (Deneysel)",
+    tableExportStreamingEnabledDescription: "Sonuç kümesini dışa aktarırken sorgu yalnızca bir kez çalıştırılır ve veriler sunucu tarafı imleçte toplu olarak alınır; böylece SQL'in sayfa sayfa tekrar çalıştırılması önlenir ve büyük veri kümelerinde daha hızlı olur. Şu anda yalnızca HighGo için geçerlidir; bir sorunla karşılaşırsanız bu anahtarı kapatarak önceki yönteme dönebilirsiniz.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

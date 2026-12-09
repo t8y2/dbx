@@ -1235,6 +1235,7 @@ async fn live_sqlserver_query_result_export_streams_cte_query_to_csv() {
         total_rows: None,
         timeout_secs: Some(10),
         keyset_optimization_enabled: true,
+        streaming_cursor: false,
         client_session_id: None,
         txn_session_id: None,
         execution_id: Some(format!("live-sqlserver-export-{suffix}")),

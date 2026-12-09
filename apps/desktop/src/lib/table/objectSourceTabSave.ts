@@ -56,7 +56,8 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
       const owner = schema;
-      if (!(await confirmObjectSourceSave(tab, `${owner}.${source.name} (${source.objectType})`, confirmSave))) return false;
+      // No confirmation here: the TYPE preview below is itself a reviewed,
+      // step-by-step commit surface, and asking twice would bury it.
       const result = await requestOracleTypeManagement({
         target: { connectionId, database, owner, name: source.name, databaseType: databaseType as "oracle" | "oceanbase-oracle" | "dameng" },
         operation: source.objectType === "TYPE_BODY" ? "save-body" : "save-spec",

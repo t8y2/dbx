@@ -3002,6 +3002,9 @@ function pushSourceChangeLines() {
 watch(
   () => [props.changeBaseline, props.modelValue] as const,
   () => {
+    // Plain query tabs have no baseline; skip the timer entirely rather than
+    // scheduling a deferred no-op on every keystroke.
+    if (props.changeBaseline === undefined) return;
     pushedSourceChangeKey = "";
     sourceChangeTask.schedule();
   },

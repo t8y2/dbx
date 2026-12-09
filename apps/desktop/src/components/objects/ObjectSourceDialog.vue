@@ -373,7 +373,10 @@ async function saveSource() {
     serial = loadSerial;
   const schema = props.schema || props.database;
   const baseline = editBaseline.value;
-  if (baseline !== undefined && baseline !== draft.value) {
+  // TYPE objects go through the type-management preview, which is its own
+  // reviewed commit surface; a second prompt in front of it only adds a click.
+  const needsConfirm = baseline !== undefined && baseline !== draft.value && !(props.databaseType && isOracleFamilyTypeSource(props.databaseType, objectType));
+  if (needsConfirm) {
     // Hold the button through the confirmation: the dialog stays open while the
     // operator reads the diff, and a second click would queue another save.
     saving.value = true;

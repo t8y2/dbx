@@ -8811,8 +8811,7 @@ fn json_value_f64(value: &serde_json::Value) -> Option<f64> {
 /// - no column needs INSERT-only handling such as `OVERRIDING SYSTEM VALUE`
 ///   for GENERATED ALWAYS identity columns.
 ///
-/// When any requirement fails — or when the COPY stream errors at runtime —
-/// the transfer falls back to the existing paged INSERT path unchanged.
+/// The paged INSERT path can be used before COPY sends its completion request.
 fn transfer_copy_fast_path_supported(
     pg_compat_transfer: bool,
     effective_mode: &TransferMode,
@@ -8864,16 +8863,26 @@ fn count_copy_text_rows(chunk: &[u8]) -> u64 {
 /// How often the COPY pipe polls the transfer cancellation flag between chunks.
 const COPY_CANCEL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+enum CopyTransferError {
+    BeforeFinish(String),
+    Finish(String),
+}
+
+impl From<String> for CopyTransferError {
+    fn from(message: String) -> Self {
+        Self::BeforeFinish(message)
+    }
+}
+
 /// Streams one table from the source pool to the target pool through the
 /// PostgreSQL COPY protocol: `COPY (SELECT ...) TO STDOUT` bytes are piped
 /// chunk-by-chunk into `COPY ... FROM STDIN` without decoding, so both servers
 /// handle all type formatting/parsing and the client never materializes the
 /// table. Returns the number of rows the target server reports as copied.
 ///
-/// Any error — including cancellation and inactivity timeout — leaves the
-/// target's COPY statement aborted atomically (dropping the sink sends
-/// `COPY FAIL`), so no partial rows survive and the caller can safely retry
-/// through the paged INSERT path.
+/// Dropping the sink before finishing aborts COPY. Once finish is polled, the
+/// driver can send CopyDone before reading CommandComplete. A missing reply
+/// can leave committed rows on the target.
 async fn transfer_table_via_copy(
     state: &AppState,
     transfer_id: &str,
@@ -8884,11 +8893,11 @@ async fn transfer_table_via_copy(
     inactivity_timeout: Option<std::time::Duration>,
     report_rows_interval: u64,
     on_rows: &mut impl FnMut(u64),
-) -> Result<u64, String> {
+) -> Result<u64, CopyTransferError> {
     let (source_pool, target_pool) =
         match (state.pool_handle(source_pool_key).await, state.pool_handle(target_pool_key).await) {
             (Some(PoolKind::Postgres(source)), Some(PoolKind::Postgres(target))) => (source, target),
-            _ => return Err("COPY fast path requires native PostgreSQL pools on both endpoints".to_string()),
+            _ => return Err("COPY fast path requires native PostgreSQL pools on both endpoints".to_string().into()),
         };
 
     crate::query::check_read_only_for_connection(state, target_pool_key, copy_in_sql).await?;
@@ -8899,7 +8908,7 @@ async fn transfer_table_via_copy(
     if db::postgres::postgres_client_has_text_encoding(&source_client)
         || db::postgres::postgres_client_has_text_encoding(&target_client)
     {
-        return Err("COPY byte piping requires matching native encodings; using INSERT fallback".into());
+        return Err("COPY byte piping requires matching native encodings".to_string().into());
     }
 
     // Open the read side first so an invalid source SELECT fails before the
@@ -8921,7 +8930,7 @@ async fn transfer_table_via_copy(
         if last_cancel_poll.elapsed() >= COPY_CANCEL_POLL_INTERVAL {
             last_cancel_poll = std::time::Instant::now();
             if is_cancelled(transfer_id).await {
-                return Err("Cancelled".to_string());
+                return Err("Cancelled".to_string().into());
             }
         }
 
@@ -8955,18 +8964,30 @@ async fn transfer_table_via_copy(
         }
     }
 
+    if is_cancelled(transfer_id).await {
+        return Err("Cancelled".to_string().into());
+    }
     // The target's CommandComplete tag is the authoritative row count.
     let finish_future = sink.as_mut().finish();
     let rows_copied = match inactivity_timeout {
         Some(window) => match tokio::time::timeout(window, finish_future).await {
             Ok(result) => result,
             Err(_) => {
-                return Err(format!("COPY write timed out after {} seconds without progress", window.as_secs()));
+                return Err(CopyTransferError::Finish(format!(
+                    "COPY write timed out after {} seconds without progress. The target did not confirm completion; the outcome is unknown.",
+                    window.as_secs()
+                )));
             }
         },
         None => finish_future.await,
     }
-    .map_err(|error| format!("COPY write failed to complete: {error}"))?;
+    .map_err(|error| {
+        let mut message = format!("COPY write failed to complete: {error}");
+        if !error.as_db_error().is_some_and(|error| error.severity() == "ERROR") {
+            message.push_str(". The target did not confirm completion; the outcome is unknown.");
+        }
+        CopyTransferError::Finish(message)
+    })?;
     Ok(rows_copied)
 }
 
@@ -14450,9 +14471,7 @@ where
 
     // COPY fast path: PG-family append/overwrite transfers stream the whole
     // table through the COPY protocol instead of paged SELECT + multi-row
-    // INSERT — no per-batch statement parsing, no JSON round-trip. Any failure
-    // is atomic (the target's COPY statement aborts), so the paged INSERT loop
-    // below runs unchanged as a fallback.
+    // INSERT. The paged path can take over before the target can commit COPY.
     let mut copy_rows: Option<u64> = None;
     if table_filter.is_none()
         && transfer_copy_fast_path_supported(pg_compat_transfer, &effective_mode, overrides_postgres_system_values)
@@ -14525,10 +14544,11 @@ where
                     terminal: false,
                 });
             }
-            Err(error) if error == "Cancelled" => return Err(error),
-            Err(error) => {
+            Err(CopyTransferError::BeforeFinish(error)) if error == "Cancelled" => return Err(error),
+            Err(CopyTransferError::BeforeFinish(error)) => {
                 log::warn!("[transfer] {table}: COPY fast path unavailable ({error}); using paged INSERT transfer");
             }
+            Err(CopyTransferError::Finish(error)) => return Err(error),
         }
     }
     // Keyset paging state: when the source can page by key cursor, each page
@@ -16303,6 +16323,10 @@ for line in sys.stdin:
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -21937,6 +21961,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let result = MongoDocumentResult {
             documents: vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})],
             raw_documents: None,
+            mongo_write_source: None,
             extended_documents: Some(vec![json!({
                 "gmtModified": {"$date": {"$numberLong": "1788161641105"}}
             })]),
@@ -21955,6 +21980,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let result = MongoDocumentResult {
             documents: vec![json!({"value": "text"})],
             raw_documents: None,
+            mongo_write_source: None,
             extended_documents: None,
             total: 1,
             total_is_exact: true,
@@ -21969,6 +21995,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let result = MongoDocumentResult {
             documents: vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})],
             raw_documents: None,
+            mongo_write_source: None,
             extended_documents: Some(vec![json!({
                 "gmtModified": {"$date": {"$numberLong": "1788161641105"}}
             })]),
@@ -21988,6 +22015,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let result = MongoDocumentResult {
             documents: vec![json!({"id": 1}), json!({"id": 2})],
             raw_documents: None,
+            mongo_write_source: None,
             extended_documents: Some(vec![json!({"id": {"$numberInt": "1"}})]),
             total: 2,
             total_is_exact: true,
@@ -25049,6 +25077,10 @@ SELECT 1 FROM dual"#
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),

@@ -655,6 +655,7 @@ async fn serve() -> Result<(), String> {
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
+        relational_import_channels: RwLock::new(HashMap::new()),
         sql_file_executions: RwLock::new(HashMap::new()),
         sql_file_failure_logs: Default::default(),
         managed_sql_previews: Default::default(),
@@ -664,6 +665,7 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
+        tested_oracle_modes: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -706,12 +708,16 @@ async fn serve() -> Result<(), String> {
         .route("/connection/parameters", post(routes::connection::connection_parameters))
         .route("/connection/test-ssh-tunnel", post(routes::connection::test_ssh_tunnel))
         .route("/connection/connect", post(routes::connection::connect_db))
+        .route("/connection/connect-info", post(routes::connection::connect_db_with_info))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
         .route("/connection/write-unlock/lock", post(routes::connection::lock_connection_writes))
         .route("/connection/write-unlock/state", post(routes::connection::connection_write_unlock_state))
         .route("/connection/final-proxy-port", post(routes::connection::connection_final_proxy_port))
+        .route("/connection/reserve-web-attempt", post(routes::connection::reserve_web_connection_attempt))
+        .route("/connection/web-attempt-status", post(routes::connection::web_connection_attempt_status))
+        .route("/connection/close-web-attempt", post(routes::connection::close_web_connection_attempt))
         .route("/connection/disconnect", post(routes::connection::disconnect_db))
         .route("/connection/check-health", post(routes::connection::check_connection_health))
         .route("/connection/is-open", post(routes::connection::connection_is_open))

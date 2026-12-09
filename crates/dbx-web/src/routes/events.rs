@@ -11,7 +11,7 @@ use crate::state::WebState;
 /// Multiplex the global Web notifications so each browser tab uses just one
 /// HTTP/1.1 connection for them, leaving room for regular API requests.
 pub async fn app_events(State(state): State<Arc<WebState>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let liveness = connection_liveness_stream(&state);
+    let liveness = connection_liveness_stream(Arc::clone(&state));
     let idle_closed = connection_idle_closed_stream(&state);
     let ssh = ssh_prompt_stream(&state);
 

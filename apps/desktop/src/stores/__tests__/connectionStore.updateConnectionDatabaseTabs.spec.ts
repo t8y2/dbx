@@ -50,31 +50,33 @@ describe("connectionStore updateConnection re-syncs open query tabs' database", 
     setActivePinia(createPinia());
   });
 
-  it("disconnects a changed MySQL codec before publishing config and preserves SQL drafts", async () => {
+  it("publishes a changed MySQL codec only after the backend accepts it and preserves SQL drafts", async () => {
     const { connectionStore, queryStore } = await createStores();
     const api = await import("@/lib/backend/api");
     const connection = postgresConnection({ db_type: "mysql", url_params: "dataCharset=GBK" });
     connectionStore.connections = [connection];
     const tabId = queryStore.createTab(connection.id, "testdb", "draft");
     queryStore.updateSql(tabId, "SELECT 'unsaved';");
-    vi.mocked(api.disconnectDb).mockImplementation(async () => {
+    vi.mocked(api.saveConnections).mockImplementation(async () => {
       expect(connectionStore.getConfig(connection.id)?.url_params).toBe("dataCharset=GBK");
     });
     await connectionStore.updateConnection({ ...connection, url_params: "" });
-    expect(api.disconnectDb).toHaveBeenCalled();
+    expect(api.saveConnections).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id: connection.id, url_params: "" })], [], expect.objectContaining({ conditions: expect.objectContaining({ updates: { [connection.id]: null } }) }));
+    expect(api.disconnectDb).not.toHaveBeenCalled();
     expect(connectionStore.getConfig(connection.id)?.url_params || "").toBe("");
     expect(queryStore.tabs.find((tab) => tab.id === tabId)?.sql).toBe("SELECT 'unsaved';");
   });
 
-  it("does not publish writable settings after codec disconnect fails", async () => {
+  it("does not publish writable settings when the backend rejects a codec change", async () => {
     const { connectionStore } = await createStores();
     const api = await import("@/lib/backend/api");
     const connection = postgresConnection({ db_type: "mysql", url_params: "dataCharset=GBK" });
     connectionStore.connections = [connection];
-    vi.mocked(api.disconnectDb).mockRejectedValue(new Error("disconnect failed"));
-    await expect(connectionStore.updateConnection({ ...connection, url_params: "" })).rejects.toThrow("disconnect failed");
+    vi.mocked(api.saveConnections).mockRejectedValue(new Error("codec change rejected"));
+    await expect(connectionStore.updateConnection({ ...connection, url_params: "" })).rejects.toThrow("codec change rejected");
     expect(connectionStore.getConfig(connection.id)?.url_params).toBe("dataCharset=GBK");
-    expect(api.saveConnections).not.toHaveBeenCalled();
+    expect(api.saveConnections).toHaveBeenCalledTimes(1);
+    expect(api.disconnectDb).not.toHaveBeenCalled();
   });
 
   it("rejects codec changes with old results without discarding them", async () => {

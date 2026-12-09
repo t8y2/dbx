@@ -155,6 +155,7 @@ pub async fn elasticsearch_delete_all_documents(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn document_insert_document(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -163,32 +164,24 @@ pub async fn document_insert_document(
     doc_json: String,
     routing: Option<String>,
     preserve_bson_types: Option<bool>,
+    mongo_write_source: Option<String>,
 ) -> Result<String, String> {
     ensure_connection_writable(&state, &connection_id, "Insert").await?;
-    if preserve_bson_types.unwrap_or(false) {
-        dbx_core::document_ops::insert_document_preserving_bson_types_core(
-            &state,
-            &connection_id,
-            &database,
-            &collection,
-            &doc_json,
-            routing.as_deref(),
-        )
-        .await
-    } else {
-        dbx_core::document_ops::insert_document_core(
-            &state,
-            &connection_id,
-            &database,
-            &collection,
-            &doc_json,
-            routing.as_deref(),
-        )
-        .await
-    }
+    dbx_core::document_ops::insert_document_core_with_source(
+        &state,
+        &connection_id,
+        &database,
+        &collection,
+        &doc_json,
+        routing.as_deref(),
+        preserve_bson_types.unwrap_or(false),
+        mongo_write_source.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn document_update_document(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -197,9 +190,10 @@ pub async fn document_update_document(
     id: String,
     doc_json: String,
     routing: Option<String>,
+    mongo_write_source: Option<String>,
 ) -> Result<u64, String> {
     ensure_connection_writable(&state, &connection_id, "Update").await?;
-    dbx_core::document_ops::update_document_core(
+    dbx_core::document_ops::update_document_core_with_source(
         &state,
         &connection_id,
         &database,
@@ -207,11 +201,13 @@ pub async fn document_update_document(
         &id,
         &doc_json,
         routing.as_deref(),
+        mongo_write_source.as_deref(),
     )
     .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn document_delete_document(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -220,9 +216,10 @@ pub async fn document_delete_document(
     id: DocumentDeleteId,
     routing: Option<String>,
     document_type: Option<String>,
+    mongo_write_source: Option<String>,
 ) -> Result<u64, String> {
     ensure_connection_writable(&state, &connection_id, "Delete").await?;
-    dbx_core::document_ops::delete_document_core_with_type(
+    dbx_core::document_ops::delete_document_core_with_source(
         &state,
         &connection_id,
         &database,
@@ -230,6 +227,7 @@ pub async fn document_delete_document(
         id,
         routing.as_deref(),
         document_type.as_deref(),
+        mongo_write_source.as_deref(),
     )
     .await
 }

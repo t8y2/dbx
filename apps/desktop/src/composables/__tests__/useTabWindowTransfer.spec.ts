@@ -3,7 +3,7 @@ import { createApp, defineComponent, h, nextTick, reactive } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryTab } from "@/types/database";
-import type { TabWindowDragPreviewPayload, TabWindowTransferPayload } from "@/lib/tabs/tabWindowTransfer";
+import type { TabWindowDragPreviewPayload, TabWindowInfoRequest, TabWindowTransferPayload } from "@/lib/tabs/tabWindowTransfer";
 import { blockTabDragTextSelection, TAB_DRAG_SELECTION_CLASS } from "@/lib/tabs/tabDragSelection";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   windowLabel: "dbx-tab-source",
   canCloseEmptyWindow: true,
   receive: undefined as ((payload: TabWindowTransferPayload) => void) | undefined,
+  receiveInfoRequest: undefined as ((payload: TabWindowInfoRequest) => void) | undefined,
+  respondToInfoRequest: vi.fn(async () => true),
+  detachedTabId: undefined as string | undefined,
   windowChange: undefined as (() => void) | undefined,
   listWindows: vi.fn(async (): Promise<{ label: string; title: string }[]> => []),
   announce: vi.fn(async (_label: string) => {}),
@@ -33,6 +36,10 @@ const workspace = reactive({ loaded: true, canClose: true });
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/tabs/tabPresentation", () => ({ tabDisplayTitle: (tab: QueryTab) => tab.title }));
 vi.mock("@/lib/backend/api", () => ({ requestAppClose: mocks.requestClose }));
+vi.mock("@/lib/app/windowContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/app/windowContext")>()),
+  resolveWindowContext: () => (mocks.detachedTabId ? { kind: "detached-tab", windowLabel: `detached-tab-${mocks.detachedTabId}`, tabId: mocks.detachedTabId } : { kind: "main", windowLabel: "main" }),
+}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, handler: () => void) => {
     if (event === "dbx:workspace-windows-changed") mocks.windowChange = handler;
@@ -63,6 +70,7 @@ vi.mock("@/stores/queryStore", () => ({
     get tabs() {
       return mocks.tabs;
     },
+    schemaIsInUse: (scope: { connectionId: string; database: string; schema: string }) => mocks.tabs.some((tab) => tab.connectionId === scope.connectionId && tab.database === scope.database && tab.schema === scope.schema),
     detachTabForTransfer: mocks.detach,
     importTransferredTabs: mocks.importTabs,
     flushPendingPersist: mocks.persist,
@@ -85,8 +93,12 @@ vi.mock("@/lib/tabs/tabWindowTransfer", async (importOriginal) => ({
     mocks.receive = handler;
     return () => {};
   },
-  listenForTabWindowInfoRequest: async () => () => {},
+  listenForTabWindowInfoRequest: async (handler: (payload: TabWindowInfoRequest) => void) => {
+    mocks.receiveInfoRequest = handler;
+    return () => {};
+  },
   listenForTabWindowInfoResponse: async () => () => {},
+  sendTabWindowInfoResponse: mocks.respondToInfoRequest,
   listenForTabWindowDragPreview: async (handler: (payload: TabWindowDragPreviewPayload) => Promise<void>) => {
     mocks.preview = handler;
     return () => {};
@@ -115,7 +127,7 @@ async function mountCoordinator() {
   );
   app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
   app.mount(host);
-  await vi.waitFor(() => expect(mocks.receive).toBeTypeOf("function"));
+  await vi.waitFor(() => expect(mocks.detachedTabId ? mocks.receiveInfoRequest : mocks.receive).toBeTypeOf("function"));
 }
 
 beforeEach(async () => {
@@ -123,6 +135,8 @@ beforeEach(async () => {
   mocks.accepted.mockResolvedValue(true);
   mocks.importTabs.mockReturnValue(true);
   mocks.receive = undefined;
+  mocks.receiveInfoRequest = undefined;
+  mocks.detachedTabId = undefined;
   mocks.windowChange = undefined;
   mocks.listWindows.mockReset().mockResolvedValue([]);
   mocks.tabs = reactive([...tabs]);
@@ -142,6 +156,27 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
+});
+
+it("uses the hydrated table tab when a single-tab window checks a schema", async () => {
+  app.unmount();
+  mocks.receiveInfoRequest = undefined;
+  mocks.detachedTabId = "tab-2";
+  mocks.windowLabel = "detached-tab-tab-2";
+  mocks.tabs = [];
+  workspace.loaded = false;
+  await mountCoordinator();
+
+  const request = { requestId: "schema-check", sourceWindowLabel: "main", schemaScope: { connectionId: "pg", database: "app", schema: "public" } };
+  mocks.receiveInfoRequest!(request);
+  expect(mocks.respondToInfoRequest).toHaveBeenLastCalledWith("main", { requestId: "schema-check", windowLabel: "detached-tab-tab-2", activeTabTitle: "" });
+
+  mocks.tabs = [{ ...tabs[1], schema: "public" }];
+  mocks.receiveInfoRequest!(request);
+  expect(mocks.respondToInfoRequest).toHaveBeenLastCalledWith("main", expect.objectContaining({ schemaInUse: true }));
+
+  mocks.receiveInfoRequest!({ ...request, schemaScope: { ...request.schemaScope, schema: "elsewhere" } });
+  expect(mocks.respondToInfoRequest).toHaveBeenLastCalledWith("main", expect.objectContaining({ schemaInUse: false }));
 });
 
 describe("group window transfer acknowledgement", () => {

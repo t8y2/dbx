@@ -116,6 +116,6 @@ describe("connectionStore DuckDB visible databases", () => {
       { type: "database", database: "warehouse", schema: undefined, label: "warehouse" },
     ]);
     expect(store.getSidebarVisibleFilterSummary(connection.id)).toEqual({ mode: "database", isActive: false, selected: 3, total: 3 });
-    expect(saveConnections).toHaveBeenLastCalledWith([expect.objectContaining({ id: connection.id, visible_databases: undefined })]);
+    expect(saveConnections.mock.lastCall?.[0]).toEqual([expect.objectContaining({ id: connection.id, visible_databases: undefined })]);
   });
 });

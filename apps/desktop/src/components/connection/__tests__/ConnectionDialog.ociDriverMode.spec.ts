@@ -3,7 +3,7 @@
 import { createApp, defineComponent, h, nextTick, reactive, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import type { ConnectionConfig } from "@/types/database";
+import type { ConnectionConfig, ConnectionTestResult } from "@/types/database";
 
 const { store, settings, backend, platformState } = vi.hoisted(() => ({
   store: {
@@ -207,6 +207,7 @@ beforeEach(() => {
   platformState.windows = true;
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
+  backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "oracle", installed: true }]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
 });
 
@@ -238,5 +239,36 @@ describe("Oracle driver mode availability", () => {
 
     expect(buttonByText("OCI")).toBeUndefined();
     expect(buttonByText("Thin")).toBeTruthy();
+  });
+});
+
+describe("remembering a successful Oracle connection test", () => {
+  it("shows the working descriptor and saves it only when Save is clicked", async () => {
+    backend.testConnectionWithInfo.mockResolvedValue({ message: "Connected", oracleConnectVariant: "descriptor_sid" });
+    await mountDialog(oracleConnection());
+
+    buttonByText("Test")!.click();
+    await vi.waitFor(() => expect(buttonByText("SID")?.getAttribute("aria-pressed")).toBe("true"));
+    expect(document.body.textContent).toContain("(DESCRIPTION=…(SID=…))");
+    expect(store.updateConnection).not.toHaveBeenCalled();
+
+    buttonByText("Save")!.click();
+    await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ oracle_connection_type: "descriptor_sid", connection_string: undefined }), { oracleModeChanged: true }));
+  });
+
+  it("keeps a manual mode change made while the old test was running", async () => {
+    let resolveTest!: (result: ConnectionTestResult) => void;
+    backend.testConnectionWithInfo.mockReturnValue(new Promise((resolve) => (resolveTest = resolve)));
+    await mountDialog(oracleConnection());
+    buttonByText("Test")!.click();
+    await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledOnce());
+    buttonByText("SID")!.click();
+    resolveTest({ message: "Connected", oracleConnectVariant: "descriptor_service_name" });
+    await vi.waitFor(() => expect(buttonByText("Test")?.disabled).toBe(false));
+
+    expect(buttonByText("SID")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.textContent).not.toContain("(DESCRIPTION=…(SERVICE_NAME=…))");
+    buttonByText("Save")!.click();
+    await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ oracle_connection_type: "sid" }), { oracleModeChanged: true }));
   });
 });

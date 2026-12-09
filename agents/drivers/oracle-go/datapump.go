@@ -26,7 +26,7 @@ type datapumpEntry struct {
 	reason     string
 	vendorCode *int
 	conn       *sql.Conn // 独占连接：DBMS_DATAPUMP 句柄和会话绑定
-	handle     float64  // 数据泵任务句柄（OPEN 返回的那个数）
+	handle     float64   // 数据泵任务句柄（OPEN 返回的那个数）
 	snapshot   *datapumpStatusValues
 	startedAt  time.Time
 	// leaseDeadline 由每次 status RPC 续期；轮询循环每次迭代检查，
@@ -38,7 +38,7 @@ type datapumpEntry struct {
 	// session_unavailable（任务其实已成功）。
 	finishedAt time.Time
 	pollCancel context.CancelFunc
-	done          chan struct{} // 轮询循环退出的信号（channel ≈ 单元素 BlockingQueue）
+	done       chan struct{} // 轮询循环退出的信号（channel ≈ 单元素 BlockingQueue）
 }
 
 // 用包级 var 而不是 const，是为了测试可覆盖：
@@ -193,7 +193,7 @@ func (s *server) startDatapump(request datapumpStartRequest) datapumpStartResult
 	// go 关键字：把 poll 丢进一个新 goroutine 跑（≈ 提交线程任务但不等），
 	// 当前函数立刻往下走并返回。
 	go entry.poll(pollCtx, usesOCIProfile(s.params))
-	return datapumpStartResult{OperationID: request.OperationID, JobName: entry.jobName, State: entry.state}
+	return datapumpStartResult{OperationID: request.OperationID, JobName: entry.jobName, State: "running"}
 }
 
 // datapumpPreflight 跑方案 §3.2.1 的预检（在独占连接上），
@@ -218,8 +218,20 @@ func (s *server) datapumpPreflight(conn *sql.Conn, request datapumpStartRequest)
 	if err != nil {
 		return "datapump_preflight_directory_unavailable", map[string]string{"directory": request.Directory}
 	}
-	// 写探针对所有连接生效（SYSDBA 也不例外）：路径不可写时 ADD_FILE
-	// 只会抛误导性的 ORA-39001，这里直接给出真正原因。
+	// Oracle recognizes the authenticated SYS Schema without explicit grants.
+	if sessionUser != "SYS" {
+		var privCount int
+		if err = conn.QueryRowContext(context.Background(), datapumpPreflightDirectoryPrivSQL, sql.Named("directory", request.Directory)).Scan(&privCount); err != nil {
+			return "datapump_preflight_directory_unavailable", map[string]string{"directory": request.Directory}
+		}
+		if privCount < 2 {
+			return "datapump_preflight_directory_no_privilege", map[string]string{"directory": request.Directory, "path": dirPath, "user": sessionUser}
+		}
+		if datapumpRequiresFullRole(request, sessionUser) && !datapumpHasFullRole(conn, request.Kind) {
+			return "datapump_preflight_cross_schema_denied", map[string]string{"user": sessionUser, "role": datapumpNeededRole(request.Kind)}
+		}
+	}
+	// Probe after privilege checks and before OPEN, so ADD_FILE failures have context.
 	if _, err := conn.ExecContext(context.Background(), datapumpPreflightProbeWriteSQL, sql.Named("directory", request.Directory)); err != nil {
 		return "datapump_preflight_directory_not_writable", map[string]string{
 			"directory": request.Directory,
@@ -227,49 +239,37 @@ func (s *server) datapumpPreflight(conn *sql.Conn, request datapumpStartRequest)
 			"error":     strings.TrimSpace(err.Error()),
 		}
 	}
-	// SYSDBA 连接的权限来自口令文件身份而非授权表（数据字典里不存在
-	// "GRANT ... TO SYS"），执行层又绕过所有权限检查——权限类检查直接
-	// 放行，否则必然误判。普通连接才做目录权限与跨 schema 角色检查。
-	if s.params.SysDBA {
-		return "", nil
-	}
-	var privCount int
-	if err = conn.QueryRowContext(context.Background(), datapumpPreflightDirectoryPrivSQL, sql.Named("directory", request.Directory)).Scan(&privCount); err != nil {
-		return "datapump_preflight_directory_unavailable", map[string]string{"directory": request.Directory}
-	}
-	if privCount < 2 { // 必须同时有 READ 和 WRITE（含直接授予、PUBLIC、经角色）
-		return "datapump_preflight_directory_no_privilege", map[string]string{"directory": request.Directory, "path": dirPath, "user": sessionUser}
-	}
-	// 跨 schema（导/导入别人的模式）需要对应的 full 角色；
-	// table 模式靠普通对象权限，不做这个检查。
-	if request.Mode == datapumpModeSchema && !s.datapumpSchemasAllOwn(conn, request, sessionUser) {
-		return "datapump_preflight_cross_schema_denied", map[string]string{"user": sessionUser, "role": datapumpNeededRole(request.Kind)}
-	}
 	return "", nil
 }
 
 func datapumpNeededRole(kind string) string {
 	if kind == datapumpKindImport {
-		return "IMP_FULL_DATABASE"
+		return "DATAPUMP_IMP_FULL_DATABASE"
 	}
-	return "EXP_FULL_DATABASE"
+	return "DATAPUMP_EXP_FULL_DATABASE"
 }
 
-// datapumpSchemasAllOwn 报告：请求的 schema 是否全归当前用户所有；
-// 不是的话查有没有按操作类型对应的 full 角色。
-func (s *server) datapumpSchemasAllOwn(conn *sql.Conn, request datapumpStartRequest, sessionUser string) bool {
-	needed := false
+func datapumpRequiresFullRole(request datapumpStartRequest, sessionUser string) bool {
+	if request.Kind == datapumpKindImport && request.RemapSchemaTo != "" {
+		return request.RemapSchemaTo != sessionUser
+	}
 	for _, schema := range request.Schemas {
-		if !strings.EqualFold(schema, sessionUser) { // EqualFold ≈ equalsIgnoreCase
-			needed = true
-			break
+		if schema != sessionUser {
+			return true
 		}
 	}
-	if !needed {
-		return true
+	for _, table := range request.Tables {
+		owner, _, qualified := strings.Cut(table, ".")
+		if qualified && owner != sessionUser {
+			return true
+		}
 	}
+	return false
+}
+
+func datapumpHasFullRole(conn *sql.Conn, kind string) bool {
 	roleSQL := datapumpPreflightExportRoleSQL
-	if request.Kind == datapumpKindImport {
+	if kind == datapumpKindImport {
 		roleSQL = datapumpPreflightImportRoleSQL
 	}
 	var roleCount int
@@ -286,16 +286,18 @@ func (s *server) datapumpSchemasAllOwn(conn *sql.Conn, request datapumpStartRequ
 func (e *datapumpEntry) poll(ctx context.Context, oci bool) {
 	defer close(e.done) // defer ≈ try-finally：退出时关闭 done 通道，通知所有等待者
 	script, bindArgs := buildDatapumpStatusScript(datapumpStatusTimeoutSec)
+	var errorCount float64
+	var errorText string
 	for {
 		e.mu.Lock()
 		if e.stopRequested {
 			e.mu.Unlock()
-			e.stopJob(ctx, oci, "cancelled", "datapump_canceled")
+			e.stopJob(ctx, "cancelled", "datapump_canceled")
 			return
 		}
 		if time.Now().After(e.leaseDeadline) && !e.terminalLocked() {
 			e.mu.Unlock()
-			e.stopJob(ctx, oci, "lease_expired", "datapump_lease_expired")
+			e.stopJob(ctx, "lease_expired", "datapump_lease_expired")
 			return
 		}
 		conn, handle, terminal := e.conn, e.handle, e.terminalLocked()
@@ -305,27 +307,23 @@ func (e *datapumpEntry) poll(ctx context.Context, oci bool) {
 		}
 		values := &datapumpStatusValues{}
 		_, err := conn.ExecContext(ctx, script, bindArgs(values, handle, oci)...)
-		time.Sleep(datapumpPollDelay())
 		if err != nil {
-			// ctx 被取消 = 关闭流程要求退出，连接可能已废，直接丢弃不尝试收尾。
-			if ctx.Err() != nil {
-				e.finish("failed", "datapump_session_closed", nil, oci, false)
-				return
-			}
-			reason := "datapump_status_failed"
-			if code := oracleVendorCode(err); code != nil && *code == 31626 {
-				// ORA-31626（句柄失效）最常见的原因是任务正常完成：Data Pump
-				// 完成时会自删 master table，句柄随之失效。查任务表区分
-				// "干净完成并自清理"（行已消失）与"真丢了"（行还在）。
-				if e.finishedJobState(ctx) == "" {
-					e.finish("succeeded", "", nil, oci, false)
-					return
-				}
-				reason = "datapump_job_lost" // 行还在：任务被外部干预或异常残留
-			}
-			e.finish("failed", reason, err, oci, false)
+			e.finishAfterStatusError(conn, handle, err)
 			return
 		}
+		// GET_STATUS delivers errors incrementally. Preserve those reported
+		// before the terminal snapshot.
+		errorCount += values.ErrorCount
+		if remaining := datapumpErrorTextMaxLen - len(errorText); remaining > 0 && values.ErrorText != "" {
+			for _, line := range strings.SplitAfter(values.ErrorText, "\n") {
+				if len(line) > remaining {
+					break
+				}
+				errorText += line
+				remaining -= len(line)
+			}
+		}
+		values.ErrorCount, values.ErrorText = errorCount, errorText
 		if terminalState, reason := datapumpTerminalState(values.JobState); terminalState != "" {
 			// COMPLETED 但有错误 → 升级为 failed（GET_STATUS 的 job_state
 			// 有时只报 "COMPLETED"，错误只体现在 error 列表里）。
@@ -339,39 +337,18 @@ func (e *datapumpEntry) poll(ctx context.Context, oci bool) {
 			if terminalState == "failed" && reason == "" {
 				reason = "datapump_completed_with_errors"
 			}
-			e.finish(terminalState, reason, nil, oci, true) // detach=true：正常收尾要脱离
+			e.finish(terminalState, reason, nil, true) // detach=true：正常收尾要脱离
 			return
 		}
 		e.mu.Lock()
 		e.snapshot = values // 更新快照给 status RPC 读
 		e.mu.Unlock()
+		time.Sleep(datapumpPollDelay())
 	}
 }
 
 // datapumpPollDelay 返回本轮 sleep：生产 750ms；测试可覆盖成毫秒级。
 func datapumpPollDelay() time.Duration { return datapumpIdlePollDelay }
-
-// finishedJobState 查询本任务的最终状态：返回 "" 表示任务行已消失
-// （干净完成、master table 已自删）；查得到则返回状态文本（如 NOT RUNNING）。
-func (e *datapumpEntry) finishedJobState(ctx context.Context) string {
-	e.mu.Lock()
-	conn, job := e.conn, e.jobName
-	e.mu.Unlock()
-	if conn == nil || job == "" {
-		return "unknown"
-	}
-	var state string
-	err := conn.QueryRowContext(ctx,
-		"SELECT STATE FROM SYS.USER_DATAPUMP_JOBS WHERE JOB_NAME = UPPER(:job)",
-		sql.Named("job", job)).Scan(&state)
-	if err == sql.ErrNoRows {
-		return ""
-	}
-	if err != nil {
-		return "unknown"
-	}
-	return state
-}
 
 // datapumpTerminalState 把 job_state 映射成引擎状态（空 = 还在跑）。
 func datapumpTerminalState(jobState string) (state, reason string) {
@@ -387,28 +364,47 @@ func datapumpTerminalState(jobState string) (state, reason string) {
 	}
 }
 
-// stopJob 执行 STOP_JOB 并收尾。ORA-31626（任务已不在）视为正常——
-// "用户取消"和"任务刚好自己完成"赛跑是常态，不能报错。
-func (e *datapumpEntry) stopJob(ctx context.Context, oci bool, state, reason string) {
+// A failed status read can leave the server job running independently of the
+// client. Try to stop it on its own session before publishing a terminal result.
+func (e *datapumpEntry) finishAfterStatusError(conn *sql.Conn, handle float64, statusErr error) {
+	// Session shutdown can cancel the poll, so give the stop its own deadline.
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), datapumpStatusCleanupTimeout)
+	defer cancel()
+	reason := "datapump_status_failed"
+	if _, err := conn.ExecContext(cleanupCtx, datapumpStopScript, sql.Named("handle", handle)); err != nil {
+		e.discardConnection()
+		reason = "datapump_stop_unconfirmed"
+		if code := oracleVendorCode(statusErr); code != nil && *code == 31626 {
+			reason = "datapump_job_lost"
+		}
+	}
+	// STOP_JOB can detach from a job that is already completing. Keep the
+	// original status error without inferring completion or cancellation.
+	e.finish("failed", reason, statusErr, false)
+}
+
+// stopJob 只有在数据库确认 STOP_JOB 成功后才记录取消。
+func (e *datapumpEntry) stopJob(ctx context.Context, state, reason string) {
 	e.mu.Lock()
 	conn, handle := e.conn, e.handle
 	e.mu.Unlock()
 	if conn == nil {
-		e.finish(state, reason, nil, oci, false)
+		e.finish("failed", "datapump_job_lost", nil, false)
 		return
 	}
-	if _, err := conn.ExecContext(ctx, datapumpStopScript, sql.Named("handle", handle)); err != nil {
-		if code := oracleVendorCode(err); code == nil || *code != 31626 {
-			e.finish(state, reason, err, oci, false)
-			return
-		}
+	stopCtx, cancel := context.WithTimeout(ctx, datapumpStopWait)
+	defer cancel()
+	if _, err := conn.ExecContext(stopCtx, datapumpStopScript, sql.Named("handle", handle)); err != nil {
+		e.discardConnection()
+		e.finish("failed", "datapump_stop_unconfirmed", err, false)
+		return
 	}
-	e.finish(state, reason, nil, oci, false)
+	e.finish(state, reason, nil, false)
 }
 
 // finish 是统一收尾：记录终态 → （可选）DETACH → 关闭 pinned 连接。
 // 已处于终态则什么都不做（防二次收尾）。
-func (e *datapumpEntry) finish(state, reason string, cause error, oci, detach bool) {
+func (e *datapumpEntry) finish(state, reason string, cause error, detach bool) {
 	e.mu.Lock()
 	if e.terminalLocked() {
 		e.mu.Unlock()
@@ -429,8 +425,7 @@ func (e *datapumpEntry) finish(state, reason string, cause error, oci, detach bo
 	_ = conn.Close()
 }
 
-// discardConnection 不做任何服务器调用直接扔掉连接（启动失败路径用），
-// 对齐 legacyJobSession.discardConnection 的做法。
+// discardConnection drops the physical session after startup or cleanup fails.
 func (e *datapumpEntry) discardConnection() {
 	e.mu.Lock()
 	conn := e.conn
@@ -491,6 +486,25 @@ const datapumpEntryRetention = 10 * time.Minute
 // datapumpStopWait 限定 stop RPC 等待轮询循环完成 STOP_JOB 的最长时间。
 var datapumpStopWait = 10 * time.Second
 
+// Allow one short stop attempt when the normal job status can no longer be read.
+const datapumpStatusCleanupTimeout = 2 * time.Second
+
+// releaseDatapump removes a finished operation. Closing one task must never
+// stop another task sharing the same Agent connection.
+func (s *server) releaseDatapump(operationID string) {
+	s.datapumpMu.Lock()
+	defer s.datapumpMu.Unlock()
+	entry := s.datapumps[operationID]
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.terminalLocked() {
+		delete(s.datapumps, operationID)
+	}
+}
+
 // closeDatapump 是会话关闭路径：停掉在途任务 → 等轮询退出（超时强杀）→ 清掉 entry。
 func (s *server) closeDatapump() {
 	s.datapumpMu.Lock()
@@ -513,7 +527,7 @@ func (s *server) closeDatapump() {
 				}
 				select {
 				case <-entry.done:
-				case <-time.After(2 * time.Second):
+				case <-time.After(datapumpStatusCleanupTimeout):
 				}
 			}
 		}

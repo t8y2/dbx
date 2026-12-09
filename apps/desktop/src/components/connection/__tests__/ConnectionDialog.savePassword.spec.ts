@@ -6,7 +6,7 @@ import i18n from "@/i18n";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import type { ConnectionConfig } from "@/types/database";
 
-const { store, settings, backend } = vi.hoisted(() => ({
+const { store, settings, backend, tunnel } = vi.hoisted(() => ({
   store: {
     connectionGroupOptions: [],
     newConnectionGroupId: null,
@@ -51,14 +51,20 @@ const { store, settings, backend } = vi.hoisted(() => ({
     listJdbcMavenBundles: vi.fn(),
     listJdbcLocalBundles: vi.fn(),
     listSshConfigHosts: vi.fn(),
+    listInstalledAgents: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
+  tunnel: { profiles: [], profileById: () => undefined, init: vi.fn<() => Promise<void>>() },
 }));
 
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => store, CONNECTION_ATTEMPT_CANCELLED_MESSAGE: "cancelled" }));
-vi.mock("@/stores/settingsStore", async (original) => ({ ...(await original<typeof import("@/stores/settingsStore")>()), useSettingsStore: () => settings }));
-vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => ({ profiles: [], profileById: () => undefined, init: vi.fn() }) }));
+vi.mock("@/stores/settingsStore", async (original) => {
+  const { reactive } = await import("vue");
+  settings.editorSettings = reactive(settings.editorSettings);
+  return { ...(await original<typeof import("@/stores/settingsStore")>()), useSettingsStore: () => settings };
+});
+vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => tunnel }));
 vi.mock("@/lib/backend/api", async (original) => ({ ...(await original<typeof import("@/lib/backend/api")>()), ...backend }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -181,6 +187,8 @@ async function mountDialog(config: ConnectionConfig, initialTab?: "advanced") {
 beforeEach(() => {
   vi.clearAllMocks();
   i18n.global.locale.value = "en";
+  settings.editorSettings.globalQueryTimeoutSecs = 0;
+  tunnel.init.mockResolvedValue(undefined);
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
   store.updateConnection.mockResolvedValue(undefined);
@@ -282,6 +290,140 @@ function buttonNamed(name: string): HTMLButtonElement {
   expect(button, `Expected button ${name}`).toBeTruthy();
   return button!;
 }
+
+it.each([false, true])("keeps the original Oracle edit intent when the saved row updates (explicit mode change=%s)", async (modeChanged) => {
+  backend.listInstalledAgents.mockResolvedValue([{ db_type: "oracle", installed: true }]);
+  backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "oracle", installed: true }]);
+  const saved: ConnectionConfig = {
+    id: "oracle-edit",
+    name: "Oracle service",
+    db_type: "oracle",
+    driver_profile: "oracle",
+    host: "oracle.example.test",
+    port: 1521,
+    username: "fixture-user",
+    password: "fixture-password",
+    database: "ORCL",
+    oracle_connection_type: "service_name",
+    save_password: true,
+  };
+  const props = await mountDialog(saved);
+  const name = Array.from(document.querySelectorAll<HTMLInputElement>("input")).find((input) => input.value === saved.name)!;
+  expect(name).toBeDefined();
+  name.value = "Renamed Oracle service";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  props.editConfig = { ...saved, oracle_connection_type: "descriptor_sid" };
+  store.getConfig.mockReturnValue(props.editConfig);
+  await settle();
+  if (modeChanged) {
+    buttonNamed("SID").click();
+    await settle();
+  }
+  buttonNamed("Save").click();
+  await settle();
+  expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, name: "Renamed Oracle service", oracle_connection_type: modeChanged ? "sid" : "service_name" }), { oracleModeChanged: modeChanged });
+});
+
+it("tests and saves an open connection with the latest inherited query timeout", async () => {
+  await mountDialog(redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0 }), "advanced");
+  const selector = document.querySelector<HTMLSelectElement>("#connection-query-timeout")!;
+  expect(selector.selectedOptions[0]?.textContent?.trim()).toBe("Use global setting (Unlimited)");
+  settings.editorSettings.globalQueryTimeoutSecs = 60;
+  await settle();
+  expect(selector.selectedOptions[0]?.textContent?.trim()).toBe("Use global setting (60)");
+
+  buttonNamed("Test").click();
+  await settle();
+  buttonNamed("Save").click();
+  await settle();
+
+  expect.soft(backend.testConnectionWithInfo.mock.calls[0]?.[0]).toMatchObject({ query_timeout_inherit: true, query_timeout_secs: 60 });
+  expect.soft(store.updateConnection.mock.calls[0]?.[0]).toMatchObject({ query_timeout_inherit: true, query_timeout_secs: 60 });
+  expect.soft(settings.updateEditorSettings).not.toHaveBeenCalled();
+  expect.soft(settings.persistEditorSettings).not.toHaveBeenCalled();
+  expect.soft(store.applyGlobalTimeouts).not.toHaveBeenCalled();
+});
+
+it("refreshes the inherited timeout after tunnel initialization finishes", async () => {
+  await mountDialog(redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0 }), "advanced");
+  const pending = Promise.withResolvers<void>();
+  tunnel.init.mockClear().mockReturnValueOnce(pending.promise);
+  buttonNamed("Test").click();
+  await vi.waitFor(() => expect(tunnel.init).toHaveBeenCalledOnce());
+  expect(backend.testConnectionWithInfo).not.toHaveBeenCalled();
+  settings.editorSettings.globalQueryTimeoutSecs = 60;
+  pending.resolve();
+  await settle();
+  expect(backend.testConnectionWithInfo.mock.calls[0]?.[0]).toMatchObject({ query_timeout_inherit: true, query_timeout_secs: 60 });
+});
+
+const verifiedRedis = { productName: "Redis", productVersion: "7.4.1" };
+
+it("retains the verified server version when saving after an inherited timeout change", async () => {
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0, database_info: verifiedRedis });
+  await mountDialog(config, "advanced");
+  settings.editorSettings.globalQueryTimeoutSecs = 60;
+  store.getConfig.mockReturnValue({ ...config, query_timeout_secs: 60 });
+  await settle();
+  buttonNamed("Save").click();
+  await settle();
+  expect(store.updateConnection.mock.calls[0]?.[0]).toMatchObject({ query_timeout_secs: 60, database_info: verifiedRedis });
+});
+
+it("does not save an open draft over a replaced connection target", async () => {
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0 });
+  await mountDialog(config);
+  store.getConfig.mockReturnValue({ ...config, host: "127.0.0.2" });
+  buttonNamed("Save").click();
+  await settle();
+
+  expect(store.updateConnection).not.toHaveBeenCalled();
+});
+
+it("writes back a successful server test after an inherited timeout change", async () => {
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0, database_info: verifiedRedis });
+  await mountDialog(config, "advanced");
+  settings.editorSettings.globalQueryTimeoutSecs = 60;
+  store.getConfig.mockReturnValue({ ...config, query_timeout_secs: 60 });
+  const databaseInfo = { ...verifiedRedis, productVersion: "7.4.2" };
+  backend.testConnectionWithInfo.mockResolvedValueOnce({ message: "Connected", databaseInfo });
+  buttonNamed("Test").click();
+  await vi.waitFor(() => expect(store.updateConnectionDatabaseInfo.mock.calls[0]?.slice(0, 2)).toEqual([config.id, databaseInfo]));
+});
+
+it("does not write test metadata to a different saved host", async () => {
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0, database_info: verifiedRedis });
+  await mountDialog(config, "advanced");
+  const pending = Promise.withResolvers<{ message: string; databaseInfo: typeof verifiedRedis }>();
+  backend.testConnectionWithInfo.mockReturnValueOnce(pending.promise);
+  buttonNamed("Test").click();
+  await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledOnce());
+  store.getConfig.mockReturnValue({ ...config, host: "127.0.0.2" });
+  pending.resolve({ message: "Connected", databaseInfo: { ...verifiedRedis, productVersion: "7.4.2" } });
+  await vi.waitFor(() => expect(document.querySelector('[role="status"][title="Connection successful"]')).not.toBeNull());
+  expect(store.updateConnectionDatabaseInfo).not.toHaveBeenCalled();
+});
+
+it.each([0, 47])("keeps an explicit %is query timeout across scope changes and Save", async (seconds) => {
+  await mountDialog(redisConnection({ query_timeout_inherit: false, query_timeout_secs: seconds }), "advanced");
+  const selector = document.querySelector<HTMLSelectElement>("#connection-query-timeout")!;
+  const explicitOption = seconds === 0 ? "0" : "custom";
+  expect(selector.value).toBe(explicitOption);
+  selector.value = "global";
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  settings.editorSettings.globalQueryTimeoutSecs = 60;
+  await settle();
+  expect(selector.selectedOptions[0]?.textContent?.trim()).toBe("Use global setting (60)");
+  selector.value = explicitOption;
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  if (seconds === 47) {
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Query Timeout (seconds)"]')?.value).toBe("47");
+  }
+  buttonNamed("Save").click();
+  await settle();
+  expect(store.updateConnection.mock.calls[0]?.[0]).toMatchObject({ query_timeout_inherit: false, query_timeout_secs: seconds });
+});
 
 it("saves watermark edits from the advanced tab independently from production protection", async () => {
   await mountDialog(redisConnection({ is_production: true, watermark: { mode: "custom" } }), "advanced");

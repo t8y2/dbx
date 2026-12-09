@@ -143,18 +143,21 @@ describe("SshHostKeyPromptDialog web bridge", () => {
       const source = MockEventSource.instances[0]!;
       expect(source.url).toBe("/api/events");
 
+      source.open();
       source.emitNamed("connection-liveness", { kind: "resync" });
       source.emitNamed("connection-idle-closed", { connectionId: "demo" });
       source.emitNamed("ssh-prompt", { type: "prompt", request: { id: "shared-stream", kind: "HostKeyVerify", host: "shared.example.test", port: 22 } });
       await nextTick();
 
-      expect(onLiveness.mock.calls).toEqual([[{ kind: "resync" }]]);
+      expect(onLiveness.mock.calls).toEqual([[{ kind: "transport_lost" }], [{ kind: "transport_ready" }], [{ kind: "resync" }]]);
       expect(onIdleClosed.mock.calls).toEqual([[{ connectionId: "demo" }]]);
       expect(document.body.textContent).toContain("shared.example.test");
 
       stopLiveness();
+      expect(onLiveness).toHaveBeenLastCalledWith({ kind: "transport_lost" });
+      stopLiveness();
       source.emitNamed("connection-liveness", { kind: "resync" });
-      expect(onLiveness).toHaveBeenCalledTimes(1);
+      expect(onLiveness).toHaveBeenCalledTimes(4);
       expect(source.closed).toBe(false);
 
       mountedApps.pop()!.unmount();

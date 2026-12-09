@@ -127,6 +127,7 @@ async function invokeBackend<T>(command: string, args?: Record<string, unknown>)
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -187,7 +188,7 @@ import type {
   TransactionLog,
   ExternalSqlFileVersion,
 } from "@/types/database";
-import { isTauriCommandUnavailable, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
+import { isTauriCommandUnavailable, normalizeConnectionConnectResult, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import type { CollectionInfo } from "@/types/database";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
@@ -1905,8 +1906,17 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return invokeBackend("salesforce_current_user", { connectionId });
 }
 
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
-  return invokeBackend("connect_db", { config, clientAttempt });
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<string> {
+  return invokeBackend("connect_db", { config, clientAttempt, automatic });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<ConnectionConnectResult> {
+  try {
+    return normalizeConnectionConnectResult(await invokeBackend("connect_db_with_info", { config, clientAttempt, automatic }), config);
+  } catch (error) {
+    if (!isTauriCommandUnavailable(error, "connect_db_with_info")) throw error;
+    return { id: await connectDb(config, clientAttempt, automatic) };
+  }
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -1943,8 +1953,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
-  return invokeBackend("disconnect_db", { connectionId, clientAttempt });
+export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }): Promise<void> {
+  return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...(userClose ? { userClose } : {}) });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -2352,6 +2362,7 @@ export async function executeMulti(
     preserveExplicitTransaction?: boolean;
     /** Oracle SQL editor: fail a statement whose PL/SQL object stays INVALID. */
     reportCompilationErrors?: boolean;
+    passwordChangeReceipt?: string;
   },
 ): Promise<QueryResult[]> {
   const diagnosticsEnabled = isDebugLoggingEnabled();
@@ -3306,8 +3317,8 @@ export async function exportDocsHtml(filePath: string, snapshot: SchemaSnapshot,
   return invoke("docs_export_html", { filePath, snapshot, annotations, lang });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
-  return invoke("save_connections", { configs, removedIds });
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").ConnectionSaveResult> {
+  return invoke("save_connections", { configs, removedIds, options });
 }
 
 export async function loadConnections(legacySidebarShowUserAdmin?: boolean): Promise<ConnectionConfig[]> {
@@ -5271,6 +5282,7 @@ export async function hbaseDeleteTable(connectionId: string, namespace: string, 
 export interface DocumentQueryResult {
   documents: any[];
   raw_documents?: string[];
+  mongo_write_source?: string;
   extended_documents?: any[];
   total: number;
   total_is_exact?: boolean;
@@ -5731,7 +5743,7 @@ export async function mongoInsertDocument(connectionId: string, database: string
   return documentInsertDocument(connectionId, database, collection, docJson, routing);
 }
 
-export async function documentInsertDocument(connectionId: string, database: string, collection: string, docJson: string, routing?: string, preserveBsonTypes?: boolean): Promise<string> {
+export async function documentInsertDocument(connectionId: string, database: string, collection: string, docJson: string, routing?: string, preserveBsonTypes?: boolean, mongoWriteSource?: string): Promise<string> {
   return invoke("document_insert_document", {
     connectionId,
     database,
@@ -5739,6 +5751,7 @@ export async function documentInsertDocument(connectionId: string, database: str
     docJson,
     routing,
     preserveBsonTypes,
+    mongoWriteSource,
   });
 }
 
@@ -5752,11 +5765,11 @@ export async function mongoInsertDocuments(connectionId: string, database: strin
   return { affected_rows: affectedRows };
 }
 
-export async function mongoUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string): Promise<number> {
-  return documentUpdateDocument(connectionId, database, collection, id, docJson, routing);
+export async function mongoUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string, mongoWriteSource?: string): Promise<number> {
+  return documentUpdateDocument(connectionId, database, collection, id, docJson, routing, mongoWriteSource);
 }
 
-export async function documentUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string): Promise<number> {
+export async function documentUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string, mongoWriteSource?: string): Promise<number> {
   return invoke("document_update_document", {
     connectionId,
     database,
@@ -5764,6 +5777,7 @@ export async function documentUpdateDocument(connectionId: string, database: str
     id,
     docJson,
     routing,
+    mongoWriteSource,
   });
 }
 
@@ -5818,11 +5832,11 @@ export async function mongoUpdateDocuments(connectionId: string, database: strin
   return { affected_rows: affectedRows };
 }
 
-export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string): Promise<number> {
-  return documentDeleteDocument(connectionId, database, collection, id, routing);
+export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, mongoWriteSource?: string): Promise<number> {
+  return documentDeleteDocument(connectionId, database, collection, id, routing, undefined, mongoWriteSource);
 }
 
-export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, documentType?: string): Promise<number> {
+export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, documentType?: string, mongoWriteSource?: string): Promise<number> {
   return invoke("document_delete_document", {
     connectionId,
     database,
@@ -5830,6 +5844,7 @@ export async function documentDeleteDocument(connectionId: string, database: str
     id,
     routing,
     documentType,
+    mongoWriteSource,
   });
 }
 

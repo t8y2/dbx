@@ -38,7 +38,8 @@ use crate::db::transport_layer_tunnel::ResolvedTransportLayers;
 use crate::models::connection::{
     database_info_from_protocol_value, parse_jdbc_host_port, parse_mongo_first_host, rewrite_jdbc_url_host,
     validate_jdbc_transport_url, ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessFailureKind,
-    ConnectionLivenessMessage, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig,
+    ConnectionLivenessMessage, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant,
+    RedisAuthMode, TransportLayerConfig,
 };
 use crate::models::observability::{cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED};
 use crate::mongo_oidc::MongoOidcBrowserOpener;
@@ -67,6 +68,7 @@ const DEFAULT_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 const ACCESS_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const POOL_CLOSE_TIMEOUT_SECS: u64 = 3;
 const HEALTH_CHECK_POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_millis(500);
+const CONNECTION_CLOSED_BY_USER: &str = "Connection was closed by the user";
 /// Upper bound for the "is this checked-out connection still alive" query that
 /// follows a successful health checkout. Windows keeps retransmitting on a
 /// half-open TCP connection for ~21s before the read fails, so a probe without
@@ -181,22 +183,40 @@ impl PoolKind {
 
 #[derive(Clone)]
 struct PoolPublication {
-    identity: Arc<()>,
+    identity: uuid::Uuid,
     pool_identity: Arc<()>,
     transport: Option<ConnectionTransportStamp>,
+    oracle_connect_variant: Option<OracleConnectVariant>,
+    oracle_connect_attempt: Option<u64>,
+    redis_credential_owner: Option<String>,
+    mongo_binding: Option<[u8; 32]>,
 }
 
 impl PoolPublication {
     fn new() -> Self {
-        Self { identity: Arc::new(()), pool_identity: Arc::new(()), transport: None }
+        Self {
+            identity: uuid::Uuid::new_v4(),
+            pool_identity: Arc::new(()),
+            transport: None,
+            oracle_connect_variant: None,
+            oracle_connect_attempt: None,
+            redis_credential_owner: None,
+            mongo_binding: None,
+        }
     }
 
     fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.identity, &other.identity)
+        self.identity == other.identity
     }
 
     fn is_same_pool(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pool_identity, &other.pool_identity)
+    }
+
+    fn redis_credential_owner_matches(&self) -> bool {
+        self.redis_credential_owner
+            .as_ref()
+            .is_none_or(|owner| crate::session_credentials::current_credential_owner().unwrap_or_default() == *owner)
     }
 }
 
@@ -210,11 +230,33 @@ struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
     database: String,
+    database_verified: bool,
+    preserve_diagnostics: bool,
+    session_dependent: bool,
+    schema: Option<db::mysql::MysqlSessionSchema>,
 }
 
 pub struct ConnectionPoolReceipt {
     pool_key: String,
     publication: PoolPublication,
+}
+
+struct PasswordRetirementRuntime {
+    connection_id: String,
+    owner: String,
+    captured_at: Instant,
+    server_attempt: Option<u64>,
+    credential_revision: Option<String>,
+    workload_pool_key: Option<String>,
+    dispatch_started: bool,
+    pools: Vec<ConnectionPoolReceipt>,
+    credential: Option<crate::session_credentials::SessionCredentialWriteToken>,
+}
+
+impl ConnectionPoolReceipt {
+    pub fn oracle_connect_variant(&self) -> Option<OracleConnectVariant> {
+        self.publication.oracle_connect_variant
+    }
 }
 
 enum ConnectionPoolBuild {
@@ -238,25 +280,27 @@ struct StalePoolCleanupBarriers {
 pub struct ConnectionPoolRegistry {
     pools: HashMap<String, PoolKind>,
     publications: HashMap<String, PoolPublication>,
+    full_drain_generation: u64,
 }
 
 impl ConnectionPoolRegistry {
     fn new() -> Self {
-        Self { pools: HashMap::new(), publications: HashMap::new() }
+        Self { pools: HashMap::new(), publications: HashMap::new(), full_drain_generation: 0 }
     }
 
     pub fn insert(&mut self, pool_key: String, pool: PoolKind) -> Option<PoolKind> {
-        self.insert_with_transport(pool_key, pool, None)
+        self.insert_with_binding(pool_key, pool, None, None)
     }
 
-    fn insert_with_transport(
+    fn insert_with_binding(
         &mut self,
         pool_key: String,
         pool: PoolKind,
         transport: Option<ConnectionTransportStamp>,
+        mongo_binding: Option<[u8; 32]>,
     ) -> Option<PoolKind> {
-        self.publications.insert(pool_key.clone(), PoolPublication::new());
-        self.publications.get_mut(&pool_key).unwrap().transport = transport;
+        self.publications
+            .insert(pool_key.clone(), PoolPublication { transport, mongo_binding, ..PoolPublication::new() });
         self.pools.insert(pool_key, pool)
     }
 
@@ -286,6 +330,21 @@ impl ConnectionPoolRegistry {
     fn remove_if_publication(&mut self, pool_key: &str, expected: &PoolPublication) -> Option<PoolKind> {
         let is_current = self.publications.get(pool_key).is_some_and(|current| current.is_same(expected));
         is_current.then(|| self.remove(pool_key)).flatten()
+    }
+
+    fn publish_connection_drain(
+        &mut self,
+        liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+        connection_id: &str,
+        eligible_for_web: bool,
+    ) {
+        // Allocate the generation under the registry lock so replacements cannot overtake it.
+        self.full_drain_generation = self.full_drain_generation.wrapping_add(1);
+        let _ = liveness.send(ConnectionLivenessMessage::Invalidated {
+            connection_id: connection_id.to_owned(),
+            generation: self.full_drain_generation.to_string(),
+            eligible_for_web,
+        });
     }
 }
 
@@ -521,9 +580,11 @@ impl ConnectionLifecycleSnapshot {
     }
 }
 
+#[derive(Default)]
 struct ConnectionLifecycle {
     generation: u64,
     cancellation: CancellationToken,
+    mutation: Arc<Mutex<()>>,
 }
 
 struct SharedResourceBudget {
@@ -558,7 +619,11 @@ pub struct AppState {
     connection_lifecycles: std::sync::Mutex<HashMap<String, ConnectionLifecycle>>,
     shared_resource_budgets: std::sync::Mutex<HashMap<String, SharedResourceBudget>>,
     pub configs: RwLock<HashMap<String, ConnectionConfig>>,
+    /// Serializes durable connection saves and reloads through runtime publication.
+    pub persisted_connection_io: tokio::sync::Mutex<()>,
+    password_retirement_runtimes: tokio::sync::Mutex<HashMap<uuid::Uuid, PasswordRetirementRuntime>>,
     pub running_queries: RunningQueries,
+    pub(crate) table_import_tasks: RunningQueries,
     pub routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry,
     pub tunnels: Arc<TunnelManager>,
     pub proxy_tunnels: Arc<ProxyTunnelManager>,
@@ -971,10 +1036,27 @@ struct PoolActivity {
     last_used_at_ms: std::sync::atomic::AtomicU64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
 struct ConnectionAttemptState {
     server_attempt: u64,
     client_attempt: Option<u64>,
+    desktop_attempt_watermark: Option<u64>,
+    desktop_user_closed: bool,
+    web_reservation: Option<WebConnectionAttempt>,
+    web_attempt: Option<WebConnectionAttempt>,
+    web_one_time_owner: Option<String>,
+}
+
+#[derive(Clone)]
+struct WebConnectionAttempt {
+    receipt: uuid::Uuid,
+    owner: String,
+}
+
+impl WebConnectionAttempt {
+    fn matches(&self, receipt: uuid::Uuid, owner: &str) -> bool {
+        self.receipt == receipt && self.owner == owner
+    }
 }
 
 pub(crate) fn metadata_concurrency_limit(db_type: DatabaseType, max_connections: usize) -> usize {
@@ -1203,23 +1285,25 @@ impl PoolRoutingControl {
         expected_client: &Arc<db::agent_driver::PooledAgentClient>,
         expected_publication: Option<&PoolPublication>,
         replace_agent_runtime: bool,
+        keepalive_drain: Option<&KeepaliveDrain<'_>>,
     ) -> bool {
         let removed = {
             let mut connections = self.connections.write().await;
             let publication_is_current = expected_publication.is_none_or(|expected| {
                 connections.publications.get(pool_key).is_some_and(|current| current.is_same(expected))
             });
-            if !publication_is_current {
+            if !publication_is_current || keepalive_drain.is_some_and(|drain| !drain.is_current(&connections, pool_key))
+            {
                 return false;
             }
             let is_current = matches!(
                 connections.get(pool_key),
                 Some(PoolKind::Agent(current)) if Arc::ptr_eq(current, expected_client)
             );
-            if !is_current && !replace_agent_runtime {
+            if !is_current && (!replace_agent_runtime || keepalive_drain.is_some()) {
                 return false;
             }
-            if replace_agent_runtime {
+            let removed = if replace_agent_runtime {
                 // `shares_runtime_with` is false for every client without a shared runtime, the
                 // failed one included. A dedicated Agent process is its own runtime, so its route
                 // has to match too: `fail_stop()` below kills the process either way, and a route
@@ -1261,7 +1345,11 @@ impl PoolRoutingControl {
             } else {
                 let pool = connections.remove(pool_key).expect("current Agent pool must still exist");
                 vec![(pool_key.to_string(), pool)]
+            };
+            if let Some(drain) = keepalive_drain.filter(|_| !removed.is_empty()) {
+                drain.publish_if_last(&mut connections);
             }
+            removed
         };
 
         let detached = !removed.is_empty();
@@ -1638,6 +1726,7 @@ pub async fn connect_mysql_metadata_pool(
         .await
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
+            Err(err) if err.is_authentication_denial() => Err(err.into()),
             Err(err) => {
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
@@ -1653,6 +1742,7 @@ pub async fn connect_mysql_metadata_pool(
                     )
                     .await
                     .map(|pool| (pool, MysqlMode::Bare))
+                    .map_err(String::from)
                 } else if let Some(db) = db_config.effective_database() {
                     let mut unscoped_config = db_config.clone();
                     unscoped_config.database = None;
@@ -1663,24 +1753,26 @@ pub async fn connect_mysql_metadata_pool(
                         &unscoped_url,
                         connect_timeout,
                         max_connections,
-                        db,
+                        Some(db),
                         &extra_setup_queries,
                     )
                     .await
                     .map(|pool| (pool, MysqlMode::Bare))
+                    .map_err(String::from)
                 } else {
-                    Err(err)
+                    Err(err.into())
                 }
             }
         };
     }
 
-    match db::mysql::connect_with_ca_cert_pool_limit_idle_and_setup(
+    match db::mysql::connect_with_ca_cert_pool_limit_idle_and_setup_database(
         &url,
         Some(&db_config.ca_cert_path),
         connect_timeout,
         max_connections,
         idle_timeout_secs,
+        None,
         &extra_setup_queries,
     )
     .await
@@ -1689,6 +1781,7 @@ pub async fn connect_mysql_metadata_pool(
             let mode = detect_ob_oracle_mode(config, &pool).await;
             Ok((pool, mode))
         }
+        Err(err) if err.is_authentication_denial() => Err(err.into()),
         Err(err) => {
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
@@ -1724,7 +1817,7 @@ pub async fn connect_mysql_metadata_pool(
                 let mode = detect_ob_oracle_mode(config, &pool).await;
                 Ok((pool, mode))
             } else {
-                Err(err)
+                Err(err.into())
             }
         }
     }
@@ -1747,7 +1840,8 @@ pub async fn connect_bare_metadata_pool(
             max_connections,
             &extra_setup_queries,
         )
-        .await;
+        .await
+        .map_err(String::from);
     }
 
     let mut unscoped_config = db_config.clone();
@@ -1761,7 +1855,8 @@ pub async fn connect_bare_metadata_pool(
             max_connections,
             &extra_setup_queries,
         )
-        .await;
+        .await
+        .map_err(String::from);
     }
 
     let preferred =
@@ -1804,26 +1899,16 @@ async fn connect_bare_mysql_pool_with_setup(
     connect_timeout: std::time::Duration,
     max_connections: usize,
     extra_setup_queries: &[String],
-) -> Result<db::mysql::MySqlPool, String> {
-    let pool = if db_config.bare_mysql_uses_tls() {
-        let idle_timeout_secs = Some(db_config.idle_timeout_secs);
-        db::mysql::connect_compatible_with_ca_cert_pool_limit_idle_and_setup(
-            url,
-            Some(&db_config.ca_cert_path),
-            connect_timeout,
-            max_connections,
-            idle_timeout_secs,
-            extra_setup_queries,
-        )
-        .await?
-    } else {
-        db::mysql::connect_bare_with_pool_limit_and_setup(url, connect_timeout, max_connections, extra_setup_queries)
-            .await?
-    };
-    if db::doris::is_config(db_config) {
-        pool.set_doris_metadata_defaults();
-    }
-    Ok(pool)
+) -> Result<db::mysql::MySqlPool, db::mysql::MySqlConnectError> {
+    connect_bare_mysql_pool_with_setup_database(
+        db_config,
+        url,
+        connect_timeout,
+        max_connections,
+        None,
+        extra_setup_queries,
+    )
+    .await
 }
 
 async fn connect_bare_mysql_pool_with_setup_database(
@@ -1831,9 +1916,9 @@ async fn connect_bare_mysql_pool_with_setup_database(
     url: &str,
     connect_timeout: std::time::Duration,
     max_connections: usize,
-    setup_database: &str,
+    setup_database: Option<&str>,
     extra_setup_queries: &[String],
-) -> Result<db::mysql::MySqlPool, String> {
+) -> Result<db::mysql::MySqlPool, db::mysql::MySqlConnectError> {
     // Some MySQL proxies reject the default database in the handshake; pass it
     // separately so DB-layer setup keeps the normal charset/catalog/USE order.
     let pool = if db_config.bare_mysql_uses_tls() {
@@ -1844,7 +1929,7 @@ async fn connect_bare_mysql_pool_with_setup_database(
             connect_timeout,
             max_connections,
             idle_timeout_secs,
-            Some(setup_database),
+            setup_database,
             extra_setup_queries,
         )
         .await?
@@ -1853,7 +1938,7 @@ async fn connect_bare_mysql_pool_with_setup_database(
             url,
             connect_timeout,
             max_connections,
-            Some(setup_database),
+            setup_database,
             extra_setup_queries,
         )
         .await?
@@ -1918,9 +2003,7 @@ impl AppState {
 
     pub fn connection_lifecycle_snapshot(&self, connection_id: &str) -> ConnectionLifecycleSnapshot {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        let lifecycle = lifecycles
-            .entry(connection_id.to_string())
-            .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+        let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
         ConnectionLifecycleSnapshot { generation: lifecycle.generation, cancellation: lifecycle.cancellation.clone() }
     }
 
@@ -1930,12 +2013,22 @@ impl AppState {
         )
     }
 
+    pub async fn lock_connection_mutation(&self, connection_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .connection_lifecycles
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(connection_id.to_string())
+            .or_default()
+            .mutation
+            .clone();
+        lock.lock_owned().await
+    }
+
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-            let lifecycle = lifecycles
-                .entry(connection_id.to_string())
-                .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+            let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -1962,7 +2055,111 @@ impl AppState {
     /// Return an owned pool handle. The registry read lock is released before
     /// the caller can perform any asynchronous database operation.
     pub async fn pool_handle(&self, pool_key: &str) -> Option<PoolKind> {
-        self.connections.read().await.get(pool_key).cloned()
+        let connections = self.connections.read().await;
+        let publication = connections.publications.get(pool_key)?;
+        publication.redis_credential_owner_matches().then(|| connections.get(pool_key).cloned()).flatten()
+    }
+
+    /// Capture the read handle and its opaque MongoDB write source together.
+    /// The source identifies this publication, target and credential owner.
+    pub(crate) async fn document_pool_with_mongo_source(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        self.document_pool_for_scope(connection_id, database, collection, None).await
+    }
+
+    pub(crate) async fn get_or_create_document_write_pool(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        let receipt = self
+            .get_or_create_pool_for_session_inner_with_receipt(
+                connection_id,
+                None,
+                None,
+                None,
+                AgentSessionRole::Workload,
+                None,
+            )
+            .await?;
+        self.document_pool_for_scope(connection_id, database, collection, Some(&receipt)).await
+    }
+
+    async fn document_pool_for_scope(
+        &self,
+        connection_id: &str,
+        database: &str,
+        collection: &str,
+        receipt: Option<&ConnectionPoolReceipt>,
+    ) -> Result<(PoolKind, Option<String>), String> {
+        use sha2::{Digest, Sha256};
+
+        const CHANGED: &str = "The MongoDB connection changed. Refresh the results before writing.";
+        let pool_key = receipt.map_or(connection_id, |receipt| receipt.pool_key.as_str());
+        let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("Not found")?;
+        if receipt.is_some_and(|receipt| !snapshot.publication.is_same(&receipt.publication)) {
+            return Err(CHANGED.into());
+        }
+        let owner = crate::session_credentials::current_credential_owner();
+        let Some(expected) = snapshot.publication.mongo_binding else {
+            if receipt.is_some()
+                && owner.is_some()
+                && (matches!(&snapshot.pool, PoolKind::MongoDb(_))
+                    || self
+                        .configs
+                        .read()
+                        .await
+                        .get(connection_id)
+                        .is_some_and(|config| config.db_type == DatabaseType::MongoDb))
+            {
+                return Err(CHANGED.into());
+            }
+            return Ok((snapshot.pool, None));
+        };
+        let transport = if let Some(published) = &snapshot.publication.transport {
+            let stored = self.configs.read().await.get(connection_id).cloned().ok_or(CHANGED)?;
+            let mut config = metadata_connection_config(&stored);
+            self.apply_session_credential(&stored, &mut config, connection_id);
+            if mongo_pool_binding(&config, owner.as_deref())? != expected {
+                return Err(CHANGED.into());
+            }
+            let current_plan = self.prepare_connection_transport(connection_id, &config).await.map_err(|_| CHANGED)?;
+            if !published.same_plan(&current_plan) {
+                return Err(CHANGED.into());
+            }
+            crate::query::pl_debug::transport_publication_guard(self, connection_id, published)
+                .await
+                .map_err(|_| CHANGED)?
+        } else {
+            None
+        };
+        // The configuration and the publication must still agree after any
+        // transport/profile lookup. Return the original handle with its identity.
+        let configs = self.configs.read().await;
+        let stored =
+            configs.get(connection_id).filter(|config| config.db_type == DatabaseType::MongoDb).ok_or(CHANGED)?;
+        let mut current_config = metadata_connection_config(stored);
+        self.apply_session_credential(stored, &mut current_config, connection_id);
+        if mongo_pool_binding(&current_config, owner.as_deref())? != expected
+            || !snapshot.pool.is_available_for_routing()
+            || !self
+                .pool_publication_snapshot(pool_key)
+                .await
+                .is_some_and(|current| current.publication.is_same(&snapshot.publication))
+        {
+            return Err(CHANGED.into());
+        }
+        drop(configs);
+        drop(transport);
+
+        let binding = serde_json::to_vec(&(snapshot.publication.identity.as_bytes(), database, collection, owner))
+            .map_err(|_| "Could not identify the MongoDB read connection".to_string())?;
+        Ok((snapshot.pool, Some(format!("{:x}", Sha256::digest(binding)))))
     }
 
     async fn pool_publication_snapshot(&self, pool_key: &str) -> Option<PoolPublicationSnapshot> {
@@ -2009,6 +2206,13 @@ impl AppState {
     /// its session-scoped variant build.
     pub async fn is_connection_open(&self, connection_id: &str) -> bool {
         self.connections.read().await.keys().any(|key| pool_key_belongs_to_connection(key, connection_id))
+    }
+
+    pub async fn has_connection_pool_for_other_credential_owner(&self, connection_id: &str, owner: &str) -> bool {
+        self.connections.read().await.publications.iter().any(|(key, publication)| {
+            pool_key_belongs_to_connection(key, connection_id)
+                && publication.redis_credential_owner.as_deref().is_some_and(|published_owner| published_owner != owner)
+        })
     }
 
     /// Subscribe to backend-confirmed connection liveness messages (#4339).
@@ -2139,6 +2343,27 @@ impl AppState {
         db_config: &mut ConnectionConfig,
         connection_id: &str,
     ) {
+        if config.db_type == DatabaseType::Redis {
+            let (data, sentinel) = connection_secrets::redis_session_credential_groups(config);
+            let owner = crate::session_credentials::current_credential_owner().unwrap_or_default();
+            if data && !db_config.redis_password_provided && db_config.password.is_empty() {
+                if let Some(password) = self.session_credentials.get(&owner, connection_id) {
+                    db_config.password = password;
+                    db_config.redis_password_provided = true;
+                }
+            }
+            if sentinel && !db_config.redis_sentinel_password_provided && db_config.redis_sentinel_password.is_empty() {
+                if let Some(password) = self.session_credentials.get_for_purpose(
+                    &owner,
+                    connection_id,
+                    connection_secrets::REDIS_SENTINEL_PASSWORD_KEY,
+                ) {
+                    db_config.redis_sentinel_password = password;
+                    db_config.redis_sentinel_password_provided = true;
+                }
+            }
+            return;
+        }
         if !config.save_password && db_config.password.is_empty() {
             let owner = crate::session_credentials::current_credential_owner().unwrap_or_default();
             if let Some(session_password) = self.session_credentials.get(&owner, connection_id) {
@@ -2147,10 +2372,75 @@ impl AppState {
         }
     }
 
+    pub fn invalidate_session_credentials_for_config_update(
+        &self,
+        previous: &ConnectionConfig,
+        config: &ConnectionConfig,
+    ) {
+        if connection_configs_session_credentials_compatible(previous, config) {
+            return;
+        }
+        if let Some((data, sentinel)) = redis_credential_group_changes(previous, config) {
+            self.session_credentials.clear_redis_groups(&config.id, data, sentinel);
+        } else {
+            self.session_credentials.clear_connection(&config.id);
+        }
+    }
+
+    pub fn promote_redis_session_credentials(
+        &self,
+        previous: &ConnectionConfig,
+        config: &mut ConnectionConfig,
+        owner: &str,
+    ) {
+        if config.db_type != DatabaseType::Redis || !config.save_password {
+            return;
+        }
+        let mut comparison = config.clone();
+        comparison.save_password = previous.save_password;
+        let Some((data_changed, sentinel_changed)) = redis_credential_group_changes(previous, &comparison) else {
+            return;
+        };
+        if !data_changed
+            && config.redis_auth_mode != Some(RedisAuthMode::None)
+            && !config.redis_password_provided
+            && config.password.is_empty()
+        {
+            if let Some(password) = self.session_credentials.get(owner, &config.id) {
+                config.password = password;
+                config.redis_password_provided = true;
+            }
+        }
+        if !sentinel_changed
+            && config.uses_redis_sentinel()
+            && config.redis_sentinel_auth_mode != Some(RedisAuthMode::None)
+            && !config.redis_sentinel_password_provided
+            && config.redis_sentinel_password.is_empty()
+        {
+            if let Some(password) = self.session_credentials.get_for_purpose(
+                owner,
+                &config.id,
+                connection_secrets::REDIS_SENTINEL_PASSWORD_KEY,
+            ) {
+                config.redis_sentinel_password = password;
+                config.redis_sentinel_password_provided = true;
+            }
+        }
+    }
+
     /// no-save 连接复用已有池时，若该池由"另一个 owner 会话"创建，则不应复用
     /// （否则会话 B 会直接使用会话 A 输入的临时密码建立的连接）。返回 `true`
     /// 表示需要销毁旧池、以当前 owner 的凭据重建。
     async fn pool_credential_owner_mismatch(&self, config: &ConnectionConfig, pool_key: &str) -> bool {
+        if config.db_type == DatabaseType::Redis {
+            return self
+                .connections
+                .read()
+                .await
+                .publications
+                .get(pool_key)
+                .is_some_and(|publication| !publication.redis_credential_owner_matches());
+        }
         if config.save_password {
             return false;
         }
@@ -2293,7 +2583,10 @@ impl AppState {
             connection_lifecycles: std::sync::Mutex::new(HashMap::new()),
             shared_resource_budgets: std::sync::Mutex::new(HashMap::new()),
             configs: RwLock::new(HashMap::new()),
+            persisted_connection_io: tokio::sync::Mutex::new(()),
+            password_retirement_runtimes: tokio::sync::Mutex::new(HashMap::new()),
             running_queries: RunningQueries::default(),
+            table_import_tasks: RunningQueries::default(),
             routine_operations: crate::schema::oracle_routines::RoutineOperationRegistry::default(),
             tunnels: Arc::new(TunnelManager::new(data_dir)),
             proxy_tunnels: Arc::new(ProxyTunnelManager::new()),
@@ -2664,16 +2957,18 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
+        let tunneled = config.has_effective_transport_layers();
         self.http_tunnels
             .with_connection_errors(host, port, |port| {
-                db::sqlserver::connect_with_port_explicit_and_init_script(
+                db::sqlserver::connect_with_transport_host_and_init_script(
                     host,
                     port,
-                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    config.sqlserver_port_explicit() || tunneled,
                     &config.username,
                     &config.password,
                     config.database.as_deref(),
                     config.url_params.as_deref(),
+                    tunneled.then_some(config.host.as_str()),
                     config.init_script.as_deref(),
                     connect_timeout,
                 )
@@ -2710,17 +3005,19 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
+        let tunneled = config.has_effective_transport_layers();
         let client = self
             .http_tunnels
             .with_connection_errors(host, port, |port| {
-                db::sqlserver::connect_with_port_explicit_and_init_script(
+                db::sqlserver::connect_with_transport_host_and_init_script(
                     host,
                     port,
-                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    config.sqlserver_port_explicit() || tunneled,
                     &config.username,
                     &config.password,
                     config.database.as_deref(),
                     config.url_params.as_deref(),
+                    tunneled.then_some(config.host.as_str()),
                     config.init_script.as_deref(),
                     connect_timeout,
                 )
@@ -2795,6 +3092,19 @@ impl AppState {
             None
         };
         let routing = self.pool_routing_control();
+        let owner = crate::session_credentials::current_credential_owner();
+        let mongo_binding =
+            if config.db_type == DatabaseType::MongoDb && matches!(&pool, PoolKind::MongoDb(_) | PoolKind::Agent(_)) {
+                match mongo_pool_binding(config, owner.as_deref()) {
+                    Ok(binding) => Some(binding),
+                    Err(error) => {
+                        routing.close_pool_with_timeout(pool_key, pool).await;
+                        return Err(error);
+                    }
+                }
+            } else {
+                None
+            };
         let transport_guard = if let Some(stamp) = transport {
             match crate::query::pl_debug::transport_publication_guard(self, &config.id, stamp).await {
                 Ok(guard) => Some(guard),
@@ -2808,30 +3118,30 @@ impl AppState {
         };
         let previous = loop {
             let mut connections = self.connections.write().await;
-            let attempt_guard = if connection_attempt.is_some() {
-                match self.connection_attempts.try_read() {
-                    Ok(attempts) => Some(attempts),
-                    Err(_) => {
-                        drop(connections);
-                        tokio::task::yield_now().await;
-                        continue;
-                    }
+            let attempt_guard = match self.connection_attempts.try_read() {
+                Ok(attempts) => attempts,
+                Err(_) => {
+                    drop(connections);
+                    tokio::task::yield_now().await;
+                    continue;
                 }
-            } else {
-                None
             };
-            if connection_attempt.is_some_and(|expected| {
-                attempt_guard
-                    .as_ref()
-                    .and_then(|attempts| attempts.get(&config.id))
-                    .map(|attempt| attempt.server_attempt)
-                    != Some(expected)
-            }) {
+            let current_attempt = attempt_guard.get(&config.id);
+            let attempt_error = match connection_attempt {
+                Some(expected) if current_attempt.map(|attempt| attempt.server_attempt) != Some(expected) => {
+                    Some("Connection attempt was superseded by a newer attempt")
+                }
+                None if current_attempt.is_some_and(|attempt| attempt.desktop_user_closed) => {
+                    Some(CONNECTION_CLOSED_BY_USER)
+                }
+                _ => None,
+            };
+            if let Some(error) = attempt_error {
                 drop(attempt_guard);
                 drop(connections);
                 drop(transport_guard);
                 routing.close_pool_with_timeout(pool_key, pool).await;
-                return Err("Connection attempt was superseded by a newer attempt".into());
+                return Err(error.into());
             }
             let same_transport = transport.is_none_or(|stamp| {
                 connections
@@ -2842,14 +3152,22 @@ impl AppState {
             });
             if keep_existing
                 && same_transport
+                && connections
+                    .publications
+                    .get(&pool_key)
+                    .is_some_and(|published| published.mongo_binding == mongo_binding)
                 && connections.get(&pool_key).is_some_and(PoolKind::is_available_for_routing)
+                && connections
+                    .publications
+                    .get(&pool_key)
+                    .is_some_and(|publication| publication.redis_credential_owner.is_none())
             {
                 // A concurrent request published this key while our candidate was connecting.
                 // Replacing it would close a pool other requests may already be using.
                 if let Some(publication) = connections.publications.get_mut(&pool_key) {
                     if let Some(stamp) = transport.filter(|_| publication.transport.is_some()) {
                         crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
-                        publication.identity = Arc::new(());
+                        publication.identity = uuid::Uuid::new_v4();
                         publication.transport = Some(stamp.clone());
                     }
                 }
@@ -2877,20 +3195,35 @@ impl AppState {
             // detach on these pools was able to tear down the shared agent runtime
             // (and any open TX) when close timed out — skip probes for them.
             let skip_keepalive = pool_key.contains(":session:manual-txn-");
+            if let Some(stamp) = transport {
+                crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
+            }
+            let previous = connections.insert_with_binding(pool_key.clone(), pool, transport.cloned(), mongo_binding);
+            let publication = connections.publications.get_mut(&pool_key).expect("new pool publication");
+            if config.db_type == DatabaseType::Redis && uses_owner_scoped_connection_pool(config) {
+                publication.redis_credential_owner = Some(owner.as_deref().unwrap_or_default().to_owned());
+            }
+            publication.oracle_connect_variant =
+                OracleConnectVariant::from_config(config, config.effective_database().unwrap_or(""));
+            publication.oracle_connect_attempt = connection_attempt;
+            // Publish the owner before releasing the routing lock. Closing the
+            // previous handle must never overwrite the new owner's mark.
+            if let Some(owner) = owner.as_deref().filter(|owner| !owner.is_empty() && !config.save_password && config.db_type != DatabaseType::Redis) {
+                self.session_credentials.record_pool_owner(&pool_key, owner);
+            } else {
+                self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));
+            }
+            let publication = connections.publications[&pool_key].clone();
             if !skip_keepalive {
                 self.start_keepalive_task(
                     &pool_key,
-                    &pool,
+                    &connections[&pool_key],
                     config,
+                    &publication,
                     #[cfg(feature = "mq-admin")]
                     mq_keepalive_adapter.clone(),
                 );
             }
-            if let Some(stamp) = transport {
-                crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
-            }
-            let previous = connections.insert_with_transport(pool_key.clone(), pool, transport.cloned());
-            let publication = connections.publications[&pool_key].clone();
             break Ok((previous, publication, false));
         };
         drop(transport_guard);
@@ -2927,14 +3260,6 @@ impl AppState {
             self.touch_pool_activity(&pool_key).await;
             return Ok(ConnectionPoolReceipt { pool_key, publication });
         }
-        // 记录 no-save 池由哪个 owner 会话创建，供多会话复用判定使用
-        // （见 pool_credential_owner_mismatch）。已保存密码连接始终共享池，不记录。
-        if !config.save_password {
-            let owner = crate::session_credentials::current_credential_owner().unwrap_or_default();
-            if !owner.is_empty() {
-                self.session_credentials.record_pool_owner(&pool_key, &owner);
-            }
-        }
         Ok(ConnectionPoolReceipt { pool_key, publication })
     }
 
@@ -2956,9 +3281,17 @@ impl AppState {
         pool: PoolKind,
         config: &ConnectionConfig,
     ) -> Result<(), String> {
-        self.insert_connection_pool_inner(pool_key, pool, config, true, config.save_password, None, None)
-            .await
-            .map(|_| ())
+        self.insert_connection_pool_inner(
+            pool_key,
+            pool,
+            config,
+            true,
+            !uses_owner_scoped_connection_pool(config),
+            None,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn publish_created_pool_with_transport(
@@ -2969,9 +3302,20 @@ impl AppState {
         transport: &ConnectionTransportStamp,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
-        // A no-save pool records its credential owner only after publication, so an existing
-        // pool cannot be proven to belong to the current session here. Keep replacing it.
-        let keep_existing = config.save_password;
+        // A pool already published under this key can belong to a different
+        // credential owner. A session-scoped candidate must replace it.
+        let keep_existing = !uses_owner_scoped_connection_pool(config);
+        // An implicit Web Redis reconnect can replace a pool without entering
+        // the connect route. Serialize its publication with the guarded close.
+        let _mutation = if config.db_type == DatabaseType::Redis
+            && !keep_existing
+            && connection_attempt.is_none()
+            && crate::session_credentials::current_credential_owner().is_some()
+        {
+            Some(self.lock_connection_mutation(&config.id).await)
+        } else {
+            None
+        };
         self.insert_connection_pool_inner(
             pool_key,
             pool,
@@ -2994,9 +3338,160 @@ impl AppState {
         client_attempt: Option<u64>,
     ) -> u64 {
         let mut attempts = self.connection_attempts.write().await;
-        let next = attempts.get(connection_id).map(|state| state.server_attempt).unwrap_or(0).wrapping_add(1);
-        attempts.insert(connection_id.to_string(), ConnectionAttemptState { server_attempt: next, client_attempt });
-        next
+        let current = attempts.entry(connection_id.to_string()).or_default();
+        current.client_attempt = client_attempt;
+        current.web_reservation = None;
+        current.web_attempt = None;
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        current.server_attempt
+    }
+
+    pub async fn reserve_web_connection_attempt(&self, connection_id: &str, owner: &str) -> uuid::Uuid {
+        let mut attempts = self.connection_attempts.write().await;
+        let receipt = uuid::Uuid::new_v4();
+        // A reservation makes older requests stale without changing the live pool.
+        attempts.entry(connection_id.to_owned()).or_default().web_reservation =
+            Some(WebConnectionAttempt { receipt, owner: owner.to_owned() });
+        receipt
+    }
+
+    pub async fn ensure_web_connection_attempt_reserved(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+        owner: &str,
+    ) -> Result<(), String> {
+        let attempts = self.connection_attempts.read().await;
+        if attempts
+            .get(connection_id)
+            .and_then(|state| state.web_reservation.as_ref())
+            .is_some_and(|reservation| reservation.matches(receipt, owner))
+        {
+            Ok(())
+        } else {
+            Err("Connection attempt was superseded by a newer attempt".into())
+        }
+    }
+
+    pub async fn begin_web_connection_attempt(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+        owner: &str,
+    ) -> Result<u64, String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let superseded = || "Connection attempt was superseded by a newer attempt".to_owned();
+        let current = attempts.get_mut(connection_id).ok_or_else(superseded)?;
+        let reservation = current
+            .web_reservation
+            .as_ref()
+            .filter(|reservation| reservation.matches(receipt, owner))
+            .ok_or_else(superseded)?;
+        current.web_attempt = Some(reservation.clone());
+        current.client_attempt = None;
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        Ok(current.server_attempt)
+    }
+
+    pub async fn web_connection_attempt_receipt(&self, connection_id: &str, owner: &str) -> Option<uuid::Uuid> {
+        let attempts = self.connection_attempts.read().await;
+        attempts
+            .get(connection_id)?
+            .web_attempt
+            .as_ref()
+            .filter(|attempt| attempt.owner == owner)
+            .map(|attempt| attempt.receipt)
+    }
+
+    pub async fn cancel_web_connection_reservation(&self, connection_id: &str, receipt: uuid::Uuid, owner: &str) {
+        let mut attempts = self.connection_attempts.write().await;
+        if let Some(current) = attempts.get_mut(connection_id).filter(|state| {
+            state.web_reservation.as_ref().is_some_and(|reservation| reservation.matches(receipt, owner))
+        }) {
+            current.web_reservation = None;
+        }
+    }
+
+    pub async fn supersede_active_web_connection_attempt(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+        owner: &str,
+    ) -> bool {
+        let mut attempts = self.connection_attempts.write().await;
+        let Some(current) = attempts.get_mut(connection_id) else {
+            return false;
+        };
+        if !current.web_attempt.as_ref().is_some_and(|attempt| attempt.matches(receipt, owner)) {
+            return false;
+        }
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        true
+    }
+
+    pub async fn finish_web_connection_close(&self, connection_id: &str, receipt: uuid::Uuid, owner: &str) {
+        let mut attempts = self.connection_attempts.write().await;
+        if let Some(current) = attempts
+            .get_mut(connection_id)
+            .filter(|state| state.web_attempt.as_ref().is_some_and(|attempt| attempt.matches(receipt, owner)))
+        {
+            current.web_attempt = None;
+        }
+    }
+
+    pub async fn begin_desktop_connection_attempt(
+        &self,
+        connection_id: &str,
+        client_attempt: Option<u64>,
+        automatic: bool,
+    ) -> Result<u64, String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let current = attempts.entry(connection_id.to_string()).or_default();
+        if automatic && current.desktop_user_closed {
+            return Err(CONNECTION_CLOSED_BY_USER.into());
+        }
+        if let Some(client) = client_attempt {
+            if current.desktop_attempt_watermark.is_some_and(|watermark| {
+                client < watermark || (client == watermark && current.client_attempt != Some(client))
+            }) {
+                return Err("Connection attempt was superseded by a newer attempt".into());
+            }
+            current.desktop_attempt_watermark = Some(client);
+        }
+        current.client_attempt = client_attempt;
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        Ok(current.server_attempt)
+    }
+
+    pub async fn finish_desktop_connection_attempt(&self, connection_id: &str, attempt: u64) -> Result<(), String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let Some(current) = attempts.get_mut(connection_id).filter(|current| current.server_attempt == attempt) else {
+            return Err("Connection attempt was superseded by a newer attempt".into());
+        };
+        current.desktop_user_closed = false;
+        Ok(())
+    }
+
+    pub async fn supersede_connection_attempt_for_desktop_close(
+        &self,
+        connection_id: &str,
+        client_attempt: Option<u64>,
+        request_attempt: Option<u64>,
+    ) -> bool {
+        let mut attempts = self.connection_attempts.write().await;
+        let current = attempts.entry(connection_id.to_string()).or_default();
+        let stale_client = client_attempt.is_some() && client_attempt != current.client_attempt;
+        let stale_request = request_attempt
+            .zip(current.desktop_attempt_watermark)
+            .is_some_and(|(request, watermark)| request < watermark);
+        if stale_client || stale_request {
+            return false;
+        }
+        current.desktop_attempt_watermark = request_attempt.or(current.desktop_attempt_watermark);
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        current.client_attempt = None;
+        current.desktop_user_closed = true;
+        true
     }
 
     pub async fn supersede_connection_attempt(&self, connection_id: &str) {
@@ -3009,16 +3504,14 @@ impl AppState {
         client_attempt: u64,
     ) -> bool {
         let mut attempts = self.connection_attempts.write().await;
-        let Some(current) = attempts.get(connection_id).copied() else {
+        let Some(current) = attempts.get_mut(connection_id) else {
             return false;
         };
         if current.client_attempt != Some(client_attempt) {
             return false;
         }
-        attempts.insert(
-            connection_id.to_string(),
-            ConnectionAttemptState { server_attempt: current.server_attempt.wrapping_add(1), client_attempt: None },
-        );
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        current.client_attempt = None;
         true
     }
 
@@ -3039,6 +3532,44 @@ impl AppState {
         } else {
             Err("Connection attempt was superseded by a newer attempt".to_string())
         }
+    }
+
+    pub async fn remember_oracle_connect_variant(
+        &self,
+        config: &ConnectionConfig,
+        attempt: u64,
+        receipt: &ConnectionPoolReceipt,
+    ) -> Result<Option<OracleConnectVariant>, String> {
+        let Some(variant) = receipt.oracle_connect_variant() else {
+            return Ok(None);
+        };
+        // Adopting an existing pool can keep a session from a different request and credential snapshot.
+        if receipt.publication.oracle_connect_attempt != Some(attempt) {
+            return Ok(None);
+        }
+        let attempts = self.connection_attempts.read().await;
+        if attempts.get(&config.id).map(|state| state.server_attempt) != Some(attempt) {
+            return Ok(None);
+        }
+        let connections = self.connections.read().await;
+        if !connections.publications.get(&receipt.pool_key).is_some_and(|current| current.is_same(&receipt.publication))
+        {
+            return Ok(None);
+        }
+        let saved = self.storage.save_oracle_connect_variant(config, variant).await?;
+        drop(connections);
+        if saved {
+            if let Some(current) = self
+                .configs
+                .write()
+                .await
+                .get_mut(&config.id)
+                .filter(|current| oracle_connection_identity_matches(current, config))
+            {
+                current.oracle_connection_type = Some(variant.as_config_value().to_string());
+            }
+        }
+        Ok(saved.then_some(variant))
     }
 
     pub async fn insert_connection_pool_for_attempt(
@@ -3064,23 +3595,203 @@ impl AppState {
         pool: PoolKind,
         config: &ConnectionConfig,
         transport: &ConnectionTransportStamp,
-    ) -> Result<(), String> {
+    ) -> Result<ConnectionPoolReceipt, String> {
         if let Err(error) = self.ensure_current_connection_attempt(connection_id, Some(attempt)).await {
             self.pool_routing_control().close_pool_with_timeout(pool_key, pool).await;
             return Err(error);
         }
-        self.insert_connection_pool_inner(pool_key, pool, config, true, false, Some(transport), Some(attempt))
-            .await
-            .map(|_| ())
+        self.insert_connection_pool_inner(pool_key, pool, config, true, false, Some(transport), Some(attempt)).await
     }
 
     pub async fn discard_connection_pool_receipt(&self, receipt: &ConnectionPoolReceipt) {
         self.remove_stale_pool_if_current(&receipt.pool_key, &receipt.publication).await;
     }
 
+    pub async fn prepare_password_retirement(
+        &self,
+        connection_id: &str,
+        credential_proof: Option<&str>,
+        owner: &str,
+        desktop: bool,
+    ) -> Result<uuid::Uuid, String> {
+        let _mutation = self.lock_connection_mutation(connection_id).await;
+        let runtime_config = self.configs.read().await.get(connection_id).cloned();
+        if let Some(proof) = credential_proof {
+            self.storage.verify_password_retirement_proof(connection_id, proof).await?;
+        } else {
+            self.verify_one_time_password_scope(connection_id, owner, desktop).await?;
+        }
+        let server_attempt =
+            self.connection_attempts.read().await.get(connection_id).map(|attempt| attempt.server_attempt);
+        let pools = self
+            .connections
+            .read()
+            .await
+            .publications
+            .iter()
+            .filter_map(|(key, publication)| {
+                let owner_matches = publication.redis_credential_owner.as_deref().is_none_or(|stored| stored == owner)
+                    && (!self.session_credentials.has_pool_owner(key)
+                        || !self.session_credentials.pool_owner_mismatch(key, owner));
+                (owner_matches && pool_key_belongs_to_connection(key, connection_id))
+                    .then(|| ConnectionPoolReceipt { pool_key: key.clone(), publication: publication.clone() })
+            })
+            .collect();
+        let credential = self.session_credentials.current_write_token(owner, connection_id);
+        let workload_pool_key = runtime_config.as_ref().map(|config| {
+            let base = base_pool_key_for_config(Some(config), connection_id, None, None, false);
+            pool_key_for_session_role(Some(config), base, None, AgentSessionRole::Workload)
+        });
+        let receipt = uuid::Uuid::new_v4();
+        let mut runtimes = self.password_retirement_runtimes.lock().await;
+        runtimes.retain(|_, previous| previous.captured_at.elapsed() < Duration::from_secs(300));
+        runtimes.insert(
+            receipt,
+            PasswordRetirementRuntime {
+                connection_id: connection_id.to_owned(),
+                owner: owner.to_owned(),
+                captured_at: Instant::now(),
+                server_attempt,
+                credential_revision: credential_proof.map(str::to_owned),
+                workload_pool_key,
+                dispatch_started: false,
+                pools,
+                credential,
+            },
+        );
+        Ok(receipt)
+    }
+
+    pub async fn bind_web_one_time_connection_owner(&self, id: &str, owner: &str) -> Result<(), String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let attempt = attempts.entry(id.to_owned()).or_default();
+        if attempt.web_one_time_owner.as_deref().is_some_and(|recorded| recorded != owner) {
+            return Err(crate::storage::CONNECTION_EDIT_CONFLICT.to_owned());
+        }
+        attempt.web_one_time_owner = Some(owner.to_owned());
+        Ok(())
+    }
+
+    async fn verify_one_time_password_scope(&self, id: &str, owner: &str, desktop: bool) -> Result<(), String> {
+        let one_time = self.configs.read().await.get(id).is_some_and(|config| config.one_time);
+        let owned_attempt = self.connection_attempts.read().await.get(id).is_some_and(|attempt| {
+            attempt.server_attempt != 0
+                && (desktop || (!owner.is_empty() && attempt.web_one_time_owner.as_deref() == Some(owner)))
+        });
+        if !one_time || !owned_attempt || self.storage.connection_has_saved_row(id).await? {
+            return Err(crate::storage::CONNECTION_EDIT_CONFLICT.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn admit_prepared_password_change(
+        &self,
+        id: &str,
+        owner: &str,
+        desktop: bool,
+        receipt: uuid::Uuid,
+    ) -> Result<(String, PoolKind), String> {
+        let conflict = || crate::storage::CONNECTION_EDIT_CONFLICT.to_owned();
+        let mut scopes = self.password_retirement_runtimes.lock().await;
+        let scope = scopes
+            .get_mut(&receipt)
+            .filter(|scope| {
+                scope.connection_id == id
+                    && scope.owner == owner
+                    && !scope.dispatch_started
+                    && scope.captured_at.elapsed() < Duration::from_secs(300)
+            })
+            .ok_or_else(conflict)?;
+        if let Some(proof) = &scope.credential_revision {
+            self.storage.verify_password_retirement_proof(id, proof).await?;
+        } else {
+            self.verify_one_time_password_scope(id, owner, desktop).await?;
+        }
+        let current_attempt = self.connection_attempts.read().await.get(id).map(|attempt| attempt.server_attempt);
+        if current_attempt != scope.server_attempt {
+            return Err(conflict());
+        }
+        let key = scope.workload_pool_key.as_ref().ok_or_else(conflict)?;
+        let pool = scope.pools.iter().find(|pool| pool.pool_key == *key).ok_or_else(conflict)?;
+        let captured = self.pool_handle_for_receipt(pool).await.ok_or_else(conflict)?;
+        scope.dispatch_started = true;
+        Ok((key.clone(), captured))
+    }
+
+    pub async fn retire_connection_password(
+        &self,
+        request: &dbx_types::models::connection::PasswordRetirementRequest,
+        owner: &str,
+        desktop: bool,
+    ) -> Result<(dbx_types::models::connection::ConnectionResponse, bool), String> {
+        let conflict = || crate::storage::CONNECTION_EDIT_CONFLICT.to_owned();
+        let _mutation = self.lock_connection_mutation(&request.id).await;
+        let ephemeral = request.proof.credential_revision.is_none();
+        if ephemeral {
+            self.verify_one_time_password_scope(&request.id, owner, desktop).await?;
+        }
+        let connection = if let Some(proof) = &request.proof.credential_revision {
+            Some(self.storage.retire_saved_connection_password(&request.id, proof).await?)
+        } else {
+            None
+        };
+        let captured = if let Some(receipt) = request.proof.runtime_receipt {
+            let mut runtimes = self.password_retirement_runtimes.lock().await;
+            if runtimes.get(&receipt).is_some_and(|runtime| {
+                runtime.connection_id == request.id
+                    && runtime.owner == owner
+                    && runtime.captured_at.elapsed() < Duration::from_secs(300)
+                    && runtime.credential_revision.is_none() == ephemeral
+                    && (!ephemeral || runtime.dispatch_started)
+            }) {
+                runtimes.remove(&receipt)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(captured) = captured else {
+            return connection.map(|connection| (connection, false)).ok_or_else(conflict);
+        };
+        if let Some(credential) = &captured.credential {
+            self.session_credentials.remove_if_current(credential);
+        }
+        let current_attempt =
+            self.connection_attempts.read().await.get(&request.id).map(|attempt| attempt.server_attempt);
+        if current_attempt != captured.server_attempt {
+            return connection.map(|connection| (connection, false)).ok_or_else(conflict);
+        }
+        let connection = if let Some(connection) = connection {
+            connection
+        } else {
+            let mut config = self.configs.read().await.get(&request.id).cloned().ok_or_else(conflict)?;
+            config.save_password = false;
+            config.password.clear();
+            dbx_types::models::connection::ConnectionResponse::from_config(config)
+        };
+
+        // Preserve runtime configuration published by unrelated paths. Only
+        // clear the login password fields on the matching live target.
+        if let Some(runtime) = self.configs.write().await.get_mut(&request.id) {
+            let mut updated = runtime.clone();
+            updated.save_password = false;
+            updated.password.clear();
+            if connection_password_retirement_context(updated)
+                == connection_password_retirement_context(connection.config.clone())
+            {
+                runtime.save_password = false;
+                runtime.password.clear();
+            }
+        }
+        futures::future::join_all(captured.pools.iter().map(|pool| self.discard_connection_pool_receipt(pool))).await;
+        Ok((connection, true))
+    }
+
     pub async fn pool_handle_for_receipt(&self, receipt: &ConnectionPoolReceipt) -> Option<PoolKind> {
         let current = self.pool_publication_snapshot(&receipt.pool_key).await?;
-        current.publication.is_same(&receipt.publication).then_some(current.pool)
+        (current.publication.is_same(&receipt.publication) && current.publication.redis_credential_owner_matches())
+            .then_some(current.pool)
     }
 
     async fn discard_stale_connection_attempt_pool(
@@ -3103,6 +3814,7 @@ impl AppState {
         pool_key: &str,
         pool: &PoolKind,
         config: &ConnectionConfig,
+        publication: &PoolPublication,
         #[cfg(feature = "mq-admin")] mq_adapter: Option<std::sync::Arc<dyn crate::mq::port::MessageQueueAdmin>>,
     ) {
         let interval_secs = config.keepalive_interval_secs;
@@ -3139,9 +3851,11 @@ impl AppState {
         #[cfg(not(feature = "mq-admin"))]
         let timeout = Duration::from_secs(config.effective_connect_timeout_secs().max(1));
         let routing = self.pool_routing_control();
-        let connections = self.connections.clone();
         let running_queries = self.running_queries.clone();
         let liveness = self.connection_liveness.clone();
+        let publication = publication.clone();
+        let storage = self.storage.clone();
+        let one_time = config.one_time;
         // Liveness is keyed by connection, not by pool: pool keys are per session/role/
         // database derived, so only the connection id identifies "this connection is gone".
         let connection_id = config.id.clone();
@@ -3164,8 +3878,8 @@ impl AppState {
 
                 if let Some(target) = target.as_mut() {
                     let result = tokio::time::timeout(timeout, ping_keepalive_target(target, timeout)).await;
-                    match result {
-                        Ok(Ok(())) => {}
+                    let (failure_kind, replace_runtime) = match result {
+                        Ok(Ok(())) => continue,
                         Ok(Err(err)) => {
                             if !keepalive_failure_proves_pool_dead(&err.to_string()) {
                                 log::debug!(
@@ -3174,77 +3888,39 @@ impl AppState {
                                 continue;
                             }
                             log::warn!("Connection keepalive failed for '{key}': {err}; invalidating pool");
-                            let replace_runtime =
-                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime);
-                            // PoolKind::MessageQueue is a unit marker, so matches_pool cannot
-                            // Arc::ptr_eq. Identity-check the registry adapter before teardown.
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // Only a pool we actually detached may report liveness loss; a
-                            // probe failure on an already-replaced pool must not.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
+                            (
                                 ConnectionLivenessFailureKind::ProbeFailed,
-                                replace_runtime,
+                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime),
                             )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
-                            break;
                         }
                         Err(_) => {
                             log::warn!(
                                 "Connection keepalive timed out for '{key}' after {}s; invalidating pool",
                                 timeout.as_secs()
                             );
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive timeout for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // The pool is torn down either way, so a timed-out probe is reported
-                            // too: staying silent would keep the sidebar claiming the connection
-                            // is usable.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
-                                ConnectionLivenessFailureKind::TimedOut,
-                                false,
-                            )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
+                            (ConnectionLivenessFailureKind::TimedOut, false)
+                        }
+                    };
+                    let eligible_for_web = !one_time && storage.has_shared_saved_connection(&connection_id).await.unwrap_or(false);
+                    let drain = KeepaliveDrain { connection_id: &connection_id, publication: &publication, liveness: &liveness, eligible_for_web };
+                    // PoolKind::MessageQueue is a unit marker; also check the live adapter before teardown.
+                    #[cfg(feature = "mq-admin")]
+                    if let KeepaliveTarget::MessageQueue(adapter) = target {
+                        if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
+                            log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
                             break;
                         }
                     }
+                    #[cfg(feature = "mq-admin")]
+                    let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
+                    let detached = detach_and_report_keepalive_loss(&routing, &key, target, &drain, failure_kind, replace_runtime).await;
+                    #[cfg(feature = "mq-admin")]
+                    if detached && drop_mq {
+                        mq_registry.drop_connection(&mq_connection_id).await;
+                    }
+                    #[cfg(not(feature = "mq-admin"))]
+                    let _ = detached;
+                    break;
                 }
             }
         });
@@ -3425,6 +4101,22 @@ impl AppState {
 
     pub async fn get_or_create_pool(&self, connection_id: &str, database: Option<&str>) -> Result<String, String> {
         self.get_or_create_pool_for_session(connection_id, database, None).await
+    }
+
+    pub async fn get_or_create_pool_with_receipt(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+    ) -> Result<ConnectionPoolReceipt, String> {
+        self.get_or_create_pool_for_session_inner_with_receipt(
+            connection_id,
+            database,
+            None,
+            None,
+            AgentSessionRole::Workload,
+            None,
+        )
+        .await
     }
 
     pub async fn get_or_create_pool_with_catalog(
@@ -3638,6 +4330,9 @@ impl AppState {
     ) -> Result<PreparedConnectionRuntime, ConnectionPreparationFailure> {
         let mut db_config = database_connection_config_with_catalog(config, database, catalog);
         self.apply_session_credential(config, &mut db_config, connection_id);
+        if db_config.db_type == DatabaseType::Redis {
+            db::redis_driver::validate_redis_credentials(&db_config)?;
+        }
         validate_h2_file_connection(&db_config)?;
         self.ensure_current_connection_attempt(connection_id, connection_attempt).await?;
         let plan = self.prepare_connection_transport_with_claimant(connection_id, &db_config, claimant).await?;
@@ -3839,6 +4534,19 @@ impl AppState {
         session_role: AgentSessionRole,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
+        let connection_attempt = match connection_attempt {
+            Some(attempt) => Some(attempt),
+            None => {
+                let attempts = self.connection_attempts.read().await;
+                let current = attempts.get(connection_id);
+                if current.is_some_and(|attempt| attempt.desktop_user_closed) {
+                    return Err(CONNECTION_CLOSED_BY_USER.into());
+                }
+                current
+                    .filter(|attempt| attempt.desktop_attempt_watermark.is_some())
+                    .map(|attempt| attempt.server_attempt)
+            }
+        };
         let config = {
             let configs = self.configs.read().await;
             configs.get(connection_id).ok_or("Connection config not found")?.clone()
@@ -3850,10 +4558,17 @@ impl AppState {
 
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);
         let pool_key = pool_key_for_session_role(Some(&config), base_pool_key.clone(), client_session_id, session_role);
+        if config.db_type == DatabaseType::Redis && config.save_password && uses_owner_scoped_connection_pool(&config) {
+            // A different owner cannot use or displace a pool before providing
+            // their own missing credential groups.
+            let mut credentials = config.clone();
+            self.apply_session_credential(&config, &mut credentials, connection_id);
+            db::redis_driver::validate_redis_credentials(&credentials)?;
+        }
 
         loop {
             self.wait_for_pool_drain(&pool_key).await;
-            if self.pool_handle(&pool_key).await.is_some() {
+            if self.connections.read().await.contains_key(&pool_key) {
                 if self.remove_pool_if_duckdb_isolation_mismatch(&pool_key).await {
                     // Recreate below using the current DuckDB isolation mode.
                 } else if self.pool_credential_owner_mismatch(&config, &pool_key).await {
@@ -3865,6 +4580,9 @@ impl AppState {
                     let Some(current) = self.pool_publication_snapshot(&pool_key).await else {
                         continue;
                     };
+                    if !current.publication.redis_credential_owner_matches() {
+                        continue;
+                    }
                     self.ensure_current_connection_attempt(connection_id, connection_attempt).await?;
                     self.touch_pool_activity(&pool_key).await;
                     return Ok(ConnectionPoolReceipt { pool_key, publication: current.publication });
@@ -3874,7 +4592,7 @@ impl AppState {
             // A reclaim may have removed the pool after the first drain check. Wait
             // for its confirmed close or rollback before deciding to create a new one.
             self.wait_for_pool_drain(&pool_key).await;
-            if self.pool_handle(&pool_key).await.is_some() {
+            if self.connections.read().await.contains_key(&pool_key) {
                 continue;
             }
             break;
@@ -3889,6 +4607,7 @@ impl AppState {
         let runtime_proxy = endpoint.proxy;
         let idle_timeout = std::time::Duration::from_secs(db_config.idle_timeout_secs);
         let mysql_pool_max_connections = mysql_pool_max_connections_for_session(client_session_id);
+        let mut fallback_oracle_config = None;
         let pool_result = async {
         let pool = match db_config.db_type {
             DatabaseType::Mysql => {
@@ -4411,6 +5130,7 @@ impl AppState {
                                         .await
                                     {
                                         Ok(client) => {
+                                            fallback_oracle_config = Some(alternate_config);
                                             connected = Some(client);
                                             break;
                                         }
@@ -4487,6 +5207,7 @@ impl AppState {
                                     .await
                                 {
                                     Ok(_) => {
+                                        fallback_oracle_config = Some(alternate_config);
                                         connected = true;
                                         break;
                                     }
@@ -4633,7 +5354,11 @@ impl AppState {
             .publish_created_pool_with_transport(
                 pool_key.clone(),
                 pool,
-                &db_config,
+                if config.db_type == DatabaseType::Redis {
+                    &config
+                } else {
+                    fallback_oracle_config.as_ref().unwrap_or(&db_config)
+                },
                 &transport_stamp,
                 connection_attempt,
             )
@@ -5477,9 +6202,9 @@ impl AppState {
             return db::redis_driver::connect_sentinel(config).await;
         }
 
-        let result = async {
+        let connect_timeout = Duration::from_secs(config.effective_connect_timeout_secs());
+        let result = tokio::time::timeout(connect_timeout, async {
             let sentinel_nodes = db::redis_driver::redis_sentinel_node_endpoints(config)?;
-            let connect_timeout = std::time::Duration::from_secs(config.effective_connect_timeout_secs());
             let layer_count = transport_layers.len();
             let mut last_error = None;
 
@@ -5504,25 +6229,28 @@ impl AppState {
                     }
                 };
 
-                let master =
-                    match db::redis_driver::discover_sentinel_master(config, "127.0.0.1", sentinel_local_port).await {
-                        Ok(master) => master,
-                        Err(err) => {
-                            last_error = Some(format!(
-                                "Redis Sentinel {}:{} master lookup failed: {err}",
-                                sentinel.host, sentinel.port
-                            ));
-                            db::transport_layer_tunnel::stop_transport_layers(
-                                &sentinel_tunnel_id,
-                                layer_count,
-                                &self.tunnels,
-                                &self.proxy_tunnels,
-                                &self.http_tunnels,
-                            )
-                            .await;
-                            continue;
+                let master = match db::redis_driver::discover_sentinel_master(config, "127.0.0.1", sentinel_local_port)
+                    .await
+                {
+                    Ok(master) => master,
+                    Err(err) => {
+                        let message =
+                            format!("Redis Sentinel {}:{} master lookup failed: {err}", sentinel.host, sentinel.port);
+                        if config.redis_sentinel_auth_mode.is_some() && err.is_authentication_rejection() {
+                            return Err(message);
                         }
-                    };
+                        last_error = Some(message);
+                        db::transport_layer_tunnel::stop_transport_layers(
+                            &sentinel_tunnel_id,
+                            layer_count,
+                            &self.tunnels,
+                            &self.proxy_tunnels,
+                            &self.http_tunnels,
+                        )
+                        .await;
+                        continue;
+                    }
+                };
 
                 let master_tunnel_id = redis_sentinel_transport_id(connection_id, "master", &master);
                 let master_local_port = match db::transport_layer_tunnel::start_transport_layers(
@@ -5554,15 +6282,22 @@ impl AppState {
                     }
                 };
 
-                match db::redis_driver::connect_standalone(config, "127.0.0.1", master_local_port, connect_timeout)
-                    .await
+                match db::redis_driver::connect_standalone_with_error_kind(
+                    config,
+                    "127.0.0.1",
+                    master_local_port,
+                    connect_timeout,
+                )
+                .await
                 {
                     Ok(con) => return Ok(con),
                     Err(err) => {
-                        last_error = Some(format!(
-                            "Redis Sentinel master {}:{} connection failed: {err}",
-                            master.host, master.port
-                        ));
+                        let message =
+                            format!("Redis Sentinel master {}:{} connection failed: {err}", master.host, master.port);
+                        if config.redis_auth_mode.is_some() && err.is_authentication_rejection() {
+                            return Err(message);
+                        }
+                        last_error = Some(message);
                         db::transport_layer_tunnel::stop_transport_layers(
                             &master_tunnel_id,
                             layer_count,
@@ -5584,8 +6319,9 @@ impl AppState {
             }
 
             Err(last_error.unwrap_or_else(|| "Redis Sentinel master discovery failed".to_string()))
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| Err(format!("Redis Sentinel connection timed out ({}s)", connect_timeout.as_secs())));
 
         if result.is_err() {
             let redis_sentinel_prefix = redis_sentinel_transport_prefix(connection_id);
@@ -5607,7 +6343,8 @@ impl AppState {
             return db::redis_driver::connect_cluster(config).await;
         }
 
-        let result = async {
+        let connect_timeout = Duration::from_secs(config.effective_connect_timeout_secs());
+        let result = tokio::time::timeout(connect_timeout, async {
             let seed_nodes = db::redis_driver::redis_cluster_seed_nodes(config)?;
             let seed_routes = self.redis_cluster_node_routes(connection_id, &transport_layers, &seed_nodes).await?;
             let (auth, slot_ranges) =
@@ -5616,8 +6353,9 @@ impl AppState {
             let node_routes = self.redis_cluster_node_routes(connection_id, &transport_layers, &master_nodes).await?;
 
             db::redis_driver::connect_routed_cluster(config, seed_routes, slot_ranges, node_routes, auth).await
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| Err(format!("Redis cluster connection timed out ({}s)", connect_timeout.as_secs())));
 
         if result.is_err() {
             let redis_cluster_prefix = redis_cluster_transport_prefix(connection_id);
@@ -6313,7 +7051,7 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true)
+                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true, None)
                                 .await;
                         }
                         Err(err) => {
@@ -6321,7 +7059,13 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), false)
+                                .detach_agent_pool_if_current(
+                                    pool_key,
+                                    &client,
+                                    Some(&checked.publication),
+                                    false,
+                                    None,
+                                )
                                 .await;
                         }
                     }
@@ -6694,7 +7438,7 @@ impl AppState {
         replace_agent_runtime: bool,
     ) -> bool {
         self.pool_routing_control()
-            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime)
+            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime, None)
             .await
     }
 
@@ -6724,7 +7468,12 @@ impl AppState {
         self.greenplum_capabilities.write().await.remove(&pool_key);
         self.mysql_preserved_transactions.write().await.remove(&pool_key);
         self.mysql_client_sessions.write().await.remove(&pool_key);
-        let removed = self.update_connection_pools(|connections| connections.remove(&pool_key)).await;
+        let removed = self
+            .update_connection_pools(|connections| {
+                self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));
+                connections.remove(&pool_key)
+            })
+            .await;
         Ok(removed.map(|pool| (pool_key, pool)))
     }
 
@@ -6746,8 +7495,54 @@ impl AppState {
         }
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
-        (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
+        (session.publication.is_same_pool(&snapshot.publication)
+            && session.database_verified
+            && session.database == database)
             .then_some(session.physical_connection_id)
+    }
+
+    pub(crate) async fn mysql_client_session_is_detached(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+        physical_connection_id: u32,
+        proven_sessionless: bool,
+    ) -> Result<bool, String> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await;
+        let sessions = self.mysql_client_sessions.read().await;
+        let detached = sessions.get(pool_key).is_some_and(|session| {
+            session.session_dependent
+                && (session.physical_connection_id != physical_connection_id
+                    || !snapshot.as_ref().is_some_and(|snapshot| {
+                        session.publication.is_same_pool(&snapshot.publication)
+                            && matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+                    }))
+        });
+        if detached && !proven_sessionless {
+            return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session contained state that may affect this SQL. This statement was not executed. Reconnect the tab to start a new session.".to_string());
+        }
+        Ok(detached)
+    }
+
+    pub(crate) async fn mark_mysql_client_session_dependent(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+        physical_connection_id: u32,
+    ) -> Result<(), String> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await;
+        let mut sessions = self.mysql_client_sessions.write().await;
+        if let Some(session) = sessions.get_mut(pool_key).filter(|session| {
+            session.physical_connection_id == physical_connection_id
+                && snapshot.as_ref().is_some_and(|snapshot| {
+                    session.publication.is_same_pool(&snapshot.publication)
+                        && matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+                })
+        }) {
+            session.session_dependent = true;
+            return Ok(());
+        }
+        Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session changed. This statement was not executed.".to_string())
     }
 
     pub(crate) async fn mysql_client_session_database_change(
@@ -6756,7 +7551,7 @@ impl AppState {
         pool: &db::mysql::MySqlPool,
         physical_connection_id: u32,
         database: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, Option<db::mysql::MysqlSessionSchema>), String> {
         let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("MYSQL_CLIENT_SESSION_LOST: The original MySQL session pool is no longer available. Session state and the transaction outcome cannot be assumed to have survived.")?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session pool was replaced. Session variables, temporary tables and the original transaction are no longer available on this connection.".to_string());
@@ -6764,7 +7559,10 @@ impl AppState {
         let mut sessions = self.mysql_client_sessions.write().await;
         if let Some(previous) = sessions.get(pool_key) {
             if !previous.publication.is_same_pool(&snapshot.publication) {
-                if self.mysql_preserved_transactions.read().await.contains(pool_key) {
+                if previous.session_dependent {
+                    return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was replaced. This statement was not executed.".to_string());
+                }
+                if previous.preserve_diagnostics || self.mysql_preserved_transactions.read().await.contains(pool_key) {
                     sessions.remove(pool_key);
                     drop(sessions);
                     self.clear_preserved_explicit_transaction(pool_key).await;
@@ -6786,13 +7584,20 @@ impl AppState {
                         publication: snapshot.publication,
                         physical_connection_id,
                         database: String::new(),
+                        database_verified: false,
+                        preserve_diagnostics: false,
+                        session_dependent: false,
+                        schema: None,
                     },
                 );
-                return Ok(!database.is_empty());
+                return Ok((!database.is_empty(), None));
             }
             if previous.physical_connection_id != physical_connection_id {
+                if previous.session_dependent {
+                    return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL connection was replaced. This statement was not executed.".to_string());
+                }
                 let has_transaction = self.mysql_preserved_transactions.read().await.contains(pool_key);
-                if !has_transaction {
+                if !has_transaction && !previous.preserve_diagnostics {
                     // The pool recycled the idle connection. Without an open
                     // transaction there is nothing that cannot be recovered:
                     // the caller re-issues USE to restore the database
@@ -6806,16 +7611,30 @@ impl AppState {
                             publication: snapshot.publication,
                             physical_connection_id,
                             database: String::new(),
+                            database_verified: false,
+                            preserve_diagnostics: false,
+                            session_dependent: false,
+                            schema: None,
                         },
                     );
-                    return Ok(!database.is_empty());
+                    return Ok((!database.is_empty(), None));
                 }
                 sessions.remove(pool_key);
                 drop(sessions);
                 self.clear_preserved_explicit_transaction(pool_key).await;
                 return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. The previous transaction outcome is unknown. This statement was not executed.".to_string());
             }
-            return Ok(previous.database != database && !database.is_empty());
+            let same_target = previous.database == database;
+            if same_target && !database.is_empty() && previous.preserve_diagnostics && previous.schema.is_none() {
+                return Err("MYSQL_SESSION_DATABASE_UNVERIFIED: Cannot verify the database after the previous SQL. This statement was not executed and the session diagnostics were preserved.".to_string());
+            }
+            let needs_selection = !database.is_empty() && (!same_target || !previous.database_verified);
+            let schema = if needs_selection && same_target && previous.preserve_diagnostics {
+                previous.schema.clone()
+            } else {
+                None
+            };
+            return Ok((needs_selection, schema));
         }
         sessions.insert(
             pool_key.to_string(),
@@ -6826,16 +7645,22 @@ impl AppState {
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
                 database: String::new(),
+                database_verified: false,
+                preserve_diagnostics: false,
+                session_dependent: false,
+                schema: None,
             },
         );
-        Ok(!database.is_empty())
+        Ok((!database.is_empty(), None))
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
+        selection: Option<(&str, Option<db::mysql::MysqlSessionSchema>)>,
+        may_change_database: bool,
+        preserve_diagnostics: bool,
     ) {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
@@ -6843,7 +7668,12 @@ impl AppState {
         }
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
             if session.publication.is_same_pool(&snapshot.publication) {
-                session.database = database.to_string();
+                if let Some((database, schema)) = selection {
+                    session.database = database.to_string();
+                    session.schema = schema;
+                }
+                session.database_verified = !may_change_database;
+                session.preserve_diagnostics = preserve_diagnostics;
             }
         }
     }
@@ -6937,14 +7767,13 @@ impl AppState {
                 _ => false,
             };
             if exclusively_idle {
-                let transport =
-                    connections.publications.get(pool_key).and_then(|publication| publication.transport.clone());
-                connections.remove(pool_key).map(|pool| (pool, transport))
+                let publication = connections.publications.get(pool_key).cloned();
+                connections.remove(pool_key).map(|pool| (pool, publication))
             } else {
                 None
             }
         };
-        let Some((pool, transport)) = removed else {
+        let Some((pool, publication)) = removed else {
             self.restart_agent_keepalive(pool_key).await;
             return false;
         };
@@ -6961,7 +7790,9 @@ impl AppState {
             }
             Err((pool, error)) => {
                 log::warn!("Failed to close reclaimed Agent pool '{pool_key}': {error}; restoring the pool");
-                self.restore_reclaimed_agent_pool(pool_key, pool, transport).await;
+                let transport = publication.as_ref().and_then(|publication| publication.transport.clone());
+                let mongo_binding = publication.and_then(|publication| publication.mongo_binding);
+                self.restore_reclaimed_agent_pool(pool_key, pool, transport, mongo_binding).await;
                 false
             }
         }
@@ -6972,17 +7803,15 @@ impl AppState {
             let configs = self.configs.read().await;
             config_for_pool_key(pool_key, &configs).cloned()
         };
-        let client = {
-            match self.pool_handle(pool_key).await.as_ref() {
-                Some(PoolKind::Agent(client)) => Some(client.clone()),
-                _ => None,
+        if let (Some(config), Some(snapshot)) = (config, self.pool_publication_snapshot(pool_key).await) {
+            if !matches!(&snapshot.pool, PoolKind::Agent(_)) {
+                return;
             }
-        };
-        if let (Some(config), Some(client)) = (config, client) {
             self.start_keepalive_task(
                 pool_key,
-                &PoolKind::Agent(client),
+                &snapshot.pool,
                 &config,
+                &snapshot.publication,
                 #[cfg(feature = "mq-admin")]
                 None,
             );
@@ -6994,6 +7823,7 @@ impl AppState {
         pool_key: &str,
         pool: PoolKind,
         transport: Option<ConnectionTransportStamp>,
+        mongo_binding: Option<[u8; 32]>,
     ) {
         let config = {
             let configs = self.configs.read().await;
@@ -7025,21 +7855,22 @@ impl AppState {
                 continue;
             };
             routing.stop_keepalive(pool_key);
+            if let Some(stamp) = &transport {
+                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
+            }
+            connections.insert_with_binding(pool_key.to_string(), pool, transport.clone(), mongo_binding);
             if let Some(config) = &config {
                 if !pool_key.contains(":session:manual-txn-") {
                     self.start_keepalive_task(
                         pool_key,
-                        &pool,
+                        &connections[pool_key],
                         config,
+                        &connections.publications[pool_key],
                         #[cfg(feature = "mq-admin")]
                         None,
                     );
                 }
             }
-            if let Some(stamp) = &transport {
-                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
-            }
-            connections.insert_with_transport(pool_key.to_string(), pool, transport.clone());
             activity.insert(pool_key.to_string(), PoolActivity::now());
             break;
         }
@@ -7977,7 +8808,7 @@ impl AppState {
         for (key, client, publication, replace_runtime) in failed_agent_checks {
             if self
                 .pool_routing_control()
-                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime)
+                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime, None)
                 .await
             {
                 if let Some(stamp) = publication.transport {
@@ -8282,6 +9113,9 @@ impl AppState {
 
     async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
+        let has_shared_config = self.configs.read().await.get(connection_id).is_some_and(|config| !config.one_time);
+        let eligible_for_web =
+            has_shared_config && self.storage.has_shared_saved_connection(connection_id).await.unwrap_or(false);
         let keys_to_remove: Vec<String> = self
             .connections
             .read()
@@ -8310,7 +9144,9 @@ impl AppState {
                 removed.push((key, pool));
             }
         }
-        drop(conns);
+        if !removed.is_empty() {
+            conns.publish_connection_drain(&self.connection_liveness, connection_id, eligible_for_web);
+        }
         removed
     }
 
@@ -8501,6 +9337,25 @@ fn keepalive_failure_proves_pool_dead(error: &str) -> bool {
     !crate::query::is_pool_saturation_error(error)
 }
 
+struct KeepaliveDrain<'a> {
+    connection_id: &'a str,
+    publication: &'a PoolPublication,
+    liveness: &'a tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+    eligible_for_web: bool,
+}
+
+impl KeepaliveDrain<'_> {
+    fn is_current(&self, pools: &ConnectionPoolRegistry, pool_key: &str) -> bool {
+        pools.publications.get(pool_key).is_some_and(|current| current.is_same_pool(self.publication))
+    }
+
+    fn publish_if_last(&self, pools: &mut ConnectionPoolRegistry) {
+        if !pools.keys().any(|key| pool_key_belongs_to_connection(key, self.connection_id)) {
+            pools.publish_connection_drain(self.liveness, self.connection_id, self.eligible_for_web);
+        }
+    }
+}
+
 /// Tells the shells that `connection_id` has no pools left, so the frontend can stop
 /// claiming the connection is connected (#4339).
 ///
@@ -8529,19 +9384,17 @@ async fn report_connection_liveness_lost(
 /// pool was already replaced) reports nothing: its result says nothing about the connection.
 async fn detach_and_report_keepalive_loss(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
-    liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
     pool_key: &str,
     target: &KeepaliveTarget,
-    connection_id: &str,
+    drain: &KeepaliveDrain<'_>,
     failure_kind: ConnectionLivenessFailureKind,
     replace_agent_runtime: bool,
 ) -> bool {
-    if !detach_keepalive_target_if_current(routing, connections, pool_key, target, replace_agent_runtime).await {
+    if !detach_keepalive_target_if_current(routing, pool_key, target, drain, replace_agent_runtime).await {
         log::debug!("Skipping stale keepalive {failure_kind:?} result for replaced pool '{pool_key}'");
         return false;
     }
-    report_connection_liveness_lost(connections, liveness, connection_id, failure_kind).await;
+    report_connection_liveness_lost(&routing.connections, drain.liveness, drain.connection_id, failure_kind).await;
     true
 }
 
@@ -8572,26 +9425,30 @@ async fn remove_keepalive_pool_if_current(
     connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
 ) -> Option<PoolKind> {
     let mut pools = connections.write().await;
-    if pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
-        pools.remove(pool_key)
-    } else {
-        None
+    if !drain.is_current(&pools, pool_key) || !pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
+        return None;
     }
+    let removed = pools.remove(pool_key)?;
+    drain.publish_if_last(&mut pools);
+    Some(removed)
 }
 
 async fn detach_keepalive_target_if_current(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
     replace_agent_runtime: bool,
 ) -> bool {
     if let KeepaliveTarget::Agent(expected) = target {
-        return routing.detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime).await;
+        return routing
+            .detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime, Some(drain))
+            .await;
     }
-    let Some(pool) = remove_keepalive_pool_if_current(connections, pool_key, target).await else {
+    let Some(pool) = remove_keepalive_pool_if_current(&routing.connections, pool_key, target, drain).await else {
         return false;
     };
     routing.finish_detach(vec![(pool_key.to_string(), pool)]).await;
@@ -8724,16 +9581,16 @@ async fn validate_external_driver_connection(
     if !session.is_available() {
         return Err("External driver session is unavailable".to_string());
     }
-    if driver_id != "jdbc" || session.has_in_flight_request() {
+    if driver_id != "jdbc" {
         return Ok(());
     }
     let params = serde_json::json!({
         "connection": config,
         "timeoutSecs": timeout.as_secs().saturating_sub(1).max(1),
     });
-    let probe = session.invoke_with_timeout::<serde_json::Value>("validateConnection", params, None);
+    let probe = session.invoke_if_idle::<serde_json::Value>("validateConnection", params);
     match tokio::time::timeout(timeout, probe).await {
-        Ok(Ok(verdict)) if verdict["valid"] == false => {
+        Ok(Ok(Some(verdict))) if verdict["valid"] == false => {
             Err(verdict["reason"].as_str().unwrap_or("External driver connection is not valid").to_string())
         }
         Ok(Ok(_)) => Ok(()),
@@ -9155,6 +10012,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     if !a.save_password && !b.save_password {
         a.password.clear();
         b.password.clear();
+        connection_secrets::clear_redis_transient_credentials(&mut a);
+        connection_secrets::clear_redis_transient_credentials(&mut b);
     }
     a == b
 }
@@ -9168,57 +10027,189 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
 /// scope and therefore do not change which account a transient password
 /// belongs to.
 pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
-    fn normalize(mut config: ConnectionConfig) -> ConnectionConfig {
-        normalize_rocketmq_runtime_credentials(&mut config);
-        config.name.clear();
-        config.note.clear();
-        config.driver_label = None;
-        config.default_schema = None;
-        config.visible_databases = None;
-        config.visible_schemas = None;
-        config.show_system_schemas = false;
-        config.sidebar_auto_load_all_tables = false;
-        config.show_database_links = None;
-        config.show_native_jobs = None;
-        config.show_user_admin = None;
-        config.color = None;
-        config.watermark = None;
-        config.docs_notes_path = None;
-        config.connect_timeout_secs = 0;
-        config.query_timeout_secs = 0;
-        config.idle_timeout_secs = 0;
-        config.keepalive_interval_secs = 0;
-        config.redis_key_filter = None;
-        config.redis_key_separator.clear();
-        config.redis_scan_page_size = None;
-        config.redis_database_aliases.clear();
-        config.one_time = false;
-        config.read_only = false;
-        config.is_production = false;
-        config.production_databases.clear();
-        config.database_info = None;
+    connection_session_credential_context(a.clone()) == connection_session_credential_context(b.clone())
+}
 
-        strip_mqtt_saved_topics(&mut config);
-        if config.db_type == DatabaseType::Nacos {
-            if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
-                external.remove("managedNamespaces");
-                external.remove("managed_namespaces");
-                if !config.save_password {
-                    for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
-                        if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
-                            auth.insert("password".to_string(), serde_json::Value::String(String::new()));
-                        }
+pub(crate) fn connection_password_retirement_context(config: ConnectionConfig) -> ConnectionConfig {
+    let mut config = connection_session_credential_context(config);
+    config.write_timeout_secs = 0;
+    config.idle_disconnect_secs = 0;
+    config.keepalive_interval_secs = 0;
+    config
+}
+
+fn connection_session_credential_context(mut config: ConnectionConfig) -> ConnectionConfig {
+    normalize_rocketmq_runtime_credentials(&mut config);
+    config.name.clear();
+    config.note.clear();
+    config.driver_label = None;
+    config.default_schema = None;
+    config.visible_databases = None;
+    config.visible_schemas = None;
+    config.show_system_schemas = false;
+    config.sidebar_auto_load_all_tables = false;
+    config.show_database_links = None;
+    config.show_native_jobs = None;
+    config.show_user_admin = None;
+    config.color = None;
+    config.watermark = None;
+    config.docs_notes_path = None;
+    config.connect_timeout_secs = 0;
+    config.query_timeout_secs = 0;
+    config.idle_timeout_secs = 0;
+    config.keepalive_interval_secs = 0;
+    config.redis_key_filter = None;
+    config.redis_key_separator.clear();
+    config.redis_scan_page_size = None;
+    config.redis_database_aliases.clear();
+    config.one_time = false;
+    config.read_only = false;
+    config.is_production = false;
+    config.production_databases.clear();
+    config.database_info = None;
+
+    strip_mqtt_saved_topics(&mut config);
+    if config.db_type == DatabaseType::Nacos {
+        if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external.remove("managedNamespaces");
+            external.remove("managed_namespaces");
+            if !config.save_password {
+                for key in ["auth", "rnacosConsoleAuth", "rnacos_console_auth"] {
+                    if let Some(auth) = external.get_mut(key).and_then(serde_json::Value::as_object_mut) {
+                        auth.insert("password".to_string(), serde_json::Value::String(String::new()));
                     }
                 }
             }
         }
-        if !config.save_password {
-            config.password.clear();
+    }
+    if !config.save_password {
+        config.password.clear();
+        connection_secrets::clear_redis_transient_credentials(&mut config);
+    }
+    config
+}
+
+fn uses_owner_scoped_connection_pool(config: &ConnectionConfig) -> bool {
+    !config.save_password || connection_secrets::redis_session_credential_groups(config) != (false, false)
+}
+
+/// Preserve the persisted Redis credential policy when an explicit connection
+/// fills one of its missing groups for the session only.
+pub fn redis_saved_base_for_runtime(input: &ConnectionConfig, saved: &ConnectionConfig) -> Option<ConnectionConfig> {
+    let (data, sentinel) = connection_secrets::redis_session_credential_groups(saved);
+    if input.save_password || input.one_time || saved.one_time || !saved.save_password || (!data && !sentinel) {
+        return None;
+    }
+    let mut matching = input.clone();
+    matching.save_password = true;
+    if data {
+        matching.password.clone_from(&saved.password);
+        matching.redis_password_provided = saved.redis_password_provided;
+    }
+    if sentinel {
+        matching.redis_sentinel_password.clone_from(&saved.redis_sentinel_password);
+        matching.redis_sentinel_password_provided = saved.redis_sentinel_password_provided;
+    }
+    matching.redis_password_provided &= matching.password.is_empty();
+    matching.redis_sentinel_password_provided &= matching.redis_sentinel_password.is_empty();
+    let (data_changed, sentinel_changed) = redis_credential_group_changes(saved, &matching)?;
+    (!data_changed && !sentinel_changed).then(|| saved.clone())
+}
+
+fn redis_credential_group_changes(previous: &ConnectionConfig, config: &ConnectionConfig) -> Option<(bool, bool)> {
+    if previous.db_type != DatabaseType::Redis
+        || config.db_type != DatabaseType::Redis
+        || previous.save_password != config.save_password
+    {
+        return None;
+    }
+    let data = previous.username != config.username
+        || previous.redis_auth_mode != config.redis_auth_mode
+        || (config.save_password
+            && (previous.password != config.password
+                || (config.password.is_empty() && previous.redis_password_provided != config.redis_password_provided)));
+    let sentinel = previous.redis_sentinel_username != config.redis_sentinel_username
+        || previous.redis_sentinel_auth_mode != config.redis_sentinel_auth_mode
+        || (config.save_password
+            && (previous.redis_sentinel_password != config.redis_sentinel_password
+                || (config.redis_sentinel_password.is_empty()
+                    && previous.redis_sentinel_password_provided != config.redis_sentinel_password_provided)));
+    let without_redis_identity = |config: &ConnectionConfig| {
+        let mut compare = config.clone();
+        connection_secrets::clear_redis_transient_credentials(&mut compare);
+        compare.username.clear();
+        compare.redis_auth_mode = None;
+        compare.password.clear();
+        compare.redis_password_provided = false;
+        compare.redis_sentinel_username.clear();
+        compare.redis_sentinel_auth_mode = None;
+        if compare.save_password {
+            compare.redis_sentinel_password.clear();
+            compare.redis_sentinel_password_provided = false;
         }
+        if matches!(compare.driver_profile.as_deref(), None | Some("" | "redis")) {
+            compare.driver_profile = None;
+        }
+        if compare.url_params.as_deref() == Some("") {
+            compare.url_params = None;
+        }
+        compare.visible_database_patterns = None;
+        compare.write_timeout_secs = 0;
+        compare.idle_disconnect_secs = 0;
+        compare.manual_transaction_timeout_secs = 0;
+        compare
+    };
+    connection_configs_session_credentials_compatible(
+        &without_redis_identity(previous),
+        &without_redis_identity(config),
+    )
+    .then_some((data, sentinel))
+}
+
+pub(crate) fn oracle_connection_identity_matches(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
+    fn normalized(config: &ConnectionConfig) -> ConnectionConfig {
+        let mut config = config.clone();
+        if let Some(variant) = OracleConnectVariant::from_config(&config, config.effective_database().unwrap_or("")) {
+            config.oracle_connection_type = Some(variant.as_config_value().to_string());
+            config.database = config.effective_database().map(|database| database.trim().to_string());
+        }
+        if config.driver_profile.as_deref().is_none_or(str::is_empty) {
+            config.driver_profile = Some("oracle".to_string());
+        }
+        if config.url_params.as_deref().is_some_and(str::is_empty) {
+            config.url_params = None;
+        }
+        config.write_timeout_secs = 0;
+        config.idle_disconnect_secs = 0;
+        config.manual_transaction_timeout_secs = 0;
+        config.visible_database_patterns = None;
         config
     }
+    a.db_type == DatabaseType::Oracle
+        && b.db_type == DatabaseType::Oracle
+        && !a.one_time
+        && !b.one_time
+        && connection_configs_session_credentials_compatible(&normalized(a), &normalized(b))
+}
 
-    normalize(a.clone()) == normalize(b.clone())
+fn mongo_pool_binding(config: &ConnectionConfig, owner: Option<&str>) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+
+    let config = metadata_connection_config(config);
+    let read_only = config.read_only;
+    let password = &config.password;
+    let owner = if config.save_password { None } else { owner };
+    let normalized = connection_session_credential_context(config.clone());
+    let binding = serde_json::to_value((normalized, password, read_only, owner))
+        .and_then(|value| serde_json::to_vec(&value))
+        .map_err(|_| "Could not identify the MongoDB connection".to_string())?;
+    Ok(Sha256::digest(binding).into())
+}
+
+pub(crate) fn uses_agent_metadata_sessions(config: &ConnectionConfig) -> bool {
+    database_capabilities::is_agent_type(&config.db_type)
+        || sqlserver_uses_legacy_driver(config)
+        || is_postgres_jdbc(config)
 }
 
 fn pool_key_for_session_role(
@@ -9839,6 +10830,143 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    #[tokio::test]
+    async fn delayed_prepared_password_change_never_dispatches_to_a_replaced_host() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&root.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, root.path().join("plugins"));
+        let mut original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "password-fixture", "name": "Original", "db_type": "postgres",
+            "host": "original.example.test", "port": 5432, "username": "fixture-user",
+            "password": "fixture-old", "save_password": true
+        }))
+        .unwrap();
+        let id = original.id.clone();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original.clone());
+        state.begin_connection_attempt(&id).await;
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        let opened = state.storage.load_connections_for_edit().await.unwrap().remove(0);
+        let receipt = state
+            .prepare_password_retirement(&id, opened.password_retirement_proof.as_deref(), "", true)
+            .await
+            .unwrap();
+        original.name = "Renamed during preparation".into();
+        original.note = "A note does not change the login".into();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original.clone());
+        let (key, pool) = state.admit_prepared_password_change(&id, "", true, receipt).await.unwrap();
+        assert_eq!(key, id);
+        assert!(matches!(pool, PoolKind::Nacos));
+        let receipt = state
+            .prepare_password_retirement(&id, opened.password_retirement_proof.as_deref(), "", true)
+            .await
+            .unwrap();
+
+        original.host = "replacement.example.test".into();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original);
+        state.begin_connection_attempt(&id).await;
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        let error = query::execute_prepared_password_change(
+            &state,
+            &id,
+            "",
+            true,
+            receipt,
+            "ALTER USER fixture_user PASSWORD 'fixture-new'",
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.into_legacy_string().contains("CONNECTION_EDIT_CONFLICT"));
+        assert!(state.has_connection_pools(&id).await);
+        assert_eq!(state.storage.load_connections().await.unwrap()[0].password, "fixture-old");
+    }
+
+    #[tokio::test]
+    async fn owned_one_time_password_scope_has_no_persistent_write_and_retires_only_its_live_pool() {
+        use crate::models::connection::{PasswordRetirementProof, PasswordRetirementRequest};
+
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&root.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, root.path().join("plugins"));
+        let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "password-fixture", "name": "Temporary", "db_type": "postgres",
+            "host": "temporary.example.test", "port": 5432, "username": "fixture-user",
+            "password": "", "one_time": true, "save_password": false
+        }))
+        .unwrap();
+        let id = fixture.id.clone();
+        state.configs.write().await.insert(id.clone(), fixture);
+        state.begin_connection_attempt(&id).await;
+        state.bind_web_one_time_connection_owner(&id, "current-owner").await.unwrap();
+        let _ = state.session_credentials.set("current-owner", &id, "fixture-old");
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        assert!(state.prepare_password_retirement(&id, None, "other-owner", false).await.is_err());
+        let receipt = state.prepare_password_retirement(&id, None, "current-owner", false).await.unwrap();
+        let (key, pool) = state.admit_prepared_password_change(&id, "current-owner", false, receipt).await.unwrap();
+        assert_eq!(key, id);
+        assert!(matches!(pool, PoolKind::Nacos));
+        let request = PasswordRetirementRequest {
+            id: id.clone(),
+            proof: PasswordRetirementProof { credential_revision: None, runtime_receipt: Some(receipt) },
+        };
+        let (retired, runtime_retired) =
+            state.retire_connection_password(&request, "current-owner", false).await.unwrap();
+        assert!(runtime_retired);
+        assert!(retired.config.one_time);
+        assert!(!state.has_connection_pools(&id).await);
+        assert!(!state.session_credentials.has("current-owner", &id));
+        assert!(!state.storage.connection_has_saved_row(&id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn redis_session_credentials_keep_blank_distinct_and_promote_only_matching_groups() {
+        use crate::connection_secrets::REDIS_SENTINEL_PASSWORD_KEY;
+        use crate::models::connection::RedisAuthMode;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("redis.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let previous: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "localhost",
+            "port": 26379, "username": "data-user", "password": "", "save_password": false,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "username_password",
+            "redis_sentinel_auth_mode": "password"
+        }))
+        .unwrap();
+        state.session_credentials.set_provided("owner", &previous.id, "");
+        state.session_credentials.set_provided_for_purpose(
+            "owner",
+            &previous.id,
+            REDIS_SENTINEL_PASSWORD_KEY,
+            "test-sentinel",
+        );
+        let mut runtime = previous.clone();
+        crate::session_credentials::with_credential_owner(Some("owner".into()), async {
+            state.apply_session_credential(&previous, &mut runtime, &previous.id);
+        })
+        .await;
+        assert!(runtime.redis_password_provided && runtime.password.is_empty());
+        assert_eq!(runtime.redis_sentinel_password, "test-sentinel");
+
+        let mut saved = previous.clone();
+        saved.save_password = true;
+        saved.redis_sentinel_auth_mode = Some(RedisAuthMode::UsernamePassword);
+        saved.redis_sentinel_username = "other-user".into();
+        state.promote_redis_session_credentials(&previous, &mut saved, "other-owner");
+        assert!(!saved.redis_password_provided);
+        state.promote_redis_session_credentials(&previous, &mut saved, "owner");
+        assert!(saved.redis_password_provided && saved.password.is_empty());
+        assert!(!saved.redis_sentinel_password_provided && saved.redis_sentinel_password.is_empty());
+
+        saved.save_password = false;
+        state.invalidate_session_credentials_for_config_update(&previous, &saved);
+        assert_eq!(state.session_credentials.get("owner", &previous.id), Some(String::new()));
+        assert_eq!(state.session_credentials.get_for_purpose("owner", &previous.id, REDIS_SENTINEL_PASSWORD_KEY), None);
+    }
+
     #[test]
     fn transport_url_redaction_removes_credentials_query_and_fragment() {
         assert_eq!(
@@ -10054,6 +11182,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -11031,7 +12163,11 @@ mod tests {
         )
         .expect("listener errors should allow alternate descriptor retry");
         assert_eq!(retry.driver_profile.as_deref(), Some("oracle"));
-        assert_eq!(retry.connection_string.as_deref(), Some("jdbc:oracle:thin:@127.0.0.1:3306:ORCL"));
+        assert_eq!(retry.oracle_connection_type.as_deref(), Some("sid"));
+        assert_eq!(
+            agent_connect_params(&retry, "127.0.0.1", 3306, "ORCL").unwrap()["connection_string"],
+            "jdbc:oracle:thin:@127.0.0.1:3306:ORCL"
+        );
 
         let mut sid_config = config.clone();
         sid_config.oracle_connection_type = Some("sid".to_string());
@@ -11040,7 +12176,11 @@ mod tests {
             "Agent RPC error (-1): ORA-12505: listener does not currently know of SID given",
         )
         .expect("SID listener errors should allow service-name retry");
-        assert_eq!(service_retry.connection_string.as_deref(), Some("jdbc:oracle:thin:@//127.0.0.1:3306/ORCL"));
+        assert_eq!(service_retry.oracle_connection_type.as_deref(), Some("service_name"));
+        assert_eq!(
+            agent_connect_params(&service_retry, "127.0.0.1", 3306, "ORCL").unwrap()["connection_string"],
+            "jdbc:oracle:thin:@//127.0.0.1:3306/ORCL"
+        );
 
         // ORA-12541 / "no listener" is TCP-level unreachable: alternates cannot help
         // and each one opens another connection (and another security-client popup).
@@ -11054,6 +12194,70 @@ mod tests {
         config.driver_profile = Some("oracle".to_string());
 
         assert!(oracle_alternate_connect_config(&config, "ORA-01017: invalid username/password").is_none());
+    }
+
+    #[tokio::test]
+    async fn oracle_mode_comes_from_the_current_published_pool() {
+        use dbx_types::models::connection::OracleConnectVariant;
+        let (state, _dir) = test_app_state().await;
+        let mut original = mysql_config(Some("ORCL"));
+        original.db_type = DatabaseType::Oracle;
+        original.driver_profile = Some("oracle".to_string());
+        original.oracle_connection_type = Some("service_name".to_string());
+        original.save_password = true;
+        let id = &original.id;
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        let mut successful = original.clone();
+        successful.oracle_connection_type = Some("descriptor_sid".to_string());
+        let first_attempt = state.begin_connection_attempt(id).await;
+        let first = state.connection_endpoint_attempt(id, &original).await.unwrap();
+        let first_receipt = state
+            .publish_created_pool_with_transport(
+                id.clone(),
+                PoolKind::Nacos,
+                &successful,
+                &first.stamp,
+                Some(first_attempt),
+            )
+            .await
+            .unwrap();
+
+        let second_attempt = state.begin_connection_attempt(id).await;
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, first_attempt, &first_receipt).await.unwrap(),
+            None
+        );
+        let second = state.connection_endpoint_attempt(id, &original).await.unwrap();
+        let kept_receipt = state
+            .publish_created_pool_with_transport(
+                id.clone(),
+                PoolKind::Nacos,
+                &original,
+                &second.stamp,
+                Some(second_attempt),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept_receipt.oracle_connect_variant(), Some(OracleConnectVariant::DescriptorSid));
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, second_attempt, &kept_receipt).await.unwrap(),
+            None
+        );
+        let current_receipt = state
+            .insert_connection_pool_for_attempt_with_transport(
+                id,
+                second_attempt,
+                id.clone(),
+                PoolKind::Nacos,
+                &successful,
+                &second.stamp,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, second_attempt, &current_receipt).await.unwrap(),
+            Some(OracleConnectVariant::DescriptorSid)
+        );
     }
 
     #[test]
@@ -11286,6 +12490,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiptless_mongo_write_cannot_pin_a_replacement_owned_by_another_session() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.db_type = DatabaseType::MongoDb;
+        config.driver_profile = Some("mongodb-legacy".into());
+        config.save_password = false;
+        config.password.clear();
+        let id = config.id.as_str();
+        state.configs.write().await.insert(id.into(), config.clone());
+        for owner in ["owner-a", "owner-b"] {
+            state.session_credentials.set(owner, id, "same-password");
+        }
+
+        // Reuse the busy pool without sending a health RPC to the transportless stub.
+        let execution_id = "mongo-active-query";
+        let _running_query = state.running_queries.register(execution_id.to_string());
+        state.running_queries.set_pool_key(execution_id, id);
+
+        let publish = |owner: &'static str| {
+            let state = &state;
+            let config = &config;
+            with_credential_owner(Some(owner.into()), async move {
+                let mut runtime = config.clone();
+                state.apply_session_credential(config, &mut runtime, id);
+                state.insert_connection_pool(id.into(), agent_pool_stub(), &runtime).await.unwrap();
+                assert!(state.get_or_create_document_write_pool(id, "app", "items").await.unwrap().1.is_some());
+                state
+                    .get_or_create_pool_for_session_inner_with_receipt(
+                        id,
+                        None,
+                        None,
+                        None,
+                        crate::agent_connection::AgentSessionRole::Workload,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+            })
+        };
+        let original = publish("owner-a").await;
+        let replacement = publish("owner-b").await;
+
+        with_credential_owner(Some("owner-a".into()), async {
+            // A concurrent publication may occur after the pool was selected,
+            // or before the selector captures its generation. Neither may route A to B.
+            for receipt in [&original, &replacement] {
+                let result = state.document_pool_for_scope(id, "app", "items", Some(receipt)).await;
+                assert!(result.is_err());
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mongo_receipt_requires_the_published_route_and_temporary_credential_owner() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.db_type = DatabaseType::MongoDb;
+        config.driver_profile = Some("mongodb-legacy".into());
+        config.host = "mongo-a.test".into();
+        config.port = 27017;
+        config.save_password = false;
+        config.password.clear();
+        let id = config.id.as_str();
+        state.configs.write().await.insert(id.into(), config.clone());
+        state.session_credentials.set("owner-a", id, "example-password");
+        state.session_credentials.set("owner-b", id, "example-password");
+
+        let source = with_credential_owner(Some("owner-a".into()), async {
+            let mut runtime = config.clone();
+            state.apply_session_credential(&config, &mut runtime, id);
+            let transport = state.connection_endpoint_attempt(id, &runtime).await.unwrap();
+            assert_eq!(transport.endpoint.unwrap().port, 27017);
+            state
+                .publish_created_pool_with_transport(id.into(), agent_pool_stub(), &runtime, &transport.stamp, None)
+                .await
+                .unwrap();
+            state.document_pool_with_mongo_source(id, "app", "items").await.unwrap().1.unwrap()
+        })
+        .await;
+
+        with_credential_owner(Some("owner-b".into()), async {
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+        })
+        .await;
+        with_credential_owner(Some("owner-a".into()), async {
+            assert_eq!(
+                state.document_pool_with_mongo_source(id, "app", "items").await.unwrap().1.as_deref(),
+                Some(source.as_str())
+            );
+            state.session_credentials.set("owner-a", id, "updated-password");
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+            state.session_credentials.set("owner-a", id, "example-password");
+            state.configs.write().await.get_mut(id).unwrap().port = 27018;
+            assert!(state.document_pool_with_mongo_source(id, "app", "items").await.is_err());
+            assert!(state.pool_handle(id).await.is_some(), "the previous handle still exists during save");
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn owned_pool_handle_does_not_block_registry_writes() {
         let (state, dir) = test_app_state().await;
         state
@@ -11308,6 +12617,50 @@ mod tests {
         assert!(state.pool_handle("other-connection").await.is_some());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn redis_mixed_credential_pool_is_only_read_by_the_owner_who_published_it() {
+        use crate::connection_secrets::REDIS_SENTINEL_PASSWORD_KEY;
+        let (state, _dir) = test_app_state().await;
+        let seed: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+            "port": 26379, "username": "", "password": "fixture-data", "save_password": true,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "password", "redis_sentinel_auth_mode": "password"
+        }))
+        .unwrap();
+        state.configs.write().await.insert(seed.id.clone(), seed.clone());
+        let receipt = crate::session_credentials::with_credential_owner(Some("owner-a".into()), async {
+            state.session_credentials.set_provided_for_purpose("owner-a", "redis", REDIS_SENTINEL_PASSWORD_KEY, "");
+            state
+                .insert_connection_pool_inner(
+                    seed.id.clone(),
+                    PoolKind::Redis(Arc::new(db::redis_driver::redis_connection_test_stub())),
+                    &seed,
+                    false,
+                    false,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+        })
+        .await;
+        assert!(state.pool_handle("redis").await.is_none());
+        crate::session_credentials::with_credential_owner(Some("owner-b".into()), async {
+            assert!(state.pool_handle("redis").await.is_none());
+            assert!(state.pool_handle_for_receipt(&receipt).await.is_none());
+            assert_eq!(
+                state.get_or_create_pool("redis", None).await.unwrap_err(),
+                "Redis Sentinel password is required"
+            );
+        })
+        .await;
+        crate::session_credentials::with_credential_owner(Some("owner-a".into()), async {
+            assert!(matches!(state.pool_handle("redis").await, Some(PoolKind::Redis(_))));
+            assert!(state.pool_handle_for_receipt(&receipt).await.is_some());
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -13114,6 +14467,67 @@ sleep 30
         assert_eq!(mysql_metadata_fallback_url(&config, &metadata, &config.host, config.port), None);
     }
 
+    #[tokio::test]
+    async fn mysql_metadata_authentication_denial_does_not_change_login_database() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use tokio::io::AsyncReadExt;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for profile in [None, Some("doris")] {
+            for scoped in [false, true] {
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (finish, mut finished) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(async move {
+                    let mut attempts = Vec::new();
+                    loop {
+                        let (mut socket, _) = tokio::select! {
+                            biased;
+                            accepted = listener.accept() => accepted.unwrap(),
+                            _ = &mut finished => break,
+                        };
+                        write_mysql_packet(&mut socket, 0, &build_mysql_test_handshake(true)).await;
+                        let mut header = [0u8; 4];
+                        socket.read_exact(&mut header).await.unwrap();
+                        let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+                        assert!((4..=4096).contains(&length));
+                        let mut request = vec![0u8; length];
+                        socket.read_exact(&mut request).await.unwrap();
+                        let capabilities =
+                            Caps::from_bits_truncate(u32::from_le_bytes(request[..4].try_into().unwrap()));
+                        attempts.push(capabilities.contains(Caps::CLIENT_CONNECT_WITH_DB));
+                        write_mysql_packet(&mut socket, 2, b"\xff\x15\x04#28000Access denied during metadata login")
+                            .await;
+                    }
+                    attempts
+                });
+                let mut config = mysql_config(Some("fixture_db"));
+                config.port = port;
+                config.driver_profile = profile.map(str::to_owned);
+                config.url_params = Some("max_allowed_packet=65536&wait_timeout=60".to_owned());
+                let mut initial_config = config.clone();
+                if !scoped {
+                    initial_config.database = None;
+                }
+
+                let result = super::connect_mysql_metadata_pool(
+                    &config,
+                    &initial_config,
+                    &config.host,
+                    port,
+                    Duration::from_secs(2),
+                    1,
+                )
+                .await;
+                finish.send(()).unwrap();
+                assert_eq!(server.await.unwrap(), [scoped], "profile: {profile:?}");
+                assert!(
+                    matches!(result, Err(error) if error.contains("1045 (28000): Access denied during metadata login"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn mysql_database_connection_keeps_requested_database() {
         let config = mysql_config(Some("app"));
@@ -13323,6 +14737,7 @@ sleep 30
         let mut cases = vec![
             ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
             ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+            ("sqlserver", "encrypt=true;sqlserverEncryption=disabled", "Conflicting SQL Server encryption parameters"),
         ];
         if !cfg!(windows) {
             cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
@@ -13697,6 +15112,196 @@ sleep 30
         );
     }
 
+    async fn accept_redis_proxy_target(
+        listener: &tokio::net::TcpListener,
+        target: &str,
+        port: u16,
+    ) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 3];
+        socket.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        socket.write_all(&[5, 0]).await.unwrap();
+        let mut connect = [0; 5];
+        socket.read_exact(&mut connect).await.unwrap();
+        assert_eq!(&connect[..4], &[5, 1, 0, 3]);
+        let mut address = vec![0; usize::from(connect[4])];
+        socket.read_exact(&mut address).await.unwrap();
+        assert_eq!(address, target.as_bytes());
+        assert_eq!(socket.read_u16().await.unwrap(), port);
+        socket.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await.unwrap();
+        socket
+    }
+
+    async fn expect_redis_proxy_command(socket: &mut tokio::net::TcpStream, command: &redis::Cmd) {
+        use tokio::io::AsyncReadExt;
+        let packed = command.get_packed_command();
+        let mut received = vec![0; packed.len()];
+        socket.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, packed);
+    }
+
+    async fn reply_to_redis_proxy_command(socket: &mut tokio::net::TcpStream, command: &redis::Cmd, response: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        expect_redis_proxy_command(socket, command).await;
+        socket.write_all(response).await.unwrap();
+    }
+
+    fn redis_proxy_test_config(proxy_port: u16) -> ConnectionConfig {
+        use crate::models::connection::RedisAuthMode;
+        let mut config = mysql_config(None);
+        config.db_type = DatabaseType::Redis;
+        config.redis_connection_mode = Some("sentinel".to_string());
+        config.redis_sentinel_nodes = "first.redis.invalid:26379,second.redis.invalid:26379".to_string();
+        config.redis_sentinel_master = "fixture-master".to_string();
+        config.redis_sentinel_auth_mode = Some(RedisAuthMode::UsernamePassword);
+        config.redis_sentinel_username = "sentinel-user".to_string();
+        config.redis_sentinel_password = "sentinel-password".to_string();
+        config.redis_auth_mode = Some(RedisAuthMode::UsernamePassword);
+        config.username = "data-user".to_string();
+        config.password = "data-password".to_string();
+        config.ssl = false;
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: proxy_port,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+            profile_id: String::new(),
+        })];
+        config
+    }
+
+    #[tokio::test]
+    async fn proxied_redis_sentinel_stops_on_either_explicit_auth_rejection() {
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("redis.db")).await.unwrap();
+        let state = AppState::new(storage);
+        for reject_at_sentinel in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut sentinel = accept_redis_proxy_target(&listener, "first.redis.invalid", 26379).await;
+                let mut auth = redis::cmd("AUTH");
+                auth.arg("sentinel-user").arg("sentinel-password");
+                if reject_at_sentinel {
+                    reply_to_redis_proxy_command(
+                        &mut sentinel,
+                        &auth,
+                        b"-ERR wrong number of arguments for 'auth' command\r\n",
+                    )
+                    .await;
+                } else {
+                    reply_to_redis_proxy_command(&mut sentinel, &auth, b"+OK\r\n").await;
+                    reply_to_redis_proxy_command(&mut sentinel, &redis::cmd("PING"), b"+PONG\r\n").await;
+                    reply_to_redis_proxy_command(
+                        &mut sentinel,
+                        redis::cmd("SENTINEL").arg("get-master-addr-by-name").arg("fixture-master"),
+                        b"*2\r\n$18\r\ndata.redis.invalid\r\n$4\r\n6379\r\n",
+                    )
+                    .await;
+                    let mut master = accept_redis_proxy_target(&listener, "data.redis.invalid", 6379).await;
+                    reply_to_redis_proxy_command(
+                        &mut master,
+                        redis::cmd("AUTH").arg("data-user").arg("data-password"),
+                        b"-WRONGPASS fixture data credentials rejected\r\n",
+                    )
+                    .await;
+                    assert_eq!(master.read(&mut [0]).await.unwrap(), 0);
+                }
+                assert_eq!(sentinel.read(&mut [0]).await.unwrap(), 0);
+                listener
+            });
+
+            let config = redis_proxy_test_config(proxy_port);
+            let timeout = Duration::from_secs(5);
+            let result = tokio::time::timeout(timeout, state.connect_redis_sentinel(&config.id, &config)).await;
+            let Err(error) = result.expect("Sentinel operation exceeded test deadline") else {
+                panic!("Sentinel operation accepted a rejected login");
+            };
+            let expected = if reject_at_sentinel {
+                "ERR wrong number of arguments for 'auth' command"
+            } else {
+                "WRONGPASS fixture data credentials rejected"
+            };
+            assert!(error.ends_with(expected), "{error}");
+            let listener =
+                tokio::time::timeout(timeout, server).await.expect("Redis proxy socket stayed open").unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(20), listener.accept()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn proxied_redis_sentinel_fallback_and_cluster_discovery_share_the_connection_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("redis.db")).await.unwrap();
+        let state = AppState::new(storage);
+        for sentinel in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = redis_proxy_test_config(listener.local_addr().unwrap().port());
+            config.connect_timeout_secs = 1;
+            if !sentinel {
+                config.redis_connection_mode = Some("cluster".to_string());
+                config.redis_cluster_nodes = "first.redis.invalid:6379".to_string();
+            }
+            let server = tokio::spawn(async move {
+                let first_port = if sentinel { 26379 } else { 6379 };
+                let mut first = accept_redis_proxy_target(&listener, "first.redis.invalid", first_port).await;
+                let mut auth = redis::cmd("AUTH");
+                if sentinel {
+                    auth.arg("sentinel-user").arg("sentinel-password");
+                } else {
+                    auth.arg("data-user").arg("data-password");
+                }
+                reply_to_redis_proxy_command(&mut first, &auth, b"+OK\r\n").await;
+                reply_to_redis_proxy_command(&mut first, &redis::cmd("PING"), b"+PONG\r\n").await;
+
+                let (command, second_host, response): (_, _, &[u8]) = if sentinel {
+                    let mut command = redis::cmd("SENTINEL");
+                    command.arg("get-master-addr-by-name").arg("fixture-master");
+                    (command, "second.redis.invalid", b"*-1\r\n")
+                } else {
+                    let mut command = redis::cmd("CLUSTER");
+                    command.arg("SLOTS");
+                    (
+                        command,
+                        "data.redis.invalid",
+                        b"*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$18\r\ndata.redis.invalid\r\n:6379\r\n",
+                    )
+                };
+                expect_redis_proxy_command(&mut first, &command).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                first.write_all(response).await.unwrap();
+                let mut second = accept_redis_proxy_target(&listener, second_host, first_port).await;
+                expect_redis_proxy_command(&mut second, &auth).await;
+                // The second receiver deliberately withholds its AUTH reply.
+                assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+            });
+            let timeout = Duration::from_secs(3);
+            let result = tokio::time::timeout(timeout, async {
+                if sentinel {
+                    state.connect_redis_sentinel(&config.id, &config).await.map(|_| ())
+                } else {
+                    state.connect_redis_cluster(&config.id, &config).await.map(|_| ())
+                }
+            })
+            .await
+            .expect("Redis operation did not enforce its configured deadline");
+            let topology = if sentinel { "Sentinel" } else { "cluster" };
+            assert_eq!(result.unwrap_err(), format!("Redis {topology} connection timed out (1s)"));
+            tokio::time::timeout(timeout, server).await.expect("Redis proxy socket stayed open").unwrap();
+        }
+    }
+
     #[test]
     fn mysql_pool_size_keeps_session_pools_single_connection() {
         assert_eq!(super::mysql_pool_max_connections_for_session(None), 10);
@@ -13727,34 +15332,34 @@ sleep 30
         let key = "conn:session:tab-1";
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "first").await;
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("first", None)), false, false).await;
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
-        state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
+        state.connections.write().await.publications.get_mut(key).unwrap().identity = uuid::Uuid::new_v4();
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("second", None)), false, false).await;
+        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap().0);
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("second", None)), false, false).await;
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
             .mysql_client_session_database_change(key, &pool, 12, "second")
             .await
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
-        assert!(state.mysql_client_session_database_change(key, &pool, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 12, "second").await.unwrap().0);
         // A replaced pool (network switch, reconnect) is adopted without a
         // preserved transaction: the caller re-issues USE and the query
         // succeeds instead of failing its first refresh (#15169/#15191).
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "second").await;
+        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &replacement, Some(("second", None)), false, false).await;
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
         state.mark_preserved_explicit_transaction(key).await;
@@ -13766,7 +15371,7 @@ sleep 30
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
         // The failed gate cleared the preserved transaction; the next query re-records.
-        assert!(state.mysql_client_session_database_change(key, &replacement_two, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &replacement_two, 12, "second").await.unwrap().0);
     }
 
     #[tokio::test]
@@ -13776,17 +15381,38 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &replacement, Some(("app", None)), false, false).await;
         // Steady state afterwards.
-        assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
+        assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap().0);
+    }
+
+    #[tokio::test]
+    async fn mysql_session_dependency_cannot_be_adopted_on_a_recycled_or_replaced_connection() {
+        let (state, _dir) = test_app_state().await;
+        let key = "conn:session:tab-temp-table";
+        let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap();
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
+        state.mark_mysql_client_session_dependent(key, &pool, 10).await.unwrap();
+        assert!(!state.mysql_client_session_is_detached(key, &pool, 10, false).await.unwrap());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, false).await.is_err());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, true).await.unwrap());
+        assert!(state.mysql_client_session_is_detached(key, &pool, 11, false).await.is_err());
+
+        let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+        // A different server can reuse the same connection identifier.
+        assert!(state.mysql_client_session_is_detached(key, &replacement, 10, false).await.is_err());
+        assert!(state.mysql_client_session_database_change(key, &replacement, 10, "app").await.is_err());
     }
 
     #[tokio::test]
@@ -13796,11 +15422,11 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap().0);
+        state.record_mysql_client_session_database(key, &pool, Some(("app", None)), false, false).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap());
+        assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap().0);
     }
 
     #[test]
@@ -13893,6 +15519,7 @@ sleep 30
             pool_key,
             &PoolKind::Mysql(checked, MysqlMode::Normal),
             &config,
+            &checked_publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14260,6 +15887,10 @@ sleep 30
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -14339,7 +15970,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn keepalive_probe_failure_reports_a_lost_connection() {
         let (state, dir) = test_app_state().await;
-        let config = keepalive_test_config("conn", 1);
+        let mut config = keepalive_test_config("conn", 1);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
         state.configs.write().await.insert(config.id.clone(), config.clone());
         let client = spawn_keepalive_agent(&dir, "failing-keepalive-agent.py").await;
         state.connections.write().await.insert("conn".to_string(), PoolKind::Agent(std::sync::Arc::clone(&client)));
@@ -14350,10 +15983,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, true).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a failing probe must report a liveness loss")
@@ -14367,6 +16002,21 @@ for line in sys.stdin:
         );
         state.stop_keepalive_task("conn").await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn expect_keepalive_invalidation(
+        events: &mut tokio::sync::broadcast::Receiver<ConnectionLivenessMessage>,
+        eligible_for_web: bool,
+    ) {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            event,
+            ConnectionLivenessMessage::Invalidated {
+                connection_id: "conn".to_string(),
+                generation: "1".to_string(),
+                eligible_for_web,
+            },
+        );
     }
 
     /// A pool that is busy with a running query is not evidence of a dead connection: the probe
@@ -14390,6 +16040,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14421,6 +16072,7 @@ for line in sys.stdin:
             "conn",
             &PoolKind::Agent(stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14448,6 +16100,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14544,9 +16197,11 @@ for line in sys.stdin:
     const EXTERNAL_DRIVER_REPORTS_INVALID: &str =
         "    reply(req, result={'valid': False, 'reason': 'JDBC connection is not valid'})";
 
-    const EXTERNAL_DRIVER_SLOW_LIST_TABLES: &str = r#"    if method == 'listTables':
-        time.sleep(3)
-        reply(req, result=[])
+    const EXTERNAL_DRIVER_BLOCKED_LIST_TABLES: &str = r#"    if method == 'listTables':
+        pending_list = req
+    elif method == 'releaseListTables':
+        reply(pending_list, result=[])
+        reply(req, result={})
     else:
         reply(req, result={'valid': False, 'reason': 'JDBC connection is not valid'})"#;
 
@@ -14574,6 +16229,7 @@ for line in sys.stdin:
 
     async fn start_in_flight_list_tables(
         session: &std::sync::Arc<crate::plugins::PluginDriverSession>,
+        calls: &std::path::Path,
     ) -> tokio::task::JoinHandle<Result<serde_json::Value, String>> {
         let request = {
             let session = std::sync::Arc::clone(session);
@@ -14588,12 +16244,12 @@ for line in sys.stdin:
             })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !session.has_in_flight_request() {
+            while external_driver_calls(calls).is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the request must be registered as in flight");
+        .expect("the foreground request must reach the driver");
         request
     }
 
@@ -14616,10 +16272,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a connection reported invalid must report liveness loss")
@@ -14670,30 +16328,39 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn external_driver_keepalive_waits_for_an_in_flight_request_before_probing() {
+    async fn external_driver_keepalive_skips_an_in_flight_request_and_probes_once_idle() {
         let (state, dir) = test_app_state().await;
         let config = keepalive_jdbc_config(1);
         state.configs.write().await.insert(config.id.clone(), config.clone());
-        let script =
-            keepalive_external_driver_script(&dir.join("busy-keepalive-calls.log"), EXTERNAL_DRIVER_SLOW_LIST_TABLES);
+        let calls = dir.join("busy-keepalive-calls.log");
+        let script = keepalive_external_driver_script(&calls, EXTERNAL_DRIVER_BLOCKED_LIST_TABLES);
         let session = spawn_keepalive_external_driver(&dir, "busy-keepalive-jdbc", &script).await;
         let pool = jdbc_keepalive_pool(&config, &session);
         state.connections.write().await.insert("conn".to_string(), pool.clone());
         let mut events = state.subscribe_connection_liveness();
-        let in_flight = start_in_flight_list_tables(&session).await;
+        let in_flight = start_in_flight_list_tables(&session, &calls).await;
+
+        let mut target = super::keepalive_target_from_pool(&pool, &config).unwrap();
+        super::ping_keepalive_target(&mut target, Duration::from_secs(1))
+            .await
+            .expect("a busy driver is not a failed probe");
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert_eq!(external_driver_calls(&calls), ["listTables"]);
+        assert!(state.connections.read().await.get("conn").is_some());
+
+        session.invoke::<serde_json::Value>("releaseListTables", serde_json::json!({})).await.unwrap();
+        in_flight.await.unwrap().expect("the foreground request must survive the skipped probe");
 
         state.start_keepalive_task(
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
-        let early = tokio::time::timeout(Duration::from_millis(2500), events.recv()).await;
-        assert!(early.is_err(), "a pool that is serving a request must not be probed: {early:?}");
-        in_flight.await.unwrap().expect("the in-flight request must survive the keepalive ticks");
-
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("keepalive must resume probing once the request finished")
@@ -14705,6 +16372,7 @@ for line in sys.stdin:
                 failure_kind: ConnectionLivenessFailureKind::ProbeFailed,
             }
         );
+        assert_eq!(external_driver_calls(&calls), ["listTables", "releaseListTables", "validateConnection"]);
 
         state.stop_keepalive_task("conn").await;
         let _ = session.shutdown().await;
@@ -14730,10 +16398,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a probe that hangs on an idle plugin must report liveness loss")
@@ -14767,6 +16437,7 @@ for line in sys.stdin:
             "conn",
             &jdbc_keepalive_pool(&config, &stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14847,17 +16518,20 @@ for line in sys.stdin:
         let (state, dir) = test_app_state().await;
         let config = keepalive_jdbc_config(0);
         state.configs.write().await.insert(config.id.clone(), config.clone());
-        let script =
-            keepalive_external_driver_script(&dir.join("busy-refresh-calls.log"), EXTERNAL_DRIVER_SLOW_LIST_TABLES);
+        let calls = dir.join("busy-refresh-calls.log");
+        let script = keepalive_external_driver_script(&calls, EXTERNAL_DRIVER_BLOCKED_LIST_TABLES);
         let session = spawn_keepalive_external_driver(&dir, "busy-refresh-jdbc", &script).await;
         state.connections.write().await.insert("conn".to_string(), jdbc_keepalive_pool(&config, &session));
-        let in_flight = start_in_flight_list_tables(&session).await;
+        let in_flight = start_in_flight_list_tables(&session, &calls).await;
 
         state.refresh_connections().await;
 
         assert!(state.connections.read().await.get("conn").is_some());
+        assert_eq!(external_driver_calls(&calls), ["listTables"]);
 
-        in_flight.abort();
+        session.invoke::<serde_json::Value>("releaseListTables", serde_json::json!({})).await.unwrap();
+        in_flight.await.unwrap().unwrap();
+
         let _ = session.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -14918,6 +16592,122 @@ for line in sys.stdin:
             matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)),
             "one outage publishes exactly one message"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn full_pool_drains_publish_ordered_liveness_invalidations() {
+        let (state, dir) = test_app_state().await;
+        let mut config = keepalive_test_config("conn", 0);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let sibling = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+        state.connections.write().await.insert("conn-2".to_string(), PoolKind::Sqlite(sibling));
+        let mut events = state.subscribe_connection_liveness();
+
+        for generation in 1..=2 {
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            state.connections.write().await.insert("conn:app:session:tab".to_string(), PoolKind::Sqlite(pool));
+            state.remove_connection_pools_checked("conn").await.unwrap();
+            assert!(!state.has_connection_pools("conn").await);
+            assert!(state.has_connection_pools("conn-2").await);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ConnectionLivenessMessage::Invalidated {
+                    connection_id: "conn".to_string(),
+                    generation: generation.to_string(),
+                    eligible_for_web: true,
+                }
+            );
+        }
+
+        state.remove_connection_pools_checked("conn").await.unwrap();
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn keepalive_publishes_last_pool_drain_before_cleanup_can_be_overtaken_by_reopen() {
+        let (state, dir) = test_app_state().await;
+        let routing = state.pool_routing_control();
+        let mut events = state.subscribe_connection_liveness();
+        let connection_id = "conn";
+        let derived_key = "conn:db:session:tab";
+        let postgres_pool = || {
+            let manager = deadpool_postgres::Manager::new(tokio_postgres::Config::new(), tokio_postgres::NoTls);
+            deadpool_postgres::Pool::builder(manager).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap()
+        };
+        let target = super::KeepaliveTarget::Postgres(postgres_pool());
+        let (old_publication, derived_publication, base_publication) = {
+            let mut pools = state.connections.write().await;
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            let old = pools.publications[derived_key].clone();
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert("conn-2".to_string(), PoolKind::Postgres(postgres_pool()));
+            (old, pools.publications[derived_key].clone(), pools.publications[connection_id].clone())
+        };
+        let drain = super::KeepaliveDrain {
+            connection_id,
+            publication: &old_publication,
+            liveness: &state.connection_liveness,
+            eligible_for_web: false,
+        };
+        assert!(
+            !super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        let current = super::KeepaliveDrain { publication: &derived_publication, ..drain };
+        assert!(
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &current,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(state.is_connection_open(connection_id).await);
+
+        let activity = state.pool_activity.write().await;
+        let liveness = state.connection_liveness.clone();
+        let detach = tokio::spawn(async move {
+            let drain = super::KeepaliveDrain {
+                connection_id,
+                publication: &base_publication,
+                liveness: &liveness,
+                eligible_for_web: false,
+            };
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                connection_id,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::TimedOut,
+                false,
+            )
+            .await
+        });
+        expect_keepalive_invalidation(&mut events, false).await;
+        assert!(!state.has_connection_pools(connection_id).await);
+        state.connections.write().await.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+        drop(activity);
+        assert!(detach.await.unwrap());
+        assert!(state.is_connection_open(connection_id).await);
+        assert!(state.has_connection_pools("conn-2").await);
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -15147,41 +16937,45 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    async fn write_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+
+        let len = payload.len();
+        let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
+        let _ = socket.write_all(&header).await;
+        let _ = socket.write_all(payload).await;
+    }
+
+    fn build_mysql_test_handshake(accepts_database: bool) -> Vec<u8> {
+        use mysql_async::consts::CapabilityFlags as Caps;
+
+        let mut caps = Caps::CLIENT_PROTOCOL_41
+            | Caps::CLIENT_SECURE_CONNECTION
+            | Caps::CLIENT_PLUGIN_AUTH
+            | Caps::CLIENT_DEPRECATE_EOF;
+        caps.set(Caps::CLIENT_CONNECT_WITH_DB, accepts_database);
+        let caps = caps.bits();
+        let mut buf = Vec::new();
+        buf.push(10); // protocol version
+        buf.extend_from_slice(b"8.0.19\0");
+        buf.extend_from_slice(&1u32.to_le_bytes()); // conn id
+        buf.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+        buf.push(0); // filler
+        buf.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
+        buf.push(45); // charset utf8mb4
+        buf.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+        buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
+        buf.push(21); // auth plugin data len
+        buf.extend_from_slice(&[0u8; 10]); // reserved
+        buf.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2 (13 bytes)
+        buf.extend_from_slice(b"mysql_native_password\0");
+        buf
+    }
+
     #[tokio::test]
     async fn sweep_idle_connections_and_shutdown_send_com_quit_to_all_mysql_pools() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        async fn write_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
-            let len = payload.len();
-            let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
-            let _ = socket.write_all(&header).await;
-            let _ = socket.write_all(payload).await;
-        }
-
-        fn build_handshake_v10() -> Vec<u8> {
-            use mysql_async::consts::CapabilityFlags as Caps;
-            let caps = (Caps::CLIENT_PROTOCOL_41
-                | Caps::CLIENT_SECURE_CONNECTION
-                | Caps::CLIENT_PLUGIN_AUTH
-                | Caps::CLIENT_DEPRECATE_EOF)
-                .bits();
-            let mut buf = Vec::new();
-            buf.push(10); // protocol version
-            buf.extend_from_slice(b"8.0.19\0");
-            buf.extend_from_slice(&1u32.to_le_bytes()); // conn id
-            buf.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
-            buf.push(0); // filler
-            buf.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
-            buf.push(45); // charset utf8mb4
-            buf.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
-            buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
-            buf.push(21); // auth plugin data len
-            buf.extend_from_slice(&[0u8; 10]); // reserved
-            buf.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2 (13 bytes)
-            buf.extend_from_slice(b"mysql_native_password\0");
-            buf
-        }
+        use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -15194,7 +16988,7 @@ for line in sys.stdin:
                 let com_quit_h = Arc::clone(&com_quit_s);
                 let abrupt_eof_h = Arc::clone(&abrupt_eof_s);
                 tokio::spawn(async move {
-                    write_mysql_packet(&mut socket, 0, &build_handshake_v10()).await;
+                    write_mysql_packet(&mut socket, 0, &build_mysql_test_handshake(false)).await;
                     let mut hdr = [0u8; 4];
                     if socket.read_exact(&mut hdr).await.is_err() {
                         return;
@@ -15389,6 +17183,7 @@ for line in sys.stdin:
             pool_key,
             &pool,
             &config,
+            &state.pool_publication_snapshot(pool_key).await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -15433,10 +17228,12 @@ for line in sys.stdin:
         let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
         state.connections.write().await.insert(pool_key.to_string(), PoolKind::Sqlite(pool));
         state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+        state.session_credentials.record_pool_owner(pool_key, "import-owner");
 
         assert!(state.detach_client_session_pool("conn", None, "import-1").await.unwrap());
         assert!(!state.connections.read().await.contains_key(pool_key));
         assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        assert!(!state.session_credentials.has_pool_owner(pool_key));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -16084,7 +17881,7 @@ for line in sys.stdin:
             let attempt = state.connection_endpoint_attempt(&config.id, &config).await.unwrap();
             assert!(attempt.endpoint.is_ok());
 
-            state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone())).await;
+            state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()), None).await;
 
             let current = state.pool_publication_snapshot("conn").await.unwrap();
             assert!(current.publication.transport.as_ref().unwrap().same_token(&attempt.stamp));
@@ -16164,7 +17961,7 @@ for line in sys.stdin:
         let latest = state.connection_endpoint_attempt(&config.id, &config).await.unwrap();
         assert!(!original.stamp.same_token(&latest.stamp));
 
-        state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(original.stamp)).await;
+        state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(original.stamp), None).await;
 
         assert!(state.pool_publication_snapshot("conn").await.is_none());
         assert!(crate::query::pl_debug::current_transport(&state, "conn").unwrap().same_token(&latest.stamp));
@@ -16182,7 +17979,8 @@ for line in sys.stdin:
             if has_config {
                 configs.insert(config.id.clone(), config.clone());
             }
-            let restoring = state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()));
+            let restoring =
+                state.restore_reclaimed_agent_pool("conn", agent_pool_stub(), Some(attempt.stamp.clone()), None);
             tokio::pin!(restoring);
             assert!(futures::poll!(restoring.as_mut()).is_pending());
             state

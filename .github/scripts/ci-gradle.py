@@ -98,6 +98,7 @@ def acquisition_failure(output, timed_out=False):
                          r"Temporary failure|Name or service not known|Remote host terminated|"
                          r"Received status code (?:403|429|500|502|503|504)\b", re.I)
     context = re.compile(r"^(?:A problem occurred configuring |Could not resolve |"
+                         r"Repository Gradle Central Plugin Repository is disabled due to earlier error below:$|"
                          r"Could not get resource |Could not (?:GET|HEAD) '|"
                          r"There (?:is|are) \d+ more failure)")
     details = re.findall(r"^\s*>\s*(.+)$", section, re.M)

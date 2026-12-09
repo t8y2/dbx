@@ -97,7 +97,7 @@ impl Reader<'_, '_> {
         let mut batch = Batch { params: Vec::new(), rows: 0, zero_date: false };
         let mut bytes = PACKET_HEADER_BYTES;
         while !self.ended && batch.rows < self.rows_per_batch {
-            if batch.rows % 256 == 0 && is_cancelled(transfer_id).await {
+            if batch.rows.is_multiple_of(256) && is_cancelled(transfer_id).await {
                 return Err("Cancelled".into());
             }
             let row = match self.pending.take() {

@@ -15048,7 +15048,7 @@ where
                     batch_size,
                 );
                 let (sql, spatial_markers) =
-                    mysql_spatial_transfer_select_sql(sql, &col_names, &col_types, source_db_type, target_db_type);
+                    mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
                 let read_page = async {
                     let started = measure_phases.then(std::time::Instant::now);
                     let page = mysql_remote_read::read_page_with_fallback(

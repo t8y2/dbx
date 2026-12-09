@@ -3,6 +3,7 @@ import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptio
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
+import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "cypher" | "generic";
@@ -439,6 +440,62 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
   return marker ? sql.split(marker).join(":") : sql;
 }
 
+// MySQL scripts wrap routine bodies in a client-side `DELIMITER <token>` directive.
+// The token is not SQL: sql-formatter reads `$$` as the start of a string literal and
+// swallows the rest of the script into it, which then collapses routine indentation,
+// inserts blank lines between statements and even splits `IF ... THEN` (issue #16497).
+//
+// Each directive block is swapped for a placeholder before formatting and restored
+// byte-for-byte afterwards, so the routine body never reaches the lexer.
+//
+// The directive positions come from `splitSqlStatementRanges`, which already skips
+// comments and string literals and matches the keyword case-insensitively: a raw line
+// regex would take a `DELIMITER ;` inside a block comment or a literal for the block
+// terminator. The placeholder is a block comment so a keyword-case setting cannot
+// rewrite it before the restore step runs.
+function protectMysqlDelimiterBlocks(sql: string, dialect: SqlFormatDialect): { sql: string; blocks: string[]; namespace: number } {
+  if (dialect !== "mysql" && dialect !== "generic") return { sql, blocks: [], namespace: 0 };
+
+  const commands: MysqlDelimiterCommand[] = [];
+  splitSqlStatementRanges(sql, "mysql", undefined, commands);
+  if (commands.length === 0) return { sql, blocks: [], namespace: 0 };
+
+  let namespace = 0;
+  while (sql.includes(`__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_`)) namespace += 1;
+
+  // A custom delimiter remains active through the next `DELIMITER ;` or EOF,
+  // and may separate several statements within that range.
+  const blocks: string[] = [];
+  let result = "";
+  let cursor = 0;
+  for (let index = 0; index < commands.length; index += 1) {
+    const start = commands[index];
+    if (start.delimiter === ";") continue;
+    let closeIndex = -1;
+    for (let next = index + 1; next < commands.length; next += 1) {
+      if (commands[next].delimiter === ";") {
+        closeIndex = next;
+        break;
+      }
+    }
+    const end = closeIndex >= 0 ? commands[closeIndex].to : sql.length;
+    result += sql.slice(cursor, start.from);
+    result += `/*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_${blocks.length}__*/`;
+    blocks.push(sql.slice(start.from, end));
+    cursor = end;
+    if (closeIndex < 0) break;
+    index = closeIndex;
+  }
+  if (blocks.length === 0) return { sql, blocks: [], namespace: 0 };
+  result += sql.slice(cursor);
+  return { sql: result, blocks, namespace };
+}
+
+function restoreMysqlDelimiterBlocks(sql: string, blocks: readonly string[], namespace: number): string {
+  if (blocks.length === 0) return sql;
+  return sql.replace(new RegExp(`/\\*\\s*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_(\\d+)__\\s*\\*/`, "g"), (match, index) => blocks[Number(index)] ?? match);
+}
+
 // Doris range partitions list their bounds as bracketed tuple lists, e.g.
 // `PARTITION p202001 VALUES [("2020-01-01"), ("2020-02-01"))`. Neither
 // sql-formatter's MySQL grammar nor its generic grammar accepts the `[(`
@@ -448,6 +505,10 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
 // scan copies comments and quoted spans verbatim, so a `VALUES [` inside a
 // string literal or a comment is never touched.
 //
+// Doris closes the list with `)` rather than `]` (the `[` is a Doris-only
+// opener), so the scan ends at the first `)` outside any tuple instead of
+// waiting for a `]` that never comes. A `]` closer ends the list too, so a
+// hand-written `]` form is masked the same way.
 // Doris closes the list with `)` rather than `]` (the `[` is a Doris-only
 // opener), so the scan ends at the first `)` outside any tuple instead of
 // waiting for a `]` that never comes. A `]` closer ends the list too, so a
@@ -683,7 +744,10 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const commentProtection = protectBlockCommentLineEndings(routineComments?.sql ?? sql, dialect);
   const emptyLineProtection = emptyLineMode === "remove" ? null : protectCodeEmptyLines(commentProtection.sql, dialect, emptyLineMode === "single");
   const sqlWithProtectedEmptyLines = emptyLineProtection?.sql ?? commentProtection.sql;
-  const protectedInput = dialect === "duckdb" ? protectDuckDbPrefixAliasSeparators(sqlWithProtectedEmptyLines) : { sql: sqlWithProtectedEmptyLines, marker: null };
+  // MySQL `DELIMITER` blocks are not SQL; masking them keeps sql-formatter from
+  // reading the delimiter token as a string and swallowing the routine body.
+  const delimiterBlocksProtection = protectMysqlDelimiterBlocks(sqlWithProtectedEmptyLines, dialect);
+  const protectedInput = dialect === "duckdb" ? protectDuckDbPrefixAliasSeparators(delimiterBlocksProtection.sql) : { sql: delimiterBlocksProtection.sql, marker: null };
   // Doris range-partition value lists (`VALUES [(...), (...)]`) cannot be
   // parsed by either grammar, so mask them before formatting and restore them
   // in finalizeFormattedSql below.
@@ -741,7 +805,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       return formatted;
     }
     const restoredDuckDbAliases = restoreDuckDbPrefixAliasSeparators(formatted, protectedInput.marker);
-    const restoredPartitionValues = restoreDorisPartitionValues(restoredDuckDbAliases, partitionValuesProtection.values, partitionValuesProtection.namespace);
+    const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
+    const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
     const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredPartitionValues, normalizedSettings, dialect) : applySqlFormatterLayout(restoredPartitionValues, normalizedSettings, dialect);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;

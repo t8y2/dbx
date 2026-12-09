@@ -124,7 +124,7 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
           <p v-if="!props.searchQuery.trim()">{{ t("quickOpen.emptyPlaceholder") }}</p>
           <p v-else>{{ t("quickOpen.noResults") }}</p>
         </div>
-        <DynamicScroller v-if="virtualizeContent" ref="contentScroller" data-quick-open-virtual-list :items="contentRows" :min-item-size="32" :buffer="400" :skip-hover="true" key-field="id" class="h-[min(50vh,480px)] divide-y overflow-y-auto">
+        <DynamicScroller v-if="virtualizeContent" ref="contentScroller" data-quick-open-virtual-list :items="contentRows" :min-item-size="32" :buffer="400" :skip-hover="true" key-field="id" class="h-[min(50vh,480px)] max-h-[calc(var(--dbx-viewport-height)-220px)] divide-y overflow-y-auto">
           <template #default="{ item: row, active, index }">
             <DynamicScrollerItem :item="row" :active="active" :data-index="index" :size-dependencies="[row.isHeader, row.id]">
               <div v-if="row.isHeader" class="flex items-center justify-between gap-3 bg-muted/50 px-4 py-1.5">

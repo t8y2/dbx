@@ -466,6 +466,74 @@ describe("useQuickOpen", () => {
         scope.stop();
       }
     });
+
+    it("rolls back disk cache and leaves persisted items unchanged when cancelled during persistence", async () => {
+      const connection = { id: "cancel-persist", name: "CancelPersist", db_type: "postgres", database: "app" } as const;
+      const fingerprint = quickOpenMetadataConnectionFingerprint(connection as any);
+      const cacheKey = quickOpenMetadataCacheKey(connection.id);
+      const statusKey = quickOpenMetadataStatusKey(connection.id);
+      const previousItems = [{ type: "table" as const, label: "legacy_orders", connectionId: connection.id, database: "app", schema: "public", tableName: "legacy_orders" }];
+      const previousCapturedAtMs = Date.now() - 60_000;
+      const savedCaches = new Map<string, unknown>([
+        [cacheKey, encodeQuickOpenMetadataCache(connection.id, fingerprint, previousItems, previousCapturedAtMs, { state: "ready" })],
+        [statusKey, encodeQuickOpenMetadataStatusCache(connection.id, fingerprint, previousItems.length, previousCapturedAtMs, { state: "ready" })],
+      ]);
+      const pendingSave = deferred<void>();
+      let interceptNextCacheSave = true;
+
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        treeNodes: [],
+        connectedIds: new Set([connection.id]),
+        ensureConnected: vi.fn().mockResolvedValue(undefined),
+        listCompletionDatabases: vi.fn().mockResolvedValue(["app"]),
+        listCompletionSchemas: vi.fn().mockResolvedValue(["public"]),
+        listCompletionObjects: vi.fn().mockResolvedValue([]),
+        listCompletionColumns: vi.fn().mockResolvedValue([]),
+      } as any);
+      vi.mocked(api.loadSchemaCache).mockImplementation(async (key: string) => savedCaches.get(key) ?? null);
+      vi.mocked(api.listTables).mockResolvedValue([{ name: "fresh_orders", table_type: "BASE TABLE", schema: "public", comment: null }] as any);
+      vi.mocked(api.saveSchemaCache).mockImplementation(async (key: string, payload: unknown) => {
+        if (key === cacheKey && interceptNextCacheSave) {
+          interceptNextCacheSave = false;
+          await pendingSave.promise;
+        }
+        savedCaches.set(key, payload);
+      });
+      vi.mocked(api.deleteSchemaCachePrefix).mockImplementation(async (prefix: string) => {
+        for (const key of [...savedCaches.keys()]) {
+          if (key.startsWith(prefix)) savedCaches.delete(key);
+        }
+      });
+
+      const scope = effectScope();
+      try {
+        const state = scope.run(() => useQuickOpen())!;
+        await state.refreshMetadataIndexStatuses();
+        expect(state.metadataIndexStatuses.value[connection.id]).toMatchObject({ state: "ready", itemCount: 1 });
+
+        const build = state.rebuildMetadataIndex(connection.id);
+        await vi.waitFor(() => expect(interceptNextCacheSave).toBe(false));
+
+        // Cancel while saveSchemaCache is still in flight.
+        state.cancelMetadataIndexBuilds();
+        expect(state.metadataIndexStatuses.value[connection.id]).toMatchObject({ state: "ready", itemCount: 1 });
+
+        pendingSave.resolve(undefined);
+        await expect(build).resolves.toBe(false);
+
+        // Both on-disk cache/status and in-memory searchable items must keep the previous snapshot.
+        const restoredCache = savedCaches.get(cacheKey) as { items?: Array<{ label: string }>; state?: string } | undefined;
+        expect(restoredCache?.state).toBe("ready");
+        expect(restoredCache?.items?.map((item) => item.label)).toEqual(["legacy_orders"]);
+        state.setQuery("fresh_orders");
+        expect(state.filteredItems.value).toEqual([]);
+        state.setQuery("legacy_orders");
+        expect(state.filteredItems.value.some((item) => item.label === "legacy_orders")).toBe(true);
+      } finally {
+        scope.stop();
+      }
+    });
   });
 
   describe("recent target snapshots", () => {
@@ -1056,6 +1124,42 @@ describe("useQuickOpen", () => {
         expect(state.displayedSearchQuery.value).toBe("missing");
         expect(state.displayedFilteredItems.value).toEqual([]);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears the query on cancelSearch and reopens large indexes immediately without flashing stale results", async () => {
+      vi.useFakeTimers();
+      const enabled = ref(true);
+      const scope = effectScope();
+      try {
+        vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
+        const state = scope.run(() =>
+          useQuickOpen({
+            enabled,
+            extraItems: ref([{ id: "orders", type: "table", label: "orders", searchText: "orders", connectionId: "" }, ...Array.from({ length: 500 }, (_, index) => ({ id: `table-${index}`, type: "table" as const, label: `table-${index}`, searchText: `table-${index}`, connectionId: "" }))]),
+          }),
+        )!;
+
+        state.setQuery("orders");
+        await vi.advanceTimersByTimeAsync(120);
+        expect(state.displayedSearchQuery.value).toBe("orders");
+        expect(state.displayedFilteredItems.value).toHaveLength(1);
+
+        enabled.value = false;
+        state.cancelSearch();
+        expect(state.searchQuery.value).toBe("");
+        expect(state.displayedSearchQuery.value).toBe("");
+        expect(state.displayedMatchingItems.value).toEqual([]);
+
+        enabled.value = true;
+        await nextTick();
+        state.setQuery("");
+        // Reopening must immediately expose the empty-query state without flashing "orders" or waiting 120ms.
+        expect(state.displayedSearchQuery.value).toBe("");
+        expect(state.displayedMatchingItems.value).toHaveLength(501);
+      } finally {
+        scope.stop();
         vi.useRealTimers();
       }
     });

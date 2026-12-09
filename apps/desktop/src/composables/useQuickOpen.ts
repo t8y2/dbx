@@ -1361,9 +1361,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   async function persistLiveQuickOpenMetadata(
     items: readonly QuickOpenItem[],
-    options: { replaceConnectionId?: string; replaceScopes?: readonly MetadataIndexScope[]; throwOnError?: boolean; status?: MetadataBuildStatus; onPersistedStatus?: (status: QuickOpenIndexStatus) => void } = {},
+    options: { replaceConnectionId?: string; replaceScopes?: readonly MetadataIndexScope[]; throwOnError?: boolean; status?: MetadataBuildStatus; previousStatus?: QuickOpenIndexStatus; isCancelled?: () => boolean; onPersistedStatus?: (status: QuickOpenIndexStatus) => void } = {},
   ): Promise<void> {
-    if (persistedMetadataDisposed) return;
+    if (persistedMetadataDisposed || options.isCancelled?.()) return;
     const loadSchemaCache = optionalQuickOpenCacheApiMethod("loadSchemaCache");
     const saveSchemaCache = optionalQuickOpenCacheApiMethod("saveSchemaCache");
     if (!saveSchemaCache) return;
@@ -1378,7 +1378,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     if (byConnection.size === 0 && options.replaceConnectionId) byConnection.set(options.replaceConnectionId, []);
     if (byConnection.size === 0) return;
     await loadPersistedQuickOpenMetadata();
-    if (persistedMetadataDisposed) return;
+    if (persistedMetadataDisposed || options.isCancelled?.()) return;
     await Promise.all(
       [...byConnection.entries()].map(async ([connectionId, liveItems]) => {
         const conn = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
@@ -1396,7 +1396,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         const pending = previous
           .catch(() => undefined)
           .then(async () => {
-            if (persistedMetadataDisposed || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+            if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
             const current = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
             if (!current || quickOpenMetadataConnectionFingerprint(current) !== connectionFingerprint) return;
             const lastWrite = persistedMetadataWriteSignatures.get(cacheKey);
@@ -1420,21 +1420,26 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
                   ...(typeof parsedStatus.maxItems === "number" ? { maxItems: parsedStatus.maxItems } : {}),
                 };
               }
-              if (persistedMetadataDisposed || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+              if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+            }
+            const previousPersistedSnapshots: PersistedQuickOpenItem[] = [];
+            for (const item of persistedMetadataItems.value) {
+              if (item.connectionId !== connectionId) continue;
+              const snapshot = persistedQuickOpenSnapshot(item);
+              if (snapshot) previousPersistedSnapshots.push(snapshot);
             }
             const mergedByKey = new Map<string, PersistedQuickOpenItem>();
             if (options.replaceConnectionId !== connectionId) {
               const replaceScopes = options.replaceScopes ?? [];
-              for (const item of persistedMetadataItems.value) {
-                if (item.connectionId !== connectionId) continue;
-                const snapshot = persistedQuickOpenSnapshot(item);
-                if (!snapshot || replaceScopes.some((scope) => persistedItemMatchesMetadataScope(snapshot, scope))) continue;
+              for (const snapshot of previousPersistedSnapshots) {
+                if (replaceScopes.some((scope) => persistedItemMatchesMetadataScope(snapshot, scope))) continue;
                 mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
               }
             }
             for (const snapshot of snapshots) mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
             const merged = [...mergedByKey.values()];
             const writeSignature = computePersistedSnapshotHash(connectionFingerprint, merged, status);
+            if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
             if (sameCache && lastWrite.signature === writeSignature) {
               if (options.onPersistedStatus && status.state) {
                 const existing = metadataIndexStatuses.value[connectionId];
@@ -1473,18 +1478,68 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
               }
               throw error;
             }
+            const cleanupCacheKeys = async (): Promise<void> => {
+              if (!deleteSchemaCachePrefix) return;
+              try {
+                await deleteSchemaCachePrefix(cacheKey);
+              } catch {
+                // Best-effort cleanup.
+              }
+              try {
+                await deleteSchemaCachePrefix(statusKey);
+              } catch {
+                // Best-effort cleanup.
+              }
+            };
             if (quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) {
-              if (deleteSchemaCachePrefix) {
+              await cleanupCacheKeys();
+              return;
+            }
+            if (options.isCancelled?.()) {
+              // Roll back the cancelled disk write so on-disk cache and status stay aligned with the restored UI status.
+              const prevStatus = options.previousStatus;
+              const prevBuildStatus: MetadataBuildStatus | null =
+                prevStatus && (prevStatus.state === "ready" || prevStatus.state === "partial")
+                  ? {
+                      state: prevStatus.state,
+                      ...(prevStatus.error ? { error: prevStatus.error } : {}),
+                      ...(prevStatus.truncated ? { truncated: true } : {}),
+                      ...(typeof prevStatus.maxItems === "number" ? { maxItems: prevStatus.maxItems } : {}),
+                    }
+                  : sameCache && lastWrite.status.state
+                    ? lastWrite.status
+                    : null;
+              if (prevBuildStatus) {
+                const parsedCapturedAt = prevStatus?.capturedAt ? Date.parse(prevStatus.capturedAt) : Number.NaN;
+                const prevNowMs = Number.isFinite(parsedCapturedAt) ? parsedCapturedAt : Date.now();
                 try {
-                  await deleteSchemaCachePrefix(cacheKey);
+                  await saveSchemaCache(statusKey, encodeQuickOpenMetadataStatusCache(connectionId, connectionFingerprint, previousPersistedSnapshots.length, prevNowMs, prevBuildStatus));
                 } catch {
-                  // Best-effort cleanup.
+                  // Best-effort rollback.
                 }
                 try {
-                  await deleteSchemaCachePrefix(statusKey);
+                  await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, previousPersistedSnapshots, prevNowMs, prevBuildStatus));
                 } catch {
-                  // Best-effort cleanup.
+                  // Best-effort rollback.
                 }
+              } else if (previousPersistedSnapshots.length > 0) {
+                if (deleteSchemaCachePrefix) {
+                  try {
+                    await deleteSchemaCachePrefix(statusKey);
+                  } catch {
+                    // Best-effort rollback.
+                  }
+                }
+                try {
+                  await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, previousPersistedSnapshots));
+                } catch {
+                  // Best-effort rollback.
+                }
+              } else {
+                await cleanupCacheKeys();
+              }
+              if (quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) {
+                await cleanupCacheKeys();
               }
               return;
             }
@@ -1854,8 +1909,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     metadataIndexClearedConnections.delete(connectionId);
     const buildGeneration = (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1;
     metadataIndexBuildGenerations.set(connectionId, buildGeneration);
+    const isCancelled = (): boolean => metadataIndexBuildGenerations.get(connectionId) !== buildGeneration;
     const assertCurrent = (): void => {
-      if (metadataIndexBuildGenerations.get(connectionId) !== buildGeneration) throw new MetadataIndexBuildCancelled();
+      if (isCancelled()) throw new MetadataIndexBuildCancelled();
     };
     metadataIndexStatusGeneration += 1;
     metadataIndexBuildingConnections.add(connectionId);
@@ -1904,6 +1960,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         await persistLiveQuickOpenMetadata(buildResult.items, {
           ...(preserveExistingScopes ? { replaceScopes: buildResult.coveredScopes } : { replaceConnectionId: connectionId }),
           throwOnError: true,
+          previousStatus,
+          isCancelled,
           status: partial ? { state: "partial", ...(statusError ? { error: statusError } : {}), ...(buildResult.truncated ? { truncated: true, maxItems: buildResult.maxItems } : {}) } : { state: "ready" },
           onPersistedStatus: (status) => {
             persistedStatus = status;
@@ -2391,6 +2449,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     contentSearchGeneration += 1;
     cancelMetadataIndexBuilds();
     cancelActiveContentSearch();
+    if (searchQuery.value !== "") searchQuery.value = "";
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     if (contentSearchTimer) clearTimeout(contentSearchTimer);
     if (resultsDisplayTimer) clearTimeout(resultsDisplayTimer);
@@ -2422,7 +2481,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     resultsDisplayTimer = undefined;
     if (options.enabled?.value === false) return;
     const resultCount = searchableMetadataItems.value.length + sqlLibraryAllItems.value.length + sqlFileItems.value.length + remoteItems.value.length + (extraItems?.value.length ?? 0);
-    if (resultCount < QUICK_OPEN_RESULTS_DEBOUNCE_THRESHOLD) {
+    if (resultCount < QUICK_OPEN_RESULTS_DEBOUNCE_THRESHOLD || !searchQuery.value.trim()) {
       refreshDisplayedResults();
       return;
     }

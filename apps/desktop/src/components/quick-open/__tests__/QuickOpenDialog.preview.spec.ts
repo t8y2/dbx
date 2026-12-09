@@ -1241,4 +1241,44 @@ describe("content search preview navigation", () => {
     const listGroupHeader = [...host.querySelectorAll<HTMLElement>(".uppercase.tracking-wide")].find((el) => el.textContent?.includes(objectsLabel));
     expect(listGroupHeader?.textContent).toContain((250).toLocaleString());
   });
+
+  it("keeps the Clear action available when rebuilding a previously cached index fails", async () => {
+    const conn = { id: "conn-failed-retained", name: "OrdersDB", db_type: "postgres", database: "app" };
+    mocks.connections = [conn];
+    mocks.getConfig.mockImplementation((id: string) => mocks.connections.find((connection) => connection.id === id));
+    mocks.loadSchemaCache.mockImplementation(async (key: string) => {
+      if (key.includes(conn.id)) {
+        return {
+          version: 1,
+          connectionId: conn.id,
+          connectionFingerprint: quickOpenMetadataConnectionFingerprint(conn as any),
+          capturedAt: new Date().toISOString(),
+          state: "ready",
+          items: [{ type: "table", label: "orders", connectionId: conn.id, database: "app", schema: "public", tableName: "orders" }],
+        };
+      }
+      return null;
+    });
+    mocks.ensureConnected.mockRejectedValueOnce(new Error("connection refused"));
+
+    await mountSearch();
+    host.querySelector<HTMLButtonElement>('[title="Search settings"]')!.click();
+    await nextTick();
+    const indexesTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Database indexes")!;
+    indexesTab.click();
+    await vi.waitFor(() => expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent?.trim() === "Rebuild")).toBe(true));
+
+    const rebuildButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Rebuild")!;
+    rebuildButton.click();
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("connection refused");
+      const clearButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Clear");
+      expect(clearButton).toBeDefined();
+      expect(clearButton!.disabled).toBe(false);
+    });
+
+    const clearButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Clear")!;
+    clearButton.click();
+    await vi.waitFor(() => expect(mocks.deleteSchemaCachePrefix).toHaveBeenCalled());
+  });
 });

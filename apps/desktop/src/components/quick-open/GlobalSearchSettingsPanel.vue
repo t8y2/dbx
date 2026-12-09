@@ -133,6 +133,12 @@ function indexStatusState(connectionId: string): QuickOpenIndexStatus["state"] {
   return props.metadataIndexStatuses[connectionId]?.state ?? "not-built";
 }
 
+function canClearIndex(connectionId: string): boolean {
+  const status = props.metadataIndexStatuses[connectionId];
+  const state = status?.state ?? "not-built";
+  return state === "ready" || state === "partial" || (state === "failed" && (status?.itemCount ?? 0) > 0);
+}
+
 function indexStatusLabel(connectionId: string): string {
   const state = indexStatusState(connectionId);
   return t(`quickOpen.index${state === "not-built" ? "NotBuilt" : state === "building" ? "Building" : state === "ready" ? "Ready" : state === "partial" ? "Partial" : "Failed"}`);
@@ -393,7 +399,7 @@ function handleResetDefaults(): void {
                   <Button type="button" size="sm" variant="outline" :disabled="!!props.indexBusyConnection" @click="emit('buildIndex', connection.id)">
                     {{ indexStatusState(connection.id) === "ready" || indexStatusState(connection.id) === "partial" ? t("quickOpen.indexRebuild") : t("quickOpen.indexBuild") }}
                   </Button>
-                  <Button v-if="indexStatusState(connection.id) === 'ready' || indexStatusState(connection.id) === 'partial'" type="button" size="sm" variant="ghost" :disabled="!!props.indexBusyConnection" @click="emit('clearIndex', connection.id)">
+                  <Button v-if="canClearIndex(connection.id)" type="button" size="sm" variant="ghost" :disabled="!!props.indexBusyConnection" @click="emit('clearIndex', connection.id)">
                     {{ t("quickOpen.indexClear") }}
                   </Button>
                 </div>

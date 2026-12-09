@@ -678,26 +678,58 @@ async fn list_postgres_export_dependent_views(
 }
 
 /// One statement makes the cleanup atomic, including on an autocommit client.
-/// Retry the explicit view drops in the target's dependency order, since it can
-/// differ from the source. A remaining dependency is reported by PostgreSQL
-/// itself. A single multi-table drop handles foreign keys within the drop set.
-fn postgres_restore_cleanup_sql(tables: &[String], view_drops: &[String]) -> Option<String> {
-    if tables.is_empty() && view_drops.is_empty() {
+/// Inspect the target's dependencies and drop only views with a definition in the
+/// export. A single multi-table drop handles foreign keys within the drop set.
+fn postgres_restore_cleanup_sql(tables: &[String], views: &[(String, bool, bool)]) -> Option<String> {
+    if tables.is_empty() && views.is_empty() {
         return None;
     }
-    let view_statements = view_drops
+    let literal = |value: &str| format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"));
+    let table_names = tables.iter().map(|name| literal(name)).collect::<Vec<_>>().join(", ");
+    let view_candidates = views
         .iter()
-        .map(|statement| format!("E'{}'", statement.replace('\\', "\\\\").replace('\'', "''")))
+        .map(|(name, materialized, replace)| {
+            let kind = if *materialized { "MATERIALIZED VIEW" } else { "VIEW" };
+            let drop_sql = literal(&format!("DROP {kind} IF EXISTS {name} RESTRICT"));
+            format!("({}, {drop_sql}, {replace})", literal(name))
+        })
         .collect::<Vec<_>>()
-        .join(",\n    ");
+        .join(",\n        ");
+    let load_pending = if views.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"    WITH RECURSIVE candidates(relation_name, statement, replace_view) AS (
+        VALUES {view_candidates}
+    ), seeds(relation_name) AS (
+        SELECT unnest(ARRAY[{table_names}]::text[])
+        UNION ALL
+        SELECT relation_name FROM candidates WHERE replace_view
+    ), dependents(view_oid) AS (
+        SELECT pg_catalog.to_regclass(relation_name)::oid FROM seeds
+        UNION
+        SELECT rewrite.ev_class
+        FROM dependents
+        JOIN pg_catalog.pg_depend dep ON dep.refobjid = dependents.view_oid
+            AND dep.classid = 'pg_catalog.pg_rewrite'::regclass
+            AND dep.refclassid = 'pg_catalog.pg_class'::regclass
+        JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid AND rewrite.rulename = '_RETURN'
+        JOIN pg_catalog.pg_class view_class ON view_class.oid = rewrite.ev_class AND view_class.relkind IN ('v', 'm')
+    )
+    SELECT ARRAY(SELECT statement FROM candidates
+        WHERE replace_view OR pg_catalog.to_regclass(relation_name)::oid IN (SELECT view_oid FROM dependents))
+      INTO pending;
+"#
+        )
+    };
     let mut body = format!(
         r#"
 DECLARE
-    pending text[] := ARRAY[{view_statements}]::text[];
+    pending text[] := ARRAY[]::text[];
     deferred text[];
     drop_sql text;
 BEGIN
-    WHILE cardinality(pending) > 0 LOOP
+{load_pending}    WHILE cardinality(pending) > 0 LOOP
         deferred := ARRAY[]::text[];
         FOREACH drop_sql IN ARRAY pending LOOP
             BEGIN
@@ -5279,20 +5311,15 @@ async fn export_postgres_schemas_sql_core(
                 )
                 .await?
             };
-            let view_drops: Vec<_> = view_records
+            let views: Vec<_> = view_records
                 .iter()
-                .filter_map(|(_, view)| {
-                    let kind = if matches!(view.kind, ObjectSourceKind::MaterializedView) {
-                        "MATERIALIZED VIEW"
-                    } else if dependents.contains(&view.relation) {
-                        "VIEW"
-                    } else {
-                        return None;
-                    };
-                    Some(format!("DROP {kind} IF EXISTS {} RESTRICT", view.relation.qualified()))
+                .map(|(_, view)| {
+                    let materialized = matches!(view.kind, ObjectSourceKind::MaterializedView);
+                    let replace = materialized || dependents.contains(&view.relation);
+                    (view.relation.qualified(), materialized, replace)
                 })
                 .collect();
-            postgres_restore_cleanup_sql(&tables, &view_drops)
+            postgres_restore_cleanup_sql(&tables, &views)
         } else {
             None
         };
@@ -8743,7 +8770,7 @@ mod tests {
     fn postgres_cleanup_is_one_statement_with_restrict_and_grouped_tables() {
         let sql = postgres_restore_cleanup_sql(
             &[r#""public"."children""#.to_string(), r#""public"."parents""#.to_string()],
-            &[r#"DROP VIEW IF EXISTS "public"."it's $dbx_cleanup$" RESTRICT"#.to_string()],
+            &[(r#""public"."it's $dbx_cleanup$""#.to_string(), false, true)],
         )
         .unwrap();
         assert!(sql.contains("it''s $dbx_cleanup$"));
@@ -8762,8 +8789,7 @@ mod tests {
     #[test]
     fn postgres_dependent_view_lookup_walks_view_to_view_dependencies() {
         // A view that reads another view inherits the table dependency; a single
-        // pg_depend hop would miss it and let DROP VIEW ... CASCADE remove it
-        // without a warning.
+        // pg_depend hop would leave it out of the source cleanup candidates.
         let sql = POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL;
         assert!(sql.contains("WITH RECURSIVE"), "{sql}");
         assert!(sql.contains("dep.refobjid = dependents.view_oid"), "{sql}");

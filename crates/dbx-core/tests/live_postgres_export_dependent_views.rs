@@ -220,6 +220,47 @@ async fn restores_circular_foreign_keys_and_views_across_schemas() {
 
 #[tokio::test]
 #[ignore = "requires a live PostgreSQL account with CREATE DATABASE privilege"]
+async fn restores_views_whose_target_dependencies_differ_from_the_source() {
+    let fixture = Fixture::new().await;
+    for id in ["source", "target"] {
+        fixture.setup(id, &["CREATE TABLE public.items (id int PRIMARY KEY)"]).await;
+    }
+    fixture
+        .setup(
+            "source",
+            &[
+                "INSERT INTO public.items VALUES (2)",
+                "CREATE VIEW public.item_view AS SELECT 2 AS id",
+                "CREATE VIEW public.item_top AS SELECT 3 AS id",
+                "CREATE VIEW public.independent AS SELECT 4 AS id",
+            ],
+        )
+        .await;
+    fixture
+        .setup(
+            "target",
+            &[
+                "INSERT INTO public.items VALUES (42)",
+                "CREATE VIEW public.item_view AS SELECT id FROM public.items",
+                "CREATE VIEW public.item_top AS SELECT id FROM public.item_view",
+                "CREATE VIEW public.independent AS SELECT 1 AS id",
+                "CREATE VIEW public.target_only AS SELECT id FROM public.independent",
+            ],
+        )
+        .await;
+
+    let (sql, result) = fixture.restore(|_| {}).await;
+    let rows = fixture.run("target", "SELECT (SELECT id FROM public.items), (SELECT id FROM public.item_view), (SELECT id FROM public.item_top), (SELECT id FROM public.target_only)").await;
+    fixture.cleanup().await;
+    result.unwrap_or_else(|error| panic!("{error}:\n{sql}"));
+    assert_eq!(
+        rows,
+        vec![vec![serde_json::json!(2), serde_json::json!(2), serde_json::json!(3), serde_json::json!(4)]]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL account with CREATE DATABASE privilege"]
 async fn target_only_dependency_rolls_back_the_entire_cleanup() {
     let fixture = Fixture::new().await;
     for id in ["source", "target"] {

@@ -83,6 +83,10 @@ export const DATA_GRID_SERVER_COLUMN_FILTER_LIMIT = DATA_GRID_DISTINCT_VALUE_DEF
 export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOptions) {
   const { state } = options;
   const localFilterSort = ref<DataGridLocalFilterSort>({ field: "value", direction: "asc" });
+  // The database list already arrives as COUNT(*) DESC, value. Keep that exact
+  // order (DB collation / NULL placement) until the user clicks a header, so
+  // opening the panel never reshuffles equal-count rows.
+  const serverFilterSortTouched = ref(false);
   const distinctValueLoader = useDataGridDistinctValueLoader({
     scopeIdentity: options.scopeIdentity,
     getConnectionId: options.getConnectionId,
@@ -103,7 +107,8 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   const serverFilterValueByKey = distinctValueLoader.valueByKey;
 
   function toggleLocalFilterSort(field: DataGridLocalFilterSort["field"]) {
-    if (state.localFilterDraft.value?.mode !== "local") return;
+    if (!state.localFilterDraft.value) return;
+    serverFilterSortTouched.value = true;
     const current = localFilterSort.value;
     localFilterSort.value = {
       field,
@@ -186,7 +191,9 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return columnIndex === undefined ? [] : buildLocalFilterOptions(columnIndex);
   });
   const localFilterOptions = computed(() => {
-    if (state.localFilterDraft.value?.mode === "server") return serverFilterOptions.value;
+    // Server values arrive as COUNT(*) DESC, value; keep that as the default
+    // order but let the same header toggles re-sort the loaded set.
+    if (state.localFilterDraft.value?.mode === "server") return serverFilterSortTouched.value ? sortDataGridLocalFilterOptions(serverFilterOptions.value, localFilterSort.value) : serverFilterOptions.value;
     const matchingOptions = filterDataGridLocalFilterOptions(localFilterAllOptions.value, state.localFilterSearch.value);
     // Sort before limiting so frequent values outside the default first 500 remain discoverable.
     // buildDataGridLocalFilterOptions already returns value-ascending options, so the default
@@ -215,9 +222,12 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
 
   function openLocalFilter(columnIndex: number, requestedMode: DataGridLocalFilterMode = "local") {
     options.onOpen?.();
-    localFilterSort.value = { field: "value", direction: "asc" };
     state.localFilterSearch.value = "";
     const mode = requestedMode === "server" && options.canUseServerColumnFilter.value ? "server" : "local";
+    // The database list has always opened as count-desc (the SQL order), while
+    // the local list opens value-asc; keep both defaults unchanged.
+    localFilterSort.value = mode === "server" ? { field: "count", direction: "desc" } : { field: "value", direction: "asc" };
+    serverFilterSortTouched.value = false;
     const allKeys = mode === "server" ? [] : buildLocalFilterOptions(columnIndex).map((option) => option.key);
     state.localFilterDraft.value = {
       columnIndex,
@@ -234,6 +244,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     state.localFilterOpenColumn.value = null;
     state.localFilterDraft.value = null;
     state.localFilterSearch.value = "";
+    serverFilterSortTouched.value = false;
     distinctValueLoader.reset();
   }
 

@@ -1350,7 +1350,6 @@ export default withEnglishFallback({
     searchMatchModeContains: "มีข้อความต่อเนื่อง",
     searchMatchModeExact: "ชื่อตรงทั้งหมด",
     searchMatchModeTooltip: "ใช้กับชื่อ ความคิดเห็น และชื่อแทนในการค้นหาด้านบนและการค้นหาตารางภายในฐานข้อมูล การจับคู่อัจฉริยะรองรับตัวย่อและการข้ามอักขระ ส่วนข้อความต่อเนื่องต้องมีอักขระติดกัน (101 ไม่ตรงกับ 1001)",
-    tableSearchMatchModeTooltip: "การจับคู่การค้นหา: {mode}",
     clearFilter: "ล้างตัวกรอง",
     locateTargetNotFound: "รายการนี้ไม่พร้อมใช้งานในแถบด้านข้าง อาจถูกลบหรือซ่อนไว้",
     locateSqlFile: "ค้นหาในรายการไฟล์ SQL",

@@ -1265,7 +1265,6 @@ export default withEnglishFallback({
     searchMatchModeContains: "Contiene testo continuo",
     searchMatchModeExact: "Nome esatto",
     searchMatchModeTooltip: "Si applica a nomi, commenti e alias nella ricerca superiore e nella ricerca di tabelle del database. La corrispondenza intelligente ammette abbreviazioni e caratteri omessi; il testo continuo richiede caratteri consecutivi (101 non corrisponde a 1001).",
-    tableSearchMatchModeTooltip: "Corrispondenza ricerca: {mode}",
     clearFilter: "Cancella filtro",
     locateTargetNotFound: "L’elemento non è disponibile nella barra laterale. Potrebbe essere stato rimosso o nascosto.",
     locateSqlFile: "Individua nell’elenco dei file SQL",

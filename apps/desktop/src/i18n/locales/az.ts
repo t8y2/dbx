@@ -572,7 +572,6 @@ export default withEnglishFallback({
     searchMatchModeContains: "Ardıcıl mətn ehtiva edir",
     searchMatchModeExact: "Dəqiq ad",
     searchMatchModeTooltip: "Yuxarı axtarışdakı və verilənlər bazası daxilindəki cədvəl axtarışındakı adlara, şərhlərə və ləqəblərə tətbiq edilir. Ağıllı uyğunluq qısaltmalara və buraxılmış simvollara icazə verir; ardıcıl mətn bitişik simvollar tələb edir (101, 1001 ilə uyğun gəlmir).",
-    tableSearchMatchModeTooltip: "Axtarış uyğunluğu: {mode}",
     clearFilter: "Süzgəci təmizlə",
     locateTargetNotFound: "Element yan paneldə mövcud deyil. O, silinmiş və ya gizlədilmiş ola bilər.",
     locateSqlFile: "SQL fayl siyahısında tap",

@@ -572,7 +572,6 @@ export default withEnglishFallback({
     searchMatchModeContains: "Ardışık metin içerir",
     searchMatchModeExact: "Tam ad",
     searchMatchModeTooltip: "Üst aramadaki ve veritabanı içi tablo aramasındaki adlara, yorumlara ve takma adlara uygulanır. Akıllı eşleştirme kısaltmalara ve atlanan karakterlere izin verir; ardışık metin bitişik karakterler gerektirir (101, 1001 ile eşleşmez).",
-    tableSearchMatchModeTooltip: "Arama eşleştirme: {mode}",
     clearFilter: "Filtreyi temizle",
     locateTargetNotFound: "Öğe kenar çubuğunda bulunamıyor. Silinmiş veya gizlenmiş olabilir.",
     locateSqlFile: "SQL dosya listesinde bul",

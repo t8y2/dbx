@@ -1276,7 +1276,6 @@ export default withEnglishFallback({
     searchMatchModeContains: "Contém texto contínuo",
     searchMatchModeExact: "Nome exato",
     searchMatchModeTooltip: "Aplica-se a nomes, comentários e aliases na busca superior e na busca de tabelas do banco de dados. A correspondência inteligente aceita abreviações e caracteres omitidos; o texto contínuo exige caracteres consecutivos (101 não corresponde a 1001).",
-    tableSearchMatchModeTooltip: "Correspondência da busca: {mode}",
     clearFilter: "Limpar filtro",
     locateTargetNotFound: "O item não está disponível na barra lateral. Ele pode ter sido removido ou ocultado.",
     locateSqlFile: "Localizar na lista de arquivos SQL",

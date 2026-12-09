@@ -1152,7 +1152,6 @@ export default withEnglishFallback({
     searchMatchModeFuzzy: "Correspondance intelligente",
     searchMatchModeTooltip:
       "S'applique aux noms, commentaires et alias de la recherche en haut et de la recherche de tables dans la base de données. La correspondance intelligente autorise les abréviations et les caractères ignorés ; « contient le texte » exige des caractères consécutifs (101 ne correspond pas à 1001).",
-    tableSearchMatchModeTooltip: "Mode de correspondance : {mode}",
     searchMaterializedViewsInCurrentScope: "Rechercher des vues matérialisées dans cette base de données...",
     searchViewsInCurrentScope: "Rechercher des vues dans cette base de données...",
   },

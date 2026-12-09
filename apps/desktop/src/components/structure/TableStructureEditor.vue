@@ -6522,6 +6522,17 @@ function toggleIndexColumn(index: EditableStructureIndex, col: string) {
   refreshAutoIndexName(index);
 }
 
+function moveIndexColumn(index: EditableStructureIndex, name: string, direction: -1 | 1) {
+  if (databaseType.value !== "mysql" || !canEditIndexDraft(index) || new Set(index.columns).size !== index.columns.length) return;
+  const from = index.columns.indexOf(name);
+  const to = from + direction;
+  if (from < 0 || to < 0 || to >= index.columns.length) return;
+  [index.columns[from], index.columns[to]] = [index.columns[to], index.columns[from]];
+  if (index.columnOpclasses?.length) {
+    [index.columnOpclasses[from], index.columnOpclasses[to]] = [index.columnOpclasses[to], index.columnOpclasses[from]];
+  }
+}
+
 function indexColumnsIssue(index: EditableStructureIndex, names = index.columns, indexType = index.indexType, isUnique = index.isUnique) {
   if (!canIndexTypeHaveSpecialIssue(structureDialect.value, indexType)) return null;
   const fields = names.flatMap((name) => {
@@ -10151,7 +10162,16 @@ watch(
                     </div>
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
-                    <StructureIndexColumnPicker v-if="canEditIndexDraft(index)" :selected="index.columns" :options="indexColumnPickerOptions(index)" :placeholder="t('structureEditor.indexColumnsPlaceholder')" :trigger-class="structureMonoControlClass" @toggle="toggleIndexColumn(index, $event)">
+                    <StructureIndexColumnPicker
+                      v-if="canEditIndexDraft(index)"
+                      :reorderable="databaseType === 'mysql'"
+                      :selected="index.columns"
+                      :options="indexColumnPickerOptions(index)"
+                      :placeholder="t('structureEditor.indexColumnsPlaceholder')"
+                      :trigger-class="structureMonoControlClass"
+                      @toggle="toggleIndexColumn(index, $event)"
+                      @move="(name, direction) => moveIndexColumn(index, name, direction)"
+                    >
                       <template #type="{ column }">
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>

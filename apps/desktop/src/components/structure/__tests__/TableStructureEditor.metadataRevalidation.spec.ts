@@ -1273,6 +1273,68 @@ describe("TableStructureEditor column index actions", () => {
     expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 
+  it("previews a MySQL index column reorder and clears the draft change when the order is restored", async () => {
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root, drafts, applyButton } = await mountIndexSafetyEditor();
+    const sql = "ALTER TABLE `users` DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`);";
+    mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: [sql], warnings: [] });
+    expect(applyButton().disabled).toBe(true);
+
+    indexRow(root).querySelector<HTMLButtonElement>('[data-index-column-move-up="email"]')!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain(sql));
+    expect(latestDraft().indexes[0]).toMatchObject({ name: "idx_region_email", columns: ["email", "region"], original: { columns: ["region", "email"] } });
+    await vi.waitFor(() => expect(drafts.at(-1)?.dirty).toBe(true));
+    expect(applyButton().disabled).toBe(false);
+
+    indexRow(root).querySelector<HTMLButtonElement>('[data-index-column-move-down="email"]')!.click();
+    await vi.waitFor(() => expect(drafts.at(-1)).toMatchObject({ dirty: false, indexes: [{ columns: ["region", "email"] }] }));
+    await vi.waitFor(() => expect(root.textContent).not.toContain(sql));
+    expect(applyButton().disabled).toBe(true);
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it("moves a newly selected column to the front of a composite index while other keys are filtered out", async () => {
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root } = await mountIndexSafetyEditor();
+    const picker = indexRow(root).querySelector<HTMLElement>("[data-index-column-picker]")!;
+    picker.querySelector<HTMLInputElement>('[data-index-column="id"]')!.click();
+    const search = picker.querySelector<HTMLInputElement>("[data-index-column-search]")!;
+    search.value = "id";
+    search.dispatchEvent(new Event("input"));
+    await settle();
+    expect([...picker.querySelectorAll<HTMLInputElement>("[data-index-column]")].map((input) => input.dataset.indexColumn)).toEqual(["id"]);
+    const up = picker.querySelector<HTMLButtonElement>('[data-index-column-move-up="id"]')!;
+    const down = picker.querySelector<HTMLButtonElement>('[data-index-column-move-down="id"]')!;
+    expect(down.disabled).toBe(true);
+    up.focus();
+    up.click();
+    await settle();
+    expect(up.disabled).toBe(false);
+    expect(down.disabled).toBe(false);
+    expect(document.activeElement).toBe(up);
+    up.click();
+    await settle();
+    expect(up.disabled).toBe(true);
+    expect(down.disabled).toBe(false);
+    expect(document.activeElement).toBe(picker.querySelector('[data-index-column="id"]'));
+    expect(search.value).toBe("id");
+    await vi.waitFor(() => expect(latestDraft()?.indexes[0].columns).toEqual(["id", "region", "email"]));
+
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    await settle();
+    const selected = [...picker.querySelectorAll<HTMLInputElement>("[data-index-column]")].filter((input) => input.checked);
+    expect(selected.map((input) => input.dataset.indexColumn)).toEqual(["id", "region", "email"]);
+  });
+
+  it.each(["postgres", "sqlite", "sqlserver"])("keeps reorder controls scoped to MySQL on %s", async (databaseType) => {
+    mocks.connection.db_type = databaseType;
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root } = await mountIndexSafetyEditor();
+    expect(root.querySelector("[data-index-column-move-up]")).toBeNull();
+    expect(root.querySelector("[data-index-column-move-down]")).toBeNull();
+  });
+
   it("keeps untouched historical special indexes out of validation for unrelated edits", async () => {
     // Drivers may expose aliases that the newer frontend type whitelist does not recognize.
     const columnsWithAlias = columnMetadata.map((column) => (column.name === "email" ? { ...column, data_type: "character varying(255)" } : column));

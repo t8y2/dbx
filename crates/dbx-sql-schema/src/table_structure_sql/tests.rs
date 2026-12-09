@@ -1158,6 +1158,17 @@ fn builds_mysql_column_and_index_changes() {
 }
 
 #[test]
+fn mysql_rebuild_index_preserves_reordered_keys() {
+    let mut changed = existing_index("idx_region_email", &["region", "email"], false);
+    changed.columns = vec!["email".to_string(), "region".to_string()];
+    let options = index_change_options(DatabaseType::Mysql, Some("test"), changed);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements.len(), 1);
+    assert!(result.statements[0].contains("DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`)"));
+}
+
+#[test]
 fn mysql_rebuild_index_uses_one_alter_table() {
     let mut changed = existing_index("userId", &["userId", "cylId", "isClose"], false);
     changed.columns.push("isEmpty".to_string());

@@ -7,7 +7,6 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
-import { useSettingsStore } from "@/stores/settingsStore";
 
 // A controllable completion source: each query stays pending until the test
 // resolves it, reproducing the window where the popup is visible with a

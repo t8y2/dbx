@@ -23,7 +23,6 @@ import {
   mongoDocumentIdForGrid,
   mongoDocumentRelaxedExtendedJson,
   parseMongoDocumentInputValue,
-  serializeMongoDeleteId,
   serializeMongoDocumentId,
 } from "../../apps/desktop/src/lib/mongo/mongoDocumentValues.ts";
 
@@ -394,18 +393,10 @@ test("serializes typed Mongo document ids while keeping their grid display compa
   assert.equal(mongoDocumentIdForGrid(longId), "2048938405781032962");
   assert.equal(serializeMongoDocumentId(objectId), '{"$oid":"6743e4bfa3f6f84bc3fff6c8"}');
   assert.equal(mongoDocumentIdForGrid(objectId), "6743e4bfa3f6f84bc3fff6c8");
-  assert.equal(serializeMongoDocumentId(42), '{"$numberLong":"42"}');
-  assert.equal(serializeMongoDocumentId("42"), '__dbx_mongo_string_id__"42"');
-  assert.equal(serializeMongoDocumentId(42.5), '{"$numberDouble":"42.5"}');
+  assert.equal(serializeMongoDocumentId(42), "42");
+  assert.equal(serializeMongoDocumentId(42.5), "42.5");
   assert.equal(serializeMongoDocumentId("2048938405781032962"), '__dbx_mongo_string_id__"2048938405781032962"');
   assert.equal(serializeMongoDocumentId('{"$numberLong":"2048938405781032962"}'), '__dbx_mongo_string_id__"{\\"$numberLong\\":\\"2048938405781032962\\"}"');
-  assert.throws(() => serializeMongoDocumentId(true), /_id type/);
-});
-
-test("uses the BSON ID behind the displayed value when deleting a MongoDB document", () => {
-  const hex = "507f1f77bcf86cd799439011";
-  assert.equal(serializeMongoDeleteId(hex, { $oid: hex }), `{"$oid":"${hex}"}`);
-  assert.equal(serializeMongoDeleteId(hex, hex), `__dbx_mongo_string_id__"${hex}"`);
 });
 
 test("formats extended JSON int64 values as Mongo shell NumberLong literals", () => {

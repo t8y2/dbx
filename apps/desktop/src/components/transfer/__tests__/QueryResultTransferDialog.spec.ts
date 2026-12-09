@@ -846,18 +846,21 @@ describe("QueryResultTransferDialog execution boundaries", () => {
     expect(createStatement).toContain("COLLATE=utf8mb4_0900_ai_ci");
   });
 
-  it.each(["utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci"])("does not replace the source MySQL collation with %s", async (collation) => {
+  it.each(["utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci"])("adapts MySQL 8 DDL to target collation %s before creating the table", async (collation) => {
     api.executeQuery.mockResolvedValueOnce({ columns: ["Collation", "Charset"], rows: [[collation, "utf8mb4"]] });
     const ddl = "CREATE TABLE items (id INT, name VARCHAR(32) COLLATE utf8mb4_0900_ai_ci) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
     const { container } = await mountDialog(config("target", "mysql"), { sourceTable: "items", sourceSql: "SELECT * FROM items", loadSourceDdl: vi.fn().mockResolvedValue(ddl) });
     await startTransfer(container);
     expect(api.executeQuery.mock.calls[0].slice(0, 3)).toEqual(["target", "target", "SHOW COLLATION"]);
-    expect(api.executeQuery).toHaveBeenCalledTimes(1);
-    expect(api.executeInTransaction).not.toHaveBeenCalled();
-    expect(storeMocks.toast).toHaveBeenCalledWith(expect.stringContaining("exportDatabaseUnsupportedCollation"), 6000);
+    const create = api.executeQuery.mock.calls[1][2] as string;
+    expect(create).toContain(`COLLATE ${collation}`);
+    expect(create).toContain(`COLLATE=${collation}`);
+    expect(create).not.toContain("0900");
+    expect(api.executeInTransaction).toHaveBeenCalledTimes(1);
+    expect(storeMocks.toast.mock.calls.some(([message]) => message.includes("exportDatabaseCollationAdapted"))).toBe(true);
   });
 
-  it("stops before CREATE when the target does not support the original collation", async () => {
+  it("stops before CREATE when the target has no known compatible collation", async () => {
     api.executeQuery.mockResolvedValueOnce({ columns: ["Collation"], rows: [["latin1_swedish_ci"]] });
     const { container } = await mountDialog(config("target", "mysql"), { sourceTable: "items", sourceSql: "SELECT * FROM items", loadSourceDdl: vi.fn().mockResolvedValue("CREATE TABLE items (id INT, name TEXT) ENGINE=InnoDB COLLATE=utf8mb4_0900_ai_ci") });
     await startTransfer(container);

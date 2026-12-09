@@ -1662,7 +1662,6 @@ fn search_response_to_document_result(result: SearchResponse) -> Result<Document
     Ok(DocumentQueryResult {
         documents,
         raw_documents: Some(raw_documents),
-        mongo_write_source: None,
         extended_documents: None,
         total,
         total_is_exact,

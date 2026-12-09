@@ -7,8 +7,6 @@ pub struct DocumentQueryResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_documents: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mongo_write_source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_documents: Option<Vec<serde_json::Value>>,
     pub total: u64,
     // Older document stores always return an exact total. Keep that wire shape
@@ -38,7 +36,6 @@ mod tests {
         let result = DocumentQueryResult {
             documents: Vec::new(),
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: None,
             total: 1,
             total_is_exact: true,

@@ -105,7 +105,7 @@ fn reason_tag(reason: &str) -> &'static str {
         "datapump_start_failed" => "oracleDatapumpStartFailed",
         "datapump_completed_with_errors" => "oracleDatapumpJobFailed",
         "datapump_status_failed" => STATUS_TAG,
-        "datapump_job_lost" | "datapump_session_closed" | "datapump_stop_unconfirmed" => "oracleDatapumpSessionLost",
+        "datapump_job_lost" | "datapump_session_closed" => "oracleDatapumpSessionLost",
         "datapump_session_open_failed" | "datapump_connection_missing" => "oracleDatapumpConnectionFailed",
         "datapump_lease_expired" => "oracleDatapumpLeaseExpired",
         "datapump_stopped_externally" | "datapump_canceled" => "oracleDatapumpCancelled",
@@ -120,25 +120,15 @@ fn snapshot_progress(task_id: &str, status: Value) -> Option<OracleDatapumpProgr
     let state = status["state"].as_str()?.to_string();
     let agent_status = match state.as_str() {
         "running" => "Running",
-        "succeeded" if status["jobState"] == "COMPLETED" => "Done",
-        "succeeded" => return None,
+        "succeeded" => "Done",
         "cancelled" => "Cancelled",
         _ => "Error",
     };
     let error = (agent_status == "Error").then(|| {
-        let reason = status["reason"].as_str().unwrap_or("");
-        let tag = reason_tag(reason);
-        let detail = match reason {
-            "datapump_status_failed" => "Could not read the final Data Pump status. Verify the job in Oracle before retrying.",
-            "datapump_job_lost" | "datapump_session_closed" | "datapump_stop_unconfirmed" => {
-                "The Data Pump job outcome could not be confirmed. The job may still be running. Verify it in Oracle before retrying."
-            }
-            "" => return format!("[{tag}]"),
-            _ => return format!("[{tag}] {reason}"),
-        };
-        match status["jobName"].as_str() {
-            Some(job_name) if !job_name.is_empty() => format!("[{tag}] {detail} Job: {job_name}."),
-            _ => format!("[{tag}] {detail}"),
+        let tag = reason_tag(status["reason"].as_str().unwrap_or(""));
+        match status["reason"].as_str() {
+            Some(reason) if !reason.is_empty() => format!("[{tag}] {reason}"),
+            _ => format!("[{tag}]"),
         }
     });
     Some(OracleDatapumpProgress {
@@ -159,20 +149,6 @@ fn terminal(progress: &OracleDatapumpProgress) -> bool {
     matches!(progress.status.as_str(), "Done" | "Error" | "Cancelled")
 }
 
-fn datapump_job_progress(
-    task_id: &str,
-    operation_id: &str,
-    scoped_lifecycle: bool,
-    status: Value,
-) -> Option<OracleDatapumpProgress> {
-    if status["operationId"] != operation_id
-        || (!scoped_lifecycle && status["state"] == "cancelled" && status["jobState"] != "STOPPED")
-    {
-        return None;
-    }
-    snapshot_progress(task_id, status)
-}
-
 /// 构造带 tag 的终态错误进度。
 fn failed_progress(task_id: &str, tag: &str, detail: String) -> OracleDatapumpProgress {
     OracleDatapumpProgress {
@@ -189,12 +165,22 @@ fn failed_progress(task_id: &str, tag: &str, detail: String) -> OracleDatapumpPr
     }
 }
 
+/// 解析连接对应的 agent 会话池，取出 agent 客户端句柄。
+async fn agent_pool(state: &AppState, connection_id: &str, database: &str) -> Result<PoolKind, String> {
+    let database = if database.trim().is_empty() { None } else { Some(database) };
+    let pool_key = state
+        .get_or_create_metadata_pool_for_session(connection_id, database, None)
+        .await
+        .map_err(|_| format!("[{SESSION_TAG}] agent session could not be opened"))?;
+    state.pool_handle(&pool_key).await.ok_or_else(|| format!("[{SESSION_TAG}] agent pool not found"))
+}
+
 /// 校验连接是 Oracle 类型并返回其 agent 客户端。
 async fn oracle_agent_client(
     state: &AppState,
     connection_id: &str,
     database: &str,
-) -> Result<(String, Arc<PooledAgentClient>), String> {
+) -> Result<Arc<PooledAgentClient>, String> {
     let config = state.configs.read().await.get(connection_id).cloned();
     match config {
         Some(config) if config.db_type == DatabaseType::Oracle => {}
@@ -203,14 +189,8 @@ async fn oracle_agent_client(
         }
         None => return Err(format!("[{CONNECTION_REQUIRED_TAG}] connection not found")),
     }
-    let database = if database.trim().is_empty() { None } else { Some(database) };
-    let pool_key = state
-        .get_or_create_metadata_pool_for_session(connection_id, database, None)
-        .await
-        .map_err(|_| format!("[{SESSION_TAG}] agent session could not be opened"))?;
-    match state.pool_handle(&pool_key).await {
-        Some(PoolKind::Agent(client)) => Ok((pool_key, client)),
-        None => Err(format!("[{SESSION_TAG}] agent pool not found")),
+    match agent_pool(state, connection_id, database).await? {
+        PoolKind::Agent(client) => Ok(client),
         _ => Err(format!("[{CONNECTION_REQUIRED_TAG}] an agent connection is required")),
     }
 }
@@ -229,18 +209,7 @@ pub async fn run_oracle_datapump_task(
         emit(failed_progress(&task_id, READONLY_TAG, "connection is read-only".into()));
         return;
     }
-    let tables = match datapump_table_selection(&request.database, &request.tables, request.kind == "import") {
-        Ok(tables) => tables,
-        Err(detail) => {
-            emit(failed_progress(&task_id, reason_tag("datapump_tables_require_single_schema"), detail.to_owned()));
-            return;
-        }
-    };
-    if let Err(detail) = validate_datapump_scope(request, &tables) {
-        emit(failed_progress(&task_id, "oracleDatapumpInvalidRequest", detail.into()));
-        return;
-    }
-    let (pool_key, client) = match oracle_agent_client(state, &request.connection_id, &request.database).await {
+    let client = match oracle_agent_client(state, &request.connection_id, &request.database).await {
         Ok(client) => client,
         Err(detail) => {
             // oracle_agent_client 返回的错误串自带 [tag] 前缀，提取出来复用。
@@ -252,13 +221,23 @@ pub async fn run_oracle_datapump_task(
             return;
         }
     };
-    let execution_id = format!("oracle-datapump:{task_id}");
-    let _running = state.running_queries.register(execution_id.clone());
-    state.running_queries.set_pool_key(&execution_id, &pool_key);
 
-    let operation_id = format!("dbx-{}", request.task_id);
+    // 表模式下，不带 schema 前缀的表名自动补上当前 schema（否则 Data Pump
+    // 按连接用户的 schema 找——SYS 连接下找不到业务表 → ORA-31655 零对象）。
+    let tables: Vec<String> = request
+        .tables
+        .iter()
+        .map(|table| {
+            if table.contains('.') || request.database.trim().is_empty() {
+                table.clone()
+            } else {
+                format!("{}.{}", request.database.trim().to_uppercase(), table)
+            }
+        })
+        .collect();
+
     let start_params = json!({
-        "operationId": operation_id,
+        "operationId": format!("dbx-{}", request.task_id),
         "kind": request.kind,
         "mode": request.mode,
         "directory": request.directory,
@@ -272,11 +251,11 @@ pub async fn run_oracle_datapump_task(
         "compression": request.compression,
     });
 
-    let (started, scoped_lifecycle) = {
-        let mut agent = client.lock().await;
+    let started: Value = {
+        let mut client = client.lock().await;
         // 能力门控：旧版 agent 不认识数据泵方法，必须提前给出可理解的报错。
-        if !agent.supports_capability(AgentCapability::DatapumpV1) {
-            drop(agent);
+        if !client.supports_capability(AgentCapability::DatapumpV1) {
+            drop(client);
             emit(failed_progress(
                 &task_id,
                 NOT_SUPPORTED_TAG,
@@ -284,33 +263,18 @@ pub async fn run_oracle_datapump_task(
             ));
             return;
         }
-        let scoped_lifecycle = agent.supports_capability(AgentCapability::DatapumpScopedLifecycleV1);
-        match agent
+        match client
             .call_method_with_timeout::<Value>(AgentMethod::OracleDatapumpStart, start_params, Some(START_TIMEOUT))
             .await
         {
-            Ok(value) => (value, scoped_lifecycle),
+            Ok(value) => value,
             Err(error) => {
-                drop(agent);
-                if scoped_lifecycle {
-                    call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpStop).await;
-                }
+                drop(client);
                 emit(failed_progress(&task_id, STATUS_TAG, error.to_string()));
                 return;
             }
         }
     };
-    if started["operationId"] != operation_id {
-        if scoped_lifecycle {
-            call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpStop).await;
-        }
-        emit(failed_progress(
-            &task_id,
-            STATUS_TAG,
-            "The Data Pump start reply did not identify the requested job.".into(),
-        ));
-        return;
-    }
 
     // 启动即失败（校验/预检不过）：把 agent 的原因码映射成 tag，
     // 并把上下文（哪个目录、缺什么角色）拼进错误详情。
@@ -324,12 +288,19 @@ pub async fn run_oracle_datapump_task(
             }
         }
         emit(failed_progress(&task_id, tag, detail));
-        if scoped_lifecycle {
-            call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpClose).await;
-        }
+        let _ = client
+            .lock()
+            .await
+            .call_method_with_timeout::<Value>(
+                AgentMethod::OracleDatapumpClose,
+                json!({ "operationId": started["operationId"] }),
+                Some(STATUS_TIMEOUT),
+            )
+            .await;
         return;
     }
 
+    let operation_id = started["operationId"].as_str().unwrap_or_default().to_string();
     // 发一条 0% 的 Running，让前端立即进入运行态。
     emit(OracleDatapumpProgress {
         task_id: task_id.clone(),
@@ -344,125 +315,84 @@ pub async fn run_oracle_datapump_task(
         error: None,
     });
 
-    let mut stop_requested = false;
     loop {
-        let method = if !stop_requested && crate::data::database_export::is_export_cancelled(&task_id).await {
-            stop_requested = true;
+        // 用户取消：通知 agent 执行 STOP_JOB（干净收场），再发终态事件。
+        if crate::data::database_export::is_export_cancelled(&task_id).await {
+            let _ = client
+                .lock()
+                .await
+                .call_method_with_timeout::<Value>(
+                    AgentMethod::OracleDatapumpStop,
+                    json!({ "operationId": operation_id }),
+                    Some(STATUS_TIMEOUT),
+                )
+                .await;
             crate::data::database_export::clear_export_cancelled(&task_id).await;
-            if !scoped_lifecycle {
-                emit(failed_progress(
-                    &task_id,
-                    reason_tag("datapump_stop_unconfirmed"),
-                    "This Oracle agent cannot confirm a stop. Verify the job in Oracle. Update the agent to stop individual jobs from DBX.".into(),
-                ));
-                return;
-            }
-            AgentMethod::OracleDatapumpStop
-        } else {
-            AgentMethod::OracleDatapumpStatus
-        };
+            emit(OracleDatapumpProgress {
+                task_id: task_id.clone(),
+                status: "Cancelled".into(),
+                state: "cancelled".into(),
+                job_state: None,
+                percent: None,
+                phase_code: None,
+                error_count: None,
+                error_text: None,
+                elapsed_ms: None,
+                error: None,
+            });
+            let _ = client
+                .lock()
+                .await
+                .call_method_with_timeout::<Value>(
+                    AgentMethod::OracleDatapumpClose,
+                    json!({ "operationId": operation_id }),
+                    Some(STATUS_TIMEOUT),
+                )
+                .await;
+            return;
+        }
 
-        let status_result = client
+        let status: Value = match client
             .lock()
             .await
-            .call_method_with_timeout::<Value>(method, json!({ "operationId": operation_id }), Some(STATUS_TIMEOUT))
-            .await;
-        let status = match status_result {
+            .call_method_with_timeout::<Value>(
+                AgentMethod::OracleDatapumpStatus,
+                json!({ "operationId": operation_id }),
+                Some(STATUS_TIMEOUT),
+            )
+            .await
+        {
             Ok(value) => value,
             Err(error) => {
-                if scoped_lifecycle && !stop_requested {
-                    call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpStop).await;
-                }
-                let tag = if stop_requested { reason_tag("datapump_stop_unconfirmed") } else { STATUS_TAG };
-                emit(failed_progress(&task_id, tag, error.to_string()));
+                emit(failed_progress(&task_id, STATUS_TAG, error.to_string()));
                 return;
             }
         };
 
-        let progress = match datapump_job_progress(&task_id, &operation_id, scoped_lifecycle, status) {
+        let progress = match snapshot_progress(&task_id, status) {
             Some(progress) => progress,
             None => {
-                if scoped_lifecycle && !stop_requested {
-                    call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpStop).await;
-                }
-                emit(failed_progress(
-                    &task_id,
-                    STATUS_TAG,
-                    "The Data Pump status reply did not confirm the job outcome.".into(),
-                ));
+                emit(failed_progress(&task_id, STATUS_TAG, "malformed status snapshot".into()));
                 return;
             }
         };
         let done = terminal(&progress);
         emit(progress);
         if done {
-            // Older agents ignore the operation ID and close all Data Pump jobs.
-            if scoped_lifecycle {
-                call_datapump_lifecycle(&client, &operation_id, AgentMethod::OracleDatapumpClose).await;
-            }
+            // 终态后清掉 agent 侧的 entry。
+            let _ = client
+                .lock()
+                .await
+                .call_method_with_timeout::<Value>(
+                    AgentMethod::OracleDatapumpClose,
+                    json!({ "operationId": operation_id }),
+                    Some(STATUS_TIMEOUT),
+                )
+                .await;
             return;
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
-}
-
-async fn call_datapump_lifecycle(client: &PooledAgentClient, operation_id: &str, method: AgentMethod) {
-    let _ = tokio::time::timeout(STATUS_TIMEOUT, async {
-        client
-            .lock()
-            .await
-            .call_method_with_timeout::<Value>(method, json!({ "operationId": operation_id }), Some(STATUS_TIMEOUT))
-            .await
-    })
-    .await;
-}
-
-fn validate_datapump_scope(request: &OracleDatapumpTaskRequest, tables: &[String]) -> Result<(), &'static str> {
-    let remap_from = request.remap_schema_from.as_deref().filter(|owner| !owner.is_empty());
-    let remap_to = request.remap_schema_to.as_deref().filter(|owner| !owner.is_empty());
-    if request.kind != "import" {
-        return if remap_from.is_none() && remap_to.is_none() {
-            Ok(())
-        } else {
-            Err("REMAP_SCHEMA applies only to imports.")
-        };
-    }
-    let owner = match request.mode.as_str() {
-        "schema" if tables.is_empty() && request.schemas.len() == 1 => request.schemas.first().map(String::as_str),
-        "table" if request.schemas.is_empty() => {
-            tables.first().and_then(|name| name.split_once('.')).map(|(owner, _)| owner)
-        }
-        _ => None,
-    }
-    .filter(|owner| !owner.is_empty())
-    .ok_or("Data Pump imports require one source Schema.")?;
-    if remap_from.is_some() != remap_to.is_some() || remap_from.is_some_and(|source| source != owner) {
-        return Err("REMAP_SCHEMA must name the selected source Schema and one target Schema.");
-    }
-    Ok(())
-}
-
-fn datapump_table_selection(database: &str, tables: &[String], importing: bool) -> Result<Vec<String>, &'static str> {
-    let database = database.trim();
-    let mut names = Vec::with_capacity(tables.len());
-    for table in tables {
-        if table.contains('.') || database.is_empty() {
-            names.push(table.clone());
-        } else {
-            names.push(format!("{database}.{table}"));
-        }
-    }
-    if let Some(first) = names.first() {
-        let owner = first.split_once('.').map(|(owner, _)| owner);
-        if importing && owner.is_none() {
-            return Err("Data Pump table imports require a source Schema.");
-        }
-        // Older Data Pump agents apply the Schema and table filters independently.
-        if names[1..].iter().any(|name| name.split_once('.').map(|(owner, _)| owner) != owner) {
-            return Err("Select Data Pump tables from one source Schema at a time.");
-        }
-    }
-    Ok(names)
 }
 
 /// 在 agent 上执行一条 DDL/单行查询并取第一个单元格。
@@ -529,7 +459,7 @@ pub async fn create_oracle_datapump_directory(
     if connection_readonly_name(state, connection_id).await.is_some() {
         return Err(format!("[{READONLY_TAG}] connection is read-only"));
     }
-    let (_, client) = oracle_agent_client(state, connection_id, database).await?;
+    let client = oracle_agent_client(state, connection_id, database).await?;
     let sql = format!("CREATE DIRECTORY {} AS '{}'", name.to_uppercase(), path.replace('\'', "''"));
     match agent_scalar(&client, &sql, STATUS_TIMEOUT).await {
         Ok(_) => Ok(()),
@@ -555,7 +485,7 @@ pub async fn drop_oracle_datapump_directory(
     if connection_readonly_name(state, connection_id).await.is_some() {
         return Err(format!("[{READONLY_TAG}] connection is read-only"));
     }
-    let (_, client) = oracle_agent_client(state, connection_id, database).await?;
+    let client = oracle_agent_client(state, connection_id, database).await?;
     let upper = name.to_uppercase();
     let check_sql = format!(
         "SELECT COUNT(*) FROM SYS.ALL_EXTERNAL_LOCATIONS WHERE DIRECTORY_NAME = '{}'",
@@ -588,7 +518,7 @@ pub async fn list_oracle_datapump_directories(
     connection_id: &str,
     database: &str,
 ) -> Result<Vec<OracleDatapumpDirectory>, String> {
-    let (_, client) = oracle_agent_client(state, connection_id, database).await?;
+    let client = oracle_agent_client(state, connection_id, database).await?;
     let sql = "SELECT DIRECTORY_NAME, DIRECTORY_PATH FROM SYS.ALL_DIRECTORIES ORDER BY DIRECTORY_NAME";
     let params = agent_execute_query_params(
         sql,
@@ -625,58 +555,4 @@ pub async fn list_oracle_datapump_directories(
         }
     }
     Ok(directories)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        datapump_job_progress, datapump_table_selection, snapshot_progress, validate_datapump_scope,
-        OracleDatapumpTaskRequest,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn datapump_checks_table_owners_before_calling_older_agents() {
-        assert_eq!(
-            datapump_table_selection("SCOTT", &["EMP".into(), "SCOTT.DEPT".into()], true).unwrap(),
-            ["SCOTT.EMP", "SCOTT.DEPT"],
-        );
-        assert!(datapump_table_selection("SCOTT", &["EMP".into(), "OTHER.DEPT".into()], true).is_err());
-        assert!(datapump_table_selection("", &["EMP".into(), "OTHER.DEPT".into()], false).is_err());
-        assert!(datapump_table_selection("", &["EMP".into()], true).is_err());
-        assert!(datapump_table_selection("", &["EMP".into()], false).is_ok());
-    }
-
-    #[test]
-    fn datapump_success_requires_explicit_completion() {
-        assert!(snapshot_progress("task", json!({ "state": "succeeded" })).is_none());
-        let done = snapshot_progress("task", json!({ "state": "succeeded", "jobState": "COMPLETED" })).unwrap();
-        assert_eq!(done.status, "Done");
-    }
-
-    #[test]
-    fn datapump_legacy_cancellation_requires_a_database_stop_receipt() {
-        let status = json!({ "operationId": "A", "state": "cancelled", "jobState": "EXECUTING" });
-        assert!(datapump_job_progress("task", "A", false, status.clone()).is_none());
-        assert_eq!(datapump_job_progress("task", "A", true, status.clone()).unwrap().status, "Cancelled");
-        assert!(datapump_job_progress("task", "B", true, status).is_none());
-        let stopped = json!({ "operationId": "A", "state": "cancelled", "jobState": "STOPPED" });
-        assert_eq!(datapump_job_progress("task", "A", false, stopped).unwrap().status, "Cancelled");
-    }
-
-    #[test]
-    fn datapump_validates_remap_before_contacting_the_agent() {
-        let mut request: OracleDatapumpTaskRequest = serde_json::from_value(json!({
-            "taskId": "task", "connectionId": "oracle", "kind": "import", "mode": "schema",
-            "directory": "DP", "dumpfile": "backup.dmp", "schemas": ["SCOTT"],
-            "remapSchemaFrom": "SCOTT", "remapSchemaTo": "TARGET",
-        }))
-        .unwrap();
-        assert_eq!(validate_datapump_scope(&request, &[]), Ok(()));
-        request.remap_schema_from = Some("OTHER".into());
-        assert!(validate_datapump_scope(&request, &[]).is_err());
-        request.remap_schema_from = Some("SCOTT".into());
-        request.schemas.push("OTHER".into());
-        assert!(validate_datapump_scope(&request, &[]).is_err());
-    }
 }

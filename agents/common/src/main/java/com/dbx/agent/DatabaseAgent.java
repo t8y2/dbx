@@ -25,6 +25,12 @@ public interface DatabaseAgent {
     /** Opt in only when dictionary-derived owner/name values are preserved without fallback. */
     default boolean supportsExactMetadataIdentity() { return false; }
 
+    /**
+     * Opt in when the dialect keeps temporary tables under a reserved SESSION schema that dies
+     * with its physical connection (DB2), so references must stay connection-pinned.
+     */
+    default boolean usesSessionSchemaTemporaryTables() { return false; }
+
     default QueryResult executeBlobBoundStatements(List<String> previews, List<BlobBoundStatement> statements,
         String schema, int timeoutSecs, boolean transaction) {
         throw new UnsupportedOperationException("BLOB statement binding is not supported by this agent");
@@ -374,7 +380,6 @@ public interface DatabaseAgent {
         return BatchExecutor.executeBatchStatements(conn, statements, schema, this::setSchemaSQL, this::resetSchemaSQL);
     }
 
-    /** Returns the switch SQL, an empty string for managed context, or null for Connection.setSchema. */
     default String setSchemaSQL(String schema) {
         return "SET SCHEMA " + JdbcIdentifiers.INSTANCE.doubleQuote(schema);
     }

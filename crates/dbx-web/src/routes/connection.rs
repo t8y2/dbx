@@ -25,6 +25,7 @@ use dbx_core::salesforce_oauth::{
     SfDevicePoll, SfOauthParams, SfRefreshedToken, SfTokenSet,
 };
 use dbx_core::session_credentials::{PurposeSessionCredentialWriteToken, SessionCredentialWriteToken};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session_token_from_headers;
@@ -824,12 +825,7 @@ pub async fn connection_is_open(
 }
 
 /// Serialise one liveness message for the SSE stream, or `None` when serialisation fails.
-async fn liveness_sse_event(state: &WebState, message: &ConnectionLivenessMessage) -> Option<Event> {
-    if let ConnectionLivenessMessage::Invalidated { connection_id, eligible_for_web, .. } = message {
-        if !*eligible_for_web || !state.app.storage.has_shared_saved_connection(connection_id).await.unwrap_or(false) {
-            return None;
-        }
-    }
+fn liveness_sse_event(message: &ConnectionLivenessMessage) -> Option<Event> {
     match serde_json::to_string(message) {
         Ok(payload) => Some(Event::default().data(payload)),
         // The payload is a tagged enum of plain fields, so this is unreachable in practice.
@@ -847,13 +843,17 @@ async fn liveness_sse_event(state: &WebState, message: &ConnectionLivenessMessag
 pub async fn connection_liveness_events(
     State(state): State<Arc<WebState>>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(connection_liveness_stream(&state).map(Ok)).keep_alive(KeepAlive::default())
+}
+
+pub(super) fn connection_liveness_stream(state: &WebState) -> impl futures::Stream<Item = Event> {
     let mut events = state.app.subscribe_connection_liveness();
-    let stream = stream! {
+    stream! {
         loop {
             match events.recv().await {
                 Ok(message) => {
-                    if let Some(event) = liveness_sse_event(&state, &message).await {
-                        yield Ok(event);
+                    if let Some(event) = liveness_sse_event(&message) {
+                        yield event;
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -862,15 +862,14 @@ pub async fn connection_liveness_events(
                     // silently would leave a sidebar green indefinitely — exactly the state
                     // this stream exists to prevent.
                     log::warn!("Web connection liveness stream skipped {skipped} messages; requesting a resync");
-                    if let Some(event) = liveness_sse_event(&state, &ConnectionLivenessMessage::Resync).await {
-                        yield Ok(event);
+                    if let Some(event) = liveness_sse_event(&ConnectionLivenessMessage::Resync) {
+                        yield event;
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }
 }
 
 /// Serialise one idle-closed message for the SSE stream, or `None` when serialisation fails.
@@ -892,13 +891,17 @@ fn idle_closed_sse_event(event: &ConnectionIdleClosedEvent) -> Option<Event> {
 pub async fn connection_idle_closed_events(
     State(state): State<Arc<WebState>>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(connection_idle_closed_stream(&state).map(Ok)).keep_alive(KeepAlive::default())
+}
+
+pub(super) fn connection_idle_closed_stream(state: &WebState) -> impl futures::Stream<Item = Event> {
     let mut events = state.app.subscribe_connection_idle_closed();
-    let stream = stream! {
+    stream! {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     if let Some(event) = idle_closed_sse_event(&event) {
-                        yield Ok(event);
+                        yield event;
                     }
                 }
                 // 丢弃事件不影响正确性：前端下次触发查询时会经 `ensureConnected` 自动重连，
@@ -909,8 +912,7 @@ pub async fn connection_idle_closed_events(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }
 }
 
 /// 启动「空闲自动断开」定时清扫（issue #12112）。
@@ -1709,29 +1711,6 @@ mod tests {
         let app = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
         let state = Arc::new(WebState::for_tests(app, dir.clone()));
         (state, dir)
-    }
-
-    #[tokio::test]
-    async fn liveness_invalidations_hide_unsaved_or_transient_connections() {
-        let (state, dir) = test_web_state().await;
-        let mut transient = sqlite_config("transient", ":memory:");
-        transient.one_time = true;
-        state.app.storage.save_connections(&[sqlite_config("shared", ":memory:"), transient]).await.unwrap();
-
-        for (id, eligible_for_web, expected) in
-            [("shared", true, true), ("shared", false, false), ("transient", true, false), ("unsaved", true, false)]
-        {
-            let message = super::ConnectionLivenessMessage::Invalidated {
-                connection_id: id.to_string(),
-                generation: "1".to_string(),
-                eligible_for_web,
-            };
-            assert_eq!(super::liveness_sse_event(&state, &message).await.is_some(), expected, "{id}");
-            let payload = serde_json::to_value(&message).unwrap();
-            assert_eq!(payload, serde_json::json!({ "kind": "invalidated", "connectionId": id, "generation": "1" }));
-        }
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

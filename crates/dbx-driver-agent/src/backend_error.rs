@@ -305,20 +305,6 @@ impl BackendError {
         )
     }
 
-    pub fn from_query_checkout_detail(message: &str, is_timeout: bool) -> Self {
-        let entry =
-            catalog_entry(if is_timeout { CatalogCode::TimeoutNotStarted } else { CatalogCode::ConnectionFailed });
-        Self::new(
-            entry,
-            BackendErrorSource::JdbcAgent,
-            BackendErrorOrigin::database(BackendErrorAdapter::Native),
-            BackendOperationOutcome::NotStarted,
-            stage_param(entry, AgentErrorStage::Checkout),
-            bounded_detail(message),
-            Some(diagnostics_for_local(if is_timeout { "timeout" } else { "connection" }, AgentErrorStage::Checkout)),
-        )
-    }
-
     /// Create a timeout envelope while retaining the bounded diagnostic detail.
     pub fn from_timeout_detail(message: &str) -> Self {
         let entry = catalog_entry(CatalogCode::TimeoutUnknown);

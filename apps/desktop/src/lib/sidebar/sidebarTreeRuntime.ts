@@ -21,6 +21,7 @@ export interface SidebarTreeRuntimeHost {
   handleRowKeydown(node: TreeNode, event: KeyboardEvent): void;
   openPrimaryVisibleFilter(node: TreeNode): void;
   openDataInNewTab(node: TreeNode): void;
+  openObjectBrowserForNode?(node: TreeNode): void;
   openDdlForSelection(node: TreeNode, selectedNodeIds: readonly string[]): Promise<boolean>;
   openStructureEditorForSelection?(node: TreeNode): boolean;
   createTableForSelection?(node: TreeNode): boolean;
@@ -48,6 +49,7 @@ export interface SidebarTreeRuntime {
   handleRowKeydown(node: TreeNode, event: KeyboardEvent): void;
   openPrimaryVisibleFilter(node: TreeNode): void;
   openDataInNewTab(node: TreeNode): void;
+  openObjectBrowserForNode?(node: TreeNode): void;
   requestPaste(node: TreeNode): boolean;
   toggleNode(node: TreeNode): void;
   dispose(): void;
@@ -115,6 +117,9 @@ export function createSidebarTreeRuntime(): SidebarTreeRuntime {
     },
     openDataInNewTab(node) {
       currentHost()?.openDataInNewTab(node);
+    },
+    openObjectBrowserForNode(node) {
+      currentHost()?.openObjectBrowserForNode?.(node);
     },
     requestPaste(node) {
       return currentHost()?.requestPaste(node) ?? false;

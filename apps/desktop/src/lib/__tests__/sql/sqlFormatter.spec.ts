@@ -140,6 +140,15 @@ describe("sqlFormatter", () => {
     expect(sqlFormatDialectForDbType("starrocks")).toBe("mysql");
   });
 
+  it("formats TDengine INTERVAL duration literals (issue #16625)", async () => {
+    expect(sqlFormatDialectForDbType("tdengine")).toBe("mysql");
+
+    const sql = "SELECT _wstart AS rpt_ts, AVG(v) AS avg_d FROM db.t WHERE ts >= 1796745600000 PARTITION BY a, b INTERVAL(1m)";
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(formatted).toContain("INTERVAL(1m)");
+  });
+
   it("formats a Doris CREATE TABLE with FIXED RANGE partitions (issue #15321)", async () => {
     // Doris FIXED RANGE partitions list their bounds as `VALUES [(...), (...))`
     // (the list opens with `[` and closes with `)`). Neither the MySQL nor

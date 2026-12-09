@@ -152,6 +152,9 @@ export function sqlFormatDialectForDbType(dbType: string | null | undefined): Sq
     // where the generic grammar only guesses.
     case "doris":
     case "starrocks":
+    // TDengine uses backtick identifiers and duration literals such as
+    // `INTERVAL(1m)`, which the generic grammar cannot tokenize.
+    case "tdengine":
       return "mysql";
     case "postgres":
     case "kwdb":

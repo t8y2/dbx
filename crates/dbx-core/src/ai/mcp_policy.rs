@@ -102,6 +102,22 @@ pub fn policy_allows_connection(
     })
 }
 
+pub fn policy_allows_tool(policy: &McpGlobalPolicy, tool_name: &str) -> bool {
+    let Some(allowed) = policy.allowed_tool_names.as_ref() else { return true };
+    if allowed.iter().any(|name| name == tool_name) {
+        return true;
+    }
+    // Plugin wildcard entries: plugin tool names are discovered from sidecars
+    // at runtime, so a static settings list cannot name them individually —
+    // `dbx_<prefix>__*` exposes every tool of one plugin, `dbx_*__*` every
+    // plugin. Static tools never contain the `__` separator, so a wildcard
+    // cannot widen their access.
+    let Some((prefix, _)) = tool_name.strip_prefix("dbx_").and_then(|rest| rest.split_once("__")) else {
+        return false;
+    };
+    !prefix.is_empty() && allowed.iter().any(|name| name == "dbx_*__*" || name == &format!("dbx_{prefix}__*"))
+}
+
 /// Resolve an omitted or blank request database to the connection default.
 pub fn resolve_database(requested: &str, configured: Option<&str>) -> String {
     let requested = requested.trim();

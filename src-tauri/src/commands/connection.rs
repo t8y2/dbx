@@ -1836,7 +1836,7 @@ mod tests {
         save_connection_configs(&state, std::slice::from_ref(&stale_empty_config), Vec::new()).await.unwrap();
 
         // 1. Open connection, manually add & subscribe a topic.
-        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None, None).await.unwrap();
         let saved_topic = MqttSavedTopic {
             topic: "sensors/temp".to_string(),
             alias: "温度".to_string(),
@@ -1862,8 +1862,8 @@ mod tests {
         .unwrap();
 
         // 2. Close connection, then reopen using the STALE initial config (savedTopics: []).
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
-        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None).await.unwrap();
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None, None).await.unwrap();
 
         let restored_configs =
             crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
@@ -1908,16 +1908,16 @@ mod tests {
         )
         .await
         .unwrap();
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None).await.unwrap();
 
-        connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None).await.unwrap();
+        connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None, None).await.unwrap();
         let after_delete =
             crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
                 .await
                 .unwrap();
         assert!(after_delete.is_empty(), "deleted MQTT topic must not be resurrected by stale config");
 
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None, None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), broker).await.expect("mock broker timed out").unwrap();
         assert_eq!(observed_subscribes.lock().await.as_slice(), &["sensors/temp", "sensors/temp"]);
     }

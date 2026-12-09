@@ -568,6 +568,22 @@ export function aiProviderLabel(provider: AiProvider, t: (key: string) => string
 
 export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
   {
+    id: "apinebula",
+    label: "APINebula",
+    iconPath: "/icons/ai/apinebula.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://apinebula.ai/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    descriptionKey: "ai.apinebulaDescription",
+    badgeKey: "ai.apinebulaSponsored",
+  },
+  {
     id: "hualong-ai",
     label: "HuaLongAI",
     iconPath: "/icons/ai/hualong-ai.png",

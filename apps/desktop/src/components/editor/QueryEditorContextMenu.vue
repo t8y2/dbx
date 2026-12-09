@@ -55,6 +55,7 @@ export interface QueryEditorContextMenuState {
   databaseType: QueryEditorProps["databaseType"];
   selectedSql: string;
   executableSql: string;
+  hasExecutionSelection?: boolean;
   previewContextSql: string;
   contextObjectTarget: SqlObjectNavigationTarget | null;
   shortcuts: ShortcutSettings;
@@ -175,7 +176,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   const shortcuts = normalizeShortcutSettings(state.shortcuts);
   const canCopySelectedSql = state.selectedSql.length > 0;
   const canExecuteContextSql = state.executableSql.trim().length > 0;
-  const executeContextMenuLabel = t(state.selectedSql.trim().length > 0 ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
+  const executeContextMenuLabel = t((state.hasExecutionSelection ?? state.selectedSql.trim().length > 0) ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;

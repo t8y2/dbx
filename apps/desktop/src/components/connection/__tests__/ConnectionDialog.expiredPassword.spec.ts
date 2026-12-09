@@ -141,6 +141,7 @@ import ConnectionDialog from "@/components/connection/ConnectionDialog.vue";
 const mountedApps: App[] = [];
 
 const EXPIRED_ERROR = "MySQL connection failed: Server error: `ERROR 1862 (HY000): Your password has expired. To log in you must change it using a client that supports expired passwords.'";
+const ORACLE_EXPIRED_ERROR = "Oracle connection failed: ORA-28001: the password has expired";
 
 function savedMysqlConnection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
   return {
@@ -214,6 +215,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
+  backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "oracle", installed: true }]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
   backend.changeExpiredPassword.mockResolvedValue(undefined);
   backend.connectionParameters.mockResolvedValue(null);
@@ -317,5 +319,46 @@ describe("ConnectionDialog expired MySQL password sync target guard", () => {
         save_password: true,
       }),
     );
+  });
+
+  it("does not overwrite saved Oracle connection password when service name changes and edit is cancelled", async () => {
+    const savedOracle: ConnectionConfig = {
+      id: "oracle-1",
+      name: "Primary Oracle",
+      db_type: "oracle",
+      driver_profile: "oracle",
+      driver_label: "Oracle",
+      host: "127.0.0.1",
+      port: 1521,
+      username: "app_user",
+      password: "ora-original-password",
+      database: "FREEPDB1",
+      oracle_connection_type: "service_name",
+      save_password: true,
+    };
+    const dialogState = await mountEditDialog(savedOracle);
+
+    setInputValue(findInputByLabel(i18n.global.t("connection.serviceName")), "ORCLPDB1");
+    await settle();
+
+    backend.testConnectionWithInfo.mockRejectedValueOnce(new Error(ORACLE_EXPIRED_ERROR)).mockResolvedValueOnce({ message: "Connection successful" });
+    expiredPasswordPrompt.requestPasswordReset.mockImplementationOnce(async (req: { onSubmit: (pw: string) => Promise<void> }) => {
+      await req.onSubmit("orclpdb1-new-password");
+      return { newPassword: "orclpdb1-new-password", updateSavedPassword: true };
+    });
+
+    findButtonByText(i18n.global.t("connection.test")).click();
+    await settle();
+
+    expect(backend.changeExpiredPassword).toHaveBeenCalledTimes(1);
+    expect(backend.changeExpiredPassword).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oracle", database: "ORCLPDB1", username: "app_user" }), "orclpdb1-new-password");
+    expect(store.updateConnection).not.toHaveBeenCalled();
+
+    document.querySelector<HTMLButtonElement>('[data-testid="dismiss-dialog"]')!.click();
+    await settle();
+
+    expect(dialogState.open).toBe(false);
+    expect(store.updateConnection).not.toHaveBeenCalled();
+    expect(savedOracle.password).toBe("ora-original-password");
   });
 });

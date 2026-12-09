@@ -97,5 +97,11 @@ export function isSameConnectionPasswordTarget(saved: ConnectionConfig, draft: C
   if (Number(saved.port || 0) !== Number(draft.port || 0)) return false;
   if ((saved.username || "").trim() !== (draft.username || "").trim()) return false;
   if ((saved.connection_string || "").trim() !== (draft.connection_string || "").trim()) return false;
+  if (saved.db_type === "oracle") {
+    // One Oracle listener can host multiple independent PDBs/SIDs with separate user accounts.
+    if ((saved.oracle_connection_type || "service_name") !== (draft.oracle_connection_type || "service_name")) return false;
+    if ((saved.database || "").trim().toLowerCase() !== (draft.database || "").trim().toLowerCase()) return false;
+    if (Boolean(saved.sysdba) !== Boolean(draft.sysdba)) return false;
+  }
   return enabledTransportRouteSignature(saved) === enabledTransportRouteSignature(draft);
 }

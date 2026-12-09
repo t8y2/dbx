@@ -138,4 +138,24 @@ describe("isSameConnectionPasswordTarget", () => {
       ),
     ).toBe(true);
   });
+
+  it("checks Oracle service name/SID, connection type, and sysdba mode", () => {
+    const savedOracle: ConnectionConfig = {
+      id: "ora-1",
+      name: "Oracle",
+      db_type: "oracle",
+      host: "127.0.0.1",
+      port: 1521,
+      username: "app_user",
+      password: "old",
+      database: "FREEPDB1",
+      oracle_connection_type: "service_name",
+      sysdba: false,
+      save_password: true,
+    };
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, database: "freepdb1", name: "Renamed" })).toBe(true);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, database: "ORCLPDB1" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, oracle_connection_type: "sid" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, sysdba: true })).toBe(false);
+  });
 });

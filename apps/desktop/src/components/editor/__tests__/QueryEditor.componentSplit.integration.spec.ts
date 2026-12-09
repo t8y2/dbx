@@ -11,6 +11,7 @@ import { diagnosticCount, forceLinting } from "@codemirror/lint";
 import { closeCompletion, completionStatus, currentCompletions, selectedCompletionIndex, startCompletion } from "@codemirror/autocomplete";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
+import { resolveExecutableSql, resolveExecutableSqlWithBackend } from "@/lib/sql/sqlExecutionTarget";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { createTableReferenceDropEvent, createTableReferenceHoverEvent, setActiveTableReferencePayload, type QueryEditorTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
@@ -410,6 +411,25 @@ describe("QueryEditor component split integration", () => {
     expect(onExecuteInNewResultTab).toHaveBeenCalledExactlyOnceWith(snapshot);
     expect(editor.requestExecuteAll()).toBe(true);
     expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
+  });
+
+  it.each(["current", "all"] as const)("does not expand a whitespace-only selection to executable SQL in %s mode", async (mode) => {
+    const modelValue = "SELECT 1;  SELECT 2;";
+    const { editor, view, settingsStore, onExecute, onExecuteInNewResultTab } = await mountEditor({ modelValue });
+    settingsStore.editorSettings.executeMode = mode;
+    const selection = EditorSelection.range(9, 11);
+    view.dispatch({ selection });
+    const toolbar = editor.captureExecutionSnapshot();
+    const mac = /Mac/.test(navigator.platform);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));
+    view.dispatch({ selection });
+    editor.requestExecuteInNewResultTab();
+
+    for (const snapshot of [toolbar, onExecute.mock.calls[0]?.[0], onExecuteInNewResultTab.mock.calls[0]?.[0]]) {
+      expect(snapshot?.selectedSql).toBe("  ");
+      expect(resolveExecutableSql(modelValue, snapshot.selectedSql, { mode })).toBe("");
+      expect(await resolveExecutableSqlWithBackend(modelValue, snapshot.selectedSql, { mode, cursorPos: 11 })).toBe("");
+    }
   });
 
   it.each(["current", "all"] as const)("keeps %s execution ranges without a manual selection", async (executeMode) => {

@@ -16,6 +16,7 @@ public final class AgentProtocol {
     public static final String METHOD_VALIDATE_SESSION = "validate_session";
     public static final String METHOD_CANCEL_SESSION = "cancel_session";
     public static final String METHOD_TEST_CONNECTION = "test_connection";
+    public static final String METHOD_CHANGE_EXPIRED_PASSWORD = "change_expired_password";
     public static final String METHOD_CONNECTION_PARAMETERS = "connection_parameters";
     public static final String METHOD_VALIDATE_CONNECTION = "validate_connection";
     public static final String METHOD_CONNECTION_INFO = "connection_info";
@@ -367,6 +368,8 @@ public final class AgentProtocol {
             METHOD_VALIDATE_SESSION,
             METHOD_CANCEL_SESSION
         ));
+        int changeExpiredAt = methods.indexOf(METHOD_TEST_CONNECTION) + 1;
+        methods.add(changeExpiredAt, METHOD_CHANGE_EXPIRED_PASSWORD);
         // Data Pump RPCs only exist in the multi-session (v2) protocol surface;
         // inserted before disconnect to mirror the v2 contract file order.
         int datapumpAt = methods.indexOf(METHOD_DISCONNECT);

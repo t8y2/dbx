@@ -1567,6 +1567,9 @@ export default withEnglishFallback({
     connectCancelled: "Əlaqə qurulması ləğv edildi",
     sshTotpCancelled: "Birdəfəlik kodun daxil edilməsi ləğv edildi",
     sshLocalPortBindFailed: "{port} lokal portu istifadədədir və ya əlçatan deyil ({error}). Onu istifadə edən proqramı bağlayın və ya başqa lokal port seçin.",
+    jdbcCompatibilityPluginUpdateRequired: "Bu JDBC uyğunluq işləmə mühitindən istifadə etməzdən əvvəl sürücü menecerində DBX JDBC plaginini yeniləyin.",
+    jdbcOptionalRuntime: "İstəyə bağlı işləmə mühiti:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (DBX uyğunluq buraxılışı)",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -9875,6 +9878,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Drayver saxlama yerinin köçürülməsi uğursuz oldu: {error}",
     driverStoreDirDialogTitle: "{target} qovluğunu seçin",
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
+    importCompatibilityZip: "Yoxlanılmış uyğun sürücü ZIP faylını idxal et",
+    compatibilityPluginRequired: "Xahiş edirik əvvəlcə JDBC plaginini xarici classpath izolyasiyasını dəstəkləyən versiyaya yeniləyin, sonra uyğun ZIP-i idxal edin. Oflayn idxal plagini avtomatik yeniləməyəcək.",
+    compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 üçün uyğundur. DBX tərəfindən qurulub, rəsmi Apache buraxılışı deyil.",
   },
   databaseExport: {
     title: "Verilənlər bazasını ixrac et",

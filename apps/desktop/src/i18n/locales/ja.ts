@@ -2635,6 +2635,9 @@ export default withEnglishFallback({
     autoLoadAllTables: "すべてのテーブルを自動的に読み込む",
     autoLoadAllTablesHint: "高度なサイドバービューで「テーブル」グループを開くと、この接続のすべてのページが読み込まれ、テーブル名フィルターの対象がすべてのテーブルになります。大規模なスキーマでは時間がかかる場合があります。",
     polarDbPostgresPickerHint: "PolarDB PostgreSQL 版を使用する場合は、PostgreSQL を選択してください。",
+    jdbcCompatibilityPluginUpdateRequired: "DBX JDBC プラグインをドライバーマネージャーで更新してから、この JDBC 互換ランタイムを使用してください。",
+    jdbcOptionalRuntime: "オプションのランタイム：",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0（DBX 互換ビルド）",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",
@@ -11920,6 +11923,9 @@ export default withEnglishFallback({
     upgradeAllCancelled: "一括アップグレードはキャンセルされました（{count} 個のドライバーが中止されました）",
     cancelInstall: "インストールをキャンセル",
     cancelUpgradeAll: "一括アップグレードをキャンセル",
+    importCompatibilityZip: "検証済みの互換ドライバー ZIP をインポート",
+    compatibilityPluginRequired: "外部クラスパス分離をサポートするバージョンに JDBC プラグインを先に更新してから、互換 ZIP をインポートしてください。オフラインインポートではプラグインは自動更新されません。",
+    compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 に対応。DBX によるビルドで、Apache 公式リリースではありません。",
   },
   databaseExport: {
     runInBackground: "バックグラウンドで実行",

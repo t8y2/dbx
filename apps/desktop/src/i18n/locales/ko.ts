@@ -2301,6 +2301,9 @@ export default withEnglishFallback({
       apply: "적용",
     },
     polarDbPostgresPickerHint: "PolarDB PostgreSQL 버전을 사용하는 경우 PostgreSQL을 선택하세요.",
+    jdbcCompatibilityPluginUpdateRequired: "드라이버 관리자에서 DBX JDBC 플러그인을 업데이트한 후 이 JDBC 호환 런타임을 사용하세요.",
+    jdbcOptionalRuntime: "선택적 런타임:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0(DBX 호환 빌드)",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",
@@ -11597,6 +11600,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "드라이버 저장소 마이그레이션 실패: {error}",
     driverStoreDirDialogTitle: "{target} 선택",
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
+    importCompatibilityZip: "검증된 호환 드라이버 ZIP 가져오기",
+    compatibilityPluginRequired: "먼저 JDBC 플러그인을 외부 클래스 경로 격리를 지원하는 버전으로 업데이트한 후 호환 ZIP을 가져오세요. 오프라인 가져오기는 플러그인을 자동으로 업데이트하지 않습니다.",
+    compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0에 적합합니다. DBX에서 빌드되었으며 Apache 공식 배포판이 아닙니다.",
   },
   databaseExport: {
     title: "데이터베이스 내보내기",

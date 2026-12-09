@@ -2525,6 +2525,9 @@ export default withEnglishFallback({
       apply: "นำไปใช้",
     },
     polarDbPostgresPickerHint: "หากใช้ PolarDB PostgreSQL เวอร์ชัน โปรดเลือก PostgreSQL",
+    jdbcCompatibilityPluginUpdateRequired: "โปรดอัปเดตปลั๊กอิน DBX JDBC ในตัวจัดการไดรเวอร์ก่อนใช้รันไทม์ที่เข้ากันได้กับ JDBC นี้",
+    jdbcOptionalRuntime: "รันไทม์เสริม:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (บิลด์ที่เข้ากันได้กับ DBX)",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",
@@ -13458,6 +13461,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "ย้าย Driver Store ล้มเหลว: {error}",
     driverStoreDirDialogTitle: "เลือก {target}",
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
+    importCompatibilityZip: "นำเข้า ZIP ไดรเวอร์ที่เข้ากันได้ซึ่งผ่านการตรวจสอบแล้ว",
+    compatibilityPluginRequired: "โปรดอัปเดตปลั๊กอิน JDBC เป็นเวอร์ชันที่รองรับการแยกคลาสพาธภายนอกก่อน แล้วจึงนำเข้า ZIP ที่เข้ากันได้ การนำเข้าแบบออฟไลน์จะไม่อัปเดตปลั๊กอินโดยอัตโนมัติ",
+    compatibilityBuildHint: "ใช้ได้กับ Phoenix 5.0 / HBase 2.0 สร้างโดย DBX ไม่ใช่เวอร์ชันเผยแพร่อย่างเป็นทางการของ Apache",
   },
   databaseExport: {
     title: "ส่งออกฐานข้อมูล",

@@ -8,6 +8,7 @@ use dbx_core::jdbc::{
     self, JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcMavenInstallRequest, JdbcPluginStatus,
 };
 use dbx_core::plugins::PluginRuntimeEnv;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 
 use crate::error::AppError;
@@ -60,6 +61,86 @@ pub async fn install_jdbc_driver_from_maven(
     ))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JdbcCompatibilityInstallRequest {
+    pub id: String,
+}
+
+pub async fn install_jdbc_compatibility_runtime(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<JdbcCompatibilityInstallRequest>,
+) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
+    Ok(Json(
+        jdbc::install_jdbc_compatibility_runtime(state.app.plugins.root_dir(), &request.id)
+            .await
+            .map_err(AppError::internal)?,
+    ))
+}
+
+pub async fn install_jdbc_compatibility_runtime_file(
+    State(state): State<Arc<WebState>>,
+    mut multipart: Multipart,
+) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
+    // Per-request upload directory is removed on every error/cancellation path.
+    let temp = tempfile::Builder::new()
+        .prefix("dbx-compat-upload-")
+        .tempdir()
+        .map_err(|err| AppError::internal(err.to_string()))?;
+    let path = temp.path().join("runtime.zip");
+    let mut id = None;
+    let mut uploaded = false;
+    while let Some(mut field) = multipart.next_field().await.map_err(|err| AppError::bad_request(err.to_string()))? {
+        match field.name() {
+            Some("id") if id.is_none() => {
+                let mut value = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|err| AppError::bad_request(err.to_string()))? {
+                    if value.len() + chunk.len() > 256 {
+                        return Err(AppError::bad_request("Compatibility runtime id is too long"));
+                    }
+                    value.extend_from_slice(&chunk);
+                }
+                id = Some(String::from_utf8(value).map_err(|_| AppError::bad_request("Invalid runtime id"))?);
+            }
+            Some("file") if !uploaded => {
+                safe_upload_file_name(field.file_name(), "runtime.zip", ".zip")?;
+                let mut file =
+                    tokio::fs::File::create(&path).await.map_err(|err| AppError::internal(err.to_string()))?;
+                let mut length = 0_u64;
+                while let Some(chunk) = field.chunk().await.map_err(|err| AppError::bad_request(err.to_string()))? {
+                    length = length
+                        .checked_add(chunk.len() as u64)
+                        .ok_or_else(|| AppError::bad_request("Upload size overflow"))?;
+                    if length > jdbc::JDBC_COMPATIBILITY_MAX_PACKAGE_SIZE {
+                        return Err(AppError::bad_request("Compatibility package is too large"));
+                    }
+                    file.write_all(&chunk).await.map_err(|err| AppError::internal(err.to_string()))?;
+                }
+                file.flush().await.map_err(|err| AppError::internal(err.to_string()))?;
+                uploaded = true;
+            }
+            _ => return Err(AppError::bad_request("Unexpected or duplicate compatibility upload field")),
+        }
+    }
+    if !uploaded {
+        return Err(AppError::bad_request("No compatibility ZIP uploaded"));
+    }
+    let id = id.ok_or_else(|| AppError::bad_request("Compatibility runtime id is required"))?;
+    let root = state.app.plugins.root_dir().to_path_buf();
+    // Once verification/commit starts, keep upload ownership with that operation:
+    // cancelling HTTP must not unlink a file still open in the blocking worker
+    // (in particular on Windows), or race its initial open.
+    let drivers = tokio::spawn(async move {
+        let result = jdbc::install_jdbc_compatibility_runtime_from_file(&root, &id, &path.to_string_lossy()).await;
+        drop(temp);
+        result
+    })
+    .await
+    .map_err(|err| AppError::internal(err.to_string()))?
+    .map_err(AppError::internal)?;
+    Ok(Json(drivers))
+}
+
 pub async fn install_prestosql_jdbc_driver(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
@@ -71,26 +152,34 @@ pub async fn import_jdbc_drivers(
     State(state): State<Arc<WebState>>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
-    let root = state.app.plugins.root_dir();
-    let upload_dir = root.join("jdbc").join("upload_tmp").join(uuid::Uuid::new_v4().simple().to_string());
-    std::fs::create_dir_all(&upload_dir).map_err(|e| AppError::internal(e.to_string()))?;
+    // Keep uploads out of plugins/jdbc, which a plugin update may replace.
+    let upload_dir = tempfile::Builder::new()
+        .prefix("dbx-jdbc-driver-upload-")
+        .tempdir()
+        .map_err(|err| AppError::internal(err.to_string()))?;
 
     let mut imported = Vec::new();
     while let Ok(Some(field)) = multipart.next_field().await {
         let file_name = safe_upload_file_name(field.file_name(), "driver.jar", ".jar")?;
         let data = field.bytes().await.map_err(|e| AppError::internal(e.to_string()))?;
-        let target = jdbc::unique_target_path(&upload_dir, &file_name);
-        std::fs::write(&target, &data).map_err(|e| AppError::internal(e.to_string()))?;
+        let target = jdbc::unique_target_path(upload_dir.path(), &file_name);
+        tokio::fs::write(&target, &data).await.map_err(|err| AppError::internal(err.to_string()))?;
         imported.push(target);
     }
     if imported.is_empty() {
-        let _ = std::fs::remove_dir_all(&upload_dir);
         return Err(AppError::bad_request("No file uploaded"));
     }
     let paths = imported.iter().map(|path| path.to_string_lossy().to_string()).collect::<Vec<_>>();
-    let result = jdbc::import_jdbc_drivers(root, &paths).map(Json).map_err(AppError::internal);
-    let _ = std::fs::remove_dir_all(&upload_dir);
-    result
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let drivers = tokio::task::spawn_blocking(move || {
+        let result = jdbc::import_jdbc_drivers(&root, &paths);
+        drop(upload_dir);
+        result
+    })
+    .await
+    .map_err(|err| AppError::internal(err.to_string()))?
+    .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 pub async fn delete_jdbc_driver(
@@ -100,26 +189,38 @@ pub async fn delete_jdbc_driver(
     if name.contains("..") || name.contains('/') || name.contains('\\') {
         return Err(AppError::bad_request("Invalid driver name"));
     }
-    let root = state.app.plugins.root_dir();
+    let root = state.app.plugins.root_dir().to_path_buf();
     let driver_path = root.join("jdbc").join("drivers").join(&name);
     let path_str = driver_path.to_string_lossy().to_string();
-    Ok(Json(jdbc::delete_jdbc_driver(root, &path_str).map_err(AppError::internal)?))
+    let drivers = tokio::task::spawn_blocking(move || jdbc::delete_jdbc_driver(&root, &path_str))
+        .await
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 pub async fn delete_jdbc_maven_bundle(
     State(state): State<Arc<WebState>>,
     Path(bundle_id): Path<String>,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
-    let root = state.app.plugins.root_dir();
-    Ok(Json(jdbc::delete_jdbc_maven_bundle(root, &bundle_id).map_err(AppError::internal)?))
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let drivers = tokio::task::spawn_blocking(move || jdbc::delete_jdbc_maven_bundle(&root, &bundle_id))
+        .await
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 pub async fn delete_jdbc_local_bundle(
     State(state): State<Arc<WebState>>,
     Path(bundle_id): Path<String>,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
-    let root = state.app.plugins.root_dir();
-    Ok(Json(jdbc::delete_jdbc_local_bundle(root, &bundle_id).map_err(AppError::internal)?))
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let drivers = tokio::task::spawn_blocking(move || jdbc::delete_jdbc_local_bundle(&root, &bundle_id))
+        .await
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .map_err(AppError::internal)?;
+    Ok(Json(drivers))
 }
 
 // ---- JDBC Plugin ----
@@ -143,22 +244,27 @@ pub async fn install_jdbc_plugin_local(
     State(state): State<Arc<WebState>>,
     mut multipart: Multipart,
 ) -> Result<Json<JdbcPluginStatus>, AppError> {
-    let root = state.app.plugins.root_dir();
-    let temp_dir = root.join("jdbc").with_extension("upload_tmp");
-    std::fs::create_dir_all(&temp_dir).map_err(|e| AppError::internal(e.to_string()))?;
-
-    if let Ok(Some(field)) = multipart.next_field().await {
-        let file_name = safe_upload_file_name(field.file_name(), "plugin.zip", ".zip")?;
-        let data = field.bytes().await.map_err(|e| AppError::internal(e.to_string()))?;
-        let tmp_path = temp_dir.join(&file_name);
-        std::fs::write(&tmp_path, &data).map_err(|e| AppError::internal(e.to_string()))?;
-        let result =
-            jdbc::install_jdbc_plugin_from_file(root, &tmp_path.to_string_lossy()).await.map_err(AppError::internal)?;
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        return Ok(Json(result));
-    }
-
-    Err(AppError::bad_request("No file uploaded"))
+    let Some(field) = multipart.next_field().await.map_err(|err| AppError::bad_request(err.to_string()))? else {
+        return Err(AppError::bad_request("No file uploaded"));
+    };
+    let file_name = safe_upload_file_name(field.file_name(), "plugin.zip", ".zip")?;
+    let data = field.bytes().await.map_err(|err| AppError::internal(err.to_string()))?;
+    let temp_dir = tempfile::Builder::new()
+        .prefix("dbx-jdbc-plugin-upload-")
+        .tempdir()
+        .map_err(|err| AppError::internal(err.to_string()))?;
+    let path = temp_dir.path().join(file_name);
+    tokio::fs::write(&path, &data).await.map_err(|err| AppError::internal(err.to_string()))?;
+    let root = state.app.plugins.root_dir().to_path_buf();
+    let status = tokio::spawn(async move {
+        let result = jdbc::install_jdbc_plugin_from_file(&root, &path.to_string_lossy()).await;
+        drop(temp_dir);
+        result
+    })
+    .await
+    .map_err(|err| AppError::internal(err.to_string()))?
+    .map_err(AppError::internal)?;
+    Ok(Json(status))
 }
 
 pub async fn uninstall_jdbc_plugin(State(state): State<Arc<WebState>>) -> Result<Json<JdbcPluginStatus>, AppError> {

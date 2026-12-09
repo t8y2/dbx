@@ -1859,6 +1859,9 @@ export default withEnglishFallback({
     connectCancelled: "Anulowano połączenie",
     sshTotpCancelled: "Anulowano wprowadzanie kodu jednorazowego",
     sshLocalPortBindFailed: "Port lokalny {port} jest zajęty lub niedostępny ({error}). Zamknij program, który go używa, lub wybierz inny port lokalny.",
+    jdbcCompatibilityPluginUpdateRequired: "Zaktualizuj wtyczkę DBX JDBC w Menedżerze sterowników, a następnie użyj tego środowiska uruchomieniowego zgodnego z JDBC.",
+    jdbcOptionalRuntime: "Opcjonalne środowisko uruchomieniowe:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (kompilacja zgodna z DBX)",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -10770,6 +10773,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migracja magazynu sterowników nie powiodła się: {error}",
     driverStoreDirDialogTitle: "Wybierz {target}",
     driverStoreDirSuccess: "Zmieniono {target}, ponowne uruchamianie…",
+    importCompatibilityZip: "Importuj zweryfikowany kompatybilny sterownik ZIP",
+    compatibilityPluginRequired: "Najpierw zaktualizuj wtyczkę JDBC do wersji obsługującej izolację zewnętrznej ścieżki klas, a następnie zaimportuj kompatybilny ZIP. Import offline nie zaktualizuje automatycznie wtyczki.",
+    compatibilityBuildHint: "Dla Phoenix 5.0 / HBase 2.0. Zbudowane przez DBX, nieoficjalna dystrybucja Apache.",
   },
   databaseExport: {
     title: "Eksportuj bazę danych",

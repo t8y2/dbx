@@ -1566,6 +1566,9 @@ export default withEnglishFallback({
     connectCancelled: "Bağlantı iptal edildi",
     sshTotpCancelled: "Tek kullanımlık kod girişi iptal edildi",
     sshLocalPortBindFailed: "{port} yerel portu kullanımda veya kullanılamıyor ({error}). Onu kullanan programı kapatın veya başka bir yerel port seçin.",
+    jdbcCompatibilityPluginUpdateRequired: "Lütfen bu JDBC uyumlu çalışma zamanını kullanmadan önce DBX JDBC eklentisini sürücü yöneticisinde güncelleyin.",
+    jdbcOptionalRuntime: "İsteğe bağlı çalışma zamanı:",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (DBX uyumlu derleme)",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",
@@ -9769,6 +9772,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Sürücü deposu taşıması başarısız: {error}",
     driverStoreDirDialogTitle: "{target} seçin",
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
+    importCompatibilityZip: "Doğrulanmış uyumlu sürücü ZIP'ini içe aktar",
+    compatibilityPluginRequired: "Lütfen önce JDBC eklentisini harici sınıf yolu yalıtımını destekleyen bir sürüme güncelleyin, ardından uyumlu ZIP'i içe aktarın. Çevrimdışı içe aktarma eklentiyi otomatik olarak güncellemez.",
+    compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 için geçerlidir. DBX tarafından oluşturulmuştur, resmi Apache dağıtımı değildir.",
   },
   databaseExport: {
     title: "Veritabanını Dışa Aktar",

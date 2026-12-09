@@ -2331,6 +2331,9 @@ export default withEnglishFallback({
     watermarkText: "Texte",
     writeTimeout: "Délai d'écriture (secondes)",
     writeTimeoutHint: "0 = sans limite (recommandé). Une fois défini, le client cesse d'attendre mais n'annule jamais l'instruction — vérifiez les données avant de réessayer.",
+    jdbcCompatibilityPluginUpdateRequired: "Veuillez mettre à jour le plugin DBX JDBC dans le gestionnaire de pilotes avant d'utiliser ce runtime compatible JDBC.",
+    jdbcOptionalRuntime: "Runtime facultatif :",
+    phoenixCompatibilityRuntime: "Phoenix 5.0 / HBase 2.0 (build compatible DBX)",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",
@@ -12257,6 +12260,9 @@ export default withEnglishFallback({
     offlineExportIncludeJres: "Inclure l'environnement d'exécution JRE",
     offlineExportIncludeJresDescription: "Inclut l'environnement d'exécution JRE géré avec les pilotes. Désactivez cette option pour l'omettre et obtenir un package bien plus petit ; la machine cible installera son propre JRE.",
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
+    importCompatibilityZip: "Importer un ZIP de pilote compatible vérifié",
+    compatibilityPluginRequired: "Veuillez d’abord mettre à jour le plugin JDBC vers une version prenant en charge l’isolation du classpath externe, puis importer le ZIP de compatibilité. L’import hors ligne ne met pas automatiquement à jour le plugin.",
+    compatibilityBuildHint: "Compatible avec Phoenix 5.0 / HBase 2.0. Construit par DBX, ce n’est pas une distribution officielle Apache.",
   },
   databaseExport: {
     title: "Exporter la base de données",

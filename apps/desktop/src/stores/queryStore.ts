@@ -6389,9 +6389,10 @@ export const useQueryStore = defineStore("query", () => {
       onComplete?.();
       return;
     }
-    const closingTabs = tabs.value.filter((tab) => uniqueIds.includes(tab.id));
-    if (closingTabs.some((tab) => manualTransactionRequiresSettlement(tab))) {
-      void settleManualTransactions(closingTabs).then((allowed) => {
+    // Live routine workspaces settle their captured transaction in the routine close plan.
+    const otherTabs = tabs.value.filter((tab) => uniqueIds.includes(tab.id) && !hasRoutineWorkspace(tab));
+    if (otherTabs.some((tab) => manualTransactionRequiresSettlement(tab))) {
+      void settleManualTransactions(otherTabs).then((allowed) => {
         if (allowed) beginBatchClose(uniqueIds, finalActiveTabId, onComplete);
       });
       return;

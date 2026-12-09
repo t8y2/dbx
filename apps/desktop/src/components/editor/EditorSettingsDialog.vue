@@ -4,6 +4,7 @@ import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, me
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
+import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
 import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Component } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
@@ -645,6 +646,36 @@ const emit = defineEmits<{
 }>();
 
 const hasAnyUpdate = computed(() => Boolean(props.appUpdateAvailable || (props.driverUpdateCount || 0) > 0 || props.jdbcUpdateAvailable || props.mcpUpdateAvailable || (props.pluginUpdateCount || 0) > 0));
+/**
+ * Text for the DBX tile. "unchecked" and "failed" must not read as up to date:
+ * the tile used to claim "已是最新" whenever no verified result existed, which is
+ * what #16630 reported next to a changelog that already listed the newer release.
+ */
+const appUpdateStatus = computed(() =>
+  deriveAppUpdateStatus({
+    updateAvailable: props.appUpdateAvailable === true,
+    latestVersion: props.appUpdateVersion,
+    ignoredVersion: settingsStore.editorSettings.ignoredUpdateVersion,
+    checkFailed: props.updateCheckOutcomes?.app === "failed" || Boolean(appUpdateCheckError.value),
+    // App.vue passes the checked release for both "available" and "up to date"; only
+    // a failed or never-run check leaves it empty, and that must not claim up to date.
+    hasCheckResult: props.updateCheckOutcomes?.app === "checked" || Boolean(props.appUpdateVersion),
+  }),
+);
+const appUpdateStatusText = computed(() => {
+  switch (appUpdateStatus.value) {
+    case "available":
+      return props.appUpdateVersion || t("settings.updateAvailable");
+    case "ignored":
+      return t("updates.versionIgnored", { version: props.appUpdateVersion || settingsStore.editorSettings.ignoredUpdateVersion || "" });
+    case "failed":
+      return appUpdateCheckError.value || t("settings.updateStatusCheckFailed");
+    case "upToDate":
+      return t("settings.upToDate");
+    default:
+      return t("settings.updateNotChecked");
+  }
+});
 const updateCheckItemKeys = ["app", "drivers", "jdbc", "mcp", "plugins"] as const;
 type UpdateCheckItem = (typeof updateCheckItemKeys)[number];
 const updateCheckLoading = ref<Record<UpdateCheckItem, boolean>>({ app: false, drivers: false, jdbc: false, mcp: false, plugins: false });
@@ -14168,14 +14199,14 @@ LIMIT 100;</pre>
                       <TooltipTrigger as-child>
                         <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-update-center')">
                           <div class="font-medium">{{ t("settings.updateClient") }}</div>
-                          <div v-if="!updateCheckLoading.app && props.updateCheckOutcomes?.app === 'failed'" class="text-xs text-destructive" role="status">{{ t("settings.updateStatusCheckFailed") }}</div>
-                          <div v-if="updateCheckLoading.app || props.appUpdateAvailable" class="flex items-center gap-1.5 text-xs" :class="updateCheckLoading.app ? 'text-muted-foreground' : 'text-primary'">
+                          <div v-if="!updateCheckLoading.app && appUpdateStatus === 'failed'" class="text-xs text-destructive" role="status">{{ appUpdateStatusText }}</div>
+                          <div v-if="updateCheckLoading.app || appUpdateStatus === 'available'" class="flex items-center gap-1.5 text-xs" :class="updateCheckLoading.app ? 'text-muted-foreground' : 'text-primary'">
                             <Loader2 v-if="updateCheckLoading.app" class="h-3 w-3 animate-spin" />
-                            <span>{{ updateCheckLoading.app ? t("updates.checking") : props.appUpdateVersion || t("settings.updateAvailable") }}</span>
+                            <span>{{ updateCheckLoading.app ? t("updates.checking") : appUpdateStatusText }}</span>
                           </div>
                         </button>
                       </TooltipTrigger>
-                      <TooltipContent v-if="!updateCheckLoading.app && props.updateCheckOutcomes?.app !== 'failed' && !props.appUpdateAvailable">{{ props.updateCheckOutcomes?.app === "checked" ? t("settings.upToDate") : t("settings.updateNotChecked") }}</TooltipContent>
+                      <TooltipContent v-if="!updateCheckLoading.app && appUpdateStatus !== 'failed' && appUpdateStatus !== 'available'">{{ appUpdateStatusText }}</TooltipContent>
                     </Tooltip>
                     <div class="flex shrink-0 items-center gap-2">
                       <Label for="auto-update-app" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>

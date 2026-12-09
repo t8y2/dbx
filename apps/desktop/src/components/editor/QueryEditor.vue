@@ -681,7 +681,7 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
 const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
-const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag } = pointerInteractions;
+const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
 const objectNavigation = useQueryEditorObjectNavigation({
@@ -696,6 +696,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   maxCompletionTables: MAX_COMPLETION_TABLES,
   dismissHoverTooltip,
   startEditorSelectionDrag,
+  endNativeSelectionDrag,
   emit,
 });
 const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;

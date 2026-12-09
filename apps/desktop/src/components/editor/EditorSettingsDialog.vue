@@ -4,6 +4,7 @@ import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, me
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
+import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
 import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
@@ -642,6 +643,36 @@ const emit = defineEmits<{
 }>();
 
 const hasAnyUpdate = computed(() => Boolean(props.appUpdateAvailable || (props.driverUpdateCount || 0) > 0 || props.jdbcUpdateAvailable || props.mcpUpdateAvailable || (props.pluginUpdateCount || 0) > 0));
+/**
+ * Text for the DBX tile. "unchecked" and "failed" must not read as up to date:
+ * the tile used to claim "已是最新" whenever no verified result existed, which is
+ * what #16630 reported next to a changelog that already listed the newer release.
+ */
+const appUpdateStatus = computed(() =>
+  deriveAppUpdateStatus({
+    updateAvailable: props.appUpdateAvailable === true,
+    latestVersion: props.appUpdateVersion,
+    ignoredVersion: settingsStore.editorSettings.ignoredUpdateVersion,
+    checkFailed: Boolean(appUpdateCheckError.value),
+    // App.vue passes the checked release for both "available" and "up to date"; only
+    // a failed or never-run check leaves it empty, and that must not claim up to date.
+    hasCheckResult: Boolean(props.appUpdateVersion),
+  }),
+);
+const appUpdateStatusText = computed(() => {
+  switch (appUpdateStatus.value) {
+    case "available":
+      return props.appUpdateVersion || t("settings.updateAvailable");
+    case "ignored":
+      return t("updates.versionIgnored", { version: props.appUpdateVersion || settingsStore.editorSettings.ignoredUpdateVersion || "" });
+    case "failed":
+      return appUpdateCheckError.value;
+    case "upToDate":
+      return t("settings.upToDate");
+    default:
+      return "";
+  }
+});
 const updateCheckItemKeys = ["app", "drivers", "jdbc", "mcp", "plugins"] as const;
 type UpdateCheckItem = (typeof updateCheckItemKeys)[number];
 const updateCheckLoading = ref<Record<UpdateCheckItem, boolean>>({ app: false, drivers: false, jdbc: false, mcp: false, plugins: false });
@@ -14850,7 +14881,7 @@ LIMIT 100;</pre>
                       <div class="font-medium">{{ t("settings.updateClient") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.app ? 'text-muted-foreground' : props.appUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
                         <Loader2 v-if="updateCheckLoading.app" class="h-3 w-3 animate-spin" />
-                        <span>{{ updateCheckLoading.app ? t("updates.checking") : props.appUpdateAvailable ? props.appUpdateVersion || t("settings.updateAvailable") : t("settings.upToDate") }}</span>
+                        <span>{{ updateCheckLoading.app ? t("updates.checking") : appUpdateStatusText }}</span>
                       </div>
                     </button>
                     <div class="flex shrink-0 items-center gap-2">

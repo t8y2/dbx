@@ -8873,7 +8873,6 @@ onUnmounted(() => {
                   </TabsList>
                 </div>
                 <TabsContent value="display" class="space-y-3">
-
                   <div class="settings-row-group">
                     <SettingsRow data-settings-search-id="editor-theme" :label="t('settings.theme')"
                       ><Select :model-value="themeSelectValue" @update:model-value="onThemeChange">
@@ -13046,7 +13045,6 @@ LIMIT 100;</pre>
                   </div></TabsContent
                 >
                 <TabsContent value="conversation" class="space-y-3">
-
                   <div data-settings-search-id="ai-agent-turn-limit" class="space-y-3">
                     <div>
                       <div class="settings-field-label">

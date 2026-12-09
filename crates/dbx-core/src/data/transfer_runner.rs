@@ -197,7 +197,8 @@ where
         // targets reuse it per table below instead of re-querying it.
         // Skip for external Doris/StarRocks catalogs — the database name does not
         // exist in the default catalog and sorting is unnecessary (no FK constraints).
-        let (sorted_tables, known_foreign_keys) = {
+        let native_xugu_pair = source_db_type == DatabaseType::Xugu && target_db_type == DatabaseType::Xugu;
+        let (mut sorted_tables, known_foreign_keys) = {
             let skip_fk_sort = {
                 let configs = state.configs.read().await;
                 configs
@@ -210,7 +211,7 @@ where
                     })
                     .is_some()
             };
-            if skip_fk_sort {
+            if skip_fk_sort || (native_xugu_pair && !super::transfer::should_copy_data(&request.content)) {
                 (request.tables.clone(), std::collections::HashMap::new())
             } else {
                 match super::transfer::sort_tables_by_fk_dependency_cancellable(
@@ -264,22 +265,38 @@ where
         let mut last_rows_transferred = 0_u64;
         let mut last_total_rows = None;
 
-        // Xugu-only preflight: read every selected definition before writing,
-        // then establish independent sequences before tables. Packages and
-        // programmable objects follow tables; triggers run last. Other engines
-        // retain their existing execution order.
-        let xugu_object_plan = if source_db_type == DatabaseType::Xugu
-            && target_db_type == DatabaseType::Xugu
-            && super::transfer::should_transfer_schema_objects(&source_db_type, &target_db_type, &request)
-        {
-            let prepared = super::transfer::xugu_objects::prepare(&state, &request, &source_pool_key).await;
-            let result = match prepared {
-                Ok(plan) => plan.before_tables(&state, &request, &target_pool_key).await.map(|()| plan),
-                Err(error) => Err(error),
-            };
+        // Xugu sequences precede table creation, so validate every table to be
+        // created before preparing any target-side object.
+        let (xugu_tables, xugu_object_plan) = if native_xugu_pair {
+            let result = async {
+                let (order, tables) = super::transfer::prepare_xugu_tables(
+                    &state,
+                    &request,
+                    &sorted_tables,
+                    &source_pool_key,
+                    &target_pool_key,
+                )
+                .await
+                .map_err(|error| ("table structure", error))?;
+                sorted_tables = order;
+                let objects =
+                    if super::transfer::should_transfer_schema_objects(&source_db_type, &target_db_type, &request) {
+                        let plan = super::transfer::xugu_objects::prepare(&state, &request, &source_pool_key)
+                            .await
+                            .map_err(|error| ("schema objects", error))?;
+                        plan.before_tables(&state, &request, &target_pool_key)
+                            .await
+                            .map_err(|error| ("schema objects", error))?;
+                        Some(plan)
+                    } else {
+                        None
+                    };
+                Ok::<_, (&str, String)>((tables, objects))
+            }
+            .await;
             match result {
-                Ok(plan) => Some(plan),
-                Err(error) => {
+                Ok(prepared) => prepared,
+                Err((stage, error)) => {
                     emit_terminal_progress(
                         &app,
                         history.as_ref(),
@@ -288,7 +305,7 @@ where
                             oracle_package_preflight: None,
                             oracle_routine_operation: None,
                             transfer_id: transfer_id.clone(),
-                            table: "schema objects".into(),
+                            table: stage.into(),
                             table_index: 0,
                             total_tables,
                             rows_transferred: 0,
@@ -308,7 +325,7 @@ where
                 }
             }
         } else {
-            None
+            (std::collections::HashMap::new(), None)
         };
 
         // When drop_target_before_create is true, perform a rename pre-pass in
@@ -494,12 +511,13 @@ where
         }
         // Overwrite clears each target right before copying it, parents first, which cannot
         // clear a table another selected table references. Empty those children first now.
-        let overwrite_cleared = match super::transfer::clear_foreign_key_linked_overwrite_targets(
+        let overwrite_cleared = match super::transfer::clear_overwrite_targets_with_prepared_xugu_tables(
             &state,
             &request,
             &sorted_tables,
             target_db_type,
             &target_pool_key,
+            native_xugu_pair.then_some(&xugu_tables),
         )
         .await
         {
@@ -565,7 +583,7 @@ where
             let mut moved_row_count = None;
             let history_for_progress = history.as_ref();
             let history_for_count = history.as_ref();
-            let result = super::transfer::transfer_table_with_result(
+            let result = super::transfer::transfer_table_with_prepared_xugu_table(
                 &state,
                 &request,
                 table,
@@ -578,6 +596,7 @@ where
                 &mut pending_fk_alters,
                 backup_names.as_ref(),
                 overwrite_cleared.contains(table),
+                xugu_tables.get(table).cloned(),
                 |progress| {
                     last_rows_transferred = progress.rows_transferred;
                     last_total_rows = progress.total_rows;
@@ -1136,6 +1155,535 @@ mod tests {
             "data-only no-op must not emit schema-object progress"
         );
         assert!(!super::super::transfer::is_cancelled(&transfer_id).await);
+    }
+
+    #[tokio::test]
+    async fn xugu_runner_checks_every_new_table_before_writing_and_preserves_data_only_rename() {
+        use serde_json::Value;
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("agent.py");
+        std::fs::write(
+            &script,
+            r#"import json, pathlib, sys, time
+scenario, log_directory = sys.argv[1:]
+log_directory = pathlib.Path(log_directory)
+sequence_marker = log_directory / 'sequence-created'
+parent_marker = log_directory / 'parent-populated'
+sessions = {}
+first_target_probes = 0
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params = req['method'], req.get('params', {})
+    session = params.get('agentSessionId')
+    if method == 'open_session':
+        sessions[session] = params['username']
+    role = sessions.get(session)
+    if role:
+        with (log_directory / (role + '.jsonl')).open('a', encoding='utf-8') as log:
+            log.write(json.dumps(req) + '\n')
+    reply = {'jsonrpc': '2.0', 'id': req['id']}
+    result = []
+    if method == 'handshake':
+        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    elif method in ('open_session', 'validate_session', 'close_session', 'shutdown'):
+        result = {'ok': True}
+    elif method == 'list_tables' and role == 'target':
+        if scenario in ('data', 'data view'):
+            result = [{'name': 'Archive', 'table_type': 'TABLE' if scenario == 'data' else 'VIEW', 'schema': 'Dst'}]
+        if scenario == 'data owned view':
+            result = [{'name': 'Archive', 'table_type': 'VIEW', 'schema': 'Dst'}]
+        if scenario in ('structure view', 'different schema'):
+            result = [{'name': 'First', 'table_type': 'VIEW' if scenario == 'structure view' else 'TABLE', 'schema': 'DST'}]
+    elif method == 'get_columns':
+        result = [{'name': 'ID', 'data_type': 'INTEGER', 'is_nullable': False, 'is_primary_key': False}]
+    elif method == 'list_foreign_keys' and role == 'target' and scenario == 'concurrent create' and params['table'] == 'Second':
+        result = [{'name': 'FK', 'column': 'ID', 'ref_schema': 'Dst', 'ref_table': 'First', 'ref_column': 'ID'}]
+    elif method == 'list_foreign_keys' and role == 'source' and scenario == 'data cross schema':
+        ref_schema, ref_table = ('Other', 'Second') if params['table'] == 'First' else ('Src', 'First')
+        result = [{'name': 'FK', 'column': 'ID', 'ref_schema': ref_schema, 'ref_table': ref_table, 'ref_column': 'ID'}]
+    elif method == 'list_objects' and 'SEQUENCE' in params.get('object_types', []):
+        if role == 'source' or sequence_marker.exists():
+            result = [{'name': 'S', 'object_type': 'SEQUENCE', 'schema': 'Src' if role == 'source' else 'Dst', 'valid': True}]
+    elif method == 'get_object_source':
+        name, kind = params['name'], params['object_type']
+        targets = []
+        if kind == 'SEQUENCE':
+            ddl = 'CREATE SEQUENCE "Src"."S" START WITH 1;'
+        else:
+            ddl = 'CREATE TABLE "Src"."%s" ("ID" INTEGER);' % name
+            if (scenario == 'complete' or scenario.startswith('external parent ')) and name == 'First':
+                ddl = 'CREATE TABLE "Src"."First" ("ID" INTEGER, "A" INTEGER, "SPAN" INTERVAL DAY(2) TO SECOND(3));'
+                ddl += ' ALTER TABLE "Src"."First" ADD CONSTRAINT "FK" FOREIGN KEY ("ID", "A") REFERENCES "pre""Src"."P" ("ID", "ref""key,one");'
+                targets = [{'schema': 'pre"Src', 'table': 'P', 'columns': ['ID', 'ref"key,one']}]
+            if scenario == 'index collision':
+                ddl += ' CREATE INDEX "IDX" ON "Src"."First" ("ID");'
+            if scenario in ('constraint collision', 'self reference', 'external reference aliases new table'):
+                ref_schema = 'Dst' if scenario == 'external reference aliases new table' else 'Src'
+                id_key = '' if ref_schema == 'Dst' else ' PRIMARY KEY'
+                ddl = 'CREATE TABLE "Src"."First" ("ID" INTEGER%s, "PARENT_ID" INTEGER);' % id_key
+                ddl += ' ALTER TABLE "Src"."First" ADD CONSTRAINT "FK" FOREIGN KEY ("PARENT_ID") REFERENCES "%s"."First" ("ID");' % ref_schema
+                targets = [{'schema': ref_schema, 'table': 'First', 'columns': ['ID']}]
+            if scenario == 'cyclic foreign keys' or (scenario in ('mixed case dependency', 'existing parent data', 'external existing parent data', 'selected parent wrong key') and name == 'First'):
+                parent = 'Second' if name == 'First' else 'First'
+                ref_schema = 'Dst' if scenario == 'external existing parent data' else 'Src'
+                ddl += ' ALTER TABLE "Src"."%s" ADD CONSTRAINT "FK_%s" FOREIGN KEY ("ID") REFERENCES "%s"."%s" ("ID");' % (name, name, ref_schema, parent)
+                targets = [{'schema': ref_schema, 'table': parent, 'columns': ['ID']}]
+            if scenario == 'missing external foreign key target':
+                ddl += ' ALTER TABLE "Src"."First" ADD CONSTRAINT "FK" FOREIGN KEY ("ID") REFERENCES "Other"."Missing" ("ID");'
+                targets = [{'schema': 'Other', 'table': 'Missing', 'columns': ['ID']}]
+            if scenario == 'missing referenced columns' and name == 'First':
+                targets = [{'schema': 'Src', 'table': 'First'}]
+            if scenario == 'create collision':
+                ddl = 'CREATE TABLE "Src"."First" ("ID" INTEGER, CONSTRAINT "PK" PRIMARY KEY ("ID"));'
+            if scenario.endswith(' collision'):
+                ddl += ' COMMENT ON TABLE "Src"."First" IS \'after failure\';'
+        result = {'name': name, 'schema': 'Src', 'object_type': kind, 'source': ddl, 'foreign_key_targets': targets}
+        if scenario == 'missing dependency evidence':
+            del result['foreign_key_targets']
+        if name == 'Second' and scenario == 'denied':
+            reply['error'] = {'code': -1, 'message': 'permission denied'}
+        if name == 'First' and scenario in ('structure view', 'different schema'):
+            reply['error'] = {'code': -1, 'message': 'permission denied'}
+        if name == 'Second' and scenario == 'legacy':
+            reply['error'] = {'code': -1, 'message': 'object source is not supported for TABLE'}
+        if name == 'Second' and scenario == 'unavailable':
+            result['source'] = ''
+        if name == 'Second' and scenario == 'different identity':
+            result['name'] = 'SECOND'
+        if name == 'Second' and scenario == 'cancelled':
+            time.sleep(0.3)
+    elif method in ['execute_query', 'start_table_read']:
+        sql = params.get('sql', '')
+        if role == 'target' and sql.startswith('CREATE SEQUENCE'):
+            sequence_marker.touch()
+        if role == 'target' and scenario == 'index collision' and sql.startswith('CREATE INDEX'):
+            reply['error'] = {'code': -1, 'message': 'index IDX already exists'}
+        if role == 'target' and scenario == 'constraint collision' and sql.startswith('ALTER TABLE'):
+            reply['error'] = {'code': -1, 'message': 'constraint FK already exists'}
+        if role == 'target' and scenario == 'external reference aliases new table' and sql.startswith('ALTER TABLE'):
+            reply['error'] = {'code': -1, 'message': 'no matching primary or unique key on Dst.First'}
+        if role == 'target' and scenario == 'external existing parent data':
+            if sql.startswith('INSERT INTO "Dst"."Second"'):
+                parent_marker.touch()
+            if sql.startswith('INSERT INTO "Dst"."First"') and not parent_marker.exists():
+                reply['error'] = {'code': -1, 'message': 'referenced Dst.Second row does not exist'}
+        if role == 'target' and scenario == 'create collision' and sql.startswith('CREATE TABLE'):
+            reply['error'] = {'code': -1, 'message': 'constraint PK already exists'}
+        if role == 'target' and scenario == 'concurrent create' and sql.startswith('CREATE TABLE "Dst"."First"'):
+            reply['error'] = {'code': -1, 'message': 'table First already exists'}
+        rows = []
+        if sql.startswith('SELECT s.SCHEMA_NAME, t.TABLE_NAME, c.DEFINE') and role == 'target':
+            if "c.CONS_TYPE IN ('P', 'U') AND c.VALID = TRUE AND (c.ENABLE = TRUE OR c.ENABLE IS NULL)" not in sql:
+                raise ValueError(sql)
+            if "s.SCHEMA_NAME = 'pre\"Src'" in sql and "t.TABLE_NAME = 'P'" in sql:
+                if scenario == 'complete':
+                    rows = [['pre"Src', 'P', '"ID", "ref""key,one"']]
+                elif scenario == 'external parent wrong key order':
+                    rows = [['pre"Src', 'P', '"ref""key,one","ID"'], ['PRE"Src', 'P', '"ID","ref""key,one"']]
+                elif scenario == 'external parent missing column':
+                    rows = [['pre"Src', 'P', '"ID"']]
+                elif scenario == 'external parent permission denied':
+                    reply['error'] = {'code': -1, 'message': 'permission denied for ALL_CONSTRAINTS'}
+            elif "s.SCHEMA_NAME = 'Dst'" in sql and "t.TABLE_NAME = 'Second'" in sql:
+                if scenario in ('existing parent data', 'external existing parent data'):
+                    rows = [['Dst', 'Second', '"ID"']]
+                elif scenario == 'selected parent wrong key':
+                    rows = [['Dst', 'Second', '"Other"']]
+        elif sql.startswith('SELECT s.SCHEMA_NAME, t.TABLE_NAME') and role == 'target':
+            if scenario.startswith('data owned') and 'FROM ALL_TABLES' in sql:
+                reply['error'] = {'code': -1, 'message': 'permission denied for ALL_TABLES'}
+            if scenario.startswith('data owned') and 'FROM USER_TABLES' in sql and "t.TABLE_NAME = 'Archive'" in sql:
+                if scenario != 'data owned view':
+                    rows = [['Dst', 'Archive', 'db', 'Dst']]
+                    if scenario == 'data owned wrong schema':
+                        rows[0][0] = 'Other'
+                    if scenario == 'data owned wrong database':
+                        rows[0][2] = 'other_db'
+            if scenario == 'data' and "t.TABLE_NAME = 'Archive'" in sql:
+                rows = [['Dst', 'Archive']]
+            if (scenario == 'complete' or scenario.startswith('external parent ')) and "s.SCHEMA_NAME = 'pre\"Src'" in sql and "t.TABLE_NAME = 'P'" in sql:
+                rows = [['pre"Src', 'P']]
+            if scenario == 'different schema':
+                rows = [['DST', 'First']]
+            if scenario in ('existing parent data', 'external existing parent data', 'selected parent wrong key') and "t.TABLE_NAME = 'Second'" in sql:
+                rows = [['Dst', 'Second']]
+            if scenario == 'data cross schema':
+                rows = [['Dst', table] for table in ('First', 'Second') if "t.TABLE_NAME = '%s'" % table in sql]
+            if scenario == 'concurrent create':
+                if "t.TABLE_NAME = 'First'" in sql:
+                    first_target_probes += 1
+                    if first_target_probes > 1:
+                        rows = [['Dst', 'First']]
+                elif "t.TABLE_NAME = 'Second'" in sql:
+                    rows = [['Dst', 'Second']]
+        elif sql.startswith('SELECT q.IS_SYS'):
+            rows = [[False]]
+        elif sql.startswith('SELECT COUNT('):
+            rows = [[1]]
+        elif method == 'start_table_read':
+            rows = [[7]]
+        result = {'rows': rows, 'columns': ['ID'] if method == 'start_table_read' else [],
+                  'affected_rows': 1 if sql.startswith('INSERT') else 0, 'execution_time_ms': 0}
+    elif method == 'get_table_ddl':
+        result = 'CREATE TABLE "Src"."%s" ("ID" INTEGER);' % params['table']
+    if 'error' not in reply:
+        reply['result'] = result
+    print(json.dumps(reply), flush=True)
+    if method == 'shutdown':
+        break
+"#,
+        )
+        .unwrap();
+
+        for scenario in [
+            "denied",
+            "unavailable",
+            "legacy",
+            "different identity",
+            "cancelled",
+            "complete",
+            "mixed case dependency",
+            "existing parent data",
+            "external existing parent data",
+            "selected parent wrong key",
+            "external parent wrong key order",
+            "external parent missing column",
+            "external parent permission denied",
+            "cyclic foreign keys",
+            "missing external foreign key target",
+            "external reference aliases new table",
+            "self reference",
+            "missing dependency evidence",
+            "missing referenced columns",
+            "concurrent create",
+            "create collision",
+            "index collision",
+            "constraint collision",
+            "structure view",
+            "different schema",
+            "data",
+            "data cross schema",
+            "data view",
+            "data owned",
+            "data owned wrong schema",
+            "data owned wrong database",
+            "data owned view",
+        ] {
+            let run_directory = tempfile::tempdir_in(directory.path()).unwrap();
+            let storage =
+                crate::persistence::test_storage::open(&run_directory.path().join("storage.db")).await.unwrap();
+            let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+                storage,
+                run_directory.path().join("plugins"),
+                run_directory.path().join("agents"),
+                "test",
+            ));
+            // Object metadata opens ephemeral Agent sessions in addition to the two transfer sessions.
+            let launch = state.agent_manager.driver_launch_config_path("xugu");
+            std::fs::create_dir_all(launch.parent().unwrap()).unwrap();
+            let launch_config = json!({
+                "command": if cfg!(windows) { "python" } else { "python3" },
+                "args": [script.as_os_str().to_string_lossy().as_ref(), scenario, run_directory.path().to_string_lossy().as_ref()],
+            });
+            std::fs::write(launch, launch_config.to_string()).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target_database =
+                if matches!(scenario, "external reference aliases new table" | "external existing parent data") {
+                    "other_db"
+                } else {
+                    "db"
+                };
+            for role in ["source", "target"] {
+                let config = serde_json::from_value(json!({
+                    "id": role, "name": role, "db_type": "xugu", "host": "127.0.0.1",
+                    "port": listener.local_addr().unwrap().port(), "username": role, "password": "",
+                    "database": if role == "target" { target_database } else { "db" },
+                    "connect_timeout_secs": 2, "query_timeout_secs": 1,
+                    "keepalive_interval_secs": 0, "idle_timeout_secs": 0,
+                }))
+                .unwrap();
+                state.configs.write().await.insert(role.into(), config);
+            }
+            let source_pool = state.get_or_create_pool("source", Some("db")).await.unwrap();
+            let target_pool = state.get_or_create_pool("target", Some(target_database)).await.unwrap();
+            let data_only = scenario.starts_with("data");
+            let data_cross_schema = scenario == "data cross schema";
+            let ddl_collision = scenario.ends_with(" collision");
+            let untrusted_target = matches!(scenario, "structure view" | "different schema");
+            let missing_dependency = match scenario {
+                "missing external foreign key target" => Some("missing target table 'Other.Missing'"),
+                "external reference aliases new table" => Some("missing target table 'Dst.First'"),
+                _ => None,
+            };
+            let self_reference = scenario == "self reference";
+            let missing_evidence = scenario == "missing dependency evidence";
+            let missing_referenced_columns = scenario == "missing referenced columns";
+            let unverified_parent_key = match scenario {
+                "selected parent wrong key" => {
+                    Some("target table 'Dst.Second' without a matching primary or unique key")
+                }
+                "external parent wrong key order" | "external parent missing column" => {
+                    Some("target table 'pre\"Src.P' without a matching primary or unique key")
+                }
+                "external parent permission denied" => Some("permission denied for ALL_CONSTRAINTS"),
+                _ => None,
+            };
+            let cycle = scenario == "cyclic foreign keys";
+            let mixed_case_dependency = scenario == "mixed case dependency";
+            let existing_parent_data = matches!(scenario, "existing parent data" | "external existing parent data");
+            let renamed_data_only = data_only && !data_cross_schema;
+            let single_table = renamed_data_only
+                || ddl_collision
+                || untrusted_target
+                || missing_dependency.is_some()
+                || missing_evidence
+                || missing_referenced_columns
+                || self_reference;
+            let concurrent_create = scenario == "concurrent create";
+            let request: TransferRequest = serde_json::from_value(json!({
+                "transferId": uuid::Uuid::new_v4().to_string(),
+                "sourceConnectionId": "source", "sourceDatabase": "db", "sourceSchema": "Src",
+                "targetConnectionId": "target", "targetDatabase": target_database, "targetSchema": "Dst",
+                "tables": if single_table { vec!["First"] } else if data_cross_schema { vec!["Second", "First"] } else { vec!["First", "Second"] },
+                "targetTableNames": if renamed_data_only { json!({"First": "Archive"}) } else { json!({}) },
+                "objects": if single_table || data_cross_schema || concurrent_create || mixed_case_dependency || existing_parent_data { json!([]) } else { json!([{"objectType": "SEQUENCE", "names": ["S"]}]) },
+                "createTable": !data_only || scenario == "data",
+                "content": if data_only {"dataOnly"} else if ddl_collision || concurrent_create || existing_parent_data {"structureAndData"} else {"structureOnly"},
+                "mode": if concurrent_create {"overwrite"} else {"append"}, "batchSize": 100,
+            }))
+            .unwrap();
+            let transfer_id = request.transfer_id.clone();
+            let transfer_errors = std::sync::Mutex::new(Vec::new());
+            let run = run_transfer(
+                state.clone(),
+                request.clone(),
+                DatabaseType::Xugu,
+                DatabaseType::Xugu,
+                source_pool.clone(),
+                target_pool.clone(),
+                None,
+                None,
+                |progress| {
+                    if let Some(error) = progress.error {
+                        transfer_errors.lock().unwrap().push(error);
+                    }
+                },
+            );
+            let terminal = if scenario == "cancelled" {
+                let cancel = async {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        let source_log = run_directory.path().join("source.jsonl");
+                        loop {
+                            let log = std::fs::read_to_string(&source_log).unwrap_or_default();
+                            if log.lines().any(|line| {
+                                line.contains("\"object_type\": \"TABLE\"") && line.contains("\"name\": \"Second\"")
+                            }) {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    super::super::transfer::set_cancelled(&transfer_id).await;
+                };
+                tokio::join!(run, cancel).0
+            } else {
+                run.await
+            };
+            let requests = |role| -> Vec<Value> {
+                std::fs::read_to_string(run_directory.path().join(format!("{role}.jsonl")))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect()
+            };
+            let source = requests("source");
+            let target = requests("target");
+            let table_reads: Vec<_> = source
+                .iter()
+                .filter(|request| {
+                    request["method"] == "get_object_source" && request["params"]["object_type"] == "TABLE"
+                })
+                .map(|request| request["params"]["name"].as_str().unwrap())
+                .collect();
+            assert!(source.iter().all(|request| request["method"] != "get_table_ddl"));
+            let writes: Vec<_> = target
+                .iter()
+                .filter_map(|request| request["params"]["sql"].as_str())
+                .filter(|sql| !sql.trim_start().starts_with("SELECT"))
+                .collect();
+            assert!(
+                target.iter().any(|request| request["params"]["sql"].as_str().is_some_and(|sql| {
+                    sql.starts_with("SELECT s.SCHEMA_NAME, t.TABLE_NAME FROM ALL_TABLES")
+                        && sql.contains("t.DB_ID = CURRENT_DB_ID")
+                        && sql.contains("s.SCHEMA_NAME = 'Dst'")
+                })),
+                "{target:?}"
+            );
+            if matches!(scenario, "data" | "data owned") {
+                assert!(table_reads.is_empty(), "{source:?}");
+                assert!(
+                    target
+                        .iter()
+                        .any(|request| request["method"] == "get_columns" && request["params"]["table"] == "Archive"),
+                    "{target:?}"
+                );
+                assert!(matches!(terminal.status, TransferStatus::Done), "{transfer_errors:?}");
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert!(writes[0].starts_with("INSERT INTO \"Dst\".\"Archive\""), "{writes:?}");
+            } else if data_cross_schema {
+                assert!(table_reads.is_empty(), "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Done), "{transfer_errors:?}");
+                assert_eq!(writes.len(), 2, "{writes:?}");
+                assert!(writes[0].starts_with("INSERT INTO \"Dst\".\"First\""), "{writes:?}");
+                assert!(writes[1].starts_with("INSERT INTO \"Dst\".\"Second\""), "{writes:?}");
+            } else if mixed_case_dependency {
+                assert_eq!(table_reads, ["First", "Second"], "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Done), "{terminal:?}");
+                assert_eq!(writes.len(), 3, "{writes:?}");
+                assert!(writes[0].starts_with("CREATE TABLE \"Dst\".\"Second\""), "{writes:?}");
+                assert!(writes[1].starts_with("CREATE TABLE \"Dst\".\"First\""), "{writes:?}");
+                assert!(writes[2].contains("REFERENCES \"Dst\".\"Second\""), "{writes:?}");
+            } else if existing_parent_data {
+                assert_eq!(table_reads, ["First"], "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Done), "{terminal:?}");
+                assert_eq!(writes.len(), 4, "{writes:?}");
+                assert!(writes[0].starts_with("INSERT INTO \"Dst\".\"Second\""), "{writes:?}");
+                assert!(writes[1].starts_with("CREATE TABLE \"Dst\".\"First\""), "{writes:?}");
+                assert!(writes[2].contains("REFERENCES \"Dst\".\"Second\""), "{writes:?}");
+                assert!(writes[3].starts_with("INSERT INTO \"Dst\".\"First\""), "{writes:?}");
+            } else if self_reference {
+                assert_eq!(table_reads, ["First"], "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Done), "{terminal:?}");
+                assert_eq!(writes.len(), 2, "{writes:?}");
+                assert!(writes[0].starts_with("CREATE TABLE \"Dst\".\"First\"") && writes[0].contains("PRIMARY KEY"));
+                assert!(writes[1].contains("REFERENCES \"Dst\".\"First\" (\"ID\")"), "{writes:?}");
+            } else if cycle
+                || missing_dependency.is_some()
+                || missing_evidence
+                || missing_referenced_columns
+                || unverified_parent_key.is_some()
+            {
+                let expected = if cycle {
+                    "cyclic foreign keys"
+                } else if missing_evidence {
+                    "did not return foreign key dependencies"
+                } else if missing_referenced_columns {
+                    "returned incomplete foreign key dependencies"
+                } else if let Some(expected) = unverified_parent_key {
+                    expected
+                } else {
+                    missing_dependency.unwrap()
+                };
+                assert!(matches!(terminal.status, TransferStatus::Error), "{terminal:?}");
+                assert!(terminal.error.as_deref().unwrap_or_default().contains(expected), "{terminal:?}");
+                assert!(writes.is_empty(), "{scenario}: {writes:?}");
+            } else if concurrent_create {
+                assert_eq!(table_reads, ["First"], "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Error), "{terminal:?}");
+                assert_eq!(writes.len(), 3, "{writes:?}");
+                assert!(writes[0].starts_with("CREATE TABLE \"Dst\".\"First\""), "{writes:?}");
+                assert!(writes[1].starts_with("TRUNCATE TABLE \"Dst\".\"Second\""), "{writes:?}");
+                assert!(writes[2].starts_with("INSERT INTO \"Dst\".\"Second\""), "{writes:?}");
+            } else if ddl_collision {
+                let (failed_statement, collision) = if scenario == "index collision" {
+                    ("CREATE INDEX", "index IDX already exists")
+                } else if scenario == "create collision" {
+                    ("CREATE TABLE", "constraint PK already exists")
+                } else {
+                    ("ALTER TABLE", "constraint FK already exists")
+                };
+                assert_eq!(table_reads, ["First"], "{scenario}: {source:?}");
+                let first_create_failed = scenario == "create collision";
+                assert_eq!(writes.len(), if first_create_failed { 1 } else { 2 }, "{scenario}: {writes:?}");
+                assert!(writes[0].starts_with("CREATE TABLE \"Dst\".\"First\""), "{writes:?}");
+                assert!(writes.last().unwrap().starts_with(failed_statement), "{writes:?}");
+                assert!(source.iter().all(|request| request["method"] != "start_table_read"), "{source:?}");
+                assert!(matches!(terminal.status, TransferStatus::Error), "{terminal:?}");
+                assert_eq!(terminal.rows_transferred, 0);
+                let errors = transfer_errors.lock().unwrap();
+                let expected =
+                    if first_create_failed { "Failed to create table" } else { "created with incomplete structure" };
+                assert!(errors.iter().any(|error| error.contains(expected) && error.contains(collision)), "{errors:?}");
+            } else if data_only || untrusted_target {
+                let error = terminal.error.as_deref().unwrap_or_default();
+                assert!(matches!(terminal.status, TransferStatus::Error), "{terminal:?}");
+                assert!(writes.is_empty(), "{scenario}: {writes:?}");
+                if untrusted_target {
+                    assert_eq!(table_reads, ["First"], "{scenario}: {source:?}");
+                    assert!(error.contains("permission denied"), "{error}");
+                } else {
+                    assert!(table_reads.is_empty(), "{source:?}");
+                    assert!(error.contains("Dst.Archive"), "{error}");
+                }
+            } else {
+                assert_eq!(table_reads, ["First", "Second"], "{scenario}: {:?}", terminal.error);
+                if scenario == "complete" {
+                    assert!(matches!(terminal.status, TransferStatus::Done), "{:?}", terminal.error);
+                    assert_eq!(writes.len(), 4, "{writes:?}");
+                    assert!(writes[0].contains("CREATE SEQUENCE \"Dst\".\"S\""), "{writes:?}");
+                    assert!(writes[1].contains("CREATE TABLE \"Dst\".\"First\""), "{writes:?}");
+                    assert!(writes[2].starts_with("ALTER TABLE \"Dst\".\"First\""), "{writes:?}");
+                    assert!(writes[2].contains("REFERENCES \"pre\"\"Src\".\"P\""), "{writes:?}");
+                    assert!(writes[3].contains("CREATE TABLE \"Dst\".\"Second\""), "{writes:?}");
+                } else if scenario == "cancelled" {
+                    assert!(matches!(terminal.status, TransferStatus::Cancelled), "{:?}", terminal.error);
+                    assert!(writes.is_empty(), "{writes:?}");
+                    assert!(!super::super::transfer::is_cancelled(&transfer_id).await);
+                } else {
+                    assert!(matches!(terminal.status, TransferStatus::Error), "{:?}", terminal.error);
+                    assert!(terminal.error.as_deref().unwrap().contains("Second"), "{:?}", terminal.error);
+                    assert!(writes.is_empty(), "{scenario}: {writes:?}");
+                }
+            }
+            if untrusted_target
+                || cycle
+                || scenario == "complete"
+                || self_reference
+                || unverified_parent_key.is_some()
+                || missing_dependency.is_some()
+            {
+                let preview = super::super::transfer::preview_transfer_ownership(
+                    &state,
+                    &request,
+                    &DatabaseType::Xugu,
+                    &DatabaseType::Xugu,
+                    &source_pool,
+                    &target_pool,
+                )
+                .await;
+                if untrusted_target || cycle || unverified_parent_key.is_some() || missing_dependency.is_some() {
+                    let error =
+                        preview.expect_err("the preview must inspect the source when no exact target table exists");
+                    let expected = if cycle {
+                        "cyclic foreign keys"
+                    } else {
+                        unverified_parent_key.or(missing_dependency).unwrap_or("permission denied")
+                    };
+                    assert!(error.contains(expected), "{scenario}: {error}");
+                } else {
+                    let structure = preview.expect("the Xugu structure preview must succeed").structure.unwrap();
+                    assert!(structure.tables.iter().all(|table| !table.preexisting), "{structure:?}");
+                    let table_writes = if self_reference { &writes[..] } else { &writes[1..3] };
+                    for &sql in table_writes {
+                        assert!(structure.sql.contains(sql), "{}", structure.sql);
+                    }
+                    if scenario == "complete" {
+                        assert!(writes[1].contains("INTERVAL DAY(2) TO SECOND(3)"), "{writes:?}");
+                    }
+                }
+                let writes_after_preview = requests("target")
+                    .iter()
+                    .filter_map(|request| request["params"]["sql"].as_str())
+                    .filter(|sql| !sql.trim_start().starts_with("SELECT"))
+                    .count();
+                assert_eq!(writes_after_preview, writes.len(), "the preview must be read-only");
+            }
+            state.shutdown(std::time::Duration::from_secs(1)).await;
+        }
     }
 
     #[tokio::test]

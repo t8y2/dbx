@@ -120,9 +120,15 @@ pub(super) async fn prepare_table_ddl(
         source_driver_profile.as_deref(),
         target_driver_profile.as_deref(),
         target_table == table && request.preserves_column_names(),
-    ) && !request.strip_not_null
-        && (request.quote_target_column_names
-            || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
+    ) && (request.quote_target_column_names
+        || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
+    let effective_strip_not_null = request.strip_not_null
+        && supports_transfer_strip_not_null(
+            source_db_type,
+            target_db_type,
+            source_driver_profile.as_deref(),
+            target_driver_profile.as_deref(),
+        );
 
     // A rebuild recreates the source structure exactly. When the structure comes from
     // the source DDL (the `can_reuse` path) the column list is only used for data
@@ -312,7 +318,7 @@ pub(super) async fn prepare_table_ddl(
             table_comment,
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
-            request.strip_not_null,
+            effective_strip_not_null,
         )
     };
 
@@ -351,7 +357,7 @@ pub(super) async fn prepare_table_ddl(
             "sourceDdl": source_definition,
             "sourceDriverProfile": source_driver_profile,
             "targetDriverProfile": target_driver_profile,
-            "stripNotNull": request.strip_not_null,
+            "stripNotNull": effective_strip_not_null,
         })
     });
     Ok(PreparedTableDdl { ddl, reused_source_ddl, deferred_fk_alters, deferred_fk_names, source_evidence })

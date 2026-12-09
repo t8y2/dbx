@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { containsDdlStatement, detectBlockedDdl } from "../ddlExecutionGuard";
+import { containsDdlStatement, detectBlockedDdl, evaluateSqlDangerGuard } from "../ddlExecutionGuard";
 
 describe("detectBlockedDdl", () => {
   it.each([
@@ -130,5 +130,55 @@ describe("detectBlockedDdl", () => {
     expect(detectBlockedDdl("DELETE /movies", "elasticsearch").blocked).toBe(false);
     expect(detectBlockedDdl("SELECT * FROM movies", "elasticsearch").blocked).toBe(false);
     expect(detectBlockedDdl("DROP TABLE movies", "elasticsearch")).toMatchObject({ blocked: true, operations: ["DROP"] });
+  });
+});
+
+describe("evaluateSqlDangerGuard", () => {
+  const isDanger = (sql: string) => /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i.test(sql);
+
+  it("prioritizes interactive DDL blocking over dangerous SQL confirmation when both are enabled", () => {
+    expect(
+      evaluateSqlDangerGuard("DROP TABLE users", {
+        databaseType: "mysql",
+        confirmDangerousSqlExecution: true,
+        blockDdlExecution: true,
+        isDangerousSql: isDanger,
+      }),
+    ).toEqual({
+      action: "block-ddl",
+      operations: ["DROP"],
+      firstOperation: "DROP",
+    });
+  });
+
+  it("still requests dangerous confirmation for destructive DML when DDL blocking is enabled", () => {
+    expect(
+      evaluateSqlDangerGuard("DELETE FROM users WHERE id = 1", {
+        databaseType: "mysql",
+        confirmDangerousSqlExecution: true,
+        blockDdlExecution: true,
+        isDangerousSql: isDanger,
+      }),
+    ).toEqual({ action: "confirm" });
+  });
+
+  it("falls back to dangerous confirmation or allow when DDL blocking is disabled", () => {
+    expect(
+      evaluateSqlDangerGuard("DROP TABLE users", {
+        databaseType: "mysql",
+        confirmDangerousSqlExecution: true,
+        blockDdlExecution: false,
+        isDangerousSql: isDanger,
+      }),
+    ).toEqual({ action: "confirm" });
+
+    expect(
+      evaluateSqlDangerGuard("CREATE TABLE users (id INT)", {
+        databaseType: "mysql",
+        confirmDangerousSqlExecution: true,
+        blockDdlExecution: false,
+        isDangerousSql: isDanger,
+      }),
+    ).toEqual({ action: "allow" });
   });
 });

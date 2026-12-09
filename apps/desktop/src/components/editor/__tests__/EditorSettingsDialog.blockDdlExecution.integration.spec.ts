@@ -186,10 +186,15 @@ beforeEach(() => {
 });
 
 describe("EditorSettingsDialog blockDdlExecution setting", { timeout: 30_000 }, () => {
-  it("renders the DDL restriction switch in Editor settings and persists toggled state on Apply", async () => {
+  it("renders the DDL guardrail inside the dangerous-operation protection group with scope hint and persists toggled state on Apply", async () => {
     const host = await mountEditorTab();
-    const toggle = host.querySelector<HTMLButtonElement>("#editor-block-ddl-execution");
-    expect(toggle, "Restrict DDL execution switch must be visible on the Editor tab").not.toBeNull();
+    const guardGroup = host.querySelector<HTMLElement>("[data-editor-dangerous-operations-guard]");
+    expect(guardGroup, "Dangerous operation protection group must wrap both guard toggles").not.toBeNull();
+    expect(guardGroup!.querySelector("#editor-confirm-dangerous-sql")).not.toBeNull();
+    expect(guardGroup!.querySelector("[data-editor-block-ddl-scope-hint]")?.textContent?.trim()).toBe("settings.blockDdlExecutionScopeHint");
+
+    const toggle = guardGroup!.querySelector<HTMLButtonElement>("#editor-block-ddl-execution");
+    expect(toggle, "Restrict DDL execution switch must be inside the dangerous-operation group").not.toBeNull();
     expect(toggle!.getAttribute("aria-checked")).toBe("false");
 
     toggle!.click();

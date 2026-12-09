@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSqlExecution } from "../useSqlExecution";
@@ -123,30 +123,42 @@ describe("DDL execution guard in useSqlExecution", () => {
 
     expect(outcome).toMatchObject({ status: "started", ok: true, tabId: "tab-1" });
     expect(executeCurrentSql).toHaveBeenCalledOnce();
+    expect(execution.showDangerDialog.value).toBe(false);
     expect(toast).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["CREATE TABLE users (id INT)", "CREATE"],
-    ["-- leading comment\nALTER TABLE users ADD COLUMN role VARCHAR(32)", "ALTER"],
-    ["/* block comment */ DROP TABLE users", "DROP"],
-    ["TRUNCATE TABLE sessions", "TRUNCATE"],
-    ["RENAME TABLE old_users TO users", "RENAME"],
-    ["SELECT 1; ALTER TABLE users ADD COLUMN age INT; DROP VIEW v_users;", "ALTER, DROP"],
-  ])("blocks DDL when blockDdlExecution is enabled and shows a readable notification (%s)", async (sql, expectedOperation) => {
+    ["CREATE TABLE users (id INT)", ["CREATE"]],
+    ["-- leading comment\nALTER TABLE users ADD COLUMN role VARCHAR(32)", ["ALTER"]],
+    ["/* block comment */ DROP TABLE users", ["DROP"]],
+    ["TRUNCATE TABLE sessions", ["TRUNCATE"]],
+    ["RENAME TABLE old_users TO users", ["RENAME"]],
+    ["SELECT 1; ALTER TABLE users ADD COLUMN age INT; DROP VIEW v_users;", ["ALTER", "DROP"]],
+  ])("blocks DDL via DangerConfirmDialog block mode when blockDdlExecution is enabled (%s)", async (sql, expectedOperations) => {
     const settingsStore = useSettingsStore();
     settingsStore.updateEditorSettings({ blockDdlExecution: true, confirmDangerousSqlExecution: true });
 
-    const { execution, executeCurrentSql, onExecutionCancelled } = setup(sql, { read_only: true, is_production: true });
+    const { execution, executeCurrentSql, onExecutionCancelled, onDeferredExecutionSettled } = setup(sql, { read_only: true, is_production: true });
     const outcome = await execution.tryExecute(undefined, { editorViewportRequestId: 42 });
 
     expect(outcome).toEqual({ status: "not-started", reason: "blocked", tabId: "tab-1" });
     expect(executeCurrentSql).not.toHaveBeenCalled();
-    expect(execution.showDangerDialog.value).toBe(false);
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(execution.dangerDialogMode.value).toBe("ddl-blocked");
+    expect(execution.dangerBlockedOperations.value).toEqual(expectedOperations);
+    expect(execution.dangerSql.value).toBe(sql);
     expect(useProductionSafetyStore().pending).toBeUndefined();
     expect(useReadOnlyUnlockStore().pending).toBeUndefined();
     expect(onExecutionCancelled).toHaveBeenCalledWith(42);
-    expect(toast).toHaveBeenCalledExactlyOnceWith(translateKey("settings.ddlExecutionBlocked", { operation: expectedOperation }), 5000);
+
+    // Calling onDangerConfirm while in ddl-blocked mode must only close the dialog, never execute SQL.
+    await execution.onDangerConfirm();
+    await nextTick();
+    expect(executeCurrentSql).not.toHaveBeenCalled();
+    expect(execution.showDangerDialog.value).toBe(false);
+    expect(execution.dangerDialogMode.value).toBe("confirm");
+    expect(execution.dangerBlockedOperations.value).toEqual([]);
+    expect(onDeferredExecutionSettled).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -167,7 +179,22 @@ describe("DDL execution guard in useSqlExecution", () => {
 
     expect(outcome).toMatchObject({ status: "started", ok: true, tabId: "tab-1" });
     expect(executeCurrentSql).toHaveBeenCalledOnce();
+    expect(execution.showDangerDialog.value).toBe(false);
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("still uses DangerConfirmDialog confirmation mode for destructive DML when blockDdlExecution is enabled", async () => {
+    const settingsStore = useSettingsStore();
+    settingsStore.updateEditorSettings({ blockDdlExecution: true, confirmDangerousSqlExecution: true });
+
+    const { execution, executeCurrentSql } = setup("DELETE FROM temp_tokens WHERE id = 1");
+    const outcome = await execution.tryExecute();
+
+    expect(outcome).toMatchObject({ status: "deferred", reason: "danger", tabId: "tab-1" });
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(execution.dangerDialogMode.value).toBe("confirm");
+    expect(execution.dangerBlockedOperations.value).toEqual([]);
+    expect(executeCurrentSql).not.toHaveBeenCalled();
   });
 
   it("blocks multi-database target execution containing DDL and skips backend dispatch", async () => {
@@ -190,19 +217,22 @@ describe("DDL execution guard in useSqlExecution", () => {
     expect(toast).toHaveBeenCalledExactlyOnceWith(translateKey("settings.ddlExecutionBlocked", { operation: "DROP" }), 5000);
   });
 
-  it("rechecks blockDdlExecution on danger dialog confirmation and blocks if enabled in the meantime", async () => {
+  it("rechecks blockDdlExecution on danger dialog confirmation and switches to block dialog if enabled in the meantime", async () => {
     const settingsStore = useSettingsStore();
     settingsStore.updateEditorSettings({ blockDdlExecution: false, confirmDangerousSqlExecution: true });
 
     const { execution, executeCurrentSql, onDeferredExecutionSettled } = setup("DROP TABLE users");
     expect(await execution.tryExecute()).toMatchObject({ status: "deferred", reason: "danger" });
+    expect(execution.dangerDialogMode.value).toBe("confirm");
 
     settingsStore.updateEditorSettings({ blockDdlExecution: true });
     await execution.onDangerConfirm();
 
     expect(executeCurrentSql).not.toHaveBeenCalled();
     expect(onDeferredExecutionSettled).toHaveBeenCalledWith({ status: "not-started", reason: "blocked", tabId: "tab-1" });
-    expect(toast).toHaveBeenCalledExactlyOnceWith(translateKey("settings.ddlExecutionBlocked", { operation: "DROP" }), 5000);
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(execution.dangerDialogMode.value).toBe("ddl-blocked");
+    expect(execution.dangerBlockedOperations.value).toEqual(["DROP"]);
   });
 
   it("also blocks direct doExecute calls containing DDL when blockDdlExecution is enabled", async () => {
@@ -214,6 +244,8 @@ describe("DDL execution guard in useSqlExecution", () => {
 
     expect(outcome).toEqual({ status: "not-started", reason: "blocked", tabId: "tab-1" });
     expect(executeCurrentSql).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledExactlyOnceWith(translateKey("settings.ddlExecutionBlocked", { operation: "ALTER" }), 5000);
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(execution.dangerDialogMode.value).toBe("ddl-blocked");
+    expect(execution.dangerBlockedOperations.value).toEqual(["ALTER"]);
   });
 });

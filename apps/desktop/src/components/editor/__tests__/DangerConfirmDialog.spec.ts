@@ -254,4 +254,60 @@ describe("DangerConfirmDialog running/cancel footer state", () => {
     expect(buttons.some((button) => button.textContent?.trim() === "Cancel Query")).toBe(false);
     expect(buttons.some((button) => button.textContent?.trim() === "Cancel")).toBe(true);
   });
+
+  it("supports block-only mode without a confirm button while keeping SQL preview and custom footer actions", async () => {
+    const confirmed = vi.fn();
+    const openSettings = vi.fn();
+    const state = reactive({ open: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const app = createApp(
+      defineComponent({
+        setup: () => () =>
+          h(
+            DangerConfirmDialog,
+            {
+              open: state.open,
+              title: "Interactive DDL execution blocked",
+              message: "Blocked DROP statement.",
+              detailsText: "Scope: Client-side mistake guardrail only.",
+              sql: "DROP TABLE legacy_sessions;",
+              showConfirm: false,
+              cancelLabel: "Close",
+              initialFocus: "cancel",
+              onConfirm: confirmed,
+              "onUpdate:open": (value: boolean) => {
+                state.open = value;
+              },
+            },
+            {
+              "footer-actions": () => h("button", { type: "button", "data-testid": "open-settings", onClick: openSettings }, "Open Editor Settings"),
+            },
+          ),
+      }),
+    );
+    mountedApps.push(app);
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(document.body.textContent).toContain("Interactive DDL execution blocked");
+    expect(document.body.textContent).toContain("Scope: Client-side mistake guardrail only.");
+    expect(document.body.querySelector('[data-testid="danger-code-preview"]')?.textContent).toContain("DROP TABLE legacy_sessions;");
+
+    const footer = document.body.querySelector('[data-slot="dialog-footer"]');
+    const buttons = footer ? [...footer.querySelectorAll<HTMLButtonElement>("button")] : footerButtons();
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Open Editor Settings", "Close"]);
+    expect(footerButtons().some((button) => button.textContent?.trim() === "Execute")).toBe(false);
+
+    buttons[0]!.click();
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(confirmed).not.toHaveBeenCalled();
+
+    buttons[1]!.click();
+    await nextTick();
+    expect(state.open).toBe(false);
+    expect(confirmed).not.toHaveBeenCalled();
+  });
 });

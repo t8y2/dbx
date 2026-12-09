@@ -717,6 +717,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/is-open", post(routes::connection::connection_is_open))
         .route("/connection/liveness-events", get(routes::connection::connection_liveness_events))
         .route("/connection/idle-closed-events", get(routes::connection::connection_idle_closed_events))
+        .route("/events", get(routes::events::app_events))
         .route("/connection/prewarm", post(routes::connection::prewarm_connection))
         .route("/connection/session-credential-status", post(routes::connection::session_credential_status))
         .route("/connection/forget-session-credential", post(routes::connection::forget_session_credential))

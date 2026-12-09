@@ -25,6 +25,7 @@ use dbx_core::salesforce_oauth::{
     SfDevicePoll, SfOauthParams, SfRefreshedToken, SfTokenSet,
 };
 use dbx_core::session_credentials::{PurposeSessionCredentialWriteToken, SessionCredentialWriteToken};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session_token_from_headers;
@@ -842,13 +843,17 @@ fn liveness_sse_event(message: &ConnectionLivenessMessage) -> Option<Event> {
 pub async fn connection_liveness_events(
     State(state): State<Arc<WebState>>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(connection_liveness_stream(&state).map(Ok)).keep_alive(KeepAlive::default())
+}
+
+pub(super) fn connection_liveness_stream(state: &WebState) -> impl futures::Stream<Item = Event> {
     let mut events = state.app.subscribe_connection_liveness();
-    let stream = stream! {
+    stream! {
         loop {
             match events.recv().await {
                 Ok(message) => {
                     if let Some(event) = liveness_sse_event(&message) {
-                        yield Ok(event);
+                        yield event;
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -858,14 +863,13 @@ pub async fn connection_liveness_events(
                     // this stream exists to prevent.
                     log::warn!("Web connection liveness stream skipped {skipped} messages; requesting a resync");
                     if let Some(event) = liveness_sse_event(&ConnectionLivenessMessage::Resync) {
-                        yield Ok(event);
+                        yield event;
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }
 }
 
 /// Serialise one idle-closed message for the SSE stream, or `None` when serialisation fails.
@@ -887,13 +891,17 @@ fn idle_closed_sse_event(event: &ConnectionIdleClosedEvent) -> Option<Event> {
 pub async fn connection_idle_closed_events(
     State(state): State<Arc<WebState>>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(connection_idle_closed_stream(&state).map(Ok)).keep_alive(KeepAlive::default())
+}
+
+pub(super) fn connection_idle_closed_stream(state: &WebState) -> impl futures::Stream<Item = Event> {
     let mut events = state.app.subscribe_connection_idle_closed();
-    let stream = stream! {
+    stream! {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     if let Some(event) = idle_closed_sse_event(&event) {
-                        yield Ok(event);
+                        yield event;
                     }
                 }
                 // 丢弃事件不影响正确性：前端下次触发查询时会经 `ensureConnected` 自动重连，
@@ -904,8 +912,7 @@ pub async fn connection_idle_closed_events(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }
 }
 
 /// 启动「空闲自动断开」定时清扫（issue #12112）。

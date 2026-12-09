@@ -145,6 +145,7 @@ impl Fixture {
             schema: None,
             file_path: path.display().to_string(),
             continue_on_error: false,
+            mysql_disable_autocommit: false,
             selected_tables: None,
             part_cooldown_ms: 0,
             skip_relational_constraints: false,

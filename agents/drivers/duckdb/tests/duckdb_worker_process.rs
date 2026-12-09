@@ -753,6 +753,25 @@ async fn worker_process_syncs_schema_for_direct_and_paginated_editor_queries() {
 async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects_in_script_use() {
     let _guard = duckdb_worker_process_test_guard().await;
     let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    // Linux CI test threads default to a 2 MiB stack, while debug-mode
+    // `dbx_core::query::execute_multi_*` futures have a large state machine.
+    // Match `export_regressions::run_with_stack` by polling on a 16 MiB thread
+    // and boxing each `execute_multi` call onto the heap.
+    run_on_large_stack(move || run_dbx_core_execute_multi_schema_sync(executable));
+}
+
+fn run_on_large_stack<F: std::future::Future<Output = ()> + 'static>(test: impl FnOnce() -> F + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Box::pin(test()));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn run_dbx_core_execute_multi_schema_sync(executable: PathBuf) {
     let dir = std::env::temp_dir().join(format!("dbx-duckdb-core-schema-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("1.duckdb");
@@ -805,7 +824,7 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
     // Editor single-statement execution with page_size (default desktop editor path).
     let paged_options =
         dbx_core::query::QueryExecutionOptions { max_rows: Some(1000), page_size: Some(100), ..Default::default() };
-    let single = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let single = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -813,12 +832,12 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         paged_options.clone(),
-    )
+    ))
     .await
     .expect("execute single statement in schema a");
     assert_eq!(single[0].result.rows, vec![vec![serde_json::json!("1"), serde_json::json!("a")]]);
 
-    let unqualified = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let unqualified = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -826,13 +845,13 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         paged_options.clone(),
-    )
+    ))
     .await
     .expect("query unqualified table in schema a");
     assert_eq!(unqualified[0].result.rows, vec![vec![serde_json::json!(1), serde_json::json!("order-a")]]);
 
     // Multi-statement DDL + DML + SELECT resolves inside schema `a`.
-    let batch = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let batch = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -840,14 +859,14 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         dbx_core::query::QueryExecutionOptions::default(),
-    )
+    ))
     .await
     .expect("execute multi-statement batch in schema a");
     assert_eq!(batch.len(), 3);
     assert_eq!(batch[2].result.rows, vec![vec![serde_json::json!("a"), serde_json::json!("in-a")]]);
 
     // Explicit `USE b;` inside a multi-statement batch overrides schema for the remainder of that batch.
-    let explicit_use = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let explicit_use = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -855,14 +874,14 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         dbx_core::query::QueryExecutionOptions::default(),
-    )
+    ))
     .await
     .expect("execute multi-statement batch with explicit USE");
     assert_eq!(explicit_use.len(), 2);
     assert_eq!(explicit_use[1].result.rows, vec![vec![serde_json::json!("b"), serde_json::json!("order-b")]]);
 
     // Explicit `SET schema = 'b';` inside a multi-statement batch also works.
-    let explicit_set = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let explicit_set = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -870,14 +889,14 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         dbx_core::query::QueryExecutionOptions::default(),
-    )
+    ))
     .await
     .expect("execute multi-statement batch with explicit SET schema");
     assert_eq!(explicit_set.len(), 2);
     assert_eq!(explicit_set[1].result.rows, vec![vec![serde_json::json!("b"), serde_json::json!("order-b")]]);
 
     // Next separate editor execution still respects the toolbar's selected schema (`a`).
-    let back_to_toolbar = dbx_core::query::execute_multi_core_with_options_for_client_typed(
+    let back_to_toolbar = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
         &state,
         &conn_id,
         "main",
@@ -885,7 +904,7 @@ async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects
         Some("a"),
         None,
         paged_options,
-    )
+    ))
     .await
     .expect("next run syncs back to toolbar schema a");
     assert_eq!(back_to_toolbar[0].result.rows, vec![vec![serde_json::json!("a"), serde_json::json!("order-a")]]);

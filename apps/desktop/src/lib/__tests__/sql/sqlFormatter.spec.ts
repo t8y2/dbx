@@ -1202,6 +1202,11 @@ describe("MySQL DELIMITER blocks (#16497)", () => {
     expect(formatted).toContain("END$$");
   });
 
+  it("preserves multiple routines under a custom delimiter through EOF", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p1()", "BEGIN", "SELECT 1;", "END$$", "CREATE PROCEDURE p2()", "BEGIN", "SELECT 2;", "END$$"].join("\n");
+    expect(await formatSqlText(sql, "mysql")).toBe(sql);
+  });
+
   it("handles several blocks and a non-default delimiter", async () => {
     const sql = ["DELIMITER $$", "CREATE PROCEDURE p1()", "BEGIN", "SELECT 1;", "END$$", "DELIMITER ;", "DELIMITER //", "CREATE PROCEDURE p2()", "BEGIN", "SELECT 2;", "END//", "DELIMITER ;"].join("\n");
     const formatted = await formatSqlText(sql, "mysql");

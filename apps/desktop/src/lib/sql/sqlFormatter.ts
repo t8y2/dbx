@@ -287,7 +287,7 @@ function restoreProtectedEmptyLines(sql: string, markers: readonly string[]): st
   // Keep each terminator: normalizing the whole result would also rewrite
   // line breaks inside string literals and block comments.
   const lines = Array.from(sql.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g), ([line]) => line);
-  for (let index = 0; index < lines.length;) {
+  for (let index = 0; index < lines.length; ) {
     if (!markerSet.has(lines[index].trim())) {
       index += 1;
       continue;
@@ -457,14 +457,14 @@ function protectMysqlDelimiterBlocks(sql: string, dialect: SqlFormatDialect): { 
   if (dialect !== "mysql" && dialect !== "generic") return { sql, blocks: [], namespace: 0 };
 
   const commands: MysqlDelimiterCommand[] = [];
-  const statements = splitSqlStatementRanges(sql, "mysql", undefined, commands);
+  splitSqlStatementRanges(sql, "mysql", undefined, commands);
   if (commands.length === 0) return { sql, blocks: [], namespace: 0 };
 
   let namespace = 0;
   while (sql.includes(`__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_`)) namespace += 1;
 
-  // Each opening directive runs to the next `DELIMITER ;`; the statements in between
-  // are the routine body. Without a closing directive the block ends with its statement.
+  // A custom delimiter remains active through the next `DELIMITER ;` or EOF,
+  // and may separate several statements within that range.
   const blocks: string[] = [];
   let result = "";
   let cursor = 0;
@@ -478,13 +478,13 @@ function protectMysqlDelimiterBlocks(sql: string, dialect: SqlFormatDialect): { 
         break;
       }
     }
-    const statement = statements.find((candidate) => candidate.from >= start.to);
-    const end = closeIndex >= 0 ? commands[closeIndex].to : (statement?.to ?? sql.length);
+    const end = closeIndex >= 0 ? commands[closeIndex].to : sql.length;
     result += sql.slice(cursor, start.from);
     result += `/*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_${blocks.length}__*/`;
     blocks.push(sql.slice(start.from, end));
     cursor = end;
-    if (closeIndex >= 0) index = closeIndex;
+    if (closeIndex < 0) break;
+    index = closeIndex;
   }
   if (blocks.length === 0) return { sql, blocks: [], namespace: 0 };
   result += sql.slice(cursor);

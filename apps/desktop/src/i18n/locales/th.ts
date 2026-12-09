@@ -12174,7 +12174,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "เมื่อเปิดใช้ Editor จะรายงานปัญหาด้านความหมาย เช่น ตารางและคอลัมน์ที่ไม่รู้จัก ปิดเพื่อลดการตรวจ Parser และ Metadata สำหรับ SQL ขนาดใหญ่",
     confirmDangerousSqlExecution: "ยืนยันก่อนการดำเนินการอันตราย",
     confirmDangerousSqlExecutionDescription: "เมื่อปิด SQL ที่เป็นอันตรายและการลบแถวตารางหรือเอกสารจะทำงานโดยไม่แสดง Dialog คำเตือน",
-    dangerousOperationProtection: "การป้องกันคำสั่งอันตราย (ฝั่งไคลเอนต์)",
     blockDdlExecution: "บล็อกการรัน DDL แบบโต้ตอบ (ป้องกันความผิดพลาด)",
     blockDdlExecutionDescription: "เมื่อเปิดใช้งาน จะบล็อกคำสั่ง DDL เช่น CREATE, ALTER, DROP, TRUNCATE และ RENAME ก่อนการรันในตัวแก้ไข SQL การรันหลายฐานข้อมูล การรันอัตโนมัติของ AI และการบันทึกในตัวแก้ไขโครงสร้างตาราง เพื่อป้องกันการแก้โครงสร้างโดยไม่ตั้งใจ",
     blockDdlExecutionScopeHint: "ขอบเขต: เป็นเพียงเกราะป้องกันความผิดพลาดฝั่งไคลเอนต์ ไม่ครอบคลุมการรัน/นำเข้าไฟล์ SQL การถ่ายโอนข้อมูล API การเชื่อมต่อฝั่งแบ็กเอนด์ และ MCP และไม่ทดแทนนโยบายการอนุมัติหรือสิทธิ์บัญชีฐานข้อมูล",

@@ -10532,7 +10532,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "有効時、エディターは不明なテーブルや列などの意味的な問題を表示します。大きなSQLの解析とメタデータ確認の負荷を減らすには無効にします。",
     confirmDangerousSqlExecution: "危険な操作の前に確認",
     confirmDangerousSqlExecutionDescription: "無効時、危険なSQLおよびテーブル行やドキュメントの削除が警告ダイアログなしで実行されます。",
-    dangerousOperationProtection: "危険操作ガード（クライアント側誤操作防止）",
     blockDdlExecution: "対話的な DDL 実行をブロック（誤操作防止）",
     blockDdlExecutionDescription: "有効時、誤操作によるスキーマ変更を防ぐため、SQL エディター、複数データベース実行、AI 自動実行、テーブル構造エディター保存の前に CREATE・ALTER・DROP・TRUNCATE・RENAME などの DDL 文をブロックします。",
     blockDdlExecutionScopeHint: "対象範囲：クライアント側の誤操作防止ガードであり、SQL ファイル実行/インポート、データ転送、バックエンド接続 API、MCP は対象外です。承認ポリシーやデータベースアカウント権限の代わりにはなりません。",

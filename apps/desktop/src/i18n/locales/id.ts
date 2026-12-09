@@ -9484,7 +9484,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Jika diaktifkan, editor melaporkan masalah semantik seperti tabel dan kolom yang tidak dikenal. Nonaktifkan untuk mengurangi pemeriksaan parsing dan metadata pada SQL besar.",
     confirmDangerousSqlExecution: "Konfirmasi sebelum operasi berbahaya",
     confirmDangerousSqlExecutionDescription: "Jika dinonaktifkan, SQL berbahaya serta penghapusan baris tabel atau dokumen dijalankan tanpa dialog peringatan.",
-    dangerousOperationProtection: "Pelindung operasi berbahaya (sisi klien)",
     blockDdlExecution: "Blokir eksekusi DDL interaktif (cegah salah klik)",
     blockDdlExecutionDescription: "Jika diaktifkan, memblokir pernyataan DDL seperti CREATE, ALTER, DROP, TRUNCATE, dan RENAME sebelum dijalankan di editor SQL, eksekusi multi-database, eksekusi otomatis AI, dan penyimpanan Editor Struktur Tabel untuk mencegah perubahan skema yang tidak disengaja.",
     blockDdlExecutionScopeHint: "Cakupan: Hanya pelindung kesalahan di sisi klien. Tidak mencakup eksekusi/impor file SQL, transfer data, API koneksi backend, atau MCP, dan tidak menggantikan kebijakan persetujuan maupun hak akses akun database.",

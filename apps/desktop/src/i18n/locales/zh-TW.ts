@@ -9273,7 +9273,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "開啟後，編輯器會提示未知資料表、欄位等語意問題；關閉可減少 SQL 解析和中繼資料檢查的效能負擔。",
     confirmDangerousSqlExecution: "執行危險操作前彈出確認",
     confirmDangerousSqlExecutionDescription: "關閉後，危險 SQL 以及表格列或文件刪除將不再彈出確認。",
-    dangerousOperationProtection: "危險操作防護（用戶端防誤操作）",
     blockDdlExecution: "攔截互動式 DDL 執行（防誤操作）",
     blockDdlExecutionDescription: "開啟後，將在 SQL 編輯器、多資料庫執行、AI 自動執行及資料表結構設計器儲存前攔截 CREATE、ALTER、DROP、TRUNCATE、RENAME 等 DDL 陳述式，避免誤操作修改資料表結構。",
     blockDdlExecutionScopeHint: "覆蓋範圍：僅作為用戶端防誤操作護欄，不覆蓋 SQL 檔案執行/匯入、資料傳輸、後端連線 API 與 MCP，亦不取代伺服器端審核策略或資料庫帳號權限。",

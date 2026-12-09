@@ -8664,7 +8664,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Aktiv olduqda redaktor naməlum cədvəl və sütunlar kimi semantik problemləri bildirir. Böyük SQL üçün təhlili və metaverilən yoxlamalarını azaltmaq məqsədilə deaktiv edin.",
     confirmDangerousSqlExecution: "Təhlükəli əməliyyatlardan əvvəl təsdiq et",
     confirmDangerousSqlExecutionDescription: "Deaktiv olduqda təhlükəli SQL əmrləri, cədvəl sətirlərinin və ya sənədlərin silinməsi xəbərdarlıq dialoqu olmadan icra olunur.",
-    dangerousOperationProtection: "Təhlükəli əməliyyat qorumaları (müştəri tərəfi)",
     blockDdlExecution: "İnteraktiv DDL icrasını blokla (səhv qoruması)",
     blockDdlExecutionDescription:
       "Aktiv olduqda təsadüfi sxem dəyişikliklərinin qarşısını almaq üçün SQL redaktorunda, çoxlu verilənlər bazası icrasında, AI avtomatik icrasında və Cədvəl Strukturu Redaktorunda yadda saxlamazdan əvvəl CREATE, ALTER, DROP, TRUNCATE və RENAME kimi DDL əmrlərini bloklayır.",

@@ -11720,7 +11720,6 @@ export default {
     sqlSemanticDiagnosticsEnabledDescription: "When enabled, the editor reports semantic issues such as unknown tables and columns. Disable it to reduce parsing and metadata checks for large SQL.",
     confirmDangerousSqlExecution: "Confirm before dangerous operations",
     confirmDangerousSqlExecutionDescription: "When disabled, dangerous SQL and table row or document deletions run without the warning dialog.",
-    dangerousOperationProtection: "Dangerous operation guardrails (client-side)",
     blockDdlExecution: "Block interactive DDL execution (mistake guard)",
     blockDdlExecutionDescription: "When enabled, blocks DDL statements such as CREATE, ALTER, DROP, TRUNCATE, and RENAME before execution in the SQL editor, multi-database execution, AI auto-execution, and Table Structure Editor save to prevent accidental schema changes.",
     blockDdlExecutionScopeHint: "Scope: Client-side mistake guardrail only. Does not cover SQL file execution/import, data transfer, backend connection APIs, or MCP, and does not replace approval policies or database account permissions.",

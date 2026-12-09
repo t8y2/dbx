@@ -11674,7 +11674,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "开启后，编辑器会提示未知表、字段等语义问题；关闭可减少 SQL 解析和元数据检查的性能开销。",
     confirmDangerousSqlExecution: "执行危险操作前弹出确认",
     confirmDangerousSqlExecutionDescription: "关闭后，危险 SQL 以及表格行或文档删除将不再弹出确认。",
-    dangerousOperationProtection: "危险操作防护（客户端防误操作）",
     blockDdlExecution: "拦截交互式 DDL 执行（防误操作）",
     blockDdlExecutionDescription: "开启后，将在 SQL 编辑器、多库执行、AI 自动执行及表结构设计器保存前拦截 CREATE、ALTER、DROP、TRUNCATE、RENAME 等 DDL 语句，防止误操作修改表结构。",
     blockDdlExecutionScopeHint: "覆盖范围：仅作为客户端防误操作护栏，不覆盖 SQL 文件执行/导入、数据传输、后端连接 API 与 MCP，也不替代服务端审批策略或数据库账号权限。",

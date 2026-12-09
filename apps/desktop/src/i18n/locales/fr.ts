@@ -10751,7 +10751,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
-    dangerousOperationProtection: "Garde-fous d’opérations dangereuses (côté client)",
     blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",
     blockDdlExecutionDescription:
       "Si activé, bloque les instructions DDL telles que CREATE, ALTER, DROP, TRUNCATE et RENAME avant exécution dans l’éditeur SQL, l’exécution multi-bases, l’exécution automatique IA et l’enregistrement de l’éditeur de structure de table pour éviter toute modification accidentelle de schéma.",

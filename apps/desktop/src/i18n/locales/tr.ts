@@ -8583,7 +8583,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Etkinleştirildiğinde düzenleyici, bilinmeyen tablolar ve sütunlar gibi anlamsal sorunları bildirir. Büyük SQL'lerde ayrıştırma ve meta veri denetimlerini azaltmak için kapatın.",
     confirmDangerousSqlExecution: "Tehlikeli işlemlerden önce onayla",
     confirmDangerousSqlExecutionDescription: "Kapatıldığında tehlikeli SQL ile tablo satırı veya belge silme işlemleri uyarı iletişim kutusu olmadan çalışır.",
-    dangerousOperationProtection: "Tehlikeli işlem korumaları (istemci tarafı)",
     blockDdlExecution: "Etkileşimli DDL yürütmesini engelle (hata koruması)",
     blockDdlExecutionDescription:
       "Etkinleştirildiğinde yanlışlıkla şema değişikliklerini önlemek için SQL düzenleyicisinde, çoklu veritabanı yürütmesinde, yapay zeka otomatik yürütmesinde ve Tablo Yapısı Düzenleyicisi kaydında yürütmeden önce CREATE, ALTER, DROP, TRUNCATE ve RENAME gibi DDL ifadelerini engeller.",

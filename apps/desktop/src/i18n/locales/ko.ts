@@ -10353,7 +10353,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "활성화하면 편집기가 알 수 없는 테이블과 컬럼 같은 의미 문제를 보고합니다. 대규모 SQL의 파싱과 메타데이터 검사를 줄이려면 비활성화하세요.",
     confirmDangerousSqlExecution: "위험한 작업 전에 확인",
     confirmDangerousSqlExecutionDescription: "비활성화하면 위험한 SQL과 테이블 행 또는 문서 삭제가 경고 대화상자 없이 실행됩니다.",
-    dangerousOperationProtection: "위험 작업 보호(클라이언트 실수 방지)",
     blockDdlExecution: "대화형 DDL 실행 차단(실수 방지)",
     blockDdlExecutionDescription: "활성화하면 실수로 스키마가 변경되는 것을 막기 위해 SQL 편집기, 다중 데이터베이스 실행, AI 자동 실행 및 테이블 구조 편집기 저장 전에 CREATE, ALTER, DROP, TRUNCATE, RENAME 등의 DDL 문을 차단합니다.",
     blockDdlExecutionScopeHint: "적용 범위: 클라이언트 측 실수 방지 가드레일일 뿐이며 SQL 파일 실행/가져오기, 데이터 전송, 백엔드 연결 API 및 MCP에는 적용되지 않고 승인 정책이나 데이터베이스 계정 권한을 대체하지 않습니다.",

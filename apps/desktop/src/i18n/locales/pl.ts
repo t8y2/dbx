@@ -9880,7 +9880,6 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Gdy włączone, edytor zgłasza problemy semantyczne, takie jak nieznane tabele i kolumny. Wyłącz, aby ograniczyć parsowanie i sprawdzanie metadanych dla dużych plików SQL.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
-    dangerousOperationProtection: "Ochrona przed niebezpiecznymi operacjami (po stronie klienta)",
     blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",
     blockDdlExecutionDescription:
       "Gdy włączone, blokuje instrukcje DDL, takie jak CREATE, ALTER, DROP, TRUNCATE i RENAME, przed wykonaniem w edytorze SQL, wykonywaniu na wielu bazach, automatycznym wykonywaniu AI oraz przy zapisie w edytorze struktury tabeli, aby zapobiec przypadkowym zmianom schematu.",

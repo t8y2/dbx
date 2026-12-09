@@ -13474,6 +13474,7 @@ export default withEnglishFallback({
     includeStructure: "โครงสร้างตาราง (DDL)",
     includeCreateDatabase: "รวมการตั้งค่าฐานข้อมูล (CREATE DATABASE / USE)",
     dropTableIfExists: "เพิ่ม DROP TABLE IF EXISTS ก่อน DDL",
+    dropTableIfExistsWithoutObjects: "หากฐานข้อมูลปลายทางมีวิวที่พึ่งพาตารางและไม่ได้รวมอยู่ในการส่งออก การกู้คืนจะหยุดและเก็บอ็อบเจ็กต์เดิมไว้",
     omitAutoIncrement: "ละเว้น AUTO_INCREMENT (สำหรับ Script ติดตั้งใหม่)",
     omitDatabaseQualifier: "ละเว้นคำนำหน้า DB ในชื่อตาราง",
     preserveOriginalLanguage: "คงภาษาเดิมใน SQL (ถอดรหัส Escape \\uXXXX)",

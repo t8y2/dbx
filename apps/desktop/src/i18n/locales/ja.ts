@@ -11937,6 +11937,7 @@ export default withEnglishFallback({
     includeStructure: "テーブル構造 (DDL)",
     includeCreateDatabase: "データベース作成文を含める（CREATE DATABASE / USE）",
     dropTableIfExists: "DDLの前にDROP TABLE IF EXISTSを追加",
+    dropTableIfExistsWithoutObjects: "エクスポートに含まれない依存ビューが復元先にある場合、復元を中止して既存のオブジェクトを保持します。",
     omitAutoIncrement: "AUTO_INCREMENT を省略（新規インストール用スクリプト向け）",
     omitDatabaseQualifier: "テーブル名からDB名の接頭辞を省略",
     preserveOriginalLanguage: "元の言語を SQL に保持する（\\uXXXX エスケープをデコード）",

@@ -10613,6 +10613,7 @@ export default withEnglishFallback({
     includeStructure: "資料表結構 (DDL)",
     includeCreateDatabase: "匯出建庫語句（CREATE DATABASE / USE）",
     dropTableIfExists: "匯出前新增 DROP TABLE IF EXISTS",
+    dropTableIfExistsWithoutObjects: "如果目標資料庫有未包含在匯出中的相依檢視，還原會停止並保留現有物件。",
     omitAutoIncrement: "省略 AUTO_INCREMENT（用於全新安裝的初始化腳本）",
     omitDatabaseQualifier: "表名省略庫名前綴",
     preserveOriginalLanguage: "在 SQL 中保留原始語言（解碼 \\uXXXX 轉義）",

@@ -13115,6 +13115,7 @@ export default withEnglishFallback({
     includeStructure: "Структура таблиц (DDL)",
     includeCreateDatabase: "Включить создание базы данных (CREATE DATABASE / USE)",
     dropTableIfExists: "Добавлять DROP TABLE IF EXISTS перед DDL",
+    dropTableIfExistsWithoutObjects: "Если в целевой базе есть зависимое представление, не включённое в экспорт, восстановление остановится и сохранит существующие объекты.",
     omitAutoIncrement: "Пропускать AUTO_INCREMENT (для скриптов чистой установки)",
     omitDatabaseQualifier: "Опускать префикс БД в именах таблиц",
     preserveOriginalLanguage: "Сохранять исходный язык в SQL (декодировать escape-последовательности \\uXXXX)",

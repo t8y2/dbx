@@ -110,7 +110,7 @@ defineExpose({ dismiss });
       ref="panel"
       data-sidebar-reveal-panel
       :data-sidebar-preview="!pinned && revealed ? '' : undefined"
-      :class="pinned && !overlayPinned ? 'h-full shrink-0' : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
+      :class="pinned && !overlayPinned ? 'h-full shrink min-w-[200px]' : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
       @pointerenter="enterPanel"
       @pointerleave="leave"
     >

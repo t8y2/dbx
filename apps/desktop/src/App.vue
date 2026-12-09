@@ -6005,11 +6005,15 @@ onUnmounted(() => {
             </div>
           </SidebarReveal>
 
+          <!-- The workspace keeps a usable width when the window narrows: 760 CSS px (tauri minWidth)
+               = 200 sidebar + 320 workspace + 240 right panel, so panels give way instead of collapsing
+               the editor to zero. The sidebar min lives in SidebarReveal, the right-panel min in
+               the panel containers below. -->
           <div
             data-editor-content
             :inert="showWebSidebarOverlay"
             v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
-            :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
+            :class="isDetachedWindowContext ? 'flex-1 min-w-[320px] overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-[320px] overflow-hidden' : 'flex-1 min-w-[320px] overflow-hidden dbx-panel bg-background'"
             @mousedown="rememberEditorContentSurface"
             @focusin="rememberEditorContentSurface"
           >
@@ -6372,7 +6376,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext && showSqlLibraryPanel"
             v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
+            :class="isClassicLayout ? 'h-full shrink min-w-[240px] relative z-30 isolate bg-background' : 'h-full shrink min-w-[240px] relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlLibraryWidth + 'px' }"
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('sqlLibrary')">
@@ -6386,7 +6390,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext"
             v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
+            :class="isClassicLayout ? 'h-full shrink min-w-[240px] relative z-30 isolate bg-background' : 'h-full shrink min-w-[240px] relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
             <div ref="rightSqlFilesDockTarget" class="h-full min-h-0 overflow-hidden rounded-[inherit]" />

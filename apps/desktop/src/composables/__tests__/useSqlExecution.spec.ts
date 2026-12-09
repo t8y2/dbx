@@ -605,6 +605,24 @@ describe("useSqlExecution", () => {
     expect(executeCurrentSql).toHaveBeenCalledWith(selectedSql, { tabId: "tab-1", sourceOffset: selectionFrom });
   });
 
+  it.each([false, true])("submits disjoint selections as one script without contiguous source offsets (variable substitution: %s)", async (substitutionEnabled) => {
+    const prefix = "@set target_id = 42;\n";
+    const first = "SELECT ${target_id};";
+    const last = "SELECT ${target_id} + 1;";
+    const fullSql = `${prefix}${first}\n@set target_id = 99;\n${last}`;
+    const selectedSql = `${first}\n${last}`;
+    useSettingsStore().editorSettings.sqlVariableSubstitutionEnabled = substitutionEnabled;
+    const activeTab = ref<QueryTab | undefined>({ ...queryTab("app"), sql: fullSql });
+    const config = connection("postgres");
+    const executeCurrentSql = vi.spyOn(useQueryStore(), "executeCurrentSql").mockResolvedValue(undefined);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    const execution = useSqlExecution({ activeTab: computed(() => activeTab.value), activeConnection: computed(() => config), executableSql: computed(() => fullSql), activeOutputView: ref("result") });
+
+    await execution.tryExecute({ fullSql, selectedSql, cursorPos: prefix.length, selectionFrom: prefix.length, selectionTo: fullSql.length, disjointSelection: true });
+
+    expect(executeCurrentSql).toHaveBeenCalledExactlyOnceWith(substitutionEnabled ? "SELECT 42;\nSELECT 42 + 1;" : selectedSql, { tabId: "tab-1" });
+  });
+
   it("keeps a toolbar snapshot bound to its owning tab when focus changes", async () => {
     const fullSql = "SELECT active_value;\nSELECT selected_value;";
     const selectedSql = "SELECT selected_value;";

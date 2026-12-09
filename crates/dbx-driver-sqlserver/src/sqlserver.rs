@@ -3492,13 +3492,11 @@ fn sqlserver_list_objects_sql(schema: &str) -> String {
     )
 }
 
-pub async fn list_object_statistics(
-    client: &mut SqlServerClient,
-    schema: &str,
-) -> Result<Vec<ObjectStatistics>, String> {
+/// Exact sizes, but `sys.dm_db_partition_stats` requires VIEW DATABASE STATE.
+fn sqlserver_object_statistics_dmv_sql(schema: &str) -> String {
     let s = schema.replace('\'', "''");
     let object_visibility = sqlserver_visible_object_predicate();
-    let sql = format!(
+    format!(
         "SELECT o.name, \
                 SUM(CASE WHEN ps.index_id IN (0, 1) THEN ps.row_count ELSE 0 END) AS estimated_rows, \
                 SUM(ps.reserved_page_count) * 8192 AS total_bytes \
@@ -3508,8 +3506,58 @@ pub async fn list_object_statistics(
          WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
          GROUP BY o.object_id, o.name \
          ORDER BY o.name"
-    );
-    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+    )
+}
+
+/// Same figures from catalog views, which only need the object to be visible to
+/// the login. Rows and bytes are aggregated separately: joining partitions to
+/// allocation units multiplies a partition row per allocation unit, which would
+/// count `rows` several times. LOB units key on partition_id, not hobt_id.
+fn sqlserver_object_statistics_catalog_sql(schema: &str) -> String {
+    let s = schema.replace('\'', "''");
+    let object_visibility = sqlserver_visible_object_predicate();
+    format!(
+        "SELECT o.name, \
+                ISNULL(pr.estimated_rows, 0) AS estimated_rows, \
+                ISNULL(sz.total_bytes, 0) AS total_bytes \
+         FROM sys.objects o \
+         JOIN sys.schemas s ON s.schema_id = o.schema_id \
+         LEFT JOIN (SELECT p.object_id, SUM(p.rows) AS estimated_rows \
+                    FROM sys.partitions p WHERE p.index_id IN (0, 1) \
+                    GROUP BY p.object_id) pr ON pr.object_id = o.object_id \
+         LEFT JOIN (SELECT p.object_id, SUM(au.total_pages) * 8192 AS total_bytes \
+                    FROM sys.partitions p \
+                    JOIN sys.allocation_units au \
+                      ON (au.type IN (1, 3) AND au.container_id = p.hobt_id) \
+                      OR (au.type = 2 AND au.container_id = p.partition_id) \
+                    GROUP BY p.object_id) sz ON sz.object_id = o.object_id \
+         WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
+         ORDER BY o.name"
+    )
+}
+
+pub async fn list_object_statistics(
+    client: &mut SqlServerClient,
+    schema: &str,
+) -> Result<Vec<ObjectStatistics>, String> {
+    // Without VIEW DATABASE STATE the DMV raises error 262 rather than returning
+    // no rows, so a login that reads the data still saw empty size columns.
+    let dmv_error =
+        match sqlserver_object_statistics_rows(client, schema, &sqlserver_object_statistics_dmv_sql(schema)).await {
+            Ok(statistics) => return Ok(statistics),
+            Err(error) => error,
+        };
+    sqlserver_object_statistics_rows(client, schema, &sqlserver_object_statistics_catalog_sql(schema))
+        .await
+        .map_err(|catalog_error| format!("{dmv_error}; catalog fallback: {catalog_error}"))
+}
+
+async fn sqlserver_object_statistics_rows(
+    client: &mut SqlServerClient,
+    schema: &str,
+    sql: &str,
+) -> Result<Vec<ObjectStatistics>, String> {
+    let stream = client.query(sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
@@ -8999,5 +9047,34 @@ mod tests {
         );
 
         client.simple_query("DROP TABLE #dbx_mixed_srid").await.unwrap().into_results().await.unwrap();
+    }
+
+    #[test]
+    fn sqlserver_object_statistics_catalog_sql_avoids_privileged_views() {
+        let sql = super::sqlserver_object_statistics_catalog_sql("dbo");
+
+        // The whole point of the fallback: no DMV, so no VIEW DATABASE STATE.
+        assert!(!sql.contains("dm_db_partition_stats"));
+        assert!(sql.contains("sys.partitions"));
+        assert!(sql.contains("sys.allocation_units"));
+        assert!(sql.contains("s.name = 'dbo'"));
+        assert!(sql.contains("o.type = 'U'"));
+        // LOB allocation units key on partition_id; the others on hobt_id.
+        assert!(sql.contains("au.type IN (1, 3) AND au.container_id = p.hobt_id"));
+        assert!(sql.contains("au.type = 2 AND au.container_id = p.partition_id"));
+        // Rows are aggregated apart from bytes so allocation units cannot
+        // multiply a partition's row count.
+        assert!(sql.contains("SUM(p.rows) AS estimated_rows"));
+        assert!(!sql.contains("SUM(CASE WHEN p.index_id"));
+    }
+
+    #[test]
+    fn sqlserver_object_statistics_sql_variants_quote_the_schema() {
+        for sql in
+            [super::sqlserver_object_statistics_dmv_sql("it's"), super::sqlserver_object_statistics_catalog_sql("it's")]
+        {
+            assert!(sql.contains("s.name = 'it''s'"));
+        }
+        assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains("dm_db_partition_stats"));
     }
 }

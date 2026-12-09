@@ -2525,6 +2525,19 @@ export default withEnglishFallback({
       apply: "นำไปใช้",
     },
     polarDbPostgresPickerHint: "หากใช้ PolarDB PostgreSQL เวอร์ชัน โปรดเลือก PostgreSQL",
+    mysqlPasswordExpiredHint: "รหัสผ่านของบัญชี MySQL นี้หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
+    expiredPasswordTitle: "รหัสผ่านหมดอายุแล้ว",
+    expiredPasswordMessage: "รหัสผ่านฐานข้อมูลสำหรับการเชื่อมต่อ “{connection}” หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่แล้วดำเนินการต่อ",
+    expiredPasswordMessageWithUser: "รหัสผ่านของบัญชี “{username}” บนการเชื่อมต่อ “{connection}” หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่แล้วดำเนินการต่อ",
+    expiredPasswordNewLabel: "รหัสผ่านใหม่",
+    expiredPasswordNewPlaceholder: "กรุณากรอกรหัสผ่านใหม่",
+    expiredPasswordConfirmLabel: "ยืนยันรหัสผ่านใหม่",
+    expiredPasswordConfirmPlaceholder: "กรุณากรอกรหัสผ่านใหม่อีกครั้ง",
+    expiredPasswordUpdateSaved: "อัปเดตรหัสผ่านการเชื่อมต่อที่บันทึกไว้พร้อมกัน",
+    expiredPasswordRequired: "กรุณากรอกรหัสผ่านใหม่",
+    expiredPasswordMismatch: "รหัสผ่านที่กรอกทั้งสองครั้งไม่ตรงกัน",
+    expiredPasswordSubmit: "อัปเดตรหัสผ่านและเชื่อมต่อ",
+    expiredPasswordSubmitting: "กำลังอัปเดตรหัสผ่าน...",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",
@@ -10088,6 +10101,7 @@ export default withEnglishFallback({
     tableRenameHint: "ฝั่งปลายทางจะสร้างและเขียนตารางนี้ด้วยชื่อนี้ หากกรอกชื่อตารางต้นทาง จะคงไว้ตามเดิม",
     tableRenameCollision: "ตารางอื่นที่เลือกไว้ใช้ชื่อนี้แล้ว：「{table}」",
     tableRenameSave: "บันทึก",
+    batchSizeAuto: "อัตโนมัติ",
   },
   tableImport: {
     title: "นำเข้าข้อมูล Table",
@@ -13463,9 +13477,6 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
   },
   databaseExport: {
-    advancedSettings: "การตั้งค่าขั้นสูง",
-    batchSummary: "{count} แถวต่อชุด",
-    restoreDefaults: "คืนค่าเริ่มต้น",
     contentHeading: "เนื้อหาที่จะส่งออก",
     contentModes: {
       both: "โครงสร้างและข้อมูล",

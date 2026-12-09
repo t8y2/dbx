@@ -317,18 +317,33 @@ const liveFontSize = ref(settingsStore.editorSettings.fontSize);
 const gestureStartFontSize = ref(settingsStore.editorSettings.fontSize);
 const isGestureZooming = ref(false);
 
-const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captureExecutionSnapshot, requestExecute, requestExecuteAll, requestExecuteInNewResultTab, onPickerActiveIndexChange, onPickerConfirm, closePicker, sqlExecutionSnapshotFromView, sqlExecutionSnapshotForRange } =
-  useQueryEditorExecution({
-    props,
-    view,
-    editorRef,
-    settingsStore,
-    executionViewportOwnership,
-    sqlStatementParameterOptions,
-    setPreviewRange,
-    emitExecutionRequest,
-    onExecute: (source) => emit("execute", source),
-  });
+const {
+  pickerVisible,
+  pickerCandidates,
+  pickerActiveIndex,
+  pickerAnchor,
+  captureExecutionSnapshot,
+  hasManualExecutionSelection,
+  requestExecute,
+  requestExecuteAll,
+  requestExecuteInNewResultTab,
+  onPickerActiveIndexChange,
+  onPickerConfirm,
+  closePicker,
+  sqlExecutionSnapshotFromView,
+  sqlExecutionSnapshotForRange,
+} = useQueryEditorExecution({
+  props,
+  view,
+  editorRef,
+  settingsStore,
+  executionViewportOwnership,
+  sqlStatementParameterOptions,
+  supportsMultiRangeExecution: () => queryEditorSelectionLanguage() === "sql" && (!props.databaseType || supportsExecutionTargetPicker(props.databaseType) || props.databaseType === "mongodb"),
+  setPreviewRange,
+  emitExecutionRequest,
+  onExecute: (source) => emit("execute", source),
+});
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
 const resultSearchPeer = useQuerySearchScope(
@@ -666,7 +681,7 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
 const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
-const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag } = pointerInteractions;
+const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
 const objectNavigation = useQueryEditorObjectNavigation({
@@ -681,6 +696,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   maxCompletionTables: MAX_COMPLETION_TABLES,
   dismissHoverTooltip,
   startEditorSelectionDrag,
+  endNativeSelectionDrag,
   emit,
 });
 const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;
@@ -1366,7 +1382,7 @@ function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from
   // selection elsewhere in the document must not hijack the click.
   const editorViewportRequestId = executionViewportOwnership.beginRequest();
   const { selectionOverlapsStatement } = locateCursorForGutterExecution(currentView, statementRange, settingsStore.editorSettings.locateCursorOnGutterExecute);
-  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView) : sqlExecutionSnapshotForRange(currentView, statementRange);
+  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, statementRange);
   emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
   return true;
 }
@@ -1518,6 +1534,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canDebugPlSql: !!props.connectionId && !!props.database && supportsPlDebugRoutine(effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId || "")) ?? props.databaseType),
     selectedSql: selectedSql.value,
     executableSql: executableSql.value,
+    hasExecutionSelection: !!view.value && hasManualExecutionSelection(view.value),
     previewContextSql: previewContextSql.value,
     contextObjectTarget: contextObjectTarget.value,
     shortcuts: settingsStore.editorSettings.shortcuts,

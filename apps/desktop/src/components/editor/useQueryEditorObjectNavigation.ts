@@ -30,6 +30,7 @@ interface QueryEditorObjectNavigationOptions {
   maxCompletionTables: number;
   dismissHoverTooltip: () => void;
   startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent) => boolean;
+  endNativeSelectionDrag: () => void;
   emit: {
     (event: "closeColumnPanel"): void;
     (event: "clickTable", target: SqlObjectNavigationTarget): void;
@@ -39,7 +40,7 @@ interface QueryEditorObjectNavigationOptions {
 }
 
 export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigationOptions) {
-  const { props, view, editorRef, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, emit } = options;
+  const { props, view, editorRef, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag, emit } = options;
   const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionCacheKey, cachedColumnsByTable, completionMetadataTarget, listCompletionColumnsForEditor } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
@@ -135,7 +136,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     }
     const identifier = extracted.identifier;
 
-    // Prevent default, resolve async
+    // Object navigation owns this press and may set the selection before mouseup.
+    endNativeSelectionDrag();
     event.preventDefault();
     setTimeout(async () => {
       try {

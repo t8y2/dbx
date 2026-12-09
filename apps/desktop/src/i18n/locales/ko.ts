@@ -2301,6 +2301,19 @@ export default withEnglishFallback({
       apply: "적용",
     },
     polarDbPostgresPickerHint: "PolarDB PostgreSQL 버전을 사용하는 경우 PostgreSQL을 선택하세요.",
+    mysqlPasswordExpiredHint: "해당 MySQL 계정 비밀번호가 만료되었습니다. 팝업에서 새 비밀번호를 설정하거나 서버 측에서 비밀번호를 재설정한 후 다시 시도하세요.",
+    expiredPasswordTitle: "비밀번호가 만료되었습니다",
+    expiredPasswordMessage: "연결 “{connection}”의 데이터베이스 비밀번호가 만료되었습니다. 새 비밀번호를 설정한 후 계속하세요.",
+    expiredPasswordMessageWithUser: "연결 “{connection}”에 있는 계정 “{username}”의 비밀번호가 만료되었습니다. 새 비밀번호를 설정한 후 계속하세요.",
+    expiredPasswordNewLabel: "새 비밀번호",
+    expiredPasswordNewPlaceholder: "새 비밀번호를 입력하세요",
+    expiredPasswordConfirmLabel: "새 비밀번호 확인",
+    expiredPasswordConfirmPlaceholder: "새 비밀번호를 다시 입력하세요",
+    expiredPasswordUpdateSaved: "저장된 연결 비밀번호도 함께 업데이트",
+    expiredPasswordRequired: "새 비밀번호를 입력하세요.",
+    expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
+    expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
+    expiredPasswordSubmitting: "비밀번호 업데이트 중...",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",
@@ -8314,6 +8327,7 @@ export default withEnglishFallback({
     tableRenameHint: "대상 측에서 이 이름으로 해당 테이블을 생성하고 기록합니다. 원본 테이블 이름을 입력하면 변경되지 않습니다.",
     tableRenameCollision: "이미 선택된 다른 테이블이 이 이름을 사용 중입니다: 「{table}」.",
     tableRenameSave: "저장",
+    batchSizeAuto: "자동",
   },
   tableImport: {
     title: "테이블 데이터 가져오기",
@@ -11602,9 +11616,6 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
   },
   databaseExport: {
-    advancedSettings: "고급 설정",
-    batchSummary: "배치당 {count}행",
-    restoreDefaults: "기본값 복원",
     contentHeading: "내보낼 내용",
     contentModes: {
       both: "구조 및 데이터",

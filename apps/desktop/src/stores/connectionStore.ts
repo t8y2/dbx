@@ -227,7 +227,7 @@ import { REDIS_SCAN_PAGE_SIZE_DEFAULT } from "@/lib/redis/redisKeyPattern";
 import { limitRedisDatabaseList, normalizeRedisDatabaseAliases, redisDatabaseAlias, redisDatabaseLabel } from "@/lib/redis/redisDatabaseAlias";
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, hasInstalledAgentVersion, type AgentDriverInstallState } from "@/lib/connection/agentDriverInstallHint";
-import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import { clearTransientRedisPasswords, connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt, usesExplicitRedisAuthentication } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
@@ -6207,6 +6207,34 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  async function retryConnectAfterExpiredPassword(config: ConnectionConfig, localAttempt: number, error: unknown, defaultRememberPassword: boolean) {
+    const message = connectionErrorMessage(error);
+    if (!isMysqlPasswordExpiredFailure(config, message)) throw error;
+    const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
+    const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
+      connectionId: config.id,
+      connectionName: config.name,
+      username: config.username || undefined,
+      defaultUpdateSavedPassword: config.save_password !== false || defaultRememberPassword,
+      onSubmit: (newPassword) => {
+        ensureLocalConnectionAttemptActive(config.id, localAttempt);
+        return api.changeExpiredPassword(config, newPassword);
+      },
+    });
+    if (!prompted) throw error;
+    const updatedConfig = { ...config, password: prompted.newPassword };
+    ensureLocalConnectionAttemptActive(updatedConfig.id, localAttempt);
+    const id = await withConnectionAttemptTimeout(api.connectDb(updatedConfig, localAttempt), updatedConfig);
+    return {
+      config: updatedConfig,
+      id,
+      rememberPassword: prompted.updateSavedPassword,
+      overrideRememberPassword: true,
+      webAttempt: undefined,
+      oracleConnectVariant: undefined,
+    };
+  }
+
   function isConnectionEditConflict(error: unknown): boolean {
     return String(error).includes("CONNECTION_EDIT_CONFLICT");
   }
@@ -6221,7 +6249,11 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionConfigFingerprint(updated);
   }
 
-  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number, automatic = false) {
+  async function connectDbWithPasswordRetry(
+    config: ConnectionConfig,
+    localAttempt: number,
+    { automatic = false, defaultRememberPassword = false }: { automatic?: boolean; defaultRememberPassword?: boolean } = {},
+  ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean; webAttempt?: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
     let webAttempt: string | undefined;
     if (!isDesktop && config.db_type === "redis") {
       const receipt = api.reserveWebConnectionAttempt(config.id);
@@ -6269,12 +6301,22 @@ export const useConnectionStore = defineStore("connection", () => {
     } catch (error) {
       if (automatic && isCancelledConnectionAttempt(error)) throw error;
       const message = connectionErrorMessage(error);
+      if (isMysqlPasswordExpiredFailure(config, message)) {
+        return retryConnectAfterExpiredPassword(config, localAttempt, error, defaultRememberPassword);
+      }
       if (!isMysqlMissingPasswordFailure(config, message) && !isSqliteMissingEncryptionPasswordFailure(config, message)) throw error;
       const prompted = await ensureConnectionPassword(config, true);
       config = prompted.config;
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
-      const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-      return { config, id, rememberPassword: prompted.rememberPassword, webAttempt: undefined };
+      try {
+        const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
+        return { config, id, rememberPassword: prompted.rememberPassword };
+      } catch (retryError) {
+        if (isMysqlPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
+          return retryConnectAfterExpiredPassword(config, localAttempt, retryError, defaultRememberPassword || prompted.rememberPassword);
+        }
+        throw retryError;
+      }
     }
   }
 
@@ -6307,9 +6349,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
-      const connection = await connectDbWithPasswordRetry(config, localAttempt);
+      const connection = await connectDbWithPasswordRetry(config, localAttempt, { defaultRememberPassword: rememberPassword });
       config = connection.config;
-      rememberPassword ||= connection.rememberPassword;
+      rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(config.id, metadataRevision) && (isCurrentLocalConnectionAttempt(config.id, localAttempt) || (successfulLocalConnectionAttempts.get(config.id) === localAttempt && connectedIds.value.has(id)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
@@ -6955,9 +6997,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
-      const connection = await connectDbWithPasswordRetry(config, localAttempt, automatic);
+      const connection = await connectDbWithPasswordRetry(config, localAttempt, { automatic, defaultRememberPassword: rememberPassword });
       config = connection.config;
-      rememberPassword ||= connection.rememberPassword;
+      rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(connectionId, metadataRevision) && (isCurrentLocalConnectionAttempt(connectionId, localAttempt) || (successfulLocalConnectionAttempts.get(connectionId) === localAttempt && connectedIds.value.has(connectionId)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);

@@ -554,6 +554,13 @@ pub async fn test_connection(
         .map_err(AppError::from)
 }
 
+#[derive(Deserialize)]
+pub struct ChangeExpiredPasswordRequest {
+    pub config: ConnectionConfig,
+    #[serde(alias = "newPassword")]
+    pub new_password: String,
+}
+
 pub async fn test_connection_with_info(
     State(state): State<Arc<WebState>>,
     Json(body): Json<ConnectRequest>,
@@ -590,6 +597,21 @@ pub async fn test_connection_with_info(
         }
     }
     Ok(Json(result))
+}
+
+pub async fn change_expired_password(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeExpiredPasswordRequest>,
+) -> Result<Json<()>, AppError> {
+    let owner = connection_credential_owner(&state, &headers);
+    let config = state.resolve_connection_credentials(body.config).await?;
+    state
+        .app
+        .change_expired_mysql_password(&config, &body.new_password, Some(owner.as_str()))
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn connection_parameters(

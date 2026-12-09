@@ -5399,24 +5399,25 @@ func isOracleExtprocAgentFailure(err error) bool {
 // isOracleSpatialUnavailable reports whether err shows that the server cannot
 // run Oracle Spatial code, so SDO_UTIL.TO_WKTGEOMETRY fails for every value.
 // A missing or invalid MDSYS.SDO_GEOMETRY type body is reported as ORA-04067
-// with ORA-06508 (issue #13827). Matching stays deliberately narrow: one of
-// those ORA codes must appear together with an MDSYS.SDO_ unit name, so an
-// ORA-13xxx error about a single geometry does not match.
+// with ORA-06508 (issue #13827). ORA-06598 identifies a missing inheritance
+// grant when the stack names MDSYS.SDO_UTIL. Errors about an individual
+// geometry or inheritance failures in unrelated packages do not match.
 func isOracleSpatialUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
 	message := strings.ToUpper(err.Error())
-	if !strings.Contains(message, "MDSYS.SDO_") {
-		return false
+	if strings.Contains(message, "ORA-06598") && strings.Contains(message, `"MDSYS.SDO_UTIL"`) {
+		return true
 	}
-	return strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508")
+	return strings.Contains(message, "MDSYS.SDO_") &&
+		(strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508"))
 }
 
 // isOracleGeometryFunctionFailure reports whether a value-rewritten statement
 // failed because the server cannot run the geometry conversion it calls:
 // SDE.ST_AsText behind a broken extproc agent, or SDO_UTIL.TO_WKTGEOMETRY
-// without a usable Oracle Spatial installation.
+// when Oracle Spatial is unavailable or the session lacks the required grant.
 func isOracleGeometryFunctionFailure(err error) bool {
 	return isOracleExtprocAgentFailure(err) || isOracleSpatialUnavailable(err)
 }

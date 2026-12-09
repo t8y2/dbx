@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PluginFormField } from "@/types/database";
-import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
+import type { ConnectionConfig, PluginFormField } from "@/types/database";
+import { connectionNeedsPasswordPrompt, isSameConnectionPasswordTarget, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
 
 /** Mirrors the io.dbx.ssh connection-provider password/authentication fields. */
 const sshAuthFields: PluginFormField[] = [
@@ -69,5 +69,73 @@ describe("pluginConnectionNeedsPasswordPrompt", () => {
   it("prompts when the password field is statically required", () => {
     const staticallyRequired: PluginFormField[] = [{ key: "password", label: "Password", type: "password", binding: "password", required: true }];
     expect(pluginConnectionNeedsPasswordPrompt(staticallyRequired, {})).toBe(true);
+  });
+});
+
+function mysqlConfig(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
+  return {
+    id: "mysql-1",
+    name: "MySQL",
+    db_type: "mysql",
+    host: "127.0.0.1",
+    port: 3306,
+    username: "alice",
+    password: "old-password",
+    database: "app",
+    save_password: true,
+    ...overrides,
+  };
+}
+
+describe("isSameConnectionPasswordTarget", () => {
+  it("matches when only non-account fields such as name, database, or password differ", () => {
+    const saved = mysqlConfig();
+    const draft = mysqlConfig({
+      name: "Renamed",
+      host: " 127.0.0.1 ",
+      username: " alice ",
+      database: "other_db",
+      password: "new-password",
+      note: "updated note",
+    });
+    expect(isSameConnectionPasswordTarget(saved, draft)).toBe(true);
+  });
+
+  it("rejects changes to host, port, username (case-sensitive), db_type, or connection_string", () => {
+    const saved = mysqlConfig();
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ host: "10.0.0.2" }))).toBe(false);
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ port: 3307 }))).toBe(false);
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ username: "bob" }))).toBe(false);
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ username: "Alice" }))).toBe(false);
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ db_type: "postgres" }))).toBe(false);
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ connection_string: "mysql://other:3306/app" }))).toBe(false);
+  });
+
+  it("ignores disabled transport layers and detects changes to enabled transport routes", () => {
+    const saved = mysqlConfig({
+      transport_layers: [{ id: "ssh-1", type: "ssh", enabled: false, host: "bastion-a", port: 22, user: "ops" }],
+    });
+    expect(isSameConnectionPasswordTarget(saved, mysqlConfig({ transport_layers: [] }))).toBe(true);
+
+    const tunneled = mysqlConfig({
+      transport_layers: [{ id: "ssh-1", type: "ssh", enabled: true, host: "bastion-a", port: 22, user: "ops" }],
+    });
+    expect(isSameConnectionPasswordTarget(tunneled, mysqlConfig({ transport_layers: [] }))).toBe(false);
+    expect(
+      isSameConnectionPasswordTarget(
+        tunneled,
+        mysqlConfig({
+          transport_layers: [{ id: "ssh-2", type: "ssh", enabled: true, host: "bastion-b", port: 22, user: "ops" }],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSameConnectionPasswordTarget(
+        tunneled,
+        mysqlConfig({
+          transport_layers: [{ id: "ssh-2", type: "ssh", name: "Renamed hop", enabled: true, host: "BASTION-A", port: 22, user: "ops" }],
+        }),
+      ),
+    ).toBe(true);
   });
 });

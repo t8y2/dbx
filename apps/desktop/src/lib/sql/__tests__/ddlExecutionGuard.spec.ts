@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { containsDdlStatement, detectBlockedDdl, evaluateSqlDangerGuard } from "../ddlExecutionGuard";
+import { containsDdlStatement, detectBlockedDdl, evaluateSqlDangerGuard, isInteractiveDdlBlockingEnabled } from "../ddlExecutionGuard";
 
 describe("detectBlockedDdl", () => {
   it.each([
@@ -177,6 +177,22 @@ describe("evaluateSqlDangerGuard", () => {
         databaseType: "mysql",
         confirmDangerousSqlExecution: true,
         blockDdlExecution: false,
+        isDangerousSql: isDanger,
+      }),
+    ).toEqual({ action: "allow" });
+  });
+
+  it("allows DDL and dangerous SQL when the parent dangerous-operation toggle is disabled", () => {
+    expect(isInteractiveDdlBlockingEnabled(true, true)).toBe(true);
+    expect(isInteractiveDdlBlockingEnabled(false, true)).toBe(false);
+    expect(isInteractiveDdlBlockingEnabled(true, false)).toBe(false);
+    expect(isInteractiveDdlBlockingEnabled(false, false)).toBe(false);
+
+    expect(
+      evaluateSqlDangerGuard("DROP TABLE users", {
+        databaseType: "mysql",
+        confirmDangerousSqlExecution: false,
+        blockDdlExecution: true,
         isDangerousSql: isDanger,
       }),
     ).toEqual({ action: "allow" });

@@ -1342,13 +1342,33 @@ describe("normalizeEditorSettings - blockDdlExecution", () => {
     expect(normalizeEditorSettings({}).blockDdlExecution).toBe(false);
   });
 
-  it("preserves enabled blockDdlExecution", () => {
+  it("preserves enabled blockDdlExecution while confirmDangerousSqlExecution is enabled", () => {
     expect(normalizeEditorSettings({ blockDdlExecution: true }).blockDdlExecution).toBe(true);
+    expect(normalizeEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true }).blockDdlExecution).toBe(true);
+  });
+
+  it("forces blockDdlExecution to false when parent confirmDangerousSqlExecution is disabled", () => {
+    expect(normalizeEditorSettings({ confirmDangerousSqlExecution: false, blockDdlExecution: true }).blockDdlExecution).toBe(false);
   });
 
   it("treats non-boolean values as false", () => {
     expect(normalizeEditorSettings({ blockDdlExecution: "yes" } as any).blockDdlExecution).toBe(false);
     expect(normalizeEditorSettings({ blockDdlExecution: 1 } as any).blockDdlExecution).toBe(false);
+  });
+
+  it("keeps updateEditorSettings consistent when toggling confirmDangerousSqlExecution", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    store.updateEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true });
+    expect(store.editorSettings.blockDdlExecution).toBe(true);
+
+    store.updateEditorSettings({ confirmDangerousSqlExecution: false });
+    expect(store.editorSettings.confirmDangerousSqlExecution).toBe(false);
+    expect(store.editorSettings.blockDdlExecution).toBe(false);
+
+    store.updateEditorSettings({ blockDdlExecution: true });
+    expect(store.editorSettings.blockDdlExecution).toBe(false);
   });
 });
 

@@ -168,11 +168,9 @@ describe("DDL execution guard in useSqlExecution", () => {
     "SELECT 'CREATE TABLE fake (id INT)', 'DROP TABLE users' FROM dual -- ALTER TABLE users",
     "/* TRUNCATE TABLE users; RENAME TABLE a TO b; */ SELECT 1",
     "INSERT INTO audit_logs (msg) VALUES ('DROP TABLE users')",
-    "UPDATE users SET bio = 'ALTER TABLE' WHERE id = 1",
-    "DELETE FROM temp_tokens WHERE id = 1",
-  ])("allows non-DDL statements when blockDdlExecution is enabled (%s)", async (sql) => {
+  ])("allows non-DDL read and safe DML statements when blockDdlExecution is enabled (%s)", async (sql) => {
     const settingsStore = useSettingsStore();
-    settingsStore.updateEditorSettings({ blockDdlExecution: true, confirmDangerousSqlExecution: false });
+    settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true });
 
     const { execution, executeCurrentSql } = setup(sql);
     const outcome = await execution.tryExecute();
@@ -181,6 +179,22 @@ describe("DDL execution guard in useSqlExecution", () => {
     expect(executeCurrentSql).toHaveBeenCalledOnce();
     expect(execution.showDangerDialog.value).toBe(false);
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("disables nested DDL blocking when the parent confirmDangerousSqlExecution toggle is turned off", async () => {
+    const settingsStore = useSettingsStore();
+    settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true });
+    expect(settingsStore.editorSettings.blockDdlExecution).toBe(true);
+
+    settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: false });
+    expect(settingsStore.editorSettings.blockDdlExecution).toBe(false);
+
+    const { execution, executeCurrentSql } = setup("DROP TABLE users");
+    const outcome = await execution.tryExecute();
+
+    expect(outcome).toMatchObject({ status: "started", ok: true, tabId: "tab-1" });
+    expect(executeCurrentSql).toHaveBeenCalledOnce();
+    expect(execution.showDangerDialog.value).toBe(false);
   });
 
   it("still uses DangerConfirmDialog confirmation mode for destructive DML when blockDdlExecution is enabled", async () => {

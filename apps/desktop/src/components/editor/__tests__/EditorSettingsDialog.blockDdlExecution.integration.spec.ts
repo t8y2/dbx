@@ -142,6 +142,7 @@ afterEach(() => {
     app.unmount();
     host.remove();
   }
+  vi.unstubAllGlobals();
 });
 
 async function flushAsyncUpdates() {
@@ -151,7 +152,7 @@ async function flushAsyncUpdates() {
   }
 }
 
-async function mountEditorTab() {
+async function mountEditorTab(extraProps: Record<string, unknown> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp(
@@ -162,6 +163,7 @@ async function mountEditorTab() {
             h(EditorSettingsDialog, {
               variant: "page",
               initialTab: "editor",
+              ...extraProps,
               "onUpdate:open": (open: boolean) => hoisted.closes.push(open),
             }),
         }),
@@ -182,24 +184,40 @@ beforeEach(() => {
   hoisted.editorSettings = normalizeEditorSettings({ ...DEFAULT_EDITOR_SETTINGS });
   hoisted.updateEditorCalls = [];
   hoisted.closes = [];
+  vi.restoreAllMocks();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } })),
+  );
   expect(DEFAULT_DESKTOP_SETTINGS).toBeDefined();
 });
 
 describe("EditorSettingsDialog blockDdlExecution setting", { timeout: 30_000 }, () => {
-  it("renders the DDL guardrail inside the dangerous-operation protection group with scope hint and persists toggled state on Apply", async () => {
+  it("places the merged dangerous-operation confirmation card beside confirmUnsavedSqlClose and reveals scope hint only when DDL blocking is enabled", async () => {
     const host = await mountEditorTab();
+    const unsavedGroup = host.querySelector<HTMLElement>("[data-editor-unsaved-sql-settings]");
     const guardGroup = host.querySelector<HTMLElement>("[data-editor-dangerous-operations-guard]");
-    expect(guardGroup, "Dangerous operation protection group must wrap both guard toggles").not.toBeNull();
-    expect(guardGroup!.querySelector("#editor-confirm-dangerous-sql")).not.toBeNull();
-    expect(guardGroup!.querySelector("[data-editor-block-ddl-scope-hint]")?.textContent?.trim()).toBe("settings.blockDdlExecutionScopeHint");
+    const otherSettings = host.querySelector<HTMLElement>("[data-editor-other-settings]");
+    expect(unsavedGroup).not.toBeNull();
+    expect(guardGroup, "Dangerous operation protection group must render").not.toBeNull();
+    expect(unsavedGroup!.nextElementSibling, "Dangerous operation confirmation should sit right alongside unsaved SQL confirmation in the low-frequency bottom group").toBe(guardGroup);
+    expect(Boolean(otherSettings!.compareDocumentPosition(guardGroup!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-    const toggle = guardGroup!.querySelector<HTMLButtonElement>("#editor-block-ddl-execution");
-    expect(toggle, "Restrict DDL execution switch must be inside the dangerous-operation group").not.toBeNull();
-    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+    const parentToggle = guardGroup!.querySelector<HTMLButtonElement>("#editor-confirm-dangerous-sql");
+    expect(parentToggle?.getAttribute("aria-checked")).toBe("true");
 
-    toggle!.click();
+    const ddlSubRow = guardGroup!.querySelector<HTMLElement>("[data-editor-block-ddl-execution]");
+    expect(ddlSubRow, "DDL sub-option must expand when parent confirmation switch is enabled").not.toBeNull();
+    expect(ddlSubRow!.querySelector("button.cursor-help"), "HelpTooltip must be present beside the DDL sub-option label").not.toBeNull();
+    expect(ddlSubRow!.querySelector("[data-editor-block-ddl-scope-hint]"), "Inline scope hint should stay hidden while DDL blocking is off").toBeNull();
+
+    const ddlToggle = ddlSubRow!.querySelector<HTMLButtonElement>("#editor-block-ddl-execution");
+    expect(ddlToggle?.getAttribute("aria-checked")).toBe("false");
+
+    ddlToggle!.click();
     await flushAsyncUpdates();
-    expect(toggle!.getAttribute("aria-checked")).toBe("true");
+    expect(ddlToggle!.getAttribute("aria-checked")).toBe("true");
+    expect(ddlSubRow!.querySelector("[data-editor-block-ddl-scope-hint]")?.textContent?.trim()).toBe("settings.blockDdlExecutionScopeHint");
 
     const apply = button(host, "settings.apply");
     expect(apply.disabled, "toggling blockDdlExecution must stage a dirty draft").toBe(false);
@@ -211,8 +229,84 @@ describe("EditorSettingsDialog blockDdlExecution setting", { timeout: 30_000 }, 
     expect(apply.disabled, "Apply must return to clean state after saving").toBe(true);
   });
 
-  it("resets blockDdlExecution back to false when resetting the Editor section", async () => {
-    hoisted.editorSettings = normalizeEditorSettings({ ...DEFAULT_EDITOR_SETTINGS, blockDdlExecution: true });
+  it("collapses and resets blockDdlExecution when the parent confirmDangerousSqlExecution toggle is turned off", async () => {
+    hoisted.editorSettings = normalizeEditorSettings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      confirmDangerousSqlExecution: true,
+      blockDdlExecution: true,
+    });
+    const host = await mountEditorTab();
+    const guardGroup = host.querySelector<HTMLElement>("[data-editor-dangerous-operations-guard]")!;
+    const parentToggle = guardGroup.querySelector<HTMLButtonElement>("#editor-confirm-dangerous-sql")!;
+    expect(parentToggle.getAttribute("aria-checked")).toBe("true");
+    expect(guardGroup.querySelector("[data-editor-block-ddl-execution]")).not.toBeNull();
+    expect(guardGroup.querySelector("[data-editor-block-ddl-scope-hint]")).not.toBeNull();
+
+    parentToggle.click();
+    await flushAsyncUpdates();
+
+    expect(parentToggle.getAttribute("aria-checked")).toBe("false");
+    expect(guardGroup.querySelector("[data-editor-block-ddl-execution]"), "Child DDL toggle must collapse when parent is off").toBeNull();
+    expect(guardGroup.querySelector("[data-editor-block-ddl-scope-hint]")).toBeNull();
+    expect(guardGroup.querySelectorAll('[role="switch"]').length).toBe(1);
+
+    const apply = button(host, "settings.apply");
+    expect(apply.disabled).toBe(false);
+    apply.click();
+    await flushAsyncUpdates();
+
+    expect(hoisted.updateEditorCalls.at(-1)).toMatchObject({
+      confirmDangerousSqlExecution: false,
+      blockDdlExecution: false,
+    });
+    expect(hoisted.editorSettings?.confirmDangerousSqlExecution).toBe(false);
+    expect(hoisted.editorSettings?.blockDdlExecution).toBe(false);
+    expect(apply.disabled).toBe(true);
+
+    // Turning parent back ON expands the child DDL toggle in its reset OFF state.
+    parentToggle.click();
+    await flushAsyncUpdates();
+    const reExpandedToggle = guardGroup.querySelector<HTMLButtonElement>("#editor-block-ddl-execution");
+    expect(reExpandedToggle?.getAttribute("aria-checked")).toBe("false");
+    expect(guardGroup.querySelector("[data-editor-block-ddl-scope-hint]")).toBeNull();
+  });
+
+  it("highlights the expanded DDL sub-row on initialSection navigation and falls back to the parent container when collapsed", async () => {
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+
+    hoisted.editorSettings = normalizeEditorSettings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      confirmDangerousSqlExecution: true,
+      blockDdlExecution: true,
+    });
+    const expandedHost = await mountEditorTab({ initialSection: "editor-block-ddl-execution" });
+    const expandedChild = expandedHost.querySelector<HTMLElement>("[data-editor-block-ddl-execution]")!;
+    await vi.waitFor(() => {
+      expect(expandedChild.classList.contains("settings-search-highlight-breathe")).toBe(true);
+    });
+    expect(scrollSpy.mock.instances).toContain(expandedChild);
+
+    scrollSpy.mockClear();
+    hoisted.editorSettings = normalizeEditorSettings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      confirmDangerousSqlExecution: false,
+      blockDdlExecution: false,
+    });
+    const collapsedHost = await mountEditorTab({ initialSection: "editor-block-ddl-execution" });
+    const collapsedParent = collapsedHost.querySelector<HTMLElement>("[data-editor-dangerous-operations-guard]")!;
+    expect(collapsedParent.querySelector("[data-editor-block-ddl-execution]")).toBeNull();
+    await vi.waitFor(() => {
+      expect(collapsedParent.classList.contains("settings-search-highlight-breathe")).toBe(true);
+    });
+    expect(scrollSpy.mock.instances).toContain(collapsedParent);
+  });
+
+  it("resets confirmDangerousSqlExecution and blockDdlExecution back to defaults when resetting the Editor section", async () => {
+    hoisted.editorSettings = normalizeEditorSettings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      confirmDangerousSqlExecution: true,
+      blockDdlExecution: true,
+    });
     const host = await mountEditorTab();
     const toggle = host.querySelector<HTMLButtonElement>("#editor-block-ddl-execution")!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
@@ -222,6 +316,7 @@ describe("EditorSettingsDialog blockDdlExecution setting", { timeout: 30_000 }, 
     await flushAsyncUpdates();
 
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(host.querySelector("[data-editor-block-ddl-scope-hint]")).toBeNull();
     button(host, "settings.apply").click();
     await flushAsyncUpdates();
 

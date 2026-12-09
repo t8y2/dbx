@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
+import type { ValueComparison } from "@/lib/dataGrid/dataCompare";
 
 /**
  * Persisted "Compare Data" task configuration.
@@ -31,6 +32,8 @@ export interface DataCompareConfig {
   globalIgnoredColumns: string[];
   /** Additional ignored columns per source table, merged with the global list. */
   ignoredColumnsByTable: Record<string, string[]>;
+  /** Value comparison mode of the compare run; `strict` for configs saved before the setting existed. */
+  valueComparison: ValueComparison;
 }
 
 export interface DataCompareConfigSnapshot {
@@ -46,6 +49,7 @@ export interface DataCompareConfigSnapshot {
   keyColumnsByTable: Record<string, string[]>;
   globalIgnoredColumns: string[];
   ignoredColumnsByTable: Record<string, string[]>;
+  valueComparison: ValueComparison;
 }
 
 const STORAGE_KEY = "dbx-data-compare-configs";
@@ -85,6 +89,15 @@ function sanitizeIgnoredColumnsByTable(value: unknown): Record<string, string[]>
   return result;
 }
 
+/**
+ * Comparison mode of a stored config. Configs written before the setting
+ * existed (or with a value from a newer version) keep the desktop default of
+ * comparing raw representations, so an old config behaves exactly as before.
+ */
+function sanitizeValueComparison(value: unknown): ValueComparison {
+  return value === "normalized" || value === "strict" ? value : "strict";
+}
+
 function sanitizeConfig(raw: unknown): DataCompareConfig | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const item = raw as Record<string, unknown>;
@@ -110,6 +123,7 @@ function sanitizeConfig(raw: unknown): DataCompareConfig | undefined {
     keyColumnsByTable: sanitizeKeyColumns(item.keyColumnsByTable),
     globalIgnoredColumns: sanitizeStringArray(item.globalIgnoredColumns),
     ignoredColumnsByTable: sanitizeIgnoredColumnsByTable(item.ignoredColumnsByTable),
+    valueComparison: sanitizeValueComparison(item.valueComparison),
   };
 }
 
@@ -157,6 +171,7 @@ export function useDataCompareConfig() {
       keyColumnsByTable: sanitizeKeyColumns(snapshot.keyColumnsByTable),
       globalIgnoredColumns: sanitizeStringArray(snapshot.globalIgnoredColumns),
       ignoredColumnsByTable: sanitizeIgnoredColumnsByTable(snapshot.ignoredColumnsByTable),
+      valueComparison: sanitizeValueComparison(snapshot.valueComparison),
       id: uuid(),
       name: uniqueName(name),
       createdAt: now,
@@ -178,6 +193,7 @@ export function useDataCompareConfig() {
       ...(patch.keyColumnsByTable ? { keyColumnsByTable: sanitizeKeyColumns(patch.keyColumnsByTable) } : {}),
       ...(patch.globalIgnoredColumns ? { globalIgnoredColumns: sanitizeStringArray(patch.globalIgnoredColumns) } : {}),
       ...(patch.ignoredColumnsByTable ? { ignoredColumnsByTable: sanitizeIgnoredColumnsByTable(patch.ignoredColumnsByTable) } : {}),
+      ...(patch.valueComparison ? { valueComparison: sanitizeValueComparison(patch.valueComparison) } : {}),
       updatedAt: Date.now(),
     };
     configs.value = configs.value.map((config, position) => (position === index ? next : config));

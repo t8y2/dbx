@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { HelpTooltip } from "@/components/ui/tooltip";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Download, Loader2, Upload } from "@lucide/vue";
@@ -253,13 +252,13 @@ function confirmImport() {
 </script>
 
 <template>
-  <div data-settings-search-id="about-transfer" class="rounded-lg border p-4">
+  <div class="rounded-lg border p-4">
     <div class="settings-about-section-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0 space-y-1">
-        <div class="settings-field-label">
-          <Label>{{ t("settings.settingsTransferTitle") }}</Label
-          ><HelpTooltip :label="t('settings.settingsTransferTitle')">{{ t("settings.settingsTransferDescription") }}</HelpTooltip>
-        </div>
+        <Label>{{ t("settings.settingsTransferTitle") }}</Label>
+        <p class="text-sm text-muted-foreground">
+          {{ t("settings.settingsTransferDescription") }}
+        </p>
       </div>
       <div class="settings-about-section-actions flex shrink-0 flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" class="shrink-0" :disabled="busy" @click="onExportClick">
@@ -313,7 +312,7 @@ function confirmImport() {
         </div>
         <div class="flex items-start justify-between gap-3">
           <span class="shrink-0 text-muted-foreground">{{ t("settings.settingsTransferImportConfirmSourceVersion") }}</span>
-          <span class="min-w-0 break-all text-right text-xs" :class="{ 'font-mono': pendingImport?.appVersion }">{{ pendingImport?.appVersion || t("settings.supportInfoUnknown") }}</span>
+          <span class="min-w-0 break-all text-right font-mono text-xs">{{ pendingImport?.appVersion || t("settings.supportInfoUnknown") }}</span>
         </div>
         <div class="flex items-start justify-between gap-3">
           <span class="shrink-0 text-muted-foreground">{{ t("settings.settingsTransferImportConfirmIncludes") }}</span>

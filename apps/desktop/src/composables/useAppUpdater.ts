@@ -1,4 +1,3 @@
-import type { UpdateCheckOutcome } from "@/lib/updates/componentUpdateOrchestration";
 import { computed, ref, watch, onScopeDispose } from "vue";
 import { useI18n } from "vue-i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -33,8 +32,6 @@ interface UseAppUpdaterOptions {
 export interface CheckUpdatesOptions {
   /** Background/automatic check (startup, hourly, retry, watch); skipped when the toolbar update entry is hidden. */
   silent?: boolean;
-  /** Allow an explicitly requested silent check while the toolbar update entry is hidden. */
-  force?: boolean;
   /** Whether to open the update center dialog when starting this check. Defaults to `!silent`. */
   openDialog?: boolean;
   downloadAutomatically?: boolean;
@@ -199,7 +196,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const updateInfo = ref<api.UpdateInfo | null>(null);
   const updateCheckMessage = ref("");
   const updateCheckFailed = ref(false);
-  const appUpdateCheckOutcome = ref<UpdateCheckOutcome>();
   const showUpdateDialog = ref(false);
   const downloadProgress = ref<number | null>(null);
   const observedDownload = ref<RunningUpdateDownload | null>(null);
@@ -332,7 +328,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   }
   async function checkUpdates(checkOptions: CheckUpdatesOptions = {}) {
     if (updaterDisabled || disposed || isIgnoringUpdate.value) return;
-    if (checkOptions.silent && !checkOptions.force && !updateEntryVisible.value) return;
+    if (checkOptions.silent && !updateEntryVisible.value) return;
     if (shouldOpenUpdateDialog(checkOptions)) showUpdateDialog.value = true;
     // A downloaded-but-uninstalled update keeps the app in the ready phase; checks
     // continue so a newer release can replace the cached package.
@@ -344,19 +340,17 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     const token = ++generation;
     silentCheck = checkOptions.silent === true;
     phase.value = "checking";
-    appUpdateCheckOutcome.value = undefined;
     clearError();
     try {
       if (isUpdatePreviewMockEnabled()) {
         if (token !== generation || disposed) return;
         updateInfo.value = previewAppUpdateInfo(updateInfo.value?.current_version || "");
-        appUpdateCheckOutcome.value = "checked";
         phase.value = "idle";
         return;
       }
       if (isTauriRuntime() && !settingsStore.isEditorSettingsLoaded) await settingsStore.initEditorSettings();
       if (token !== generation || disposed) return;
-      if (checkOptions.silent && !checkOptions.force && !updateEntryVisible.value) {
+      if (checkOptions.silent && !updateEntryVisible.value) {
         phase.value = downloaded.value ? "ready" : "idle";
         return;
       }
@@ -376,7 +370,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       const info = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), updateChannel.value);
       if (token !== generation || disposed) return;
       updateInfo.value = info;
-      appUpdateCheckOutcome.value = "checked";
       recordPromotedBuild(info);
       await recordPromotionFromStableChannel(info);
       if (token !== generation || disposed) return;
@@ -423,7 +416,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     } catch (error) {
       if (token !== generation || disposed) return;
       if (phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
-      appUpdateCheckOutcome.value ??= "failed";
       fail(error);
       scheduleRetry({ downloadAutomatically: checkOptions.downloadAutomatically });
     }
@@ -828,7 +820,6 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     visibleUpdateInfo,
     updateCheckMessage,
     updateCheckFailed,
-    appUpdateCheckOutcome,
     showUpdateDialog,
     isDownloadingUpdate,
     downloadProgress,

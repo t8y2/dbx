@@ -5,7 +5,7 @@ import { buildMarketplacePluginListings, markPluginRequiresNewerDbx, parsePlugin
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdatePreviewMockEnabled, previewDriverUpdates, previewJdbcUpdate, previewMcpUpdate, previewPluginUpdates } from "@/lib/updates/updatePreviewMock";
-import type { ComponentUpdateCategory, UpdateCheckOutcomes } from "@/lib/updates/componentUpdateOrchestration";
+import type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
 import type { AgentDriverInfo, AgentUpdateBlocker, McpServerStatus } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
@@ -58,7 +58,6 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
   const updating = ref(false);
   const updatingCategory = ref<ComponentUpdateCategory | null>(null);
   const lastError = ref("");
-  const checkOutcomes = ref<UpdateCheckOutcomes>({});
   const driverBatchCompleted = ref(0);
   const driverBatchTotal = ref(0);
   const driverProgressMap = ref<Record<string, DriverInstallProgress>>({});
@@ -88,7 +87,6 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
           jdbcPluginStatus.value = previewJdbcUpdate();
           mcpStatus.value = previewMcpUpdate();
           pluginListings.value = previewPluginUpdates();
-          checkOutcomes.value = { drivers: "checked", jdbc: "checked", mcp: "checked", plugins: "checked" };
           return true;
         }
         const [agentResult, jdbcResult, mcpResult, installedPluginsResult, catalogsResult] = await Promise.allSettled([api.listInstalledAgents(), api.jdbcPluginStatus(), api.checkMcpServerStatus(), api.listPlugins(), api.fetchPluginMarketplaceCatalogs()]);
@@ -116,18 +114,10 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
           if (installedPluginsResult.status === "rejected") errors.push(`plugins: ${installedPluginsResult.reason instanceof Error ? installedPluginsResult.reason.message : String(installedPluginsResult.reason)}`);
           if (catalogsResult.status === "rejected") errors.push(`plugin catalog: ${catalogsResult.reason instanceof Error ? catalogsResult.reason.message : String(catalogsResult.reason)}`);
         }
-        checkOutcomes.value = {
-          // These endpoints can return local installation data when remote metadata is unavailable.
-          drivers: agentResult.status === "fulfilled" && agentResult.value.some((driver) => driver.version) ? "checked" : "failed",
-          jdbc: jdbcResult.status === "fulfilled" && jdbcResult.value.latest_version ? "checked" : "failed",
-          mcp: mcpResult.status === "fulfilled" && mcpResult.value.latest_version && mcpUpdateAvailability(mcpResult.value) !== null ? "checked" : "failed",
-          plugins: installedPluginsResult.status === "fulfilled" && catalogsResult.status === "fulfilled" && catalogsResult.value.every((result) => !result.error && result.catalog) ? "checked" : "failed",
-        };
         lastError.value = errors.join("; ");
         return errors.length === 0;
       } catch (error) {
         if (version !== refreshVersion) return false;
-        checkOutcomes.value = { drivers: "failed", jdbc: "failed", mcp: "failed", plugins: "failed" };
         lastError.value = error instanceof Error ? error.message : String(error);
         return false;
       } finally {
@@ -323,7 +313,6 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     updating,
     updatingCategory,
     lastError,
-    checkOutcomes,
     driverUpdateCount,
     driverBatchCompleted,
     driverBatchTotal,

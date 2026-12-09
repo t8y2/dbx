@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
 import fcose from "cytoscape-fcose";
 import { Download, EyeOff, Focus, Maximize2, Network, Pin, RotateCcw, Search, Save, X, ZoomIn, ZoomOut } from "@lucide/vue";
@@ -153,7 +152,7 @@ function renderGraph(keepPositions = false) {
     cy.layout({
       name: "fcose",
       quality: "default",
-      animate: uiMotionEnabled.value,
+      animate: true,
       animationDuration: 350,
       randomize: false,
       nodeDimensionsIncludeLabels: true,
@@ -169,7 +168,7 @@ function relayout() {
     .nodes()
     .filter((node) => pinned.value.has(node.id()))
     .map((node) => ({ nodeId: node.id(), position: (node as cytoscape.NodeSingular).position() }));
-  cy.layout({ name: "fcose", quality: "default", animate: uiMotionEnabled.value, animationDuration: 350, randomize: false, nodeDimensionsIncludeLabels: true, fixedNodeConstraint } as cytoscape.LayoutOptions).run();
+  cy.layout({ name: "fcose", quality: "default", animate: true, animationDuration: 350, randomize: false, nodeDimensionsIncludeLabels: true, fixedNodeConstraint } as cytoscape.LayoutOptions).run();
 }
 
 function highlightSearch() {
@@ -186,25 +185,12 @@ function focusElement(id: string, kind: "node" | "edge") {
   selectedId.value = id;
   selectedKind.value = kind;
   cy?.elements().unselect();
-  if (!cy) return;
-  const element = cy.getElementById(id);
-  if (element.length) {
+  const element = cy?.getElementById(id);
+  if (element?.length) {
     element.select();
-    const zoom = Math.max(cy.zoom(), 0.8);
-    if (uiMotionEnabled.value) {
-      cy.animate({ center: { eles: element }, zoom }, { duration: 250 });
-    } else {
-      cy.zoom(zoom);
-      cy.center(element);
-    }
+    cy?.animate({ center: { eles: element }, zoom: Math.max(cy.zoom(), 0.8) }, { duration: 250 });
   }
 }
-
-watch(uiMotionEnabled, (active) => {
-  if (active || !cy) return;
-  cy.elements().stop(true, true);
-  cy.stop(true, true);
-});
 
 function cellFor(row: number, column: number) {
   return cellIndex.value.get(`${row}:${column}`);

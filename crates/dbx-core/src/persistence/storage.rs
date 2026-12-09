@@ -616,8 +616,6 @@ pub struct AppAppearanceSettings {
     pub custom_ui_colors_dark: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_animations_enabled: Option<bool>,
 }
 
 /// A partial appearance update. Patches are applied in one SQLite transaction
@@ -637,8 +635,6 @@ pub struct AppAppearanceSettingsPatch {
     pub custom_ui_colors_dark: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_animations_enabled: Option<bool>,
 }
 
 /// Access ceiling the user granted a plugin's tools on the external `dbx`
@@ -15108,7 +15104,6 @@ mod tests {
     async fn app_appearance_settings_patch_roundtrips_and_survives_desktop_saves() {
         let path = temp_db_path("app-appearance-settings");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
-        assert_eq!(storage.load_app_appearance_settings().await.unwrap().ui_animations_enabled, None);
 
         storage
             .update_app_appearance_settings(&AppAppearanceSettingsPatch {
@@ -15116,7 +15111,6 @@ mod tests {
                 theme_mode: Some("dark".to_string()),
                 theme_palette: Some("cobalt".to_string()),
                 custom_ui_colors: Some(serde_json::json!({ "background": "#123456" })),
-                ui_animations_enabled: Some(true),
                 ..Default::default()
             })
             .await
@@ -15129,7 +15123,6 @@ mod tests {
                 theme_mode: Some("dark".to_string()),
                 theme_palette: Some("cobalt".to_string()),
                 custom_ui_colors: Some(serde_json::json!({ "background": "#123456" })),
-                ui_animations_enabled: Some(true),
                 ..Default::default()
             }
         );
@@ -15140,7 +15133,6 @@ mod tests {
         storage
             .update_app_appearance_settings(&AppAppearanceSettingsPatch {
                 corner_style: Some("small".to_string()),
-                ui_animations_enabled: Some(false),
                 ..Default::default()
             })
             .await
@@ -15148,7 +15140,6 @@ mod tests {
         let updated = storage.load_app_appearance_settings().await.unwrap();
         assert_eq!(updated.locale.as_deref(), Some("zh-CN"));
         assert_eq!(updated.corner_style.as_deref(), Some("small"));
-        assert_eq!(updated.ui_animations_enabled, Some(false));
     }
 
     #[tokio::test]

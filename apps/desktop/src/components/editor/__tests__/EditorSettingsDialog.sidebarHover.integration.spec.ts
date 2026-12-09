@@ -61,7 +61,7 @@ afterEach(() => {
   app = undefined;
 });
 
-async function mountSettings(variant: "page" | "dialog", theme: "settings.navigationThemeSidebar" | "settings.navigationThemeTabs") {
+async function mountSettings(variant: "page" | "dialog") {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -87,16 +87,12 @@ async function mountSettings(variant: "page" | "dialog", theme: "settings.naviga
   app.use(i18n);
   app.mount(host);
   await settle();
-  const themeTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t(theme));
-  expect(themeTab).toBeDefined();
-  themeTab!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await settle();
   return { store };
 }
 
 describe("sidebar hover settings", () => {
   it("applies both controls, preserves delay when disabled, and restores navigation defaults", async () => {
-    const { store } = await mountSettings("page", "settings.navigationThemeSidebar");
+    const { store } = await mountSettings("page");
     const input = () => host.querySelector<HTMLInputElement>("#sidebar-hover-delay")!;
     const toggle = () => host.querySelector<HTMLButtonElement>("#sidebar-hover-enabled")!;
     const clickAction = async (key: string) => {
@@ -135,7 +131,7 @@ describe("sidebar hover settings", () => {
   });
 
   it("switches, persists, and resets connectionTabTitleFormat from Navigation settings", async () => {
-    const { store } = await mountSettings("page", "settings.navigationThemeTabs");
+    const { store } = await mountSettings("page");
     const trigger = () => host.querySelector<HTMLElement>("#connection-tab-title-format")!;
     const clickAction = async (key: string) => {
       const label = i18n.global.t(key);

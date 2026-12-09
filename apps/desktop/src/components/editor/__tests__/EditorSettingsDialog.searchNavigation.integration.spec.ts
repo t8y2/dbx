@@ -7,7 +7,6 @@ import ts from "typescript";
 import { AlertTriangle, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import SettingsRow from "@/components/ui/SettingsRow.vue";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
@@ -97,10 +96,6 @@ function navigationHarness(initialCategory = "appearance") {
   const mutatePolicy = vi.fn();
   const savePlugin = vi.fn();
   const state = {
-    appearanceSettingsTheme: ref("display"),
-    editorSettingsTheme: ref("display"),
-    navigationSettingsTheme: ref("opening"),
-    dataSettingsTheme: ref("paging"),
     settingsVisible: ref(true),
     activeSettingsTab: ref(initialCategory),
     pendingSettingsSearchNavigation: shallowRef<{ result: SettingsSearchEntry; delivered: boolean } | null>(null),
@@ -108,8 +103,6 @@ function navigationHarness(initialCategory = "appearance") {
     mcpManagementTab: ref("access"),
     mcpTransportTab: ref("stdio"),
     formatterMode: ref("form"),
-    formatterTheme: ref("casing"),
-    aiSettingsTheme: ref("models"),
     shortcutSearchQuery: ref(""),
     aiConfigListMode: ref("list"),
     settingsSearchQuery: ref("query"),
@@ -117,7 +110,6 @@ function navigationHarness(initialCategory = "appearance") {
     settingsSearchActiveIndex: ref(0),
     settingsContentScrollRef: ref<HTMLElement | null>(null),
     highlightedSettingsSearchTargetId: ref(""),
-    uiMotionEnabled: ref(false),
     mcpCapabilityBrowserState: ref(initialMcpCapabilityBrowserState()),
     mcpCapabilityBrowserRef: ref<McpCapabilityNavigator>(),
     mcpToolCatalog: ref<McpToolCatalog | null>(catalog),
@@ -229,24 +221,7 @@ function navigationHarness(initialCategory = "appearance") {
                       ],
                     },
                   )
-                : state.activeSettingsTab.value === "appearance"
-                  ? h(
-                      Tabs,
-                      { modelValue: state.appearanceSettingsTheme.value },
-                      {
-                        default: () => [
-                          h(TabsContent, { value: "display" }, { default: () => h("section", { "data-settings-search-id": "appearance-settings" }, "Settings") }),
-                          h(
-                            TabsContent,
-                            { value: "tabs" },
-                            {
-                              default: () => [h(SettingsRow, { label: "Duplicate", "data-settings-search-id": "appearance-tab-layout" }), h(SettingsRow, { label: "Duplicate", "data-settings-search-id": "appearance-tab-group", class: "rounded-md" })],
-                            },
-                          ),
-                        ],
-                      },
-                    )
-                  : h("section", { "data-settings-search-id": "redis-key-templates" }, "Settings"),
+                : h("section", { "data-settings-search-id": state.activeSettingsTab.value === "data" ? "redis-key-templates" : "appearance-settings" }, "Settings"),
             ])
           : null;
     },
@@ -278,7 +253,6 @@ describe("settings search navigation", () => {
   it.each(["rounded-md border", "rounded-md border bg-primary/5 duration-200", "border"])("restores original classes after repeated highlighting and animation completion: %s", async (originalClasses) => {
     vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     const harness = navigationHarness();
-    harness.uiMotionEnabled.value = true;
     const target = harness.root.querySelector<HTMLElement>('[data-settings-search-id="appearance-settings"]')!;
     target.className = originalClasses;
     const result = entry("appearance", "appearance-settings");
@@ -286,7 +260,7 @@ describe("settings search navigation", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       await harness.selectSettingsSearchResult(result);
       await flush();
-      expect(target.classList.contains("rounded-md")).toBe(originalClasses.split(" ").includes("rounded-md"));
+      expect(target.classList.contains("rounded-md")).toBe(true);
       expect(target.classList.contains("settings-search-highlight-breathe")).toBe(true);
     }
 
@@ -445,7 +419,6 @@ describe("settings search navigation", () => {
     await harness.selectSettingsSearchResult(indexedMcpEntry("mcp-tool-dbx_nacos_get_config"));
     await flush();
     expect(harness.root.querySelector("[data-mcp-toolset-detail]")).toBeNull();
-    expect(harness.root.querySelector(".settings-search-highlight-breathe")).toBeNull();
     harness.mcpToolCatalogLoading.value = false;
     harness.mcpToolCatalogError.value = "offline";
     await flush();
@@ -454,10 +427,7 @@ describe("settings search navigation", () => {
     harness.mcpToolCatalog.value = catalog;
     harness.mcpToolCatalogError.value = "";
     await flush();
-    const tool = harness.root.querySelector('[data-mcp-tool="dbx_nacos_get_config"]');
-    expect(tool?.querySelector("[data-mcp-tool-detail]")).not.toBeNull();
-    expect(tool?.classList.contains("settings-search-highlight-breathe")).toBe(true);
-    expect(document.activeElement).toBe(tool);
+    expect(harness.root.querySelector('[data-mcp-tool="dbx_nacos_get_config"] [data-mcp-tool-detail]')).not.toBeNull();
     expect(harness.mutatePolicy).not.toHaveBeenCalled();
   });
 
@@ -544,24 +514,6 @@ describe("settings search navigation", () => {
       expect(harness.settingsSearchOpen.value).toBe(false);
     }
     expect(scroll).toHaveBeenCalledTimes(4);
-  });
-
-  it("opens the appearance theme and focuses the exact row even when labels match", async () => {
-    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
-    const harness = navigationHarness();
-    const result = { ...entry("appearance", "appearance-tab-group", { appearanceTheme: "tabs" }), title: "Duplicate" };
-    await harness.selectSettingsSearchResult(result);
-    await flush();
-    const target = harness.root.querySelector('[data-settings-search-id="appearance-tab-group"]');
-    const other = harness.root.querySelector('[data-settings-search-id="appearance-tab-layout"]');
-    expect(harness.appearanceSettingsTheme.value).toBe("tabs");
-    expect(document.activeElement).toBe(target);
-    expect(target?.classList.contains("settings-search-highlight-breathe")).toBe(true);
-    expect(other?.classList.contains("settings-search-highlight-breathe")).toBe(false);
-    await harness.selectSettingsSearchResult({ ...result, id: "appearance-tab-layout", targetId: "appearance-tab-layout" });
-    await flush();
-    expect(target?.classList.contains("rounded-md")).toBe(true);
-    expect(target?.classList.contains("settings-search-highlight-breathe")).toBe(false);
   });
 
   it("switches management and transport before revealing HTTP, and reaches Redis across categories", async () => {

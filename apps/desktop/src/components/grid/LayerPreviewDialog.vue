@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount, nextTick, shallowRef } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
+import { computed, ref, shallowRef, watch, onBeforeUnmount, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { Camera, FileDown, Loader2, Map, Maximize2, Minimize2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -365,25 +364,6 @@ function popupContent(feature: any): string {
   return `<div class="layer-preview-popup-details text-xs leading-relaxed" tabindex="0"><div class="mb-1 font-semibold text-[#ff6600]">${geom}</div><table>${rows.join("")}</table></div>`;
 }
 
-function createMap(leaflet: typeof L, container: HTMLDivElement, center: L.LatLngExpression, zoom: number) {
-  class PreviewMap extends leaflet.Map {
-    override panBy(offset: L.PointExpression, options?: L.PanOptions) {
-      // Leaflet's keyboard handler omits the pan options.
-      return super.panBy(offset, uiMotionEnabled.value ? options : { ...options, animate: false });
-    }
-  }
-  return new PreviewMap(container, {
-    zoomControl: true,
-    attributionControl: true,
-    zoomAnimation: uiMotionEnabled.value,
-    fadeAnimation: uiMotionEnabled.value,
-    markerZoomAnimation: uiMotionEnabled.value,
-    inertia: uiMotionEnabled.value,
-    center,
-    zoom,
-  });
-}
-
 async function initMap() {
   const container = mapContainer.value;
   if (!container) {
@@ -399,7 +379,12 @@ async function initMap() {
     const L = await loadLeaflet();
     if (generation !== mapGeneration || !props.open) return;
 
-    map = createMap(L, container, [35, 110], 4);
+    map = L.map(container, {
+      zoomControl: true,
+      attributionControl: true,
+      center: [35, 110],
+      zoom: 4,
+    });
     map.invalidateSize();
 
     addBasemapLayers(selectedBasemap.value);
@@ -519,7 +504,7 @@ async function renderLayer(generation: number) {
 
     const bounds = group.getBounds();
     if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 18, animate: uiMotionEnabled.value ? undefined : false });
+      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 18 });
     }
   } catch (err) {
     if (generation === mapGeneration) {
@@ -733,24 +718,6 @@ watch(
   },
   { immediate: true },
 );
-
-watch(uiMotionEnabled, () => {
-  const container = mapContainer.value;
-  const leaflet = _L;
-  if (!map || !leaflet || !container) return;
-  // Leaflet fixes zoom and fade behavior when it creates the map.
-  const center = map.getCenter();
-  const zoom = map.getZoom();
-  const popups: L.Popup[] = [];
-  map.eachLayer((layer) => {
-    if (layer instanceof leaflet.Popup) popups.push(layer);
-  });
-  map.remove();
-  container.classList.remove("leaflet-fade-anim");
-  map = createMap(leaflet, container, center, zoom);
-  for (const layer of [tileLayer, overlayTileLayer, geoLayer.value, labelLayer]) layer?.addTo(map);
-  for (const popup of popups) popup.openOn(map);
-});
 
 onBeforeUnmount(() => cleanupMap());
 </script>

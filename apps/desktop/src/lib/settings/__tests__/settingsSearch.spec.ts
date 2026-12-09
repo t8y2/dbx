@@ -444,6 +444,7 @@ describe("settings search", () => {
       { titleKey: "settings.formatSqlOnSqlFileSave", category: "editor", targetId: "editor" },
       { titleKey: "settings.showTableDdlHoverPreview", category: "editor", targetId: "editor" },
       { titleKey: "settings.sqlFormatterKeywordCase", category: "formatter", targetId: "formatter" },
+      { titleKey: "settings.sqlFormatterAutoCaseKeywordsOnSpace", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterFunctionCase", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterDataTypeCase", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterIdentifierCase", category: "formatter", targetId: "formatter" },
@@ -495,5 +496,10 @@ describe("settings search", () => {
     for (const expectedControl of expectedControls) {
       expect(SETTINGS_SEARCH_DEFINITIONS).toContainEqual(expect.objectContaining(expectedControl));
     }
+  });
+
+  it("indexes the tabularRightFirstKeyword option under the SQL formatter indent style entry", () => {
+    const indentStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-indent-style");
+    expect(indentStyleDef?.keywordKeys).toContain("settings.sqlFormatterIndentStyleTabularRightFirstKeyword");
   });
 });

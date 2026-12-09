@@ -44,6 +44,7 @@ import {
   migrateLegacyPinnedTreeNodeOrder,
   normalizePinnedTreeNodeOrder,
   orderItemsByPinnedTreeNodeOrder,
+  parseTreeNodePinKey,
   pinnedTreeNodeIdentityMatches,
   pinnedTreeNodeOrderKeyMatchesNode,
   removePinnedTreeNodesFromOrder,
@@ -148,6 +149,8 @@ import {
   gaussdbIdentifierQuoteOverride,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
+import { createSidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
@@ -224,7 +227,7 @@ import { REDIS_SCAN_PAGE_SIZE_DEFAULT } from "@/lib/redis/redisKeyPattern";
 import { limitRedisDatabaseList, normalizeRedisDatabaseAliases, redisDatabaseAlias, redisDatabaseLabel } from "@/lib/redis/redisDatabaseAlias";
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, hasInstalledAgentVersion, type AgentDriverInstallState } from "@/lib/connection/agentDriverInstallHint";
-import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
@@ -255,6 +258,7 @@ import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
 import i18n, { currentLocale } from "@/i18n";
 import { useToast } from "@/composables/useToast";
 import type { MqAdminConfig } from "@/types/mq";
+import type { MqttSavedTopic } from "@/types/mqtt";
 import { RABBITMQ_MQ_TENANT, resolveMqSystemKindFromConnection } from "@/lib/mq/mqConsoleDefaults";
 import { applySidebarDatabaseStorage, applySidebarTableStorage, sidebarDatabaseNames, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { connectionHasConfiguredSidebarVisibleFilter, nacosVisibleNamespaceSummary, sidebarVisibleFilterSummary } from "@/lib/sidebar/sidebarVisibleFilterSummary";
@@ -612,6 +616,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const databaseCompatibilityModes = ref<Record<string, string>>({});
   const databaseCompatibilityRefreshes = new Map<string, Promise<void>>();
   const lastConnectionHealthCheckAt = ref<Record<string, number>>({});
+  const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
   /** Per pool-target timestamp of the last successful driver/pool warm-up (see
    * `warmConnection`). Fire-and-forget: a skipped warm-up only means the pool is
    * created by the first real request instead. */
@@ -776,6 +781,14 @@ export const useConnectionStore = defineStore("connection", () => {
   } | null>(null);
   const sidebarLayout = ref<SidebarLayout>(emptyLayout());
   const tableVGroupLayouts = ref<Record<string, TableVGroupLayout>>({});
+  /** Child lists too large for the tree, by parent node id; only their projected page lives in treeNodes. */
+  const pagedTreeLists = new Map<string, PagedTreeList>();
+  /** The sidebar search as a label predicate, so hidden matches can be mounted. */
+  let pagedTreeSearch: ((label: string) => boolean) | null = null;
+  /** Children brought into view past the page, by parent node id: located, created, or new since the previous list. */
+  const requestedPagedTreeNodeIds = new Map<string, Set<string>>();
+  /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
+  const pendingPagedTreeRequests = new Map<string, Array<(node: TreeNode) => boolean>>();
   const lastDataGripFallbackUsernamesCount = ref(0);
   /** Recovered SQLark passwords / skipped connection count from the last SQLark import. */
   const lastSqlarkImportStats = ref({ passwords: 0, skipped: 0 });
@@ -818,6 +831,9 @@ export const useConnectionStore = defineStore("connection", () => {
     maxEntries: METADATA_LIST_PAGE_CACHE_MAX_ENTRIES,
   });
   const sidebarObjectSearchRevision = ref(0);
+  /** Set while setChildren discards shells; invalidations then defer to one revision bump. */
+  let sidebarObjectSearchRevisionBatchDepth = 0;
+  let sidebarObjectSearchRevisionBumpPending = false;
   const metadataTraceLogger: MetadataLoadTraceLogger = (event) => {
     console.debug("[DBX][metadata-load:trace]", event);
   };
@@ -1674,20 +1690,17 @@ export const useConnectionStore = defineStore("connection", () => {
     return metadataLoadBudgetMs(config?.query_timeout_secs);
   }
 
-  async function withConnectionHealthTimeout(connectionId: string, promise: Promise<void>): Promise<void> {
+  async function checkConnectionHealthWithTimeout(connectionId: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        promise,
+        api.checkConnectionHealth(connectionId),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`Connection health check timed out after ${Math.ceil(CONNECTION_HEALTH_CHECK_TIMEOUT_MS / 1000)}s.`));
           }, CONNECTION_HEALTH_CHECK_TIMEOUT_MS);
         }),
       ]);
-    } catch (error) {
-      clearConnectionNodeLoading(connectionId);
-      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -2108,6 +2121,15 @@ export const useConnectionStore = defineStore("connection", () => {
     return !!loadedNode && isPinnedKeyPresent(loadedNode, pinnedTreeNodeIds.value);
   }
 
+  const pinnedSidebarObjects = computed(() =>
+    pinnedTreeNodeOrder.value.flatMap((key) => {
+      const identity = parseTreeNodePinKey(key);
+      const legacyNode = identity ? null : findLoadedTreeNodeById(treeNodes.value, key);
+      const entry = identity ?? (legacyNode ? treeNodePinIdentity(legacyNode) : null);
+      return entry?.database && (entry.type === "database" || entry.type === "table") ? [{ key, entry }] : [];
+    }),
+  );
+
   function isFixedPriorityTreeNode(node: TreeNode): boolean {
     if (node.type === "schema") {
       return !!node.connectionId && !!node.schema && isDefaultSchema(node.connectionId, node.schema);
@@ -2277,7 +2299,13 @@ export const useConnectionStore = defineStore("connection", () => {
     return deduped;
   }
 
-  function setChildren(parent: TreeNode, children: TreeNode[], options?: { trustEmptyConnectionChildren?: boolean }) {
+  /**
+   * `reprojectingPagedList`: the child set changed only because a paged list
+   * showed or hid children; none was created, dropped or replaced, so load
+   * markers and metadata caches stay valid (forgetting them would also invalidate
+   * metadata once per child).
+   */
+  function setChildren(parent: TreeNode, children: TreeNode[], options?: { trustEmptyConnectionChildren?: boolean; reprojectingPagedList?: boolean }) {
     // Merge real database siblings before reapplying folders, preserving loaded subtrees.
     if (isDatabaseVGroupContainer(parent)) {
       if (parent.children) parent.children = stripTableVGroupsFromChildren(parent.children);
@@ -2310,7 +2338,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // the freshly synthesized copy so such a regression can never surface as
     // repeated menus or stale member data.
     children = dedupeTreeNodeChildrenById(children);
-    if (shouldClearDescendantLoadedMarkers(parent, children)) {
+    if (!options?.reprojectingPagedList && shouldClearDescendantLoadedMarkers(parent, children)) {
       clearDescendantLoadedChildrenMarkers(parent.id);
     }
     if (parent.children && parent.children.length > 0) {
@@ -2319,47 +2347,59 @@ export const useConnectionStore = defineStore("connection", () => {
       // Discarded shells collect here so their persisted-cache deletes can be
       // aggregated into one prefix request per ancestor (issue #9779).
       const discardedIds: string[] = [];
-      for (const [oldId, old] of oldMap) {
-        // Removed children keep no loaded markers; also bump generations so in-flight
-        // loads cannot apply if the same id is recreated later.
-        if (!nextIds.has(oldId) && old.type !== "load-more") {
-          forgetTreeNodeLoadState(oldId, { deletePersisted: false });
-          discardedIds.push(oldId);
+      // Every discarded shell invalidates metadata; one search-revision bump for
+      // the batch keeps synchronous search watchers from re-walking the tree per
+      // shell, which made refreshing a long database list quadratic.
+      sidebarObjectSearchRevisionBatchDepth += 1;
+      try {
+        for (const [oldId, old] of oldMap) {
+          // Removed children keep no loaded markers; also bump generations so in-flight
+          // loads cannot apply if the same id is recreated later.
+          if (!nextIds.has(oldId) && old.type !== "load-more" && !options?.reprojectingPagedList) {
+            forgetTreeNodeLoadState(oldId, { deletePersisted: false });
+            discardedIds.push(oldId);
+          }
+        }
+        children = children.map((child) => {
+          const old = oldMap.get(child.id);
+          // Virtual group containers are rebuilt from the layout on every projection;
+          // stale copies must never override the freshly computed arrangement.
+          if (child.type === "table-vgroup") return child;
+          if (old?.isLoading) {
+            const isExpanded = old.isExpanded;
+            const isLoading = old.isLoading;
+            const oldChildren = old.children;
+            const objectCount = child.objectCount ?? old.objectCount;
+            Object.assign(old, child);
+            old.isExpanded = isExpanded;
+            old.isLoading = isLoading;
+            old.children = oldChildren;
+            old.objectCount = objectCount;
+            return old;
+          }
+          if (old?.isExpanded) {
+            return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
+          }
+          if (old && objectTypesForGroupNode(old.type)) {
+            return { ...child, objectCount: child.objectCount ?? old.objectCount };
+          }
+          // Same-id collapsed database/schema shell replace (e.g. DDL → force loadDatabases):
+          // prior confirmed-empty markers belong to the discarded instance and must not skip
+          // the next expand reload. Do not do this for tables/groups — load-more and list
+          // refresh must preserve nested loaded markers (columns, etc.).
+          if (old && !options?.reprojectingPagedList && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema")) {
+            forgetTreeNodeLoadState(child.id, { deletePersisted: false });
+            discardedIds.push(child.id);
+          }
+          return child;
+        });
+      } finally {
+        sidebarObjectSearchRevisionBatchDepth -= 1;
+        if (sidebarObjectSearchRevisionBatchDepth === 0 && sidebarObjectSearchRevisionBumpPending) {
+          sidebarObjectSearchRevisionBumpPending = false;
+          sidebarObjectSearchRevision.value += 1;
         }
       }
-      children = children.map((child) => {
-        const old = oldMap.get(child.id);
-        // Virtual group containers are rebuilt from the layout on every projection;
-        // stale copies must never override the freshly computed arrangement.
-        if (child.type === "table-vgroup") return child;
-        if (old?.isLoading) {
-          const isExpanded = old.isExpanded;
-          const isLoading = old.isLoading;
-          const oldChildren = old.children;
-          const objectCount = child.objectCount ?? old.objectCount;
-          Object.assign(old, child);
-          old.isExpanded = isExpanded;
-          old.isLoading = isLoading;
-          old.children = oldChildren;
-          old.objectCount = objectCount;
-          return old;
-        }
-        if (old?.isExpanded) {
-          return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
-        }
-        if (old && objectTypesForGroupNode(old.type)) {
-          return { ...child, objectCount: child.objectCount ?? old.objectCount };
-        }
-        // Same-id collapsed database/schema shell replace (e.g. DDL → force loadDatabases):
-        // prior confirmed-empty markers belong to the discarded instance and must not skip
-        // the next expand reload. Do not do this for tables/groups — load-more and list
-        // refresh must preserve nested loaded markers (columns, etc.).
-        if (old && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema")) {
-          forgetTreeNodeLoadState(child.id, { deletePersisted: false });
-          discardedIds.push(child.id);
-        }
-        return child;
-      });
       deletePersistedTreeCachesForDiscardedDescendants(parent.id, discardedIds);
     }
     const migratedPins = migrateLegacyPinnedTreeNodeOrder(children, pinnedTreeNodeOrder.value);
@@ -2930,7 +2970,8 @@ export const useConnectionStore = defineStore("connection", () => {
   function invalidateMetadataCaches(match: MetadataCacheInvalidation): number {
     const { tableName: _tableName, ...searchMatch } = match;
     const invalidatedSearchPages = metadataListPageCache.invalidate({ ...searchMatch, kind: "sidebar-object-search-page" });
-    sidebarObjectSearchRevision.value += 1;
+    if (sidebarObjectSearchRevisionBatchDepth > 0) sidebarObjectSearchRevisionBumpPending = true;
+    else sidebarObjectSearchRevision.value += 1;
     for (const config of connections.value) {
       if ((config.db_type === "tdengine" || isNativePostgresTreeConfig(config)) && (!match.connectionId || match.connectionId === config.id)) {
         if (isNativePostgresTreeConfig(config)) bumpTableListSourceRevision(config.id);
@@ -3121,6 +3162,200 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
+  /** Node types whose name a sidebar folder ("databases" scope) can hold. */
+  function isDatabaseFolderMemberType(node: TreeNode): boolean {
+    return node.type === "database" || node.type === "mongo-db" || node.type === "schema";
+  }
+
+  /**
+   * Children that stay mounted past the page: pinned ones, the pinned default
+   * database or schema, sidebar folder members, opened or loaded children, and
+   * children requested by name (locate in sidebar, creation, appearing on refresh).
+   */
+  function keepPagedTreeNode(parent: TreeNode | null | undefined, parentId: string): (node: TreeNode) => boolean {
+    const kept = new Set(requestedPagedTreeNodeIds.get(parentId) ?? []);
+    for (const child of stripTableVGroupsFromChildren(parent?.children ?? [])) {
+      if (child.type !== "load-more" && (child.isExpanded || isTreeNodeChildrenLoaded(child.id))) kept.add(child.id);
+    }
+    let folderNames: Set<string> | undefined;
+    if (parent?.type === "connection" && parent.connectionId) {
+      const vgroupKey = tableVGroupScopeKey({ connectionId: parent.connectionId, objectType: "databases" });
+      folderNames = new Set(missingTableVGroupMemberNames(vgroupKey ? tableVGroupLayouts.value[vgroupKey] : undefined, new Set()));
+    }
+    return (node) => kept.has(node.id) || (!!folderNames?.size && isDatabaseFolderMemberType(node) && folderNames.has(node.database ?? "")) || isTreeNodePinned(node) || isFixedPriorityTreeNode(node);
+  }
+
+  function revealKeptAndSearchedTreeNodes(parentId: string, list: PagedTreeList, parent: TreeNode | null | undefined): PagedTreeList {
+    return revealPagedTreeList(list, keepPagedTreeNode(parent, parentId), pagedTreeSearch, sidebarObjectGroupPageSize());
+  }
+
+  function requestPagedTreeNodeId(parentId: string, id: string) {
+    const requested = requestedPagedTreeNodeIds.get(parentId);
+    if (requested) requested.add(id);
+    else requestedPagedTreeNodeIds.set(parentId, new Set([id]));
+  }
+
+  /** Keeps the first child of `parentId` matching `matches` in view, now or once the list loads. */
+  function requestPagedTreeChild(parentId: string, matches: (node: TreeNode) => boolean) {
+    const target = pagedTreeLists.get(parentId)?.nodes.find(matches);
+    if (target) {
+      requestPagedTreeNodeId(parentId, target.id);
+      return;
+    }
+    const pending = pendingPagedTreeRequests.get(parentId);
+    if (pending) pending.push(matches);
+    else pendingPagedTreeRequests.set(parentId, [matches]);
+  }
+
+  function isPagedTreeLoadMore(parent: TreeNode, child: TreeNode): boolean {
+    if (child.type !== "load-more") return false;
+    if (child.loadMore?.pagedList) return true;
+    // Database pages cached before the marker existed sit directly under the connection.
+    return parent.type === "connection" && !!parent.connectionId && getConfig(parent.connectionId)?.db_type !== "redis";
+  }
+
+  /** A node showing a page restored from the persisted tree cache, whose full list is not loaded yet. */
+  function showsRestoredPagedTreePage(parent: TreeNode): boolean {
+    return !pagedTreeLists.has(parent.id) && !!parent.children?.some((child) => isPagedTreeLoadMore(parent, child));
+  }
+
+  function pagedTreeListChildren(parent: TreeNode, list: PagedTreeList): TreeNode[] {
+    const { nodes, hasMore } = projectPagedTreeList(list);
+    if (!hasMore) return nodes;
+    const loadMore = buildLoadMoreNode(parent, list.shown, sidebarObjectGroupPageSize());
+    return [...nodes, { ...loadMore, loadMore: { ...loadMore.loadMore!, pagedList: true } }];
+  }
+
+  /**
+   * Pages a loader's full child list: returns the children to mount (the list
+   * itself when it fits in one page) and keeps the rest for "load more", search
+   * and navigation. A refresh keeps how far the user paged and keeps children
+   * that appeared since the previous list in view.
+   */
+  function pageTreeChildren(parent: TreeNode, nodes: TreeNode[]): TreeNode[] {
+    const pageSize = sidebarObjectGroupPageSize();
+    const previous = pagedTreeLists.get(parent.id);
+    if (previous) for (const id of newPagedTreeNodeIds(previous, nodes, pageSize)) requestPagedTreeNodeId(parent.id, id);
+    const pending = pendingPagedTreeRequests.get(parent.id);
+    if (pending) {
+      pendingPagedTreeRequests.delete(parent.id);
+      for (const matches of pending) {
+        const target = nodes.find(matches);
+        if (target) requestPagedTreeNodeId(parent.id, target.id);
+      }
+    }
+    const previousShown = previous?.shown ?? parent.children?.find((child) => isPagedTreeLoadMore(parent, child))?.loadMore?.offset;
+    const created = createPagedTreeList(nodes, pageSize, previousShown);
+    if (!created) {
+      pagedTreeLists.delete(parent.id);
+      return nodes;
+    }
+    const list = revealKeptAndSearchedTreeNodes(parent.id, created, parent);
+    pagedTreeLists.set(parent.id, list);
+    return pagedTreeListChildren(parent, list);
+  }
+
+  /**
+   * Re-projects a paged list into the live parent node, keeping its other
+   * children in place. Never persisted: the tree cache keeps the page the loader
+   * wrote, so paging deep in one session cannot slow down the next start.
+   */
+  function applyPagedTreeList(parentId: string, list: PagedTreeList) {
+    pagedTreeLists.set(parentId, list);
+    const parent = findNode(treeNodes.value, parentId);
+    if (!parent) return;
+    const listIds = new Set(list.nodes.map((node) => node.id));
+    const isPaged = (child: TreeNode) => listIds.has(child.id) || isPagedTreeLoadMore(parent, child);
+    const current = stripTableVGroupsFromChildren(parent.children ?? []);
+    const firstPaged = current.findIndex(isPaged);
+    const insertAt = firstPaged < 0 ? current.length : firstPaged;
+    const others = current.filter((child) => !isPaged(child));
+    const before = current.slice(0, insertAt).filter((child) => !isPaged(child));
+    const children = [...before, ...pagedTreeListChildren(parent, list), ...others.slice(before.length)];
+    setChildren(parent, parent.type === "connection" && parent.connectionId ? withSavedSqlRoot(parent.connectionId, connectionMetadataChildren(children), parent) : children, { reprojectingPagedList: true });
+  }
+
+  async function showMorePagedTreeChildren(parent: TreeNode) {
+    // A page rendered from the persisted tree cache has no full list yet.
+    if (!pagedTreeLists.has(parent.id)) await loadTreeNodeChildren(parent, { force: true });
+    const list = pagedTreeLists.get(parent.id);
+    if (!list) return;
+    applyPagedTreeList(parent.id, revealKeptAndSearchedTreeNodes(parent.id, showMorePagedTreeList(list, sidebarObjectGroupPageSize()), findNode(treeNodes.value, parent.id)));
+  }
+
+  /**
+   * Mounts a child the sidebar must show even when it sorts past the loaded page
+   * (locate in sidebar, opening a tab on it). No-op for unpaged lists.
+   */
+  async function revealPagedTreeChild(parentId: string, matches: (node: TreeNode) => boolean) {
+    const parent = findNode(treeNodes.value, parentId);
+    if (!parent) return;
+    const list = pagedTreeLists.get(parentId);
+    if (list) {
+      requestPagedTreeChild(parentId, matches);
+      const next = revealKeptAndSearchedTreeNodes(parentId, list, parent);
+      if (next !== list) applyPagedTreeList(parentId, next);
+    } else if (parent.connectionId && connectedIds.value.has(parent.connectionId) && showsRestoredPagedTreePage(parent)) {
+      // Loading the full list consumes the request while projecting.
+      requestPagedTreeChild(parentId, matches);
+      await loadTreeNodeChildren(parent, { force: true });
+    }
+  }
+
+  function revealPagedDatabase(connectionId: string, database: string) {
+    return revealPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === database);
+  }
+
+  /** Schemas page under their database node, or directly under the connection for schema-scoped engines (Oracle). */
+  async function revealPagedSchema(connectionId: string, database: string, schema: string) {
+    const matches = (node: TreeNode) => node.type === "schema" && node.schema === schema;
+    const databaseNodeId = `${connectionId}:${database}`;
+    if (findNode(treeNodes.value, databaseNodeId)) await revealPagedTreeChild(databaseNodeId, matches);
+    await revealPagedTreeChild(connectionId, matches);
+  }
+
+  function revealPagedMongoCollection(connectionId: string, database: string, collection: string) {
+    return revealPagedTreeChild(`${connectionId}:${database}`, (node) => node.type === "mongo-collection" && node.label === collection);
+  }
+
+  function revealPagedDocumentIndex(connectionId: string, index: string) {
+    return revealPagedTreeChild(connectionId, (node) => node.type === "elasticsearch-index" && node.label === index);
+  }
+
+  function restoredPagedTreePages(nodes: TreeNode[], found: TreeNode[] = []): TreeNode[] {
+    for (const node of nodes) {
+      if (node.connectionId && connectedIds.value.has(node.connectionId) && showsRestoredPagedTreePage(node)) found.push(node);
+      if (node.children?.length) restoredPagedTreePages(node.children, found);
+    }
+    return found;
+  }
+
+  /** Mounts hidden children matching the sidebar search; an empty query unmounts earlier hits. */
+  async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
+    const trimmed = query.trim();
+    const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
+    pagedTreeSearch = matcher ? (label) => matcher(label) !== null : null;
+    if (pagedTreeSearch) {
+      // A page restored from the persisted tree cache has no full list to search
+      // yet; loading it applies the search while projecting.
+      await Promise.all(restoredPagedTreePages(treeNodes.value).map((node) => loadTreeNodeChildren(node, { force: true }).catch(() => undefined)));
+    }
+    for (const [parentId, list] of pagedTreeLists) {
+      const next = revealKeptAndSearchedTreeNodes(parentId, list, findNode(treeNodes.value, parentId));
+      if (next !== list) applyPagedTreeList(parentId, next);
+    }
+  }
+
+  /** Drops every paged list and request below a connection; parent ids are the connection id or start with it. */
+  function forgetPagedTreeLists(connectionId: string) {
+    for (const map of [pagedTreeLists, requestedPagedTreeNodeIds, pendingPagedTreeRequests] as Map<string, unknown>[]) {
+      // Deleting the visited entry while iterating a Map is safe.
+      for (const parentId of map.keys()) {
+        if (parentId === connectionId || parentId.startsWith(`${connectionId}:`)) map.delete(parentId);
+      }
+    }
+  }
+
   function withoutLoadMoreNodes(children: TreeNode[] | undefined): TreeNode[] {
     return (children || []).filter((child) => child.type !== "load-more");
   }
@@ -3159,13 +3394,14 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function tableInfosToCompletionTables(tables: readonly TableInfo[], schema?: string, catalog?: string): SqlCompletionTable[] {
     return tables.map((table) => {
-      const detail = completionTableDetail(table.comment);
+      const comment = table.comment?.trim();
+      const detail = completionTableDetail(comment);
       return {
         name: table.name,
         catalog,
         schema,
         type: sqlObjectNavigationTypeFromTableType(table.table_type),
-        ...(detail ? { detail } : {}),
+        ...(detail ? { detail, comment } : {}),
         ...completionStableTableType(table.table_type),
       };
     });
@@ -4815,6 +5051,13 @@ export const useConnectionStore = defineStore("connection", () => {
     syncPinnedTreeState(treeNodes.value);
   }
 
+  function unpinSidebarObject(key: string) {
+    if (!pinnedTreeNodeIds.value.has(key)) return;
+    setPinnedTreeNodeOrder(pinnedTreeNodeOrder.value.filter((item) => item !== key));
+    syncPinnedTreeState(treeNodes.value);
+    persistPinnedTreeNodeIds();
+  }
+
   function findPinnedTreeNodeLocation(nodes: TreeNode[], pinKey: string): { node: TreeNode; siblings: TreeNode[] } | null {
     for (const node of nodes) {
       if (treeNodePinKey(node) === pinKey) return { node, siblings: nodes };
@@ -5196,6 +5439,19 @@ export const useConnectionStore = defineStore("connection", () => {
     // Edit forms do not own server-derived hints. Retain the previous hint only
     // while its protected URL still refers to the same saved JDBC target.
     config = { ...config, jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined };
+    if (previousConfig.db_type === "mqtt" && config.db_type === "mqtt") {
+      const previousExternal = previousConfig.external_config && typeof previousConfig.external_config === "object" && !Array.isArray(previousConfig.external_config) ? (previousConfig.external_config as Record<string, unknown>) : null;
+      const nextExternal = config.external_config && typeof config.external_config === "object" && !Array.isArray(config.external_config) ? (config.external_config as Record<string, unknown>) : null;
+      if (previousExternal && nextExternal && Array.isArray(previousExternal.savedTopics)) {
+        config = {
+          ...config,
+          external_config: {
+            ...nextExternal,
+            savedTopics: previousExternal.savedTopics,
+          },
+        };
+      }
+    }
     if (mysqlDataCharsetChanged(previousConfig, config)) {
       const { useQueryStore } = await import("@/stores/queryStore");
       if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
@@ -5243,6 +5499,31 @@ export const useConnectionStore = defineStore("connection", () => {
       await reloadConnectionDatabaseChildren(config.id);
     }
     if (shouldReconnectPlugin) await reconnectPluginConnectionAfterConfigUpdate(config);
+  }
+
+  function syncMqttSavedTopics(connectionId: string, topics: MqttSavedTopic[]) {
+    const index = connections.value.findIndex((connection) => connection.id === connectionId);
+    if (index < 0) return;
+    const current = connections.value[index];
+    if (current.db_type !== "mqtt") return;
+    const currentExternal = current.external_config && typeof current.external_config === "object" && !Array.isArray(current.external_config) ? (current.external_config as Record<string, unknown>) : {};
+    const normalizedTopics: MqttSavedTopic[] = topics.map((topic) => ({
+      topic: topic.topic,
+      alias: topic.alias ?? "",
+      qos: topic.qos,
+      noLocal: topic.noLocal === true,
+      enabled: topic.enabled !== false,
+    }));
+    if (JSON.stringify(currentExternal.savedTopics ?? []) === JSON.stringify(normalizedTopics)) return;
+    const nextConnections = [...connections.value];
+    nextConnections[index] = {
+      ...current,
+      external_config: {
+        ...currentExternal,
+        savedTopics: normalizedTopics,
+      },
+    };
+    connections.value = nextConnections;
   }
 
   async function updateRedisKeyGrouping(connectionId: string, grouping: import("@/lib/redis/redisKeyGrouping").RedisKeyGrouping) {
@@ -5543,6 +5824,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function ensureVisibleDatabase(connectionId: string, databaseName: string) {
+    // Callers reload the databases next; a paged list then keeps the new one in view.
+    requestPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === databaseName);
     const config = getConfig(connectionId);
     if (!config) return;
     const visibleDatabases = appendVisibleDatabaseSelection(config.visible_databases, databaseName);
@@ -5806,18 +6089,51 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionConfigFingerprint(nextConnections[index]!);
   }
 
-  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean }> {
+  async function retryConnectAfterExpiredPassword(config: ConnectionConfig, localAttempt: number, error: unknown, defaultRememberPassword: boolean): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean }> {
+    const message = connectionErrorMessage(error);
+    if (!isMysqlPasswordExpiredFailure(config, message)) throw error;
+    const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
+    const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
+      connectionId: config.id,
+      connectionName: config.name,
+      username: config.username || undefined,
+      defaultUpdateSavedPassword: config.save_password !== false || defaultRememberPassword,
+      onSubmit: (newPassword) => api.changeExpiredPassword(config, newPassword),
+    });
+    if (!prompted) throw error;
+    const updatedConfig = { ...config, password: prompted.newPassword };
+    ensureLocalConnectionAttemptActive(updatedConfig.id, localAttempt);
+    const id = await withConnectionAttemptTimeout(api.connectDb(updatedConfig, localAttempt), updatedConfig);
+    return {
+      config: updatedConfig,
+      id,
+      rememberPassword: prompted.updateSavedPassword,
+      overrideRememberPassword: true,
+    };
+  }
+
+  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number, defaultRememberPassword = false): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean }> {
     try {
       const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
       return { config, id, rememberPassword: false };
     } catch (error) {
       const message = connectionErrorMessage(error);
+      if (isMysqlPasswordExpiredFailure(config, message)) {
+        return retryConnectAfterExpiredPassword(config, localAttempt, error, defaultRememberPassword);
+      }
       if (!isMysqlMissingPasswordFailure(config, message) && !isSqliteMissingEncryptionPasswordFailure(config, message)) throw error;
       const prompted = await ensureConnectionPassword(config, true);
       config = prompted.config;
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
-      const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-      return { config, id, rememberPassword: prompted.rememberPassword };
+      try {
+        const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
+        return { config, id, rememberPassword: prompted.rememberPassword };
+      } catch (retryError) {
+        if (isMysqlPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
+          return retryConnectAfterExpiredPassword(config, localAttempt, retryError, defaultRememberPassword || prompted.rememberPassword);
+        }
+        throw retryError;
+      }
     }
   }
 
@@ -5848,9 +6164,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
-      const connection = await connectDbWithPasswordRetry(config, localAttempt);
+      const connection = await connectDbWithPasswordRetry(config, localAttempt, rememberPassword);
       config = connection.config;
-      rememberPassword ||= connection.rememberPassword;
+      rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(config.id, metadataRevision) && (isCurrentLocalConnectionAttempt(config.id, localAttempt) || (successfulLocalConnectionAttempts.get(config.id) === localAttempt && connectedIds.value.has(id)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
@@ -6139,6 +6455,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);
+    forgetPagedTreeLists(connectionId);
     clearConnectionIdentifierQuote(connectionId);
     forgetSuccessfulLocalConnectionAttempt(connectionId);
     clearConnectionHealthCheck(connectionId);
@@ -6287,6 +6604,39 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateConnectionMetadataLifetime(connectionId, database);
   }
 
+  function checkConnectedPool(connectionId: string, revision: number): Promise<boolean> {
+    const pending = connectionHealthChecks.get(connectionId);
+    if (pending?.revision === revision) return pending.promise;
+
+    const promise = (async () => {
+      const healthy = await checkConnectionHealthWithTimeout(connectionId).then(
+        () => true,
+        () => false,
+      );
+      // A late probe must not undo an explicit disconnect or a newer reconnect.
+      if (!isCurrentConnectionStateRevision(connectionId, revision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+      if (healthy) {
+        markConnectionHealthChecked(connectionId);
+      } else {
+        clearConnectionNodeLoading(connectionId);
+        cancelObjectDdlLoadsForConnection(connectionId);
+        cancelObjectMetadataLoadsForConnection(connectionId);
+        clearMetadataRuntimeCacheForConnection(connectionId);
+        connectedIds.value.delete(connectionId);
+        clearEtcdAccessCapabilities(connectionId);
+        clearPrimaryVisibleObjectNames(connectionId);
+        clearConnectionHealthCheck(connectionId);
+        // A replacement pool must not reuse metadata from the dead pool (#6623).
+        invalidateConnectionMetadataLifetime(connectionId);
+      }
+      return healthy;
+    })().finally(() => {
+      if (connectionHealthChecks.get(connectionId)?.promise === promise) connectionHealthChecks.delete(connectionId);
+    });
+    connectionHealthChecks.set(connectionId, { revision, promise });
+    return promise;
+  }
+
   /**
    * 确保连接可用。默认语义是"需要就建连"，用户主动入口（点侧栏连接、按 Run、打开表数据）
    * 保持该语义。
@@ -6306,29 +6656,13 @@ export const useConnectionStore = defineStore("connection", () => {
       if (options.verifyHealth === false) return;
       if (hasRecentConnectionHealthCheck(connectionId)) return;
       const stateRevision = connectionStateRevision(connectionId);
-      // Optimistic: verify backend pool is actually healthy
-      try {
-        await withConnectionHealthTimeout(connectionId, api.checkConnectionHealth(connectionId));
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        markConnectionHealthChecked(connectionId);
-        return;
-      } catch {
-        // A late probe must not undo an explicit disconnect or a newer reconnect.
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        // Backend pool is dead — remove from connectedIds and reconnect.
-        // 死池重连同样跨越了连接生命周期：shared 表元数据缓存与数据标签页的
-        // 元数据 freshness 都必须作废，否则自动重连后仍可能复用断链前的旧
-        // 字段结构（issue #6623）。
-        cancelObjectDdlLoadsForConnection(connectionId);
-        cancelObjectMetadataLoadsForConnection(connectionId);
-        clearMetadataRuntimeCacheForConnection(connectionId);
-        connectedIds.value.delete(connectionId);
-        clearEtcdAccessCapabilities(connectionId);
-        clearPrimaryVisibleObjectNames(connectionId);
-        clearConnectionHealthCheck(connectionId);
-        if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-        invalidateConnectionMetadataLifetime(connectionId);
+      const healthy = await checkConnectedPool(connectionId, stateRevision);
+      if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) {
+        // Another waiter may already be reconnecting after the shared failure.
+        if (healthy || !connectInFlight.has(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (healthy) return;
+      if (options.activate !== false && activeConnectionId.value === connectionId) activeConnectionId.value = null;
     }
     let config = getConfig(connectionId);
     if (!config) {
@@ -6374,9 +6708,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
-      const connection = await connectDbWithPasswordRetry(config, localAttempt);
+      const connection = await connectDbWithPasswordRetry(config, localAttempt, rememberPassword);
       config = connection.config;
-      rememberPassword ||= connection.rememberPassword;
+      rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(connectionId, metadataRevision) && (isCurrentLocalConnectionAttempt(connectionId, localAttempt) || (successfulLocalConnectionAttempts.get(connectionId) === localAttempt && connectedIds.value.has(connectionId)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
@@ -6774,7 +7108,7 @@ export const useConnectionStore = defineStore("connection", () => {
             const targetNode = treeNodeLoadTarget(load);
             if (!targetNode) return;
             recordPrimaryVisibleObjectNames(connectionId, schemas);
-            setChildren(targetNode, withSavedSqlRoot(connectionId, schemaNodes, targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
+            setChildren(targetNode, withSavedSqlRoot(connectionId, pageTreeChildren(node, schemaNodes), targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
             await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || schemaNodes);
           } else {
             // Doris / StarRocks multi-catalog: when external catalogs exist,
@@ -6837,12 +7171,16 @@ export const useConnectionStore = defineStore("connection", () => {
               const visibleNameSet = new Set(visibleNames);
               const visibleDatabases = databases.filter((database) => visibleNameSet.has(database.name));
               const effectiveDbType = effectiveDatabaseTypeForConnection(config);
-              const databaseNodes = buildDatabaseTreeNodes(connectionId, visibleDatabases, {
+              const allDatabaseNodes = buildDatabaseTreeNodes(connectionId, visibleDatabases, {
                 includeDefaultWhenEmpty: usesTreeSchemaMode(effectiveDbType) || shouldIncludeDefaultDatabaseNode(config, visibleDatabases),
                 // Cloud Spanner reports the full resource path as the database
                 // name; show only the database id so the sidebar stays readable.
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
+              // Mount one page of a huge list (ProxySQL can front tens of thousands
+              // of schemas); the rest waits in pagedTreeLists for "load more" and
+              // sidebar search.
+              const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
                 const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
                 const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
@@ -7235,15 +7573,18 @@ export const useConnectionStore = defineStore("connection", () => {
         targetNode,
         withSavedSqlRoot(
           connectionId,
-          sortSidebarNames(visibleDbs).map((db) => ({
-            id: `${connectionId}:${db}`,
-            label: db,
-            type: "mongo-db" as const,
-            connectionId,
-            database: db,
-            isExpanded: false,
-            children: [],
-          })),
+          pageTreeChildren(
+            node,
+            sortSidebarNames(visibleDbs).map((db) => ({
+              id: `${connectionId}:${db}`,
+              label: db,
+              type: "mongo-db" as const,
+              connectionId,
+              database: db,
+              isExpanded: false,
+              children: [],
+            })),
+          ),
           targetNode,
         ),
         { trustEmptyConnectionChildren: dbs.length > 0 && visibleDbs.length === 0 },
@@ -7345,7 +7686,7 @@ export const useConnectionStore = defineStore("connection", () => {
         withSavedSqlRoot(
           connectionId,
           [
-            ...indexNodes,
+            ...pageTreeChildren(node, indexNodes),
             ...(isMeilisearch
               ? [
                   {
@@ -7476,7 +7817,7 @@ export const useConnectionStore = defineStore("connection", () => {
           database,
           isExpanded: false,
         },
-        ...collectionChildren,
+        ...pageTreeChildren(node, collectionChildren),
       ];
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -7546,7 +7887,7 @@ export const useConnectionStore = defineStore("connection", () => {
           if (config?.db_type === "xugu" && schemas.some((schema) => isXuguSchedulerJobScope(schema.name))) {
             visibleSchemaNames.add(XUGU_SCHEDULER_JOB_SCOPE);
           }
-          const children: TreeNode[] = schemas
+          const schemaNodes: TreeNode[] = schemas
             .filter((schema) => visibleSchemaNames.has(schema.name))
             .map((schema) => {
               const s = schema.name;
@@ -7569,6 +7910,8 @@ export const useConnectionStore = defineStore("connection", () => {
             await loadTables(connectionId, database, undefined, options);
             return;
           }
+          // Schema-per-tenant databases can hold thousands of schemas; mount one page.
+          const children = [...pageTreeChildren(node, schemaNodes)];
           if (isPostgresLikeForExtensions(getConfig(connectionId)?.db_type)) {
             children.push(buildExtensionManagementNode(connectionId, database));
             children.push(buildEventTriggersNode(connectionId, database));
@@ -7645,7 +7988,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (useCachedChildren(node, options, load)) return;
       const config = getConfig(connectionId);
       const database = sqlServerLinkedRuntimeDatabase(config);
-      const linkedServers = await api.listSqlServerLinkedServers(connectionId);
+      const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers");
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(
@@ -7680,7 +8023,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const catalogs = await api.listSqlServerLinkedServerCatalogs(connectionId, server);
+      const catalogs = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServerCatalogs(connectionId, server), `linked server catalogs for ${server}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -7716,7 +8059,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(node.connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const schemas = await api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog);
+      const schemas = await withMetadataLoadTimeout(node.connectionId, api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog), `linked server schemas for ${node.linkedServer}.${node.linkedCatalog}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(node.connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -8323,6 +8666,16 @@ export const useConnectionStore = defineStore("connection", () => {
       node.isLoading = true;
       try {
         await loadRedisDatabases(parent.connectionId, { showAll: true });
+      } finally {
+        node.isLoading = false;
+      }
+      return;
+    }
+    if (parent && isPagedTreeLoadMore(parent, node)) {
+      // Databases, schemas, indices and collections page through a client-side list.
+      node.isLoading = true;
+      try {
+        await showMorePagedTreeChildren(parent);
       } finally {
         node.isLoading = false;
       }
@@ -9021,33 +9374,36 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           }
         }
-        if (supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle") {
-          children.push(
-            {
-              id: `${parentId}:__table-partitions`,
-              label: "tree.partitions",
-              type: "group-table-partitions",
-              connectionId,
-              database,
-              schema,
-              catalog,
-              tableName: table,
-              isExpanded: false,
-              children: [],
-            },
-            {
-              id: `${parentId}:__table-subpartitions`,
-              label: "tree.subpartitions",
-              type: "group-table-subpartitions",
-              connectionId,
-              database,
-              schema,
-              catalog,
-              tableName: table,
-              isExpanded: false,
-              children: [],
-            },
-          );
+        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
+        const mysqlProfile = config?.driver_profile?.trim().toLowerCase();
+        const supportsMysqlPartitions = config?.db_type === "mysql" && (!mysqlProfile || mysqlProfile === "mysql") && !usesProxyLogicalTables(config.database_info);
+        if (supportsLegacyPartitionGroups || supportsMysqlPartitions) {
+          children.push({
+            id: `${parentId}:__table-partitions`,
+            label: "tree.partitions",
+            type: "group-table-partitions",
+            connectionId,
+            database,
+            schema,
+            catalog,
+            tableName: table,
+            isExpanded: false,
+            children: [],
+          });
+        }
+        if (supportsLegacyPartitionGroups) {
+          children.push({
+            id: `${parentId}:__table-subpartitions`,
+            label: "tree.subpartitions",
+            type: "group-table-subpartitions",
+            connectionId,
+            database,
+            schema,
+            catalog,
+            tableName: table,
+            isExpanded: false,
+            children: [],
+          });
         }
       }
 
@@ -10177,12 +10533,13 @@ export const useConnectionStore = defineStore("connection", () => {
     return candidates
       .filter((candidate) => candidate.kind === "table" || candidate.kind === "view" || candidate.kind === "materialized_view")
       .map((candidate) => {
-        const detail = completionTableDetail(candidate.comment);
+        const comment = candidate.comment?.trim();
+        const detail = completionTableDetail(comment);
         const table: SqlCompletionTable = {
           name: candidate.name,
           schema: candidate.schema ?? undefined,
           type: sqlObjectNavigationTypeFromTableType(candidate.data_type || candidate.kind),
-          ...(detail ? { detail } : {}),
+          ...(detail ? { detail, comment } : {}),
           ...completionStableTableType(candidate.data_type),
         };
         if (candidate.target_name) {
@@ -12850,6 +13207,8 @@ export const useConnectionStore = defineStore("connection", () => {
     ensureDatabaseCompatibilityMode,
     databaseCompatibilityModes,
     isTreeNodePinned,
+    pinnedSidebarObjects,
+    unpinSidebarObject,
     orderByPinnedTreeNodes,
     syncPinnedTreeState,
     toggleTreeNodePin,
@@ -12863,6 +13222,7 @@ export const useConnectionStore = defineStore("connection", () => {
     pasteConnectionClipboard,
     addEphemeralConnection,
     updateConnection,
+    syncMqttSavedTopics,
     updateRedisKeyGrouping,
     renameConnection,
     applyGlobalTimeouts,
@@ -12954,6 +13314,11 @@ export const useConnectionStore = defineStore("connection", () => {
     loadXuguTablespaces,
     loadXuguTypeMembers,
     loadMoreObjectGroupChildren,
+    revealSidebarPagedSearchMatches,
+    revealPagedDatabase,
+    revealPagedSchema,
+    revealPagedMongoCollection,
+    revealPagedDocumentIndex,
     loadAllObjectGroupChildren,
     loadTableGroups,
     listOracleDatabaseLinks,

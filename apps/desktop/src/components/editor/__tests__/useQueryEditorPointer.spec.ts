@@ -172,78 +172,88 @@ describe("QueryEditor pointer ownership", () => {
 
   it("parks a long selection for the length of a drag and restores it on release", async () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    const anchorInsideContent = () => view.contentDOM.contains(document.getSelection()?.anchorNode ?? null);
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
 
     pointer.registerEditorNativeSelectionDragGuard(view);
     dispatchEditorMouseDown(view);
-    expect(anchorInsideContent()).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(view.contentDOM);
 
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    // The restore waits a microtask so a collapse dispatched in the same task
+    // The restore waits one frame so a collapse dispatched in the same task
     // replaces the selection instead of being overwritten by it.
     await nextFrame();
-    expect(anchorInsideContent()).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
   });
 
   it("leaves a press that has not selected anything alone", () => {
     const { view, pointer } = createHarness(false, { selection: { anchor: 4, head: 4 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
 
     dispatchEditorMouseDown(view);
     expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
 
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
 
   it("parks a short selection while dragging", () => {
     const { view, pointer } = createHarness();
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
 
     dispatchEditorMouseDown(view);
-    expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(view.contentDOM);
 
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
 
   it("does not start a parking window for gestures outside the editor content", () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
 
     view.scrollDOM.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
     expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
   });
 
   it("stops the parking window when the pointer comes back with the button already up", async () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
 
     dispatchEditorMouseDown(view);
-    expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(view.contentDOM);
 
     document.dispatchEvent(new MouseEvent("mousemove", { buttons: 0, bubbles: true }));
     await nextFrame();
     expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
   });
 
   it("replaces drag parking listeners and removes them on disposal", () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
     pointer.registerEditorNativeSelectionDragGuard(view);
     pointer.dispose();
 
     dispatchEditorMouseDown(view);
     expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
   });
 
   it("cancels the browser's own drag session for the length of the gesture", () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
     dispatchEditorMouseDown(view);
 
@@ -260,18 +270,20 @@ describe("QueryEditor pointer ownership", () => {
 
   it("ends the parking window on the first non-modifier key so typing never lands inside a parked gesture", async () => {
     const { view, pointer } = createHarness(false, { doc: LONG_DOC, selection: { anchor: 0, head: 1200 } });
-    document.getSelection()!.collapse(view.contentDOM, 0);
+    const anchor = view.domAtPos(view.state.selection.main.anchor);
+    document.getSelection()!.collapse(anchor.node, anchor.offset);
     pointer.registerEditorNativeSelectionDragGuard(view);
 
     dispatchEditorMouseDown(view);
-    expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(view.contentDOM);
 
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
-    expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(view.contentDOM);
 
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await nextFrame();
     expect(view.contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(view.contentDOM);
   });
 
   it("prevents native macOS Tauri scrollbar focus changes outside editor content", () => {

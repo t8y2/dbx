@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/sijms/go-ora/v2"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -155,14 +156,16 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -183,7 +186,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
        i.TABLE_NAME AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -195,19 +200,23 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -227,7 +236,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
        i.TABLE_NAME AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -237,7 +248,9 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -519,6 +532,8 @@ type objectInfo struct {
 	ObjectType   string       `json:"object_type"`
 	Schema       string       `json:"schema"`
 	Comment      *string      `json:"comment"`
+	CreatedAt    *string      `json:"created_at,omitempty"`
+	UpdatedAt    *string      `json:"updated_at,omitempty"`
 	Valid        *bool        `json:"valid,omitempty"`
 	ParentSchema *string      `json:"parent_schema,omitempty"`
 	ParentName   *string      `json:"parent_name,omitempty"`
@@ -2240,7 +2255,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2248,7 +2265,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2266,7 +2283,7 @@ func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) orac
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2411,11 +2428,13 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		var status sql.NullString
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status); err != nil {
+		var status, createdAt, updatedAt sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		item.Valid = oracleObjectValidStatus(status)
+		item.CreatedAt = oracleObjectTimestamp(createdAt)
+		item.UpdatedAt = oracleObjectTimestamp(updatedAt)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -2427,6 +2446,7 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	}
 	s.closeRows(rows)
 	s.enrichObjectComments(result, schema, useSessionUser)
+	s.enrichObjectTimestamps(result, schema, useSessionUser)
 	if constraints.Exact {
 		s.enrichExactTriggerObjects(result, schema)
 	}
@@ -3870,12 +3890,21 @@ func (s *server) loadObjectSourceText(schema, name, objectType string) (string, 
 	return s.loadObjectSourceTextRows(schema, name, objectType)
 }
 
+// loadAggregatedObjectSourceText reads the whole source in one round trip.
+//
+// XMLAGG is fast but not faithful: XML whitespace handling drops text nodes that
+// hold only whitespace, so an ALL_SOURCE row whose TEXT is a bare newline (a blank
+// line inside the body) can disappear from the aggregate. The loss is silent and
+// proportional to the source, and a lost blank line changes the stored definition
+// that strict routine readback compares against. The dictionary's own character
+// count travels with the aggregate so the caller can fall back to the row-by-row
+// read instead of returning a shorter source.
 func (s *server) loadAggregatedObjectSourceText(schema, name, objectType string) (string, bool, error) {
 	rows, err := s.queryRows(`
 SELECT DBMS_XMLGEN.CONVERT(
   XMLAGG(XMLELEMENT(E, TEXT) ORDER BY LINE).EXTRACT('//text()').GETCLOBVAL(),
   1
-)
+) AS SOURCE, SUM(LENGTH4(TEXT)) AS SOURCE_CHARS
 FROM ALL_SOURCE
 WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 	if err != nil {
@@ -3886,11 +3915,15 @@ WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 		return "", false, rows.Err()
 	}
 	var source sql.NullString
-	if err := rows.Scan(&source); err != nil {
+	var expectedChars sql.NullInt64
+	if err := rows.Scan(&source, &expectedChars); err != nil {
 		return "", false, err
 	}
 	if err := rows.Err(); err != nil {
 		return "", false, err
+	}
+	if source.Valid && expectedChars.Valid && int64(utf8.RuneCountInString(source.String)) != expectedChars.Int64 {
+		return "", false, errors.New("aggregated object source lost characters; reading it line by line")
 	}
 	return source.String, source.Valid, nil
 }
@@ -5380,24 +5413,25 @@ func isOracleExtprocAgentFailure(err error) bool {
 // isOracleSpatialUnavailable reports whether err shows that the server cannot
 // run Oracle Spatial code, so SDO_UTIL.TO_WKTGEOMETRY fails for every value.
 // A missing or invalid MDSYS.SDO_GEOMETRY type body is reported as ORA-04067
-// with ORA-06508 (issue #13827). Matching stays deliberately narrow: one of
-// those ORA codes must appear together with an MDSYS.SDO_ unit name, so an
-// ORA-13xxx error about a single geometry does not match.
+// with ORA-06508 (issue #13827). ORA-06598 identifies a missing inheritance
+// grant when the stack names MDSYS.SDO_UTIL. Errors about an individual
+// geometry or inheritance failures in unrelated packages do not match.
 func isOracleSpatialUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
 	message := strings.ToUpper(err.Error())
-	if !strings.Contains(message, "MDSYS.SDO_") {
-		return false
+	if strings.Contains(message, "ORA-06598") && strings.Contains(message, `"MDSYS.SDO_UTIL"`) {
+		return true
 	}
-	return strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508")
+	return strings.Contains(message, "MDSYS.SDO_") &&
+		(strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508"))
 }
 
 // isOracleGeometryFunctionFailure reports whether a value-rewritten statement
 // failed because the server cannot run the geometry conversion it calls:
 // SDE.ST_AsText behind a broken extproc agent, or SDO_UTIL.TO_WKTGEOMETRY
-// without a usable Oracle Spatial installation.
+// when Oracle Spatial is unavailable or the session lacks the required grant.
 func isOracleGeometryFunctionFailure(err error) bool {
 	return isOracleExtprocAgentFailure(err) || isOracleSpatialUnavailable(err)
 }

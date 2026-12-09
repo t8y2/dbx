@@ -120,6 +120,16 @@ describe("SQL formatter settings panel rules and preview", () => {
     expect(update).toHaveBeenLastCalledWith({ ...current, selectListLayout: "fit", customRulesEnabled: false });
   });
 
+  it("emits the auto keyword-case switch without changing keyword case", async () => {
+    const { root, update } = mountPanel();
+    const toggle = root.querySelector<HTMLInputElement>("#sql-formatter-auto-case-keywords")!;
+    expect(toggle.checked).toBe(false);
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+    expect(update).toHaveBeenLastCalledWith({ ...DEFAULT_SQL_FORMATTER_SETTINGS, autoCaseKeywordsOnSpace: true });
+  });
+
   it("labels DML comma positions as comma placement and associates the width label", () => {
     const { root } = mountPanel({ ...DEFAULT_SQL_FORMATTER_SETTINGS, customRulesEnabled: true });
     const commaSelect = selectForLabel(root, "settings.sqlFormatterSelectCommaPosition");
@@ -235,5 +245,25 @@ describe("SQL formatter settings panel rules and preview", () => {
     app = null;
     await vi.advanceTimersByTimeAsync(500);
     expect(root.textContent).not.toContain("SELECT 3");
+  });
+
+  it("selects tabularRightFirstKeyword and renders PL/SQL Developer style output in live preview", async () => {
+    vi.useFakeTimers();
+    const { root, update } = mountPanel();
+    const indentStyle = selectForLabel(root, "settings.sqlFormatterIndentStyle");
+    expect(Array.from(indentStyle.querySelectorAll('[data-stub="SelectItem"]')).map((option) => option.getAttribute("value"))).toEqual(["standard", "tabularLeft", "tabularRight", "tabularRightFirstKeyword"]);
+
+    pick(indentStyle, "tabularRightFirstKeyword");
+    await nextTick();
+    expect(update).toHaveBeenLastCalledWith({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" });
+    expect(indentStyle.dataset.modelValue).toBe("tabularRightFirstKeyword");
+
+    const source = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="settings.sqlFormatterPreviewSource"]')!;
+    source.value = "SELECT A.C_SAPWLH, SUM(A.C_SL) FROM T_BIAO A WHERE A.C_CKBH = '1017' AND A.C_SAPWLH NOT LIKE 'Y%' GROUP BY A.C_SAPWLH;";
+    source.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+
+    expect(root.querySelector("pre")?.textContent).toBe(["SELECT A.C_SAPWLH,", "       SUM(A.C_SL)", "  FROM T_BIAO A", " WHERE A.C_CKBH = '1017'", "   AND A.C_SAPWLH NOT LIKE 'Y%'", " GROUP BY A.C_SAPWLH;"].join("\n"));
   });
 });

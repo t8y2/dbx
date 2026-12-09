@@ -326,4 +326,11 @@ describe("SqlPreviewPanel copy", () => {
 
     expect(mocks.toast.mock.calls[0]?.[0]).toBe("grid.copyFailed");
   });
+
+  it("surfaces localized location details when preview SQL formatting fails", async () => {
+    const mounted = await mountPanel("SELECT a，\n  b\nFROM t;", "oracle");
+
+    mounted.querySelector<HTMLButtonElement>('[aria-label="toolbar.formatSql"]')!.click();
+    await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("toolbar.formatSqlFailedAtLocation", 5000), { timeout: 5000 });
+  });
 });

@@ -8490,19 +8490,31 @@ test("SQL Server keeps the requested page size when the final fetch is narrowed"
       queryResultMaxRowsEnabled: true,
       queryResultMaxRows: 9001,
     });
-    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    paginationPlan = { pageLimit: 1000, pageOffset: 9000 };
     await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
       pagination: { limit: 1000, offset: 9000 },
     });
-    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow the execution plan");
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1000, offset: 9000 }, "discrete server-side SQL pagination must not be narrowed by queryResultMaxRows (#16521)");
+    assert.equal(executeBody.maxRows, 1000);
+    assert.equal(executeBody.fetchSize, 1000);
+    assert.equal(tab.resultPageLimit, 1000);
+    assert.equal(tab.resultPageOffset, 9000);
+    assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
+
+    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
+      pagination: { limit: 1000, offset: 9000 },
+      appendResult: { maxRows: 9001 },
+    });
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow cumulative append fetches");
     assert.equal(executeBody.maxRows, 1);
     assert.equal(executeBody.fetchSize, 1);
     assert.equal(tab.resultPageLimit, 1000, "the max-row cap must not replace the requested display size");
     assert.equal(tab.resultPageOffset, 9000);
     assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
 
-    assert.equal(prepareRequests, 5);
-    assert.equal(executeRequests, 5);
+    assert.equal(prepareRequests, 6);
+    assert.equal(executeRequests, 6);
     assert.equal(countRequests, 0, "the state fix must not add a COUNT request");
   } finally {
     globalThis.fetch = originalFetch;

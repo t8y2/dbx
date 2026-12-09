@@ -30,7 +30,7 @@ import {
 } from "@/stores/settingsStore";
 import type { AiConfigItem } from "@/types/ai";
 import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION, DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION } from "@/lib/dataGrid/dataGridCopyExtractor";
-import { DEFAULT_MONO_FONT_FAMILY } from "@/lib/app/appFonts";
+import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 
 describe("normalizeEditorSettings", () => {
   it("defaults sidebar hover to enabled with a 300ms delay and validates saved values", () => {
@@ -752,6 +752,16 @@ describe("normalizeEditorSettings", () => {
     }
   });
 
+  it("keeps connection tab titles on connection name by default and accepts user-at-connection", () => {
+    expect(normalizeEditorSettings({}).connectionTabTitleFormat).toBe("connection");
+    expect(DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "connection" }).connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "user-at-connection" }).connectionTabTitleFormat).toBe("user-at-connection");
+    for (const invalid of ["user@connection", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ connectionTabTitleFormat: invalid } as any).connectionTabTitleFormat).toBe("connection");
+    }
+  });
+
   it("remembers connection databases by default and sanitizes the stored map", () => {
     expect(normalizeEditorSettings({}).rememberConnectionDatabaseOnDelete).toBe(true);
     expect(normalizeEditorSettings({ rememberConnectionDatabaseOnDelete: false }).rememberConnectionDatabaseOnDelete).toBe(false);
@@ -1011,10 +1021,26 @@ describe("normalizeEditorSettings", () => {
   });
 
   it("defaults the data grid font and preserves a custom font family", () => {
-    const defaultFontFamily = `"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
-    expect(normalizeEditorSettings({}).tableFontFamily).toBe(defaultFontFamily);
+    expect(normalizeEditorSettings({}).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
     expect(normalizeEditorSettings({ tableFontFamily: "'IBM Plex Mono', monospace" }).tableFontFamily).toBe("'IBM Plex Mono', monospace");
-    expect(normalizeEditorSettings({ tableFontFamily: "   " }).tableFontFamily).toBe(defaultFontFamily);
+    expect(normalizeEditorSettings({ tableFontFamily: "   " }).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
+  });
+
+  it("migrates persisted legacy proportional default font families", async () => {
+    const legacyUiFontFamily = `"Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif`;
+    const legacyDataGridFontFamily = `"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
+
+    expect(normalizeEditorSettings({ uiFontFamily: legacyUiFontFamily }).uiFontFamily).toBe(DEFAULT_UI_FONT_FAMILY);
+    expect(normalizeEditorSettings({ tableFontFamily: legacyDataGridFontFamily }).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
+    expect(normalizeEditorSettings({ uiFontFamily: `"Aptos", ${legacyUiFontFamily}` }).uiFontFamily).toBe(`"Aptos", ${legacyUiFontFamily}`);
+    expect(normalizeEditorSettings({ uiFontFamily: "constructor", tableFontFamily: "__proto__" })).toMatchObject({ uiFontFamily: "constructor", tableFontFamily: "__proto__" });
+
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ uiFontFamily: legacyUiFontFamily, tableFontFamily: legacyDataGridFontFamily });
+    expect(settings.editorSettings.uiFontFamily).toBe(DEFAULT_UI_FONT_FAMILY);
+    expect(settings.editorSettings.tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
   });
 
   it("defaults the editor font with CJK fallbacks and migrates legacy default presets", () => {
@@ -1672,10 +1698,29 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("lists APINebula first among the sponsored partner presets", () => {
+    const preset = getAiProviderPresetOption("apinebula");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS[0]).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "apinebula",
+      label: "APINebula",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://apinebula.ai/v1",
+      requiresApiKey: true,
+      apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+      descriptionKey: "ai.apinebulaDescription",
+      badgeKey: "ai.apinebulaSponsored",
+    });
+    expect(getAiProviderPreset("openai-compatible", "https://apinebula.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://APINEBULA.AI/v1/ ")).toBe("apinebula");
+  });
+
   it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
     const preset = getAiProviderPresetOption("x6ai");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
     expect(preset).toMatchObject({
       id: "x6ai",
       label: "x6.ai",

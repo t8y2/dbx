@@ -12695,6 +12695,7 @@ export default {
     mcpToolGetSchemaContext: "Schema context",
     mcpToolSearchSchema: "Search schema metadata",
     mcpToolQuery: "Run a read-only SQL query",
+    mcpToolExplainQuery: "Explain SQL query execution plan",
     mcpToolExecuteQuery: "Execute SQL / Mongo commands",
     mcpToolExecuteBatch: "Execute SQL batch",
     mcpToolOpenSession: "Open query session",

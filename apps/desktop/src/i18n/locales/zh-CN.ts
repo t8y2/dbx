@@ -12654,6 +12654,7 @@ export default withEnglishFallback({
     mcpToolGetSchemaContext: "Schema 上下文",
     mcpToolSearchSchema: "搜索 Schema 元数据",
     mcpToolQuery: "执行只读 SQL 查询",
+    mcpToolExplainQuery: "查看 SQL 执行计划",
     mcpToolExecuteQuery: "执行 SQL / Mongo 命令",
     mcpToolExecuteBatch: "批量执行 SQL",
     mcpToolOpenSession: "打开查询会话",

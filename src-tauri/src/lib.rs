@@ -3413,6 +3413,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,
             #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_topic_message_counts,
+            #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_internal_stats,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_list_exchanges,

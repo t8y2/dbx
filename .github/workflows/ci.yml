@@ -690,6 +690,8 @@ jobs:
           # Keep LLVM code generation within the hosted runner's memory budget.
           CARGO_BUILD_JOBS: "1"
         run: |
+          # Limit memory within the rustc process as well as across Cargo jobs.
+          $env:RUSTFLAGS += " -C debuginfo=0 -Z unstable-options --jobs-backend=1"
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `
             --config .github/fixtures/win7-host-repro-config.toml `
@@ -1132,8 +1134,12 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
-          if [[ "$RUST_TEST_GROUP" == "application" ]]; then
+          if [[ "$RUST_TEST_GROUP" == "workspace" ]]; then
+            export CARGO_BUILD_JOBS=2
+          elif [[ "$RUST_TEST_GROUP" == "application" ]]; then
             export CARGO_BUILD_JOBS=3
+          fi
+          if [[ "$RUST_TEST_GROUP" == "workspace" || "$RUST_TEST_GROUP" == "application" ]]; then
             echo "Cargo build jobs: $CARGO_BUILD_JOBS"
             python3 -u .github/scripts/ci-runner-resources.py "$$" &
             monitor_pid=$!

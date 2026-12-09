@@ -60,6 +60,15 @@ export function resolveStructuralColumnColorFill(value: string, fallback: DataGr
   return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${isDark ? CUSTOM_COLOR_ALPHA_DARK : CUSTOM_COLOR_ALPHA_LIGHT})`;
 }
 
+/**
+ * NOT NULL rule source: the column's own metadata, available in table tabs and
+ * in query results mapped to a table. Columns without metadata are not tinted.
+ * (The header nullability badge is results-only by design, so it is not reused.)
+ */
+export function isDataGridNotNullColumn(column: { is_nullable: boolean } | undefined): boolean {
+  return column?.is_nullable === false;
+}
+
 export interface ResolveDataGridColumnColorFillsOptions {
   columnCount: number;
   rules: DataGridStructuralColumnColorRules;

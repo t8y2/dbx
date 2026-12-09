@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_NOT_NULL_COLUMN_TINT, domCellShowsColumnColor, type DataGridDomCellColorState, DEFAULT_PRIMARY_KEY_COLUMN_TINT, parseHexColor, resolveDataGridColumnColorFills, resolveStructuralColumnColorFill, type DataGridStructuralColumnColorRules } from "../dataGridColumnColor";
+import {
+  DEFAULT_NOT_NULL_COLUMN_TINT,
+  domCellShowsColumnColor,
+  isDataGridNotNullColumn,
+  type DataGridDomCellColorState,
+  DEFAULT_PRIMARY_KEY_COLUMN_TINT,
+  parseHexColor,
+  resolveDataGridColumnColorFills,
+  resolveStructuralColumnColorFill,
+  type DataGridStructuralColumnColorRules,
+} from "../dataGridColumnColor";
 
 const rulesOff: DataGridStructuralColumnColorRules = { primaryKeyEnabled: false, primaryKeyColor: "", notNullEnabled: false, notNullColor: "" };
 
@@ -83,5 +93,16 @@ describe("domCellShowsColumnColor", () => {
 
   it.each(Object.keys(idle) as Array<keyof DataGridDomCellColorState>)("steps aside while the cell is %s", (state) => {
     expect(domCellShowsColumnColor({ ...idle, [state]: true })).toBe(false);
+  });
+});
+
+describe("isDataGridNotNullColumn", () => {
+  it("is true only for columns whose metadata says they are not nullable", () => {
+    expect(isDataGridNotNullColumn({ is_nullable: false })).toBe(true);
+    expect(isDataGridNotNullColumn({ is_nullable: true })).toBe(false);
+  });
+
+  it("does not tint columns without metadata", () => {
+    expect(isDataGridNotNullColumn(undefined)).toBe(false);
   });
 });

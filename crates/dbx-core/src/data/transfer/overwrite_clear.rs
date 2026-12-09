@@ -29,49 +29,26 @@ pub async fn clear_foreign_key_linked_overwrite_targets(
     target_db_type: DatabaseType,
     target_pool_key: &str,
 ) -> Result<HashSet<String>, String> {
-    clear_overwrite_targets_with_prepared_xugu_tables(state, request, tables, target_db_type, target_pool_key, None)
-        .await
-}
-
-pub(in crate::data) async fn clear_overwrite_targets_with_prepared_xugu_tables(
-    state: &Arc<AppState>,
-    request: &TransferRequest,
-    tables: &[String],
-    target_db_type: DatabaseType,
-    target_pool_key: &str,
-    xugu_tables: Option<&HashMap<String, PreparedXuguTable>>,
-) -> Result<HashSet<String>, String> {
     super::check_data_charset_transfer(state, request).await?;
     if !overwrite_clear_prepass_enabled(request, tables.len(), &target_db_type) {
         return Ok(HashSet::new());
     }
 
-    let needs_exact_lookup = xugu_tables.is_none()
-        && target_db_type == DatabaseType::Xugu
-        && get_db_type(state, &request.source_connection_id).await? == DatabaseType::Xugu;
     let mut targets: Vec<(String, String)> = Vec::new();
     for table in tables {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
         }
-        // A table that appeared after preflight must not be cleared by a plan
-        // that intended to create a new one.
-        let ResolvedTransferTargetTable { name, preexisting } = if let Some(prepared) = xugu_tables {
-            prepared.get(table).ok_or_else(|| format!("Missing prepared Xugu target for '{table}'"))?.target.clone()
-        } else if needs_exact_lookup {
-            resolve_xugu_transfer_target_table(state, request, table, target_pool_key).await?
-        } else {
-            resolve_transfer_target_table_name(
-                state,
-                request,
-                table,
-                target_pool_key,
-                &target_db_type,
-                request.source_catalog.as_deref(),
-                request.target_catalog.as_deref(),
-            )
-            .await
-        };
+        let ResolvedTransferTargetTable { name, preexisting } = resolve_transfer_target_table_name(
+            state,
+            request,
+            table,
+            target_pool_key,
+            &target_db_type,
+            request.source_catalog.as_deref(),
+            request.target_catalog.as_deref(),
+        )
+        .await;
         if preexisting {
             targets.push((table.clone(), name));
         }

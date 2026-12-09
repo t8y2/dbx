@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -100,7 +100,7 @@ const emit = defineEmits<{
 }>();
 
 const activeTrackingTaskId = ref<string | null | undefined>(props.taskId);
-const isReexecuting = ref(false);
+let skippingTrackedTaskReset = false;
 watch(
   () => props.taskId,
   (val) => {
@@ -267,7 +267,8 @@ const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
 const skipTargetForeignKeyChecks = ref(false);
-const batchSize = ref(1000);
+const batchSize = ref<number | "">("");
+const requestedBatchSize = computed(() => Math.max(0, Math.trunc(Number(batchSize.value) || 0)));
 const operationTimeoutMode = ref<"inherit" | "custom">("inherit");
 const operationTimeoutSecs = ref(DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS);
 const showSqlPreviewConfirm = ref(false);
@@ -955,11 +956,8 @@ watch(
   [open, () => props.taskId],
   async ([val, taskId]) => {
     if (!val || taskId) return;
-    if (isReexecuting.value) {
-      isReexecuting.value = false;
-      return;
-    }
     void taskStore.initFromStorage();
+    if (props.reexecuteTask || skippingTrackedTaskReset) return;
     if (currentConfig().oraclePackageDrafts?.length) {
       const sameContext = [
         [props.prefillConnectionId, sourceConnectionId.value],
@@ -1017,7 +1015,7 @@ function resetState(cancelTaskLoad = true) {
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
   skipTargetForeignKeyChecks.value = false;
-  batchSize.value = 1000;
+  batchSize.value = "";
   operationTimeoutMode.value = "inherit";
   operationTimeoutSecs.value = DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   tableFilters.value = {};
@@ -1147,7 +1145,7 @@ async function requestStartTransfer() {
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
     ownershipPolicy: "preserve",
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" ? operationTimeoutSecs.value : undefined,
     ...(showTargetForeignKeyChecks.value && skipTargetForeignKeyChecks.value ? { skipTargetForeignKeyChecks: true } : {}),
     tableFilters: requestedTableFilters(),
@@ -1262,7 +1260,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
@@ -1369,7 +1367,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
-  batchSize.value = config.batchSize;
+  batchSize.value = config.batchSize || "";
   operationTimeoutMode.value = config.operationTimeoutSecs === undefined ? "inherit" : "custom";
   operationTimeoutSecs.value = config.operationTimeoutSecs ?? DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   pendingSelectedObjectsPrefill.value = Object.keys(config.objects).length > 0 ? JSON.parse(JSON.stringify(config.objects)) : null;
@@ -1380,18 +1378,18 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   sourceConnectionId.value = config.sourceConnectionId;
   if (isCatalogCapable(config.sourceConnectionId)) {
     await loadCatalogs(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     if (config.sourceCatalog && sourceCatalog.value !== config.sourceCatalog) {
       skipSourceCatalogWatch.value = true;
       sourceCatalog.value = config.sourceCatalog;
     }
     if (sourceCatalog.value) {
       await loadDatabasesForCatalog(config.sourceConnectionId, sourceCatalog.value, "source", isTaskLoadStale);
-      if (isTaskLoadStale()) return;
+      if (isTaskLoadStale()) return false;
     }
   } else {
     await loadDatabases(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   }
   const sourceConfig = store.getConfig(config.sourceConnectionId);
   const sourceDatabaseOption = encodedDatabase(config.sourceConnectionId, config.sourceDatabase);
@@ -1404,7 +1402,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
     sourceSchema.value = config.sourceDatabase;
   } else if (isSchemaAware(sourceConfig?.db_type)) {
     await loadSchemas(config.sourceConnectionId, config.sourceDatabase, "source", config.sourceSchema ?? "", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
@@ -1412,10 +1410,11 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   try {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
     savedConfigSnapshot.value = configSnapshot(currentConfig());
     if (!taskId) activeTaskId.value = "";
+    return true;
   } finally {
     if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
   }
@@ -1463,23 +1462,18 @@ async function loadTaskIntoForm(task: TransferTask) {
 
 async function handleReexecuteTask(task: ExportTask) {
   if (!task.dataTransferRequest || isSubmitting.value) return;
-  isReexecuting.value = true;
   activeTrackingTaskId.value = null;
-  emit("update:taskId", null);
+  if (props.taskId) {
+    // Clearing progress mode must not apply the normal open prefill.
+    skippingTrackedTaskReset = true;
+    emit("update:taskId", null);
+    void nextTick(() => {
+      skippingTrackedTaskReset = false;
+    });
+  }
   const config = transferConfigFromRequest(task.dataTransferRequest);
-  await loadConfigIntoForm(config);
-  await requestStartTransfer();
+  if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
-
-watch(
-  () => props.reexecuteTask,
-  async (task) => {
-    if (!task) return;
-    emit("update:reexecuteTask", null);
-    if (!trackedTransferTask.value && isSubmitting.value) return;
-    await handleReexecuteTask(task);
-  },
-);
 
 /** Runs the action immediately, or asks for confirmation when the form has unsaved changes. */
 function requestDiscardableAction(action: () => void) {
@@ -1884,6 +1878,15 @@ async function saveConfigTask() {
     toast(t("transfer.tasks.saveFailed", { message }), 5000);
   }
 }
+watch(
+  () => props.reexecuteTask,
+  (task) => {
+    if (!task) return;
+    emit("update:reexecuteTask", null);
+    if (open.value) return handleReexecuteTask(task);
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -2163,8 +2166,8 @@ async function saveConfigTask() {
                 <Switch id="transfer-quote-target-column-names" v-model="quoteTargetColumnNames" size="sm" />
               </div>
               <div class="flex items-center gap-3">
-                <Label class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
-                <Input v-model.number="batchSize" type="number" min="100" max="10000" step="100" class="h-7 text-xs w-24" />
+                <Label for="transfer-batch-size" class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
+                <Input id="transfer-batch-size" v-model="batchSize" type="number" min="100" max="10000" step="100" :placeholder="t('transfer.batchSizeAuto')" class="h-7 text-xs w-24" />
               </div>
               <div class="space-y-1">
                 <div class="flex items-center gap-3">

@@ -110,25 +110,28 @@ WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
   AND t.TABLE_NAME = ?
   AND c.CONS_TYPE = 'P'`
-const xuguColumnSelectSQL = "\nSELECT c.COL_NAME, c.TYPE_NAME, c.NOT_NULL, c.DEF_VAL"
-const xuguColumnFieldsSQL = `, c.COMMENTS, c.SCALE, c."VARYING"`
-const xuguColumnDDLFieldsSQL = `, c.COL_NO, c.IS_HIDE, c.DELETED, c.IS_SERIAL,
-       c.TIMESTAMP_T, c.COLLATOR, c.DOMAIN_ID, c.IS_VIRTUAL`
-const xuguColumnScopeSQL = `
+const xuguListColumnsSQL = `
+SELECT c.COL_NAME, c.TYPE_NAME, c.NOT_NULL, c.DEF_VAL, c.ON_NULL, c.COMMENTS, c.SCALE, c."VARYING"
 FROM ALL_COLUMNS c
 JOIN ALL_TABLES t ON t.DB_ID = c.DB_ID AND t.TABLE_ID = c.TABLE_ID
 JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
 WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
-  AND t.TABLE_NAME = ?`
-const xuguVisibleColumnsSQL = "\n  AND (c.IS_HIDE IS NULL OR c.IS_HIDE = FALSE)"
-const xuguColumnOrderSQL = "\nORDER BY c.COL_NO"
-const xuguListColumnsSQL = xuguColumnSelectSQL + ", c.ON_NULL" + xuguColumnFieldsSQL + xuguColumnScopeSQL + xuguVisibleColumnsSQL + xuguColumnOrderSQL
-const xuguLegacyListColumnsSQL = xuguColumnSelectSQL + xuguColumnFieldsSQL + xuguColumnScopeSQL + xuguVisibleColumnsSQL + xuguColumnOrderSQL
-const xuguStrictListColumnsSQL = xuguColumnSelectSQL + ", c.ON_NULL" + xuguColumnFieldsSQL + xuguColumnDDLFieldsSQL + xuguColumnScopeSQL + xuguColumnOrderSQL
-const xuguStrictLegacyListColumnsSQL = xuguColumnSelectSQL + xuguColumnFieldsSQL + xuguColumnDDLFieldsSQL + xuguColumnScopeSQL + xuguColumnOrderSQL
-const xuguIndexSelectSQL = "\nSELECT i.INDEX_NAME, i.KEYS, i.IS_UNIQUE, i.IS_PRIMARY, i.INDEX_TYPE, i.FILTER"
-const xuguIndexScopeSQL = `
+  AND t.TABLE_NAME = ?
+  AND (c.IS_HIDE IS NULL OR c.IS_HIDE = FALSE)
+ORDER BY c.COL_NO`
+const xuguLegacyListColumnsSQL = `
+SELECT c.COL_NAME, c.TYPE_NAME, c.NOT_NULL, c.DEF_VAL, c.COMMENTS, c.SCALE, c."VARYING"
+FROM ALL_COLUMNS c
+JOIN ALL_TABLES t ON t.DB_ID = c.DB_ID AND t.TABLE_ID = c.TABLE_ID
+JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
+WHERE s.DB_ID = CURRENT_DB_ID
+  AND s.SCHEMA_NAME = ?
+  AND t.TABLE_NAME = ?
+  AND (c.IS_HIDE IS NULL OR c.IS_HIDE = FALSE)
+ORDER BY c.COL_NO`
+const xuguListIndexesSQL = `
+SELECT i.INDEX_NAME, i.KEYS, i.IS_UNIQUE, i.IS_PRIMARY, i.INDEX_TYPE, i.FILTER
 FROM ALL_INDEXES i
 JOIN ALL_TABLES t ON t.DB_ID = i.DB_ID AND t.TABLE_ID = i.TABLE_ID
 JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
@@ -136,8 +139,6 @@ WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
   AND t.TABLE_NAME = ?
 ORDER BY i.INDEX_NAME`
-const xuguListIndexesSQL = xuguIndexSelectSQL + xuguIndexScopeSQL
-const xuguStrictListIndexesSQL = xuguIndexSelectSQL + `, i.VOCABLE, i."LEXER", i.WORD_LEN, i.FIELD_NUM, i.VALID` + xuguIndexScopeSQL
 
 // Index scope and partition metadata are queried separately from the stable
 // index listing query.  This keeps ordinary index discovery compatible with
@@ -175,44 +176,27 @@ WHERE s.DB_ID = CURRENT_DB_ID
   AND t.TABLE_NAME = ?
   AND i.IS_PRIMARY = FALSE
 ORDER BY i.INDEX_NAME, p.SUBPARTI_NO`
-const xuguTableMetadataSelectSQL = `
+const xuguTableMetadataSQL = `
 SELECT t.TEMP_TYPE, t.ON_COMMIT_DEL, t.PCTFREE, t.COPY_NUM,
        t.PARTI_TYPE, t.PARTI_NUM, t.PARTI_KEY,
        t.AUTO_PARTI_TYPE, t.AUTO_PARTI_SPAN,
-       t.SUBPARTI_TYPE, t.SUBPARTI_NUM, t.SUBPARTI_KEY, t.COMMENTS`
-const xuguTableMetadataScopeSQL = `
+       t.SUBPARTI_TYPE, t.SUBPARTI_NUM, t.SUBPARTI_KEY, t.COMMENTS
 FROM ALL_TABLES t
 JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
 WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
   AND t.TABLE_NAME = ?`
-const xuguTableMetadataSQL = xuguTableMetadataSelectSQL + xuguTableMetadataScopeSQL
-const xuguStrictTableMetadataSQL = xuguTableMetadataSelectSQL +
-	", t.TABLE_TYPE, t.FIELD_NUM, t.IS_ENCRY, t.XLS_PID, t.XLS_COL_NO, t.XLS_COL_OPT" + xuguTableMetadataScopeSQL
-const xuguTableEncryptionSQL = `
-SELECT s.SCHEMA_NAME, t.TABLE_NAME, t.IS_ENCRY, t.ENCRY_ID, u.ENCRY_ID, d.ENCRY_ID, d.ENABLE_ENCRY
-FROM ALL_TABLES t
-JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
-JOIN ALL_USERS u ON u.DB_ID = t.DB_ID AND u.USER_ID = t.USER_ID
-JOIN ALL_DATABASES d ON d.DB_ID = t.DB_ID
-WHERE s.DB_ID = CURRENT_DB_ID
-  AND s.SCHEMA_NAME = ?
-  AND t.TABLE_NAME = ?`
-const xuguTableIdentitySelectSQL = `
+const xuguTableIdentitySQL = `
 SELECT c.COL_NAME, q.MIN_VAL, q.STEP_VAL, q.IS_SYS
 FROM ALL_COLUMNS c
 JOIN ALL_TABLES t ON t.DB_ID = c.DB_ID AND t.TABLE_ID = c.TABLE_ID
 JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
-`
-const xuguTableIdentityJoinSQL = `JOIN ALL_SEQUENCES q ON q.DB_ID = c.DB_ID AND q.SEQ_ID = c.SERIAL_ID
+JOIN ALL_SEQUENCES q ON q.DB_ID = c.DB_ID AND q.SEQ_ID = c.SERIAL_ID
 WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
   AND t.TABLE_NAME = ?
   AND c.IS_SERIAL = TRUE`
-const xuguTableIdentitySQL = xuguTableIdentitySelectSQL + xuguTableIdentityJoinSQL
-const xuguStrictTableIdentitySQL = xuguTableIdentitySelectSQL + "LEFT " + xuguTableIdentityJoinSQL +
-	xuguVisibleColumnsSQL + "\n  AND (c.DELETED IS NULL OR c.DELETED = FALSE)"
-const xuguTableConstraintScopeSQL = `
+const xuguTableConstraintsSQL = `
 SELECT c.CONS_NAME, c.CONS_TYPE, c.DEFINE,
        rs.SCHEMA_NAME, rt.TABLE_NAME,
        c.MATCH_TYPE, c.UPDATE_ACTION, c.DELETE_ACTION,
@@ -224,14 +208,28 @@ LEFT JOIN ALL_TABLES rt ON rt.DB_ID = c.DB_ID AND rt.TABLE_ID = c.REF_TABLE_ID
 LEFT JOIN ALL_SCHEMAS rs ON rs.DB_ID = rt.DB_ID AND rs.SCHEMA_ID = rt.SCHEMA_ID
 WHERE s.DB_ID = CURRENT_DB_ID
   AND s.SCHEMA_NAME = ?
-  AND t.TABLE_NAME = ?`
-const xuguTableConstraintOrderSQL = "\nORDER BY c.CONS_NAME"
-const xuguTableConstraintsSQL = xuguTableConstraintScopeSQL + "\n  AND c.CONS_TYPE <> 'F'" + xuguTableConstraintOrderSQL
+  AND t.TABLE_NAME = ?
+  AND c.CONS_TYPE <> 'F'
+ORDER BY c.CONS_NAME`
 
-// The browser queries the two groups separately. Transfer reads every row
-// together so an unrecognized or missing constraint type remains visible.
-const xuguTableForeignKeysSQL = xuguTableConstraintScopeSQL + "\n  AND c.CONS_TYPE = 'F'" + xuguTableConstraintOrderSQL
-const xuguStrictTableConstraintsSQL = xuguTableConstraintScopeSQL + xuguTableConstraintOrderSQL
+// Keep foreign keys separate from the generic constraint query. The desktop
+// presents them in their own group, while table DDL must replay them only after
+// CREATE TABLE so that self-referencing tables can be restored safely.
+const xuguTableForeignKeysSQL = `
+SELECT c.CONS_NAME, c.CONS_TYPE, c.DEFINE,
+       rs.SCHEMA_NAME, rt.TABLE_NAME,
+       c.MATCH_TYPE, c.UPDATE_ACTION, c.DELETE_ACTION,
+       c.DEFERRABLE, c.INITDEFERRED, c.ENABLE, c.VALID, c.IS_SYS
+FROM ALL_CONSTRAINTS c
+JOIN ALL_TABLES t ON t.DB_ID = c.DB_ID AND t.TABLE_ID = c.TABLE_ID
+JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
+LEFT JOIN ALL_TABLES rt ON rt.DB_ID = c.DB_ID AND rt.TABLE_ID = c.REF_TABLE_ID
+LEFT JOIN ALL_SCHEMAS rs ON rs.DB_ID = rt.DB_ID AND rs.SCHEMA_ID = rt.SCHEMA_ID
+WHERE s.DB_ID = CURRENT_DB_ID
+  AND s.SCHEMA_NAME = ?
+  AND t.TABLE_NAME = ?
+  AND c.CONS_TYPE = 'F'
+ORDER BY c.CONS_NAME`
 const xuguTablePartitionsSQL = `
 SELECT p.PARTI_NO, p.PARTI_NAME, p.PARTI_VAL, p.ONLINE,
        t.PARTI_TYPE, t.PARTI_KEY, t.AUTO_PARTI_TYPE, t.AUTO_PARTI_SPAN
@@ -481,7 +479,6 @@ type columnInfo struct {
 	NumericPrecision       *int    `json:"numeric_precision"`
 	NumericScale           *int    `json:"numeric_scale"`
 	CharacterMaximumLength *int    `json:"character_maximum_length"`
-	ddl                    *xuguColumnDDLMetadata
 }
 
 type indexInfo struct {
@@ -507,7 +504,6 @@ type indexInfo struct {
 	IndexPartitions     []xuguPartitionInfo `json:"-"`
 	IndexSubpartitions  []xuguPartitionInfo `json:"-"`
 	keys                []xuguIndexKey
-	ddl                 *xuguIndexDDLMetadata
 }
 
 func (i indexInfo) MarshalJSON() ([]byte, error) {
@@ -574,12 +570,6 @@ type subpartitionInfo struct {
 // TABLE statement. Keeping this separate from tableInfo lets the object tree
 // stay lightweight while the DDL exporter stays faithful to the catalog.
 type xuguTableMetadata struct {
-	Kind              sql.NullInt64
-	FieldCount        sql.NullInt64
-	Encrypted         sql.NullBool
-	SecurityPolicyID  sql.NullInt64
-	SecurityColumn    sql.NullInt64
-	SecurityColumnOpt sql.NullInt64
 	TempType          int
 	OnCommitDelete    bool
 	PctFree           int
@@ -648,16 +638,13 @@ type xuguConstraintInfo struct {
 	Deferrable        bool
 	InitiallyDeferred bool
 	Enabled           bool
-	EnableKnown       bool
 	Valid             bool
-	ValidityKnown     bool
 	SystemGenerated   bool
 }
 
 type xuguPartitionInfo struct {
-	Name   string
-	Value  string
-	Online sql.NullBool
+	Name  string
+	Value string
 }
 
 type triggerInfo struct {
@@ -2781,21 +2768,14 @@ func (s *server) getColumns(schema, table string) ([]columnInfo, error) {
 		}
 		return nil, err
 	}
-	return s.readTableColumns(catalogSchema, catalogTable, false)
-}
-
-func (s *server) readTableColumns(schema, table string, strict bool) ([]columnInfo, error) {
-	var primaryKeys map[string]bool
-	if !strict {
-		var err error
-		primaryKeys, err = s.primaryKeyColumns(schema, table)
-		if err != nil {
-			return nil, err
-		}
-	}
-	rows, hasDefaultOnNull, err := s.queryColumnRows(schema, table, strict)
+	schema, table = catalogSchema, catalogTable
+	primaryKeys, err := s.primaryKeyColumns(schema, table)
 	if err != nil {
-		if !strict && isXuguMetadataUnavailableError(err) {
+		return nil, err
+	}
+	rows, hasDefaultOnNull, err := s.queryColumnRows(schema, table)
+	if err != nil {
+		if isXuguMetadataUnavailableError(err) {
 			return s.columnsFromSelect(schema, table, primaryKeys)
 		}
 		return nil, err
@@ -2813,11 +2793,6 @@ func (s *server) readTableColumns(schema, table string, strict bool) ([]columnIn
 			destinations = append(destinations, &onNull)
 		}
 		destinations = append(destinations, &item.Comment, &scale, &varying)
-		if strict {
-			item.ddl = &xuguColumnDDLMetadata{}
-			destinations = append(destinations, &item.ddl.ordinal, &item.ddl.hidden, &item.ddl.deleted, &item.ddl.serial,
-				&item.ddl.timestamp, &item.ddl.collator, &item.ddl.domainID, &item.ddl.virtual)
-		}
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}
@@ -2826,9 +2801,6 @@ func (s *server) readTableColumns(schema, table string, strict bool) ([]columnIn
 		item.DefaultOnNull = xuguInt(onNull)
 		item.IsPrimaryKey = xuguPrimaryKeyMatches(item.Name, primaryKeys)
 		item.NumericPrecision, item.NumericScale, item.CharacterMaximumLength = decodeXuguScale(item.DataType, scale)
-		if strict {
-			item.ddl.scale = scale
-		}
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -2845,31 +2817,25 @@ func (s *server) readTableColumns(schema, table string, strict bool) ([]columnIn
 	// This lookup is deliberately optional: an account may read ALL_COLUMNS
 	// while lacking access to ALL_SEQUENCES, and that must not make ordinary
 	// column metadata unavailable.
-	if !strict {
-		if identities, identityErr := s.tableIdentities(schema, table, false); identityErr == nil {
-			for index := range result {
-				if xuguIdentityMatchesColumn(result[index].Name, identities) {
-					result[index].Extra = stringPtr("auto_increment")
-				}
+	if identities, identityErr := s.tableIdentities(schema, table); identityErr == nil {
+		for index := range result {
+			if xuguIdentityMatchesColumn(result[index].Name, identities) {
+				result[index].Extra = stringPtr("auto_increment")
 			}
 		}
 	}
 	return emptyIfNil(result), nil
 }
 
-func (s *server) queryColumnRows(schema, table string, strict bool) (*sql.Rows, bool, error) {
-	query, legacy := xuguListColumnsSQL, xuguLegacyListColumnsSQL
-	if strict {
-		query, legacy = xuguStrictListColumnsSQL, xuguStrictLegacyListColumnsSQL
-	}
-	rows, err := s.queryRows(xuguTableCatalogQuery(query, schema, table), nil)
+func (s *server) queryColumnRows(schema, table string) (*sql.Rows, bool, error) {
+	rows, err := s.queryRows(xuguTableCatalogQuery(xuguListColumnsSQL, schema, table), nil)
 	if err == nil {
 		return rows, true, nil
 	}
 	if !isXuguMissingOnNullColumnError(err) {
 		return nil, false, err
 	}
-	rows, err = s.queryRows(xuguTableCatalogQuery(legacy, schema, table), nil)
+	rows, err = s.queryRows(xuguTableCatalogQuery(xuguLegacyListColumnsSQL, schema, table), nil)
 	return rows, false, err
 }
 
@@ -2979,17 +2945,9 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 		}
 		return nil, err
 	}
-	return s.readTableIndexes(catalogSchema, catalogTable, false)
-}
-
-func (s *server) readTableIndexes(schema, table string, strict bool) ([]indexInfo, error) {
-	query := xuguListIndexesSQL
-	if strict {
-		query = xuguStrictListIndexesSQL
-	}
-	rows, err := s.queryRows(xuguTableCatalogQuery(query, schema, table), nil)
+	rows, err := s.queryRows(xuguTableCatalogQuery(xuguListIndexesSQL, catalogSchema, catalogTable), nil)
 	if err != nil {
-		if !strict && isXuguMetadataUnavailableError(err) {
+		if isXuguMetadataUnavailableError(err) {
 			return []indexInfo{}, nil
 		}
 		return nil, err
@@ -2999,52 +2957,33 @@ func (s *server) readTableIndexes(schema, table string, strict bool) ([]indexInf
 	var result []indexInfo
 	for rows.Next() {
 		var item indexInfo
-		var keys sql.NullString
+		var keys string
 		var unique, primary any
 		var indexType any
-		destinations := []any{&item.Name, &keys, &unique, &primary, &indexType, &item.Filter}
-		if strict {
-			item.ddl = &xuguIndexDDLMetadata{}
-			destinations[2], destinations[3] = &item.ddl.unique, &item.ddl.primary
-			destinations = append(destinations, &item.ddl.vocable, &item.ddl.lexer, &item.ddl.wordLength,
-				&item.ddl.fieldCount, &item.ddl.valid)
-		}
-		if err := rows.Scan(destinations...); err != nil {
+		if err := rows.Scan(&item.Name, &keys, &unique, &primary, &indexType, &item.Filter); err != nil {
 			return nil, err
 		}
-		if strict {
-			item.ddl.rawKeys = keys.String
-		}
-		item.keys = parseXuguIndexKeys(keys.String)
+		item.keys = parseXuguIndexKeys(keys)
 		item.Columns = indexKeyDisplayNames(item.keys)
 		item.IsUnique = truthy(unique)
 		item.IsPrimary = truthy(primary)
-		if strict {
-			item.IsUnique = item.ddl.unique.Bool
-			item.IsPrimary = item.ddl.primary.Bool
-		}
 		item.IndexType = stringPtr(indexTypeName(indexType))
 		item.IncludedColumns = []string{}
 		result = append(result, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// For browsing, LOCAL/GLOBAL attributes are best-effort metadata. Keep the stable index
+	// LOCAL/GLOBAL attributes are best-effort metadata. Keep the stable index
 	// listing usable when an older Xugu catalog does not expose these columns.
-	if err := s.loadIndexPartitionMetadata(schema, table, result, strict); err != nil && strict {
-		return nil, err
-	}
-	return emptyIfNil(result), nil
+	s.loadIndexPartitionMetadata(catalogSchema, catalogTable, result)
+	return emptyIfNil(result), rows.Err()
 }
 
 // loadIndexPartitionMetadata enriches the stable index list with Xugu's
 // partition scope and partition definitions. The generic DBX index payload
 // does not expose these Xugu-specific fields, so they remain internal and are
 // consumed by table DDL reconstruction only.
-func (s *server) loadIndexPartitionMetadata(schema, table string, indexes []indexInfo, strict bool) error {
+func (s *server) loadIndexPartitionMetadata(schema, table string, indexes []indexInfo) {
 	if len(indexes) == 0 {
-		return nil
+		return
 	}
 	byName := make(map[string]*indexInfo, len(indexes))
 	for i := range indexes {
@@ -3053,58 +2992,41 @@ func (s *server) loadIndexPartitionMetadata(schema, table string, indexes []inde
 
 	rows, err := s.queryRows(xuguTableCatalogQuery(xuguIndexPartitionAttributesSQL, schema, table), nil)
 	if err != nil {
-		return err
+		return
 	}
-	if err := func() error {
+	func() {
 		defer s.closeRows(rows)
-		loaded := make(map[string]bool, len(indexes))
 		for rows.Next() {
 			var name, local, partitionType, partitionCount, partitionKey any
 			var subpartitionType, subpartitionCount, subpartitionKey any
 			if err := rows.Scan(&name, &local, &partitionType, &partitionCount, &partitionKey,
 				&subpartitionType, &subpartitionCount, &subpartitionKey); err != nil {
-				return err
+				return
 			}
 			item := byName[xuguString(name)]
 			if item == nil {
 				continue
 			}
 			item.IsLocal = truthy(local)
-			if strict {
-				if err := item.ddl.local.Scan(local); err != nil {
-					return fmt.Errorf("cannot read locality for index %q on %s.%s: %w", item.Name, schema, table, err)
-				}
-				item.IsLocal = item.ddl.local.Bool
-			}
 			item.PartitionType = xuguInt(partitionType)
 			item.PartitionCount = xuguInt(partitionCount)
 			item.PartitionKey = xuguString(partitionKey)
 			item.SubpartitionType = xuguInt(subpartitionType)
 			item.SubpartitionCount = xuguInt(subpartitionCount)
 			item.SubpartitionKey = xuguString(subpartitionKey)
-			loaded[item.Name] = true
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if strict && len(loaded) != len(indexes) {
-			return fmt.Errorf("incomplete index attributes for %s.%s", schema, table)
-		}
-		return nil
-	}(); err != nil && strict {
-		return err
-	}
+	}()
 
 	rows, err = s.queryRows(xuguTableCatalogQuery(xuguIndexPartitionsSQL, schema, table), nil)
 	if err != nil {
-		return err
+		return
 	}
-	if err := func() error {
+	func() {
 		defer s.closeRows(rows)
 		for rows.Next() {
 			var name, position, partitionName, partitionValue any
 			if err := rows.Scan(&name, &position, &partitionName, &partitionValue); err != nil {
-				return err
+				return
 			}
 			if item := byName[xuguString(name)]; item != nil {
 				item.IndexPartitions = append(item.IndexPartitions, xuguPartitionInfo{
@@ -3113,20 +3035,17 @@ func (s *server) loadIndexPartitionMetadata(schema, table string, indexes []inde
 				item.PartitionRowsLoaded = true
 			}
 		}
-		return rows.Err()
-	}(); err != nil && strict {
-		return err
-	}
+	}()
 
 	rows, err = s.queryRows(xuguTableCatalogQuery(xuguIndexSubpartitionsSQL, schema, table), nil)
 	if err != nil {
-		return err
+		return
 	}
 	defer s.closeRows(rows)
 	for rows.Next() {
 		var name, position, partitionName, partitionValue any
 		if err := rows.Scan(&name, &position, &partitionName, &partitionValue); err != nil {
-			return err
+			return
 		}
 		if item := byName[xuguString(name)]; item != nil {
 			item.IndexSubpartitions = append(item.IndexSubpartitions, xuguPartitionInfo{
@@ -3134,17 +3053,14 @@ func (s *server) loadIndexPartitionMetadata(schema, table string, indexes []inde
 			})
 		}
 	}
-	return rows.Err()
 }
 
 func (s *server) listForeignKeys(schema, table string) ([]foreignKeyInfo, error) {
-	schema, table, err := s.resolveCatalogTableName(schema, table)
+	schema, err := s.normalizeSchema(schema)
 	if err != nil {
-		if isXuguMetadataUnavailableError(err) || isXuguTableNotFoundError(err) {
-			return []foreignKeyInfo{}, nil
-		}
 		return nil, err
 	}
+	table = strings.ToUpper(strings.TrimSpace(table))
 	constraints, err := s.tableForeignKeys(schema, table)
 	if err != nil {
 		if isXuguMetadataUnavailableError(err) {
@@ -3275,23 +3191,6 @@ func (s *server) listSubpartitions(schema, table string) ([]subpartitionInfo, er
 }
 
 func (s *server) getObjectSource(schema, name, objectType string) (map[string]any, error) {
-	if strings.EqualFold(strings.TrimSpace(objectType), "TABLE") {
-		candidates, err := s.catalogTableNameCandidates(xuguCatalogTableNameQuery(schema, name, false))
-		if err != nil {
-			return nil, err
-		}
-		if len(candidates) != 1 || candidates[0].Schema != schema || candidates[0].Table != name {
-			return nil, fmt.Errorf("exact table metadata unavailable or ambiguous: %s.%s", schema, name)
-		}
-		catalog, err := s.readTableDDLCatalog(schema, name, true)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"name": name, "object_type": "TABLE", "schema": schema,
-			"source": catalog.render(schema, name), "editable": false, "foreign_key_targets": catalog.foreignKeyTargets(),
-		}, nil
-	}
 	if strings.EqualFold(strings.TrimSpace(objectType), "JOB") {
 		result, err := s.getSchedulerJobSource(schema, name)
 		if err != nil && isXuguMetadataUnavailableError(err) {
@@ -3965,11 +3864,8 @@ func xuguCatalogTableNameQuery(schema, table string, caseInsensitive bool) strin
 // mixed-case catalog identifiers, so values are escaped as SQL literals only
 // after resolveCatalogTableName has located the intended catalog object.
 func xuguTableCatalogQuery(query, schema, table string) string {
-	parts := strings.SplitN(query, "?", 3)
-	if len(parts) != 3 {
-		return query
-	}
-	return parts[0] + quoteStringLiteral(schema) + parts[1] + quoteStringLiteral(table) + parts[2]
+	query = strings.Replace(query, "?", quoteStringLiteral(schema), 1)
+	return strings.Replace(query, "?", quoteStringLiteral(table), 1)
 }
 
 func (s *server) catalogTableNameCandidates(query string) ([]xuguCatalogTableName, error) {
@@ -4595,114 +4491,75 @@ WHERE s.DB_ID = CURRENT_DB_ID
 }
 
 func (s *server) buildTableDDL(schema, table string) (string, error) {
-	catalog, err := s.readTableDDLCatalog(schema, table, false)
+	columns, err := s.getColumns(schema, table)
 	if err != nil {
 		return "", err
 	}
-	return catalog.render(schema, table), nil
-}
-
-func (s *server) readTableDDLCatalog(schema, table string, strict bool) (xuguTableDDLCatalog, error) {
-	readColumns := s.getColumns
-	if strict {
-		readColumns = func(schema, table string) ([]columnInfo, error) {
-			return s.readTableColumns(schema, table, true)
-		}
-	}
-	columns, err := readColumns(schema, table)
-	if err != nil {
-		return xuguTableDDLCatalog{}, err
-	}
 	if len(columns) == 0 {
-		if strict {
-			return xuguTableDDLCatalog{}, fmt.Errorf("incomplete column metadata for %s.%s", schema, table)
-		}
-		return xuguTableDDLCatalog{}, fmt.Errorf("table not found: %s.%s", schema, table)
+		return "", fmt.Errorf("table not found: %s.%s", schema, table)
 	}
-	metadata, err := s.tableMetadata(schema, table, strict)
+	metadata, err := s.tableMetadata(schema, table)
 	if err != nil {
-		if strict || !isXuguMetadataAccessError(err) {
-			return xuguTableDDLCatalog{}, err
+		if !isXuguMetadataAccessError(err) {
+			return "", err
 		}
 		metadata = xuguTableMetadata{}
 	}
-	if strict && !metadata.Encrypted.Valid {
-		if err := s.confirmTableUnencrypted(schema, table); err != nil {
-			return xuguTableDDLCatalog{}, fmt.Errorf("cannot confirm encryption state for Xugu table %s.%s: %w", schema, table, err)
-		}
-		metadata.Encrypted = sql.NullBool{Valid: true}
-	}
-	identities, err := s.tableIdentities(schema, table, strict)
+	identities, err := s.tableIdentities(schema, table)
 	if err != nil {
-		if strict || !isXuguMetadataAccessError(err) {
-			return xuguTableDDLCatalog{}, err
+		if !isXuguMetadataAccessError(err) {
+			return "", err
 		}
 		identities = map[string]xuguIdentityInfo{}
 	}
-	constraints, err := s.readTableDDLConstraints(schema, table, strict)
+	constraints, err := s.tableConstraints(schema, table)
 	if err != nil {
-		return xuguTableDDLCatalog{}, err
+		if !isXuguMetadataAccessError(err) {
+			return "", err
+		}
+		constraints = []xuguConstraintInfo{}
+	}
+	foreignKeys, err := s.tableForeignKeys(schema, table)
+	if err != nil {
+		if !isXuguMetadataAccessError(err) {
+			return "", err
+		}
+		foreignKeys = []xuguConstraintInfo{}
 	}
 	partitions, err := s.tablePartitions(schema, table, false)
 	if err != nil {
-		if strict || !isXuguMetadataAccessError(err) {
-			return xuguTableDDLCatalog{}, err
+		if !isXuguMetadataAccessError(err) {
+			return "", err
 		}
 		partitions = []xuguPartitionInfo{}
 	}
 	subpartitions, err := s.tablePartitions(schema, table, true)
 	if err != nil {
-		if strict || !isXuguMetadataAccessError(err) {
-			return xuguTableDDLCatalog{}, err
+		if !isXuguMetadataAccessError(err) {
+			return "", err
 		}
 		subpartitions = []xuguPartitionInfo{}
 	}
-	catalog := xuguTableDDLCatalog{
-		columns: columns, metadata: metadata, identities: identities, constraints: constraints,
-		partitions: partitions, subpartitions: subpartitions,
-	}
-	if strict {
-		catalog.indexes, err = s.readTableIndexes(schema, table, true)
-		if err != nil {
-			return xuguTableDDLCatalog{}, err
-		}
-		if err := catalog.validate(schema, table); err != nil {
-			return xuguTableDDLCatalog{}, err
-		}
-	}
-	return catalog, nil
+	allConstraints := make([]xuguConstraintInfo, 0, len(constraints)+len(foreignKeys))
+	allConstraints = append(allConstraints, constraints...)
+	allConstraints = append(allConstraints, foreignKeys...)
+	return renderXuguTableDDL(schema, table, columns, metadata, identities, allConstraints, partitions, subpartitions), nil
 }
 
-func (s *server) tableMetadata(schema, table string, strict bool) (xuguTableMetadata, error) {
-	query := xuguTableMetadataSQL
-	if strict {
-		query = xuguStrictTableMetadataSQL
-	}
-	rows, err := s.queryRows(xuguTableCatalogQuery(query, schema, table), nil)
+func (s *server) tableMetadata(schema, table string) (xuguTableMetadata, error) {
+	rows, err := s.queryRows(xuguTableCatalogQuery(xuguTableMetadataSQL, schema, table), nil)
 	if err != nil {
 		return xuguTableMetadata{}, err
 	}
 	defer s.closeRows(rows)
 	var item xuguTableMetadata
 	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return item, err
-		}
-		if strict {
-			return item, fmt.Errorf("table properties unavailable: %s.%s", schema, table)
-		}
-		return item, nil
+		return item, rows.Err()
 	}
 	var tempType, onCommitDelete, pctFree, copyNum, partitionType, partitionCount, partitionKey any
-	var autoType, autoSpan, subpartitionType, subpartitionCount, subpartitionKey any
-	var comment sql.NullString
-	destinations := []any{&tempType, &onCommitDelete, &pctFree, &copyNum, &partitionType, &partitionCount, &partitionKey,
-		&autoType, &autoSpan, &subpartitionType, &subpartitionCount, &subpartitionKey, &comment}
-	if strict {
-		destinations = append(destinations, &item.Kind, &item.FieldCount, &item.Encrypted,
-			&item.SecurityPolicyID, &item.SecurityColumn, &item.SecurityColumnOpt)
-	}
-	if err := rows.Scan(destinations...); err != nil {
+	var autoType, autoSpan, subpartitionType, subpartitionCount, subpartitionKey, comment any
+	if err := rows.Scan(&tempType, &onCommitDelete, &pctFree, &copyNum, &partitionType, &partitionCount, &partitionKey,
+		&autoType, &autoSpan, &subpartitionType, &subpartitionCount, &subpartitionKey, &comment); err != nil {
 		return item, err
 	}
 	item.TempType = xuguInt(tempType)
@@ -4717,53 +4574,12 @@ func (s *server) tableMetadata(schema, table string, strict bool) (xuguTableMeta
 	item.SubpartitionType = xuguInt(subpartitionType)
 	item.SubpartitionCount = xuguInt(subpartitionCount)
 	item.SubpartitionKey = xuguString(subpartitionKey)
-	item.Comment = comment.String
+	item.Comment = xuguString(comment)
 	return item, rows.Err()
 }
 
-func (s *server) confirmTableUnencrypted(schema, table string) error {
-	rows, err := s.queryRows(xuguTableCatalogQuery(xuguTableEncryptionSQL, schema, table), nil)
-	if err != nil {
-		return err
-	}
-	defer s.closeRows(rows)
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return errors.New("table, owner or database encryption metadata is unavailable")
-	}
-	var catalogSchema, catalogTable string
-	var tableEncrypted, databaseEncryptionEnabled sql.NullBool
-	var tableKey, ownerKey, databaseKey sql.NullInt64
-	if err := rows.Scan(&catalogSchema, &catalogTable, &tableEncrypted, &tableKey, &ownerKey, &databaseKey, &databaseEncryptionEnabled); err != nil {
-		return err
-	}
-	if catalogSchema != schema || catalogTable != table || rows.Next() {
-		return errors.New("encryption metadata does not identify one exact table")
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	// A NULL table flag needs independent evidence at all three levels of Xugu TDE inheritance.
-	if tableEncrypted.Valid || !databaseEncryptionEnabled.Valid || databaseEncryptionEnabled.Bool {
-		return errors.New("encryption flags do not establish that the table is unencrypted")
-	}
-	for _, key := range []sql.NullInt64{tableKey, ownerKey, databaseKey} {
-		if !key.Valid || key.Int64 != 0 {
-			return errors.New("an encryption key is present or cannot be ruled out")
-		}
-	}
-	return nil
-}
-
-func (s *server) tableIdentities(schema, table string, strict bool) (map[string]xuguIdentityInfo, error) {
-	query := xuguTableIdentitySQL
-	if strict {
-		// Keep the serial column visible even when its sequence row is missing.
-		query = xuguStrictTableIdentitySQL
-	}
-	rows, err := s.queryRows(xuguTableCatalogQuery(query, schema, table), nil)
+func (s *server) tableIdentities(schema, table string) (map[string]xuguIdentityInfo, error) {
+	rows, err := s.queryRows(xuguTableCatalogQuery(xuguTableIdentitySQL, schema, table), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -4779,16 +4595,6 @@ func (s *server) tableIdentities(schema, table string, strict bool) (map[string]
 			Start:           int64(xuguInt(start)),
 			Step:            int64(xuguInt(step)),
 			SystemGenerated: truthy(systemGenerated),
-		}
-		if strict {
-			var first, increment sql.NullInt64
-			if item.Column == "" || systemGenerated == nil ||
-				first.Scan(start) != nil || !first.Valid ||
-				increment.Scan(step) != nil || !increment.Valid || increment.Int64 == 0 {
-				return nil, fmt.Errorf("incomplete identity metadata for column %q on %s.%s", item.Column, schema, table)
-			}
-			item.Start = first.Int64
-			item.Step = increment.Int64
 		}
 		result[item.Column] = item
 	}
@@ -4819,21 +4625,6 @@ func (s *server) tableForeignKeys(schema, table string) ([]xuguConstraintInfo, e
 	return s.readTableConstraints(xuguTableForeignKeysSQL, schema, table)
 }
 
-func (s *server) readTableDDLConstraints(schema, table string, strict bool) ([]xuguConstraintInfo, error) {
-	if strict {
-		return s.readTableConstraints(xuguStrictTableConstraintsSQL, schema, table)
-	}
-	constraints, err := s.tableConstraints(schema, table)
-	if err != nil && !isXuguMetadataAccessError(err) {
-		return nil, err
-	}
-	foreignKeys, err := s.tableForeignKeys(schema, table)
-	if err != nil && !isXuguMetadataAccessError(err) {
-		return nil, err
-	}
-	return append(constraints, foreignKeys...), nil
-}
-
 func (s *server) readTableConstraints(query, schema, table string) ([]xuguConstraintInfo, error) {
 	rows, err := s.queryRows(xuguTableCatalogQuery(query, schema, table), nil)
 	if err != nil {
@@ -4843,8 +4634,7 @@ func (s *server) readTableConstraints(query, schema, table string) ([]xuguConstr
 	var result []xuguConstraintInfo
 	for rows.Next() {
 		var item xuguConstraintInfo
-		var name, constraintType, definition any
-		var referenceSchema, referenceTable sql.NullString
+		var name, constraintType, definition, referenceSchema, referenceTable any
 		var matchType, updateAction, deleteAction, deferrable, initiallyDeferred, enabled, valid, systemGenerated any
 		if err := rows.Scan(&name, &constraintType, &definition, &referenceSchema, &referenceTable,
 			&matchType, &updateAction, &deleteAction, &deferrable, &initiallyDeferred, &enabled, &valid, &systemGenerated); err != nil {
@@ -4853,17 +4643,15 @@ func (s *server) readTableConstraints(query, schema, table string) ([]xuguConstr
 		item.Name = xuguString(name)
 		item.Type = xuguString(constraintType)
 		item.Definition = xuguString(definition)
-		item.ReferenceSchema = referenceSchema.String
-		item.ReferenceTable = referenceTable.String
+		item.ReferenceSchema = xuguString(referenceSchema)
+		item.ReferenceTable = xuguString(referenceTable)
 		item.MatchType = xuguString(matchType)
 		item.UpdateAction = xuguString(updateAction)
 		item.DeleteAction = xuguString(deleteAction)
 		item.Deferrable = truthy(deferrable)
 		item.InitiallyDeferred = truthy(initiallyDeferred)
 		item.Enabled = truthy(enabled)
-		item.EnableKnown = enabled != nil
 		item.Valid = truthy(valid)
-		item.ValidityKnown = valid != nil
 		item.SystemGenerated = truthy(systemGenerated)
 		result = append(result, item)
 	}
@@ -4882,19 +4670,15 @@ func (s *server) tablePartitions(schema, table string, subpartition bool) ([]xug
 	defer s.closeRows(rows)
 	var result []xuguPartitionInfo
 	for rows.Next() {
-		var position, name, value, state, ignored1, ignored2, ignored3, ignored4 any
-		var online sql.NullBool
+		var position, name, value, ignored1, ignored2, ignored3, ignored4, ignored5 any
 		if subpartition {
 			if err := rows.Scan(&position, &name, &value, &ignored1, &ignored2); err != nil {
 				return nil, err
 			}
-		} else if err := rows.Scan(&position, &name, &value, &state, &ignored1, &ignored2, &ignored3, &ignored4); err != nil {
+		} else if err := rows.Scan(&position, &name, &value, &ignored1, &ignored2, &ignored3, &ignored4, &ignored5); err != nil {
 			return nil, err
 		}
-		if err := online.Scan(state); err != nil {
-			online = sql.NullBool{}
-		}
-		result = append(result, xuguPartitionInfo{Name: xuguString(name), Value: xuguString(value), Online: online})
+		result = append(result, xuguPartitionInfo{Name: xuguString(name), Value: xuguString(value)})
 	}
 	return emptyIfNil(result), rows.Err()
 }
@@ -4975,11 +4759,7 @@ func renderXuguTableDDL(schema, table string, columns []columnInfo, metadata xug
 		item.WriteString("  ")
 		item.WriteString(quoteIdentifier(column.Name))
 		item.WriteByte(' ')
-		if column.ddl != nil && column.ddl.sqlType != "" {
-			item.WriteString(column.ddl.sqlType)
-		} else {
-			item.WriteString(columnTypeDDL(column))
-		}
+		item.WriteString(columnTypeDDL(column))
 		if identity, ok := identities[column.Name]; ok {
 			item.WriteString(fmt.Sprintf(" IDENTITY(%d,%d)", identity.Start, identity.Step))
 		}
@@ -5000,9 +4780,9 @@ func renderXuguTableDDL(schema, table string, columns []columnInfo, metadata xug
 		if !column.IsNullable {
 			item.WriteString(" NOT NULL")
 		}
-		if column.Comment != nil && *column.Comment != "" {
+		if column.Comment != nil && strings.TrimSpace(*column.Comment) != "" {
 			item.WriteString(" COMMENT ")
-			item.WriteString(quoteStringLiteral(*column.Comment))
+			item.WriteString(quoteStringLiteral(strings.TrimSpace(*column.Comment)))
 		}
 		items = append(items, item.String())
 	}
@@ -5055,9 +4835,9 @@ func renderXuguTableDDL(schema, table string, columns []columnInfo, metadata xug
 	if metadata.CopyNum > 0 {
 		builder.WriteString(fmt.Sprintf(" COPY NUMBER %d", metadata.CopyNum))
 	}
-	if metadata.Comment != "" {
+	if strings.TrimSpace(metadata.Comment) != "" {
 		builder.WriteString("\nCOMMENT ")
-		builder.WriteString(quoteStringLiteral(metadata.Comment))
+		builder.WriteString(quoteStringLiteral(strings.TrimSpace(metadata.Comment)))
 	}
 	for _, constraint := range deferredPrimaryKeys {
 		if item := renderXuguConstraintAlterDDL(schema, table, constraint); item != "" {
@@ -5199,47 +4979,6 @@ func renderXuguForeignKeyAlterDDL(schema, table string, constraint xuguConstrain
 		builder.WriteString(" NOT DEFERRABLE")
 	}
 	return builder.String()
-}
-
-func hasCompleteXuguTablePartitions(metadata xuguTableMetadata, partitions, subpartitions []xuguPartitionInfo) bool {
-	return (metadata.SubpartitionType == 0 || metadata.PartitionType != 0) &&
-		(metadata.AutoPartitionType == 0 ||
-			(metadata.PartitionType != 0 && xuguAutoPartitionInterval(metadata.AutoPartitionType, metadata.AutoPartitionSpan) != "")) &&
-		hasCompleteXuguPartitionLevel(metadata.PartitionType, metadata.PartitionKey, metadata.PartitionCount, partitions) &&
-		hasCompleteXuguPartitionLevel(metadata.SubpartitionType, metadata.SubpartitionKey, metadata.SubpartitionCount, subpartitions)
-}
-
-func hasCompleteXuguIndexPartitions(index indexInfo) bool {
-	if index.IsLocal {
-		return true
-	}
-	if index.PartitionType == 0 {
-		return index.SubpartitionType == 0 && !index.PartitionRowsLoaded && len(index.IndexSubpartitions) == 0
-	}
-	return index.PartitionRowsLoaded &&
-		hasCompleteXuguPartitionLevel(index.PartitionType, index.PartitionKey, index.PartitionCount, index.IndexPartitions) &&
-		hasCompleteXuguPartitionLevel(index.SubpartitionType, index.SubpartitionKey, index.SubpartitionCount, index.IndexSubpartitions)
-}
-
-func hasCompleteXuguPartitionLevel(kind int, key string, count int, partitions []xuguPartitionInfo) bool {
-	if kind == 0 {
-		return key == ""
-	}
-	if _, complete := splitXuguDDLFragments(key); xuguPartitionType(kind) == "" || !complete {
-		return false
-	}
-	if kind == 3 {
-		return count > 0
-	}
-	if len(partitions) == 0 || len(partitions) < count {
-		return false
-	}
-	for _, partition := range partitions {
-		if _, complete := splitXuguDDLFragments(partition.Value); strings.TrimSpace(partition.Name) == "" || !complete {
-			return false
-		}
-	}
-	return true
 }
 
 func renderXuguPartitionDDL(metadata xuguTableMetadata, partitions, subpartitions []xuguPartitionInfo) string {
@@ -5458,10 +5197,6 @@ func (s *server) appendTableIndexDDL(schema, table, ddl string) string {
 	if constraints, cerr := s.tableConstraints(schema, table); cerr == nil {
 		uniqueConstraintColumns = uniqueKeyColumnSets(constraints)
 	}
-	return renderXuguTableIndexDDL(schema, table, ddl, indexes, uniqueConstraintColumns)
-}
-
-func renderXuguTableIndexDDL(schema, table, ddl string, indexes []indexInfo, uniqueConstraintColumns [][]string) string {
 	var builder strings.Builder
 	for _, index := range indexes {
 		if shouldSkipIndexForTableDDL(index, uniqueConstraintColumns) {
@@ -5973,38 +5708,6 @@ func parseForeignKeyColumns(define string) ([]string, []string) {
 		return columns, nil
 	}
 	return parseIdentifierList(groups[0]), parseIdentifierList(groups[1])
-}
-
-func hasCompleteXuguForeignKeyColumns(definition string) bool {
-	// A single group of quoted columns cannot tell us which columns belong
-	// to the referenced table. The legacy browse fallback guesses the split.
-	groups := xuguParenthesizedGroups(definition)
-	if len(groups) != 2 {
-		return false
-	}
-	remaining, found := strings.CutPrefix(strings.TrimSpace(definition), "("+groups[0]+")")
-	if !found || strings.TrimSpace(remaining) != "("+groups[1]+")" {
-		return false
-	}
-	local, referenced := splitXuguTopLevel(groups[0], ','), splitXuguTopLevel(groups[1], ',')
-	if len(local) != len(referenced) {
-		return false
-	}
-	for _, columns := range [][]string{local, referenced} {
-		for _, column := range columns {
-			column = strings.TrimSpace(column)
-			if identifier, quoted := unquoteXuguIdentifier(column); quoted {
-				if identifier == "" {
-					return false
-				}
-			} else if column == "" || strings.IndexFunc(column, func(value rune) bool {
-				return !isSQLIdentifierContinuation(value)
-			}) >= 0 {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func parseIdentifierList(value string) []string {

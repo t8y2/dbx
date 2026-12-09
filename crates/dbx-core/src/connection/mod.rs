@@ -1569,6 +1569,9 @@ pub fn sqlserver_legacy_agent_config(config: &ConnectionConfig) -> ConnectionCon
     let mut legacy_config = config.clone();
     legacy_config.driver_profile = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE.to_string());
     legacy_config.driver_label = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL.to_string());
+    // The agent only runs the init batches carried by this config, so it needs
+    // the same session options the native driver applies (error 1934 on 2008).
+    legacy_config.init_script = Some(db::sqlserver::sqlserver_session_init_script(config.init_script.as_deref()));
     legacy_config
 }
 
@@ -1636,6 +1639,9 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
+                if db::mysql::is_mysql_password_expired_error(&err) {
+                    return Err(err);
+                }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
                     log::info!(
@@ -1687,6 +1693,9 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
+            if db::mysql::is_mysql_password_expired_error(&err) {
+                return Err(err);
+            }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
                 log::info!(
@@ -2661,18 +2670,21 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        self.http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(ConnectionTestResult::success("Connection successful"))
     }
 
@@ -2704,18 +2716,22 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        let client = self
+            .http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(PoolKind::SqlServer(Arc::new(tokio::sync::Mutex::new(client))))
     }
 
@@ -4562,7 +4578,9 @@ impl AppState {
             }
             #[cfg(feature = "mq-admin")]
             DatabaseType::Mqtt => {
-                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&config)?;
+                let mut mqtt_source = config.clone();
+                self.hydrate_persisted_mqtt_saved_topics(&mut mqtt_source).await?;
+                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&mqtt_source)?;
                 let client = crate::mqtt::client::MqttClient::connect(mqtt_config).await?;
                 PoolKind::Mqtt(client)
             }
@@ -4814,6 +4832,59 @@ impl AppState {
         )
         .await;
         result.map(|_| "SSH tunnel connection successful".to_string())
+    }
+
+    /// Resets an expired MySQL account password using a single non-pooled sandbox
+    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
+    /// connection's configured transport layers, then cleans up any temporary
+    /// tunnel immediately.
+    pub async fn change_expired_mysql_password(
+        &self,
+        config: &ConnectionConfig,
+        new_password: &str,
+        credential_owner: Option<&str>,
+    ) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mysql {
+            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        }
+        if new_password.is_empty() {
+            return Err("New password cannot be empty".to_string());
+        }
+
+        let mut effective_config = config.clone();
+        if effective_config.password.is_empty() && !effective_config.save_password {
+            if let Some(session_password) =
+                self.session_credentials.get(credential_owner.unwrap_or(""), &effective_config.id)
+            {
+                effective_config.password = session_password;
+            }
+        }
+
+        let has_transport_layers = effective_config.has_effective_transport_layers();
+        let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
+        let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
+        let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let result = async {
+            let endpoint = prepared.endpoint?;
+            let (host, port) = (endpoint.host, endpoint.port);
+            let url = connection_url_for_endpoint(&effective_config, &host, port);
+            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+            let old_password = Some(effective_config.password.as_str());
+            db::mysql::change_expired_password(
+                &url,
+                Some(&effective_config.ca_cert_path),
+                old_password,
+                new_password,
+                connect_timeout,
+            )
+            .await
+        }
+        .await;
+
+        if has_transport_layers {
+            self.reset_connection_transport_for_config(connection_id, &effective_config).await;
+        }
+        result
     }
 
     pub async fn connection_host_port(
@@ -7436,6 +7507,22 @@ impl AppState {
         Ok(())
     }
 
+    /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
+    /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
+    /// never loses saved subscriptions or resurrects deleted ones.
+    pub async fn hydrate_persisted_mqtt_saved_topics(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mqtt {
+            return Ok(());
+        }
+        let Some(saved_topics) = self.storage.load_connection_mqtt_saved_topics(&config.id).await? else {
+            return Ok(());
+        };
+        if let Some(external_object) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external_object.insert("savedTopics".to_string(), saved_topics);
+        }
+        Ok(())
+    }
+
     pub async fn reset_connection_transport(&self, connection_id: &str) {
         if let Err(error) = self.reset_connection_transport_checked(connection_id).await {
             log::warn!("Transport reset is waiting for original debugger cleanup: {error}");
@@ -9085,6 +9172,16 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
+fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Mqtt {
+        return;
+    }
+    if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+        external.remove("savedTopics");
+        external.remove("saved_topics");
+    }
+}
+
 /// 两个运行态连接配置是否视为同一连接（用于决定是否销毁连接池）。
 ///
 /// 忽略展示配置与 no-save 连接的临时密码，包括 RocketMQ auth.password。
@@ -9097,6 +9194,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9158,6 +9257,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.production_databases.clear();
         config.database_info = None;
 
+        strip_mqtt_saved_topics(&mut config);
         if config.db_type == DatabaseType::Nacos {
             if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
                 external.remove("managedNamespaces");
@@ -10103,6 +10203,89 @@ mod tests {
     }
 
     #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+    }
+
+    #[test]
     fn connection_configs_pool_equivalent_detects_saved_password_change() {
         let mut a = mysql_config(None);
         a.save_password = true;
@@ -10524,6 +10707,22 @@ mod tests {
         assert_eq!(legacy.driver_profile.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE));
         assert_eq!(legacy.driver_label.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL));
         assert!(sqlserver_uses_legacy_driver(&legacy));
+    }
+
+    #[test]
+    fn sqlserver_legacy_agent_config_carries_session_options_before_user_script() {
+        let mut config = mysql_config(Some("master"));
+        config.db_type = DatabaseType::SqlServer;
+        config.init_script = Some("SET LANGUAGE us_english;".to_string());
+
+        let legacy = sqlserver_legacy_agent_config(&config);
+        let script = legacy.init_script.as_deref().unwrap_or_default();
+
+        assert!(script.contains("SET ARITHABORT ON;"), "{script}");
+        assert!(script.contains("SET CONCAT_NULL_YIELDS_NULL ON;"), "{script}");
+        assert!(script.ends_with("SET LANGUAGE us_english;"), "user script must run last: {script}");
+        // The user's own connection config is not mutated.
+        assert_eq!(config.init_script.as_deref(), Some("SET LANGUAGE us_english;"));
     }
 
     #[test]

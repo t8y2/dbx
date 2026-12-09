@@ -9,6 +9,11 @@ overrides:
   '@lezer/common': 1.5.5
   '@codemirror/view': 6.43.0
 
+patchedDependencies:
+  '@codemirror/lang-sql@6.10.0':
+    hash: 4e50e9daa17fb62aea661ed41d8846dc3a8d246edf244dc51f65754d348bd08b
+    path: patches/codemirror-lang-sql-6.10.0.patch
+
 importers:
 
   .:
@@ -29,8 +34,8 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
       '@codemirror/lang-sql':
-        specifier: ^6.10.0
-        version: 6.10.0
+        specifier: 6.10.0
+        version: 6.10.0(patch_hash=4e50e9daa17fb62aea661ed41d8846dc3a8d246edf244dc51f65754d348bd08b)
       '@codemirror/lang-xml':
         specifier: ^6.1.0
         version: 6.1.0
@@ -309,23 +314,23 @@ importers:
   packages/cli:
     optionalDependencies:
       '@dbx-app/cli-darwin-arm64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-darwin-arm64
       '@dbx-app/cli-darwin-x64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-darwin-x64
       '@dbx-app/cli-linux-arm64-gnu':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-linux-arm64-gnu
       '@dbx-app/cli-linux-x64-gnu':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-linux-x64-gnu
       '@dbx-app/cli-win32-arm64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-win32-arm64
       '@dbx-app/cli-win32-x64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../cli-win32-x64
 
   packages/cli-darwin-arm64: {}
 
@@ -357,23 +362,23 @@ importers:
         version: 4.1.12(@types/node@22.20.5)(@vitest/coverage-v8@4.1.12)(happy-dom@20.10.6)(vite@8.3.5(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(stylus@0.57.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       '@dbx-app/mcp-darwin-arm64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-darwin-arm64
       '@dbx-app/mcp-darwin-x64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-darwin-x64
       '@dbx-app/mcp-linux-arm64-gnu':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-linux-arm64-gnu
       '@dbx-app/mcp-linux-x64-gnu':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-linux-x64-gnu
       '@dbx-app/mcp-win32-arm64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-win32-arm64
       '@dbx-app/mcp-win32-x64':
-        specifier: 0.4.148
-        version: 0.4.148
+        specifier: 0.4.150
+        version: link:../mcp-win32-x64
 
   packages/mcp-win32-arm64: {}
 
@@ -4151,7 +4156,7 @@ snapshots:
       '@codemirror/language': 6.13.1
       '@lezer/json': 1.0.3
 
-  '@codemirror/lang-sql@6.10.0':
+  '@codemirror/lang-sql@6.10.0(patch_hash=4e50e9daa17fb62aea661ed41d8846dc3a8d246edf244dc51f65754d348bd08b)':
     dependencies:
       '@codemirror/autocomplete': 6.20.4
       '@codemirror/language': 6.13.1

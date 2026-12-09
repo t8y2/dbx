@@ -5,6 +5,10 @@ type CellValue = string | number | boolean | null;
 export const DATA_GRID_COL_MIN_WIDTH = 60;
 export const DATA_GRID_COL_MAX_WIDTH = 400;
 export const DATA_GRID_COL_AUTO_FIT_MAX_WIDTH = 1200;
+
+export function isDataGridExplicitColumnWidth(width: number): boolean {
+  return Number.isInteger(width) && width >= DATA_GRID_COL_MIN_WIDTH && width <= DATA_GRID_COL_AUTO_FIT_MAX_WIDTH;
+}
 export const DATA_GRID_HEADER_MAX_WIDTH = 500;
 export const DATA_GRID_CHAR_WIDTH = 8;
 export const DATA_GRID_HEADER_CONTROL_WIDTH = 80;

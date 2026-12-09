@@ -3,6 +3,7 @@ import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptio
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
+import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "cypher" | "generic";
@@ -444,45 +445,55 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
 // swallows the rest of the script into it, which then collapses routine indentation,
 // inserts blank lines between statements and even splits `IF ... THEN` (issue #16497).
 //
-// Each directive block is swapped for a plain placeholder statement before formatting
-// and restored byte-for-byte afterwards, so the routine body never reaches the lexer.
+// Each directive block is swapped for a placeholder before formatting and restored
+// byte-for-byte afterwards, so the routine body never reaches the lexer.
+//
+// The directive positions come from `splitSqlStatementRanges`, which already skips
+// comments and string literals and matches the keyword case-insensitively: a raw line
+// regex would take a `DELIMITER ;` inside a block comment or a literal for the block
+// terminator. The placeholder is a block comment so a keyword-case setting cannot
+// rewrite it before the restore step runs.
 function protectMysqlDelimiterBlocks(sql: string, dialect: SqlFormatDialect): { sql: string; blocks: string[]; namespace: number } {
   if (dialect !== "mysql" && dialect !== "generic") return { sql, blocks: [], namespace: 0 };
-  const directive = /^[ \t]*DELIMITER[ \t]+(\S+)[ \t]*$/m;
-  if (!directive.test(sql)) return { sql, blocks: [], namespace: 0 };
+
+  const commands: MysqlDelimiterCommand[] = [];
+  const statements = splitSqlStatementRanges(sql, "mysql", undefined, commands);
+  if (commands.length === 0) return { sql, blocks: [], namespace: 0 };
 
   let namespace = 0;
   while (sql.includes(`__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_`)) namespace += 1;
 
+  // Each opening directive runs to the next `DELIMITER ;`; the statements in between
+  // are the routine body. Without a closing directive the block ends with its statement.
   const blocks: string[] = [];
   let result = "";
-  let index = 0;
-  while (index < sql.length) {
-    // Only a directive that owns its whole line opens a block.
-    if (index === 0 || sql[index - 1] === "\n") {
-      const rest = sql.slice(index);
-      const match = directive.exec(rest);
-      if (match && rest.startsWith(match[0])) {
-        const bodyStart = index + match[0].length;
-        // The block ends at the terminating `DELIMITER ;` line, if the author wrote one.
-        const afterBody = sql.slice(bodyStart);
-        const closingMatch = /^[ \t]*DELIMITER[ \t]+;[ \t]*$/m.exec(afterBody);
-        const bodyEnd = closingMatch ? bodyStart + closingMatch.index + closingMatch[0].length : sql.length;
-        blocks.push(sql.slice(index, bodyEnd));
-        result += `SELECT __DBX_MYSQL_DELIMITER_BLOCK_${namespace}_${blocks.length - 1}__;`;
-        index = bodyEnd;
-        continue;
+  let cursor = 0;
+  for (let index = 0; index < commands.length; index += 1) {
+    const start = commands[index];
+    if (start.delimiter === ";") continue;
+    let closeIndex = -1;
+    for (let next = index + 1; next < commands.length; next += 1) {
+      if (commands[next].delimiter === ";") {
+        closeIndex = next;
+        break;
       }
     }
-    result += sql[index];
-    index += 1;
+    const statement = statements.find((candidate) => candidate.from >= start.to);
+    const end = closeIndex >= 0 ? commands[closeIndex].to : (statement?.to ?? sql.length);
+    result += sql.slice(cursor, start.from);
+    result += `/*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_${blocks.length}__*/`;
+    blocks.push(sql.slice(start.from, end));
+    cursor = end;
+    if (closeIndex >= 0) index = closeIndex;
   }
+  if (blocks.length === 0) return { sql, blocks: [], namespace: 0 };
+  result += sql.slice(cursor);
   return { sql: result, blocks, namespace };
 }
 
 function restoreMysqlDelimiterBlocks(sql: string, blocks: readonly string[], namespace: number): string {
   if (blocks.length === 0) return sql;
-  return sql.replace(new RegExp(`SELECT\\s+__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_(\\d+)__\\s*;`, "g"), (match, index) => blocks[Number(index)] ?? match);
+  return sql.replace(new RegExp(`/\\*\\s*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_(\\d+)__\\s*\\*/`, "g"), (match, index) => blocks[Number(index)] ?? match);
 }
 
 // Doris range partitions list their bounds as bracketed tuple lists, e.g.

@@ -1210,6 +1210,54 @@ describe("MySQL DELIMITER blocks (#16497)", () => {
     }
   });
 
+  // Review feedback on #16506: the first version matched the directive with a raw line
+  // regex, so it was case-sensitive, took a `DELIMITER ;` written inside a comment or a
+  // literal for the block terminator, and used a `SELECT` placeholder that a lower-case
+  // keyword setting rewrote before the restore step.
+  it("recognises the directive whatever the keyword case", async () => {
+    for (const [open, close] of [
+      ["DELIMITER $$", "DELIMITER ;"],
+      ["delimiter $$", "delimiter ;"],
+      ["delimiter $$", "DELIMITER ;"],
+      ["DELIMITER $$", "delimiter ;"],
+    ]) {
+      const sql = [open, "CREATE PROCEDURE p()", "BEGIN", "SELECT 1;", "END$$", close].join("\n");
+      const formatted = await formatSqlText(sql, "mysql");
+      expect(formatted).toContain("END$$");
+      expect(formatted).toContain("CREATE PROCEDURE p()");
+      expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+    }
+  });
+
+  it("keeps the body when keywords are lower-cased", async () => {
+    const formatted = await formatSqlText(routine, "mysql", { keywordCase: "lower" });
+    // The placeholder must never survive into the output.
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+    expect(formatted).toContain("CREATE PROCEDURE p()");
+    expect(formatted).toContain("SELECT 1;");
+    expect(formatted).toContain("END$$");
+    expect(formatted).toContain("DELIMITER ;");
+  });
+
+  it("ignores a closing directive written inside a block comment", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "/*", "DELIMITER ;", "*/", "SELECT 1;", "END$$", "DELIMITER ;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    // The comment stays intact instead of being read as the block terminator.
+    expect(formatted).toContain("/*");
+    expect(formatted).toContain("*/");
+    expect(formatted).toContain("SELECT 1;");
+    expect(formatted).toContain("END$$");
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+  });
+
+  it("ignores a closing directive written inside a string literal", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "SELECT 'DELIMITER ;';", "END$$", "DELIMITER ;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    expect(formatted).toContain("SELECT 'DELIMITER ;';");
+    expect(formatted).toContain("END$$");
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+  });
+
   it("leaves Oracle routine formatting untouched", async () => {
     const sql = ["CREATE OR REPLACE PROCEDURE p AS", "BEGIN", "IF 1=1 THEN", "SELECT 3;", "END IF;", "END;"].join("\n");
     const formatted = await formatSqlText(sql, "oracle");

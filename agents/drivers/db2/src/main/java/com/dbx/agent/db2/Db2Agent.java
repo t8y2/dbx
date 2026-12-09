@@ -50,6 +50,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
     }
 
     @Override
+    public boolean usesSessionSchemaTemporaryTables() {
+        return true;
+    }
+
+    @Override
     public String setSchemaSQL(String schema) {
         return "SET SCHEMA " + JdbcIdentifiers.INSTANCE.doubleQuote(schema);
     }

@@ -56,7 +56,6 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import LightDropdown from "@/components/ui/LightDropdown.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
@@ -1103,35 +1102,6 @@ function updateTableSearchLocal(value: boolean) {
   updateTableSearchQuery(tableSearchValue.value);
 }
 
-const tableSearchMatchMode = computed<"fuzzy" | "contains" | "exact">(() => {
-  const mode = settingsStore.editorSettings.sidebarSearchMatchMode;
-  return mode === "contains" || mode === "exact" ? mode : "fuzzy";
-});
-
-const tableSearchMatchModeItems = computed(() =>
-  (["fuzzy", "contains", "exact"] as const).map((mode, index) => ({
-    value: mode,
-    label: t(mode === "fuzzy" ? "sidebar.searchMatchModeFuzzy" : mode === "exact" ? "sidebar.searchMatchModeExact" : "sidebar.searchMatchModeContains"),
-    groupLabel: index === 0 ? t("sidebar.searchMatchMode") : undefined,
-    tooltip: t(mode === "exact" ? "sidebar.searchMatchModeExact" : "sidebar.searchMatchModeTooltip"),
-    role: "menuitemradio" as const,
-  })),
-);
-
-const tableSearchMatchModeGlyph = computed(() => (tableSearchMatchMode.value === "contains" ? "ab" : tableSearchMatchMode.value === "exact" ? "=" : "~"));
-
-const tableSearchMatchModeLabel = computed(() => {
-  const mode = tableSearchMatchMode.value;
-  return t(mode === "fuzzy" ? "sidebar.searchMatchModeFuzzy" : mode === "exact" ? "sidebar.searchMatchModeExact" : "sidebar.searchMatchModeContains");
-});
-
-const tableSearchMatchModeTooltip = computed(() => t("sidebar.tableSearchMatchModeTooltip", { mode: tableSearchMatchModeLabel.value }));
-
-function updateTableSearchMatchMode(value: string) {
-  const mode = value === "contains" || value === "exact" ? value : "fuzzy";
-  settingsStore.updateEditorSettings({ sidebarSearchMatchMode: mode });
-}
-
 function refreshTableSearchIndex() {
   const parentId = tableSearchParentId.value;
   if (parentId) sidebarTreeContext?.refreshTableSearchIndex?.(parentId);
@@ -1142,10 +1112,6 @@ function clearTableSearchQuery() {
 }
 
 function onTableSearchControlKeydown(event: KeyboardEvent) {
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (target?.getAttribute("aria-haspopup") === "menu" && target.getAttribute("aria-expanded") === "true" && (event.key === "Escape" || event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End")) {
-    return;
-  }
   if (isFocusSearchShortcut(event, settingsStore.editorSettings.shortcuts)) {
     event.preventDefault();
     const control = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
@@ -1744,52 +1710,23 @@ function onKeydown(event: KeyboardEvent) {
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          class="w-full rounded border pl-7 text-xs shadow-none focus-visible:ring-1"
-          :class="[isCompactSidebar ? 'h-5' : 'h-6', node.indexSearchOnly ? 'pr-6' : tableSearchValue ? 'pr-12' : 'pr-7']"
+          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1"
+          :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
           :placeholder="t(node.label)"
           :aria-label="t(node.label)"
           :data-sidebar-table-search-parent-id="tableSearchParentId"
           @update:model-value="updateTableSearchQuery"
         />
-        <div class="absolute inset-y-0 right-1 flex items-center gap-0.5">
-          <button
-            v-if="tableSearchValue"
-            type="button"
-            class="flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-            :aria-label="t(node.indexSearchOnly ? 'sidebar.clearIndexSearch' : 'sidebar.clearTableSearch')"
-            @click.stop="clearTableSearchQuery"
-          >
-            <X class="h-3 w-3" />
-          </button>
-          <LightTooltip v-if="!node.indexSearchOnly" :text="tableSearchMatchModeTooltip" side="top" :delay="300">
-            <span class="inline-flex" data-sidebar-table-search-match-mode :data-match-mode="tableSearchMatchMode">
-              <LightDropdown
-                :model-value="tableSearchMatchMode"
-                :items="tableSearchMatchModeItems"
-                :aria-label="tableSearchMatchModeTooltip"
-                :trigger-class="
-                  [
-                    'flex h-4 min-w-4 items-center justify-center rounded px-1 font-mono text-[10px] leading-none transition-colors hover:bg-muted hover:text-foreground',
-                    tableSearchMatchMode !== 'fuzzy' ? 'bg-primary/15 font-semibold text-primary hover:bg-primary/20 hover:text-primary' : 'text-muted-foreground',
-                  ].join(' ')
-                "
-                content-class="w-max min-w-0"
-                selected-item-class="bg-primary/10 text-primary"
-                selected-check-class="text-primary"
-                :show-trigger-label="false"
-                :show-chevron="false"
-                :match-trigger-width="false"
-                align="end"
-                @update:model-value="updateTableSearchMatchMode"
-              >
-                <template #trigger-icon>
-                  <span data-sidebar-table-search-match-mode-glyph aria-hidden="true">{{ tableSearchMatchModeGlyph }}</span>
-                </template>
-              </LightDropdown>
-            </span>
-          </LightTooltip>
-        </div>
+        <button
+          v-if="tableSearchValue"
+          type="button"
+          class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          :aria-label="t(node.indexSearchOnly ? 'sidebar.clearIndexSearch' : 'sidebar.clearTableSearch')"
+          @click.stop="clearTableSearchQuery"
+        >
+          <X class="h-3 w-3" />
+        </button>
       </div>
       <LightTooltip v-if="!node.indexSearchOnly" :text="t('sidebar.localTableSearchTooltip')" side="top" :delay="300">
         <Switch size="sm" :model-value="settingsStore.editorSettings.sidebarTableSearchLocal" :aria-label="t('sidebar.localTableSearch')" @update:model-value="updateTableSearchLocal(Boolean($event))" />

@@ -10751,9 +10751,15 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
-    blockDdlExecution: "Restreindre l’exécution DDL",
-    blockDdlExecutionDescription: "Si activé, bloque les instructions DDL telles que CREATE, ALTER, DROP, TRUNCATE et RENAME avant l’exécution afin d’éviter toute modification de schéma non approuvée.",
-    ddlExecutionBlocked: "L’exécution DDL est restreinte. Instruction {operation} bloquée. Désactivez « Restreindre l’exécution DDL » dans Paramètres → Éditeur si vous devez l’exécuter.",
+    dangerousOperationProtection: "Garde-fous d’opérations dangereuses (côté client)",
+    blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",
+    blockDdlExecutionDescription:
+      "Si activé, bloque les instructions DDL telles que CREATE, ALTER, DROP, TRUNCATE et RENAME avant exécution dans l’éditeur SQL, l’exécution multi-bases, l’exécution automatique IA et l’enregistrement de l’éditeur de structure de table pour éviter toute modification accidentelle de schéma.",
+    blockDdlExecutionScopeHint:
+      "Portée : Garde-fou côté client uniquement contre les erreurs accidentelles. Ne couvre pas l’exécution/l’importation de fichiers SQL, le transfert de données, les API de connexion backend ni MCP, et ne remplace ni les politiques d’approbation ni les droits du compte de base de données.",
+    ddlExecutionBlockedTitle: "Exécution DDL interactive bloquée",
+    ddlExecutionBlocked: "« Bloquer l’exécution DDL interactive (anti-erreur) » est activé et a bloqué l’instruction {operation}. Pour continuer, désactivez ce garde-fou dans Paramètres → Éditeur.",
+    openEditorSettings: "Ouvrir les paramètres de l’éditeur",
     continueOnErrorOnBatch: "Continuer en cas d’erreur",
     continueOnErrorOnBatchDescription: "Si activé, l’exécution de plusieurs instructions se poursuit après une erreur au lieu de s’arrêter au premier échec.",
     confirmUnsavedSqlClose: "Confirmer avant de fermer du SQL non enregistré",

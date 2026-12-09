@@ -10443,9 +10443,15 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Al activarse, el editor informa de problemas semánticos como tablas y columnas desconocidas. Desactívalo para reducir el análisis y las comprobaciones de metadatos en SQL grandes.",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",
-    blockDdlExecution: "Restringir ejecución de DDL",
-    blockDdlExecutionDescription: "Cuando está activado, bloquea sentencias DDL como CREATE, ALTER, DROP, TRUNCATE y RENAME antes de ejecutarse para evitar cambios de esquema sin aprobación.",
-    ddlExecutionBlocked: "La ejecución de DDL está restringida. Se bloqueó la sentencia {operation}. Desactiva «Restringir ejecución de DDL» en Configuración → Editor si necesitas ejecutarla.",
+    dangerousOperationProtection: "Protecciones contra operaciones peligrosas (cliente)",
+    blockDdlExecution: "Bloquear ejecución interactiva de DDL (protección contra errores)",
+    blockDdlExecutionDescription:
+      "Cuando está activado, bloquea sentencias DDL como CREATE, ALTER, DROP, TRUNCATE y RENAME antes de ejecutarse en el editor SQL, la ejecución multibase de datos, la ejecución automática de IA y al guardar en el editor de estructura de tablas para evitar cambios accidentales de esquema.",
+    blockDdlExecutionScopeHint:
+      "Alcance: Solo es una protección del lado del cliente contra errores accidentales. No cubre la ejecución/importación de archivos SQL, la transferencia de datos, las API de conexión del backend ni MCP, ni reemplaza políticas de aprobación o permisos de cuentas de base de datos.",
+    ddlExecutionBlockedTitle: "Ejecución interactiva de DDL bloqueada",
+    ddlExecutionBlocked: "«Bloquear ejecución interactiva de DDL (protección contra errores)» está activado y bloqueó la sentencia {operation}. Para continuar, desactiva esta protección en Configuración → Editor.",
+    openEditorSettings: "Abrir configuración del editor",
     continueOnErrorOnBatch: "Continuar en error",
     continueOnErrorOnBatchDescription: "Cuando está habilitado, la ejecución de múltiples sentencias continúa después de un error en lugar de detenerse en el primer fallo.",
     confirmUnsavedSqlClose: "Confirmar antes de cerrar SQL sin guardar",

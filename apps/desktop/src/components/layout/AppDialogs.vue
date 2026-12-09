@@ -27,6 +27,7 @@ const ConfigConnectionSelectDialog = defineAsyncComponent(() => import("@/compon
 const DatabaseSearchDialog = defineAsyncComponent(() => import("@/components/search/DatabaseSearchDialog.vue"));
 const SshHostKeyPromptDialog = defineAsyncComponent(() => import("@/components/ssh/SshHostKeyPromptDialog.vue"));
 const ConnectionPasswordPromptDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionPasswordPromptDialog.vue"));
+const ExpiredPasswordDialog = defineAsyncComponent(() => import("@/components/connection/ExpiredPasswordDialog.vue"));
 const DatabaseExportDialog = defineAsyncComponent(() => import("@/components/export/DatabaseExportDialog.vue"));
 const DataGenerateDialog = defineAsyncComponent(() => import("@/components/generate/DataGenerateDialog.vue"));
 const PlDebugRecoveryDialog = defineAsyncComponent(() => import("@/components/debug/PlDebugRecoveryDialog.vue"));
@@ -423,4 +424,5 @@ watch(
   </Dialog>
   <SshHostKeyPromptDialog />
   <ConnectionPasswordPromptDialog />
+  <ExpiredPasswordDialog />
 </template>

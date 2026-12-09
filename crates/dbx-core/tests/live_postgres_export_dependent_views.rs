@@ -139,7 +139,6 @@ impl Fixture {
     fn import_request(&self, path: &Path) -> SqlFileRequest {
         SqlFileRequest {
             txn_session_id: None,
-            mysql_disable_autocommit: false,
             execution_id: uuid::Uuid::new_v4().to_string(),
             connection_id: "target".to_string(),
             database: self.target.clone(),
@@ -149,6 +148,7 @@ impl Fixture {
             selected_tables: None,
             part_cooldown_ms: 0,
             skip_relational_constraints: false,
+            mysql_disable_autocommit: false,
             failure_log_enabled: true,
             resolve_includes: false,
             encoding: Default::default(),

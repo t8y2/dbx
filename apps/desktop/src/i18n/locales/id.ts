@@ -2037,6 +2037,19 @@ export default withEnglishFallback({
     connectCancelled: "Koneksi dibatalkan",
     sshTotpCancelled: "Entri kode sekali pakai dibatalkan",
     sshLocalPortBindFailed: "Port lokal {port} sedang digunakan atau tidak tersedia ({error}). Tutup program yang memakainya atau pilih port lokal lain.",
+    mysqlPasswordExpiredHint: "Kata sandi akun MySQL ini telah kedaluwarsa, silakan atur kata sandi baru di dialog atau reset kata sandi di server lalu coba lagi.",
+    expiredPasswordTitle: "Kata sandi telah kedaluwarsa",
+    expiredPasswordMessage: 'Kata sandi database untuk koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordMessageWithUser: 'Kata sandi akun "{username}" pada koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordNewLabel: "Kata sandi baru",
+    expiredPasswordNewPlaceholder: "Masukkan kata sandi baru",
+    expiredPasswordConfirmLabel: "Konfirmasi kata sandi baru",
+    expiredPasswordConfirmPlaceholder: "Masukkan kembali kata sandi baru",
+    expiredPasswordUpdateSaved: "Perbarui juga kata sandi koneksi yang tersimpan",
+    expiredPasswordRequired: "Masukkan kata sandi baru.",
+    expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
+    expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
+    expiredPasswordSubmitting: "Memperbarui kata sandi...",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -7758,6 +7771,7 @@ export default withEnglishFallback({
       saveFailed: "Gagal menyimpan: {message}",
       deleteFailed: "Gagal menghapus: {message}",
     },
+    batchSizeAuto: "Otomatis",
   },
 
   tableImport: {

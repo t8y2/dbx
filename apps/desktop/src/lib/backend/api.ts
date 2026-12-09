@@ -79,6 +79,7 @@ export const testConnection = forward("testConnection");
 export const connectionParameters = forward("connectionParameters", false);
 export const testSshTunnel = forward("testSshTunnel");
 export const testConnectionWithInfo = forward("testConnectionWithInfo");
+export const changeExpiredPassword = forward("changeExpiredPassword");
 export const salesforceOauthBrowserAuthorize = forward("salesforceOauthBrowserAuthorize");
 export const salesforceOauthDeviceStart = forward("salesforceOauthDeviceStart");
 export const salesforceOauthDevicePoll = forward("salesforceOauthDevicePoll");

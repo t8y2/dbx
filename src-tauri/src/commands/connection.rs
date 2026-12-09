@@ -1494,7 +1494,7 @@ mod tests {
         .unwrap();
 
         // 2. Close connection, then reopen using the STALE initial config (savedTopics: []).
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None, None, None).await.unwrap();
         connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
 
         let restored_configs =
@@ -1540,7 +1540,7 @@ mod tests {
         )
         .await
         .unwrap();
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None, None, None).await.unwrap();
 
         connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None).await.unwrap();
         let after_delete =
@@ -1549,7 +1549,7 @@ mod tests {
                 .unwrap();
         assert!(after_delete.is_empty(), "deleted MQTT topic must not be resurrected by stale config");
 
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None, None, None, None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), broker).await.expect("mock broker timed out").unwrap();
         assert_eq!(observed_subscribes.lock().await.as_slice(), &["sensors/temp", "sensors/temp"]);
     }
@@ -1842,6 +1842,15 @@ pub async fn test_connection_with_info(
     config: ConnectionConfig,
 ) -> Result<ConnectionTestResult, String> {
     test_connection_with_info_inner(state.inner(), config).await
+}
+
+#[tauri::command]
+pub async fn change_expired_password(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    new_password: String,
+) -> Result<(), String> {
+    state.change_expired_mysql_password(&config, &new_password, None).await
 }
 
 #[tauri::command]

@@ -42,6 +42,10 @@ jobs:
           RELEASE_WORKFLOW_TOKEN: ${{ secrets.MCP_RELEASE_TOKEN }}
           REQUESTED_BASE_VERSION: ${{ inputs.base_version }}
           FORCE_BUILD: ${{ inputs.force }}
+          # Rewrites each change into one Chinese line. Missing key or a failed
+          # call falls back to the deterministic text, then to GitHub's notes.
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek-v4-pro' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -126,12 +130,25 @@ jobs:
           # existing ref so every matrix job can check out this exact source.
           gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
             -f "ref=refs/tags/${tag}" -f "sha=${GITHUB_SHA}"
+
+          # Chinese, section-grouped notes like the stable releases. The script
+          # exits non-zero when the window has no user-visible changes or the
+          # model is unavailable, so the release still publishes either way.
+          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false) | .tagName] | .[0] // empty')"
+          notes_args=(--generate-notes)
+          if [[ -n "$previous_tag" ]] && notes="$(node .github/scripts/beta-release-notes.mjs --tag "$tag" --previous "$previous_tag" --ai)"; then
+            printf '%s\n' "$notes" > /tmp/beta-release-notes.md
+            notes_args=(--notes-file /tmp/beta-release-notes.md)
+          else
+            echo "::warning::Beta release notes fell back to GitHub's generated notes (previous=${previous_tag:-none})."
+          fi
           gh release create "$tag" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --draft \
             --title "DBX ${base_version} Beta ${date_suffix}.${sequence}" \
-            --generate-notes
+            "${notes_args[@]}"
           GH_TOKEN="$RELEASE_WORKFLOW_TOKEN" gh workflow run release.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$tag" \

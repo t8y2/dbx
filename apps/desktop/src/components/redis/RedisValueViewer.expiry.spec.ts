@@ -441,6 +441,30 @@ describe("RedisValueViewer expiry saving", () => {
     expect(mocks.redisGetValue).toHaveBeenCalledTimes(2);
   });
 
+  it("pauses automatic value polling while the export dialog is open", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("dbx-redis-auto-refresh-enabled-v2", "true");
+    localStorage.setItem("dbx-redis-auto-refresh-interval-seconds-v2", "1");
+    mocks.redisGetValue.mockResolvedValue(stringValue("dmFsdWU=", 60));
+
+    mountViewer(vi.fn());
+    await settle();
+    document.querySelector<HTMLButtonElement>("[data-redis-export-open]")!.click();
+    await settle();
+    expect(document.querySelector("[data-redis-export-apply]")).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(3000);
+    await settle();
+    expect(mocks.redisGetValue).toHaveBeenCalledOnce();
+
+    document.querySelector<HTMLButtonElement>("[data-slot='dialog-close']")!.click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+
+    expect(mocks.redisGetValue).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps polling when the loaded TTL starts at zero", async () => {
     vi.useFakeTimers();
     localStorage.setItem("dbx-redis-auto-refresh-enabled-v2", "true");

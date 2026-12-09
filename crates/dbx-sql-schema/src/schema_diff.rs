@@ -1,4 +1,4 @@
-use dbx_sql_core::value_literals::quote_string_literal;
+use dbx_sql_core::value_literals::{quote_string_literal, recover_string_literal};
 use dbx_sql_dialect::postgres_index_key::decorate_postgres_index_key;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -5447,9 +5447,14 @@ fn default_literal(
         return normalized.to_string();
     }
 
-    // Already a literal: `'x'` or a prefixed form like `x'1f'`.
+    // Already a literal: `'x'` or a prefixed form like `x'1f'`. A value that
+    // only opens a quote lost its terminator in metadata; recovering it keeps
+    // the rendered statement from swallowing the clauses that follow (#16581).
     let lowered = normalized.to_ascii_lowercase();
-    if normalized.starts_with('\'') || QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
+    if normalized.starts_with('\'') {
+        return recover_string_literal(normalized);
+    }
+    if QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
         return normalized.to_string();
     }
 
@@ -7909,6 +7914,36 @@ mod tests {
     /// below except the ones about `NOT NULL` columns actually describes.
     fn lit(default: &str, data_type: &str, source: DialectKind, extra: Option<&str>) -> String {
         default_literal(default, data_type, source, extra, true)
+    }
+
+    #[test]
+    fn mysql_string_defaults_recover_a_lost_terminator() {
+        // #16581: metadata reported the empty-string default as a lone quote.
+        // Emitting it verbatim produced `DEFAULT ' COMMENT '...'`, which is not
+        // valid SQL and swallowed the comment clause.
+        assert_eq!(lit("'", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("''", "varchar(255)", DialectKind::Mysql, None), "''");
+        // Complete literals still pass through untouched.
+        assert_eq!(lit("'a'", "varchar(255)", DialectKind::Mysql, None), "'a'");
+        assert_eq!(lit("'it''s'", "varchar(255)", DialectKind::Mysql, None), "'it''s'");
+        // A truncated non-empty literal keeps its payload.
+        assert_eq!(lit("'abc", "varchar(255)", DialectKind::Mysql, None), "'abc'");
+    }
+
+    #[test]
+    fn mysql_modify_column_keeps_the_comment_after_a_recovered_empty_default() {
+        // The reported statement shape: the unterminated default used to swallow
+        // ` COMMENT '产品名称'` (#16581).
+        let mut col = column("product_name", "varchar(255)", Some("产品名称"));
+        col.column_default = Some("'".to_string());
+        col.is_nullable = false;
+        col.character_set = Some("utf8mb4".to_string());
+        col.collation = Some("utf8mb4_unicode_ci".to_string());
+
+        let definition = column_def_with_charset(&col, DatabaseType::Mysql, None, true);
+        assert!(definition.ends_with("NOT NULL DEFAULT '' COMMENT '产品名称'"), "unexpected definition: {definition}");
+        assert!(!definition.contains("DEFAULT ' COMMENT"), "unexpected definition: {definition}");
     }
 
     use super::*;

@@ -2911,8 +2911,28 @@ const aiSchemaOptions = computed(() => {
 async function loadAiSchemas() {
   const connection = boundConnection.value;
   if (!connection || !showAiSchemaSelector.value) return;
-  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value);
+  // Opening the picker is the user's explicit "show me the current schemas"
+  // signal. A list can go stale without a target change (CREATE SCHEMA in
+  // another client), so re-read it instead of trusting the shared cache
+  // (#16609).
+  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value, true);
 }
+
+// #16609: the schema picker used to load only when it was opened, so a list
+// cached before the chat was retargeted (often just `public`) survived the
+// database switch and hid schemas created later in the new target. Follow the
+// editor toolbar's pattern and treat a target change as a metadata boundary:
+// force a fresh read for the new database instead of reusing the old answer.
+watch([boundConnectionId, aiSchemaDatabaseKey], ([connectionId, database], [previousConnectionId, previousDatabase]) => {
+  if (!connectionId || !database || !showAiSchemaSelector.value) return;
+  // Ignore the initial binding settling on mount: that is not a user retarget
+  // and must not race the panel's normal lazy loading (or an unconnected
+  // draft connection's first load).
+  const targetChanged = !!previousConnectionId && previousConnectionId === connectionId && !!previousDatabase && previousDatabase !== database;
+  const connectionChanged = !!previousConnectionId && previousConnectionId !== connectionId;
+  if (!targetChanged && !connectionChanged) return;
+  void loadSchemaOptions(connectionId, database, true).catch(() => {});
+});
 
 async function loadDatabases(connection = boundConnection.value): Promise<string[]> {
   if (!connection || !supportsAiAssistantContext(connection.db_type)) return [];

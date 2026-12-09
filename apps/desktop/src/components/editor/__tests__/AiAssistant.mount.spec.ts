@@ -15,6 +15,7 @@ import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
+import { invalidateSchemaOptionsCache, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
@@ -55,6 +56,10 @@ const aiAssistantMountApi = vi.hoisted(() => ({
   // Empty by default, so no existing test's behavior changes.
   databaseNames: [] as string[],
   schemaNames: [] as string[],
+  // Per-database answers let a test show that retargeting reads the new target's
+  // schema set rather than the list cached for the old one (#16609).
+  schemaNamesByDatabase: undefined as undefined | ((database: string) => string[]),
+  listSchemasCalls: [] as Array<{ connectionId: string; database: string }>,
   codeHighlighterDelayMs: 0,
   // Skill catalog + body a test wants the backend to answer with.
   skillCatalog: {
@@ -284,7 +289,11 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     // Metadata reads a real send performs before `runAgentStream`. Without these
     // the panel would hit the HTTP backend inside happy-dom and the request
     // would never leave, which is exactly the moment under test.
-    listSchemas: () => Promise.resolve(aiAssistantMountApi.schemaNames),
+    listSchemas: (connectionId: string, database: string) => {
+      aiAssistantMountApi.listSchemasCalls.push({ connectionId, database });
+      const names = aiAssistantMountApi.schemaNamesByDatabase?.(database) ?? aiAssistantMountApi.schemaNames;
+      return Promise.resolve(names);
+    },
     listDatabases: () => Promise.resolve(aiAssistantMountApi.databaseNames.map((name) => ({ name }))),
     // `loadDatabaseOptions`/`loadSchemaOptions` call `ensureConnected`, which
     // probes health for an already-flagged connection; without this stub the
@@ -317,6 +326,10 @@ afterEach(() => {
   aiAssistantMountApi.loadConversations = undefined;
   aiAssistantMountApi.databaseNames = [];
   aiAssistantMountApi.schemaNames = [];
+  aiAssistantMountApi.schemaNamesByDatabase = undefined;
+  aiAssistantMountApi.listSchemasCalls = [];
+  invalidateSchemaOptionsCache("postgres");
+  schemaOptionsByKey.value = {};
   aiAssistantMountApi.codeHighlighterDelayMs = 0;
   aiAssistantMountApi.skillCatalog = { defaultRoot: { status: "ok", skills: [] }, customRoot: null };
   aiAssistantMountApi.skillReadResult = undefined;
@@ -1946,6 +1959,53 @@ describe("AiAssistant mount", () => {
     const context = input!.context as AiContext;
     expect(context.database).toBe("appdb");
     expect(context.schema).toBe("public");
+    expect(errors.map(String)).toEqual([]);
+  });
+
+  // #16609: the AI schema picker shared the editor's cache, but unlike the
+  // editor toolbar it did not react to a target-database change. Retargeting
+  // therefore left the picker showing the old database's cached `public` list
+  // and hid schemas that already existed in the new target.
+  it("reloads the retargeted database's schemas instead of reusing the old picker cache (#16609)", async () => {
+    aiAssistantMountApi.databaseNames = ["postgres", "appdb"];
+    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public"] : ["public"]);
+    aiAssistantMountApi.conversations = [storedConversation({ id: "conv-pg", connectionId: "postgres", connectionName: "PostgreSQL", database: "postgres", schema: "public" })];
+    const { container, errors, pinia } = await mountPanel(true, POSTGRES, (settings) => {
+      configureAiPanel(settings);
+      settings.restoreLastConversation = true;
+    });
+    useConnectionStore(pinia).connectedIds.add(POSTGRES.id);
+    await settle();
+
+    const schemaOptions = () => [...container.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')].map((button) => button.textContent?.trim() ?? "");
+    const schemaTrigger = () =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.title === "public" || button.title === i18n.global.t("editor.selectSchema"));
+
+    // Prime the shared cache with the old target's schema list.
+    schemaTrigger()!.click();
+    await vi.waitFor(() => expect(schemaOptions()).toContain("public"));
+    expect(schemaOptions()).not.toContain("reporting");
+    schemaTrigger()!.click();
+
+    // Promote appdb to the target through the composer.
+    container.querySelector<HTMLButtonElement>(".ai-database-selector-trigger")!.click();
+    await vi.waitFor(() => expect(container.querySelector("[data-ai-database-target-action]")).not.toBeNull());
+    container.querySelector<HTMLButtonElement>("[data-ai-database-target-action]")!.click();
+    await vi.waitFor(() => {
+      const saved = aiAssistantMountApi.savedConversations.at(-1) as { database?: string } | undefined;
+      expect(saved?.database).toBe("appdb");
+    });
+
+    // The retarget itself is a metadata boundary: the new database's schemas
+    // are read even before the user opens the dropdown again.
+    await vi.waitFor(() => expect(aiAssistantMountApi.listSchemasCalls.some((call) => call.database === "appdb")).toBe(true));
+
+    // A schema created after the retarget (or after the first load) must show up
+    // when the picker is opened, even when the target database did not move.
+    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public", "reporting"] : ["public"]);
+    schemaTrigger()!.click();
+    await vi.waitFor(() => expect(schemaOptions()).toContain("reporting"));
+    expect(schemaOptions()).toEqual(expect.arrayContaining(["public", "reporting"]));
     expect(errors.map(String)).toEqual([]);
   });
 

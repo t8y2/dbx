@@ -153,6 +153,7 @@ import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDete
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
 import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysqlPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
+import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
 import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
@@ -4918,7 +4919,9 @@ async function testConnection() {
         if (prompted.updateSavedPassword) {
           form.value.save_password = true;
           const existing = editingId.value ? store.getConfig(editingId.value) : undefined;
-          if (existing) {
+          // Only sync immediately into the saved entry when the tested draft still targets
+          // the same account; otherwise leave the new password in the draft until explicit save.
+          if (existing && isSameConnectionPasswordTarget(existing, expiredConfig)) {
             try {
               await store.updateConnection({ ...existing, password: prompted.newPassword, save_password: true });
             } catch {

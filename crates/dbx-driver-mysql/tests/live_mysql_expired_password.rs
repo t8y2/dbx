@@ -105,3 +105,123 @@ async fn resets_expired_password_and_reconnects_on_live_mysql() {
     drop(admin_conn);
     admin_pool.disconnect().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_MYSQL_EXPIRED_ADMIN_URL with CREATE USER and SUPER/SYSTEM_VARIABLES_ADMIN privileges"]
+async fn resets_expired_password_with_backslash_under_no_backslash_escapes_on_live_mysql() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let admin_url = std::env::var("DBX_LIVE_MYSQL_EXPIRED_ADMIN_URL").expect("set DBX_LIVE_MYSQL_EXPIRED_ADMIN_URL");
+    let admin_pool = mysql::connect(&admin_url, Duration::from_secs(15)).await.unwrap();
+    let mut admin_conn = mysql::get_conn_with_health_check(&admin_pool).await.unwrap();
+
+    let version: String = admin_conn.query_first("SELECT VERSION()").await.unwrap().unwrap_or_default();
+    let original_global_sql_mode: String =
+        admin_conn.query_first("SELECT @@GLOBAL.sql_mode").await.unwrap().unwrap_or_default();
+    let new_global_sql_mode =
+        if original_global_sql_mode.split(',').any(|m| m.eq_ignore_ascii_case("NO_BACKSLASH_ESCAPES")) {
+            original_global_sql_mode.clone()
+        } else if original_global_sql_mode.is_empty() {
+            "NO_BACKSLASH_ESCAPES".to_string()
+        } else {
+            format!("{original_global_sql_mode},NO_BACKSLASH_ESCAPES")
+        };
+
+    admin_conn
+        .query_drop(format!("SET GLOBAL sql_mode = '{}'", new_global_sql_mode.replace('\'', "''")))
+        .await
+        .unwrap();
+
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
+    let user_nbe = format!("dbx_nbe_{nonce}");
+    let user_nbe_rep = format!("dbx_nber_{nonce}");
+    let old_pass = r"Old\Back'1!";
+    let new_pass = r"New\Back'2!";
+    let rep_new_pass = r"Rep\Back'3!";
+    let admin_session_sql_mode: String =
+        admin_conn.query_first("SELECT @@SESSION.sql_mode").await.unwrap().unwrap_or_default();
+    let admin_old_pass_literal =
+        if admin_session_sql_mode.split(',').any(|m| m.eq_ignore_ascii_case("NO_BACKSLASH_ESCAPES")) {
+            r"'Old\Back''1!'"
+        } else {
+            r"'Old\\Back\'1!'"
+        };
+
+    let test_result = async {
+        admin_conn.query_drop(format!("DROP USER IF EXISTS '{user_nbe}'@'%'")).await.map_err(|e| e.to_string())?;
+        admin_conn
+            .query_drop(format!(
+                "CREATE USER '{user_nbe}'@'%' IDENTIFIED BY {admin_old_pass_literal} PASSWORD EXPIRE"
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        admin_conn
+            .query_drop(format!("GRANT SELECT ON testdb.* TO '{user_nbe}'@'%'"))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let old_url = replace_url_credentials(&admin_url, &user_nbe, old_pass);
+        let connect_err = mysql::connect(&old_url, Duration::from_secs(15)).await.unwrap_err();
+        if !mysql::is_mysql_password_expired_error(&connect_err) {
+            return Err(format!("expected expired password error on MySQL {version}, got: {connect_err}"));
+        }
+
+        mysql::change_expired_password(&old_url, None, Some(old_pass), new_pass, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("NO_BACKSLASH_ESCAPES reset failed on MySQL {version}: {e}"))?;
+
+        let new_url = replace_url_credentials(&admin_url, &user_nbe, new_pass);
+        let user_pool = mysql::connect(&new_url, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("reconnect with original backslash password failed on MySQL {version}: {e}"))?;
+        let mut user_conn = mysql::get_conn_with_health_check(&user_pool).await.map_err(|e| e.to_string())?;
+        let ping_val: Option<i64> = user_conn.query_first("SELECT 1").await.map_err(|e| e.to_string())?;
+        assert_eq!(ping_val, Some(1));
+        drop(user_conn);
+        user_pool.disconnect().await.map_err(|e| e.to_string())?;
+
+        if version.starts_with("8.") || version.starts_with("9.") {
+            admin_conn
+                .query_drop(format!("DROP USER IF EXISTS '{user_nbe_rep}'@'%'"))
+                .await
+                .map_err(|e| e.to_string())?;
+            admin_conn
+                .query_drop(format!(
+                    "CREATE USER '{user_nbe_rep}'@'%' IDENTIFIED BY {admin_old_pass_literal} PASSWORD EXPIRE PASSWORD REQUIRE CURRENT"
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            admin_conn
+                .query_drop(format!("GRANT SELECT ON testdb.* TO '{user_nbe_rep}'@'%'"))
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let old_rep_url = replace_url_credentials(&admin_url, &user_nbe_rep, old_pass);
+            mysql::change_expired_password(&old_rep_url, None, Some(old_pass), rep_new_pass, Duration::from_secs(15))
+                .await
+                .map_err(|e| format!("NO_BACKSLASH_ESCAPES REPLACE reset failed on MySQL {version}: {e}"))?;
+
+            let new_rep_url = replace_url_credentials(&admin_url, &user_nbe_rep, rep_new_pass);
+            let rep_pool = mysql::connect(&new_rep_url, Duration::from_secs(15))
+                .await
+                .map_err(|e| format!("reconnect after NO_BACKSLASH_ESCAPES REPLACE failed on MySQL {version}: {e}"))?;
+            let mut rep_conn = mysql::get_conn_with_health_check(&rep_pool).await.map_err(|e| e.to_string())?;
+            let rep_ping: Option<i64> = rep_conn.query_first("SELECT 1").await.map_err(|e| e.to_string())?;
+            assert_eq!(rep_ping, Some(1));
+            drop(rep_conn);
+            rep_pool.disconnect().await.map_err(|e| e.to_string())?;
+        }
+
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let _ = admin_conn.query_drop(format!("DROP USER IF EXISTS '{user_nbe}'@'%'")).await;
+    let _ = admin_conn.query_drop(format!("DROP USER IF EXISTS '{user_nbe_rep}'@'%'")).await;
+    let _ = admin_conn
+        .query_drop(format!("SET GLOBAL sql_mode = '{}'", original_global_sql_mode.replace('\'', "''")))
+        .await;
+    drop(admin_conn);
+    admin_pool.disconnect().await.unwrap();
+
+    test_result.unwrap();
+}

@@ -686,6 +686,9 @@ jobs:
 
       - name: Build DBX for Windows 7
         shell: pwsh
+        env:
+          # Keep LLVM code generation within the hosted runner's memory budget.
+          CARGO_BUILD_JOBS: "1"
         run: |
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `

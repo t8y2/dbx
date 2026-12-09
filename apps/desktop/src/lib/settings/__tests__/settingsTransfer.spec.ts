@@ -684,6 +684,13 @@ describe("settingsTransfer", () => {
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
   });
 
+  it("preserves tabularRightFirstKeyword indent style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {
     const overrides = { postgres: { substitution: true }, oracle: { substitution: false } };
     const result = parseSettingsTransferFile(fileWith({ sqlVariableSyntaxOverrides: overrides }));
@@ -885,5 +892,17 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWithSections({ desktop: { show_tray_icon: false } }), { includeDesktopSettings: false });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("empty-settings");
+  });
+
+  it("round-trips connectionTabTitleFormat under navigation and rejects invalid values", () => {
+    for (const format of ["connection", "user-at-connection"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, connectionTabTitleFormat: format }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.connectionTabTitleFormat).toBe(format);
+      expect(transferCategoryForKey("connectionTabTitleFormat")).toBe("navigation");
+    }
+    for (const invalid of ["user@connection", 1, true, null]) {
+      expect(parseSettingsTransferFile(fileWith({ connectionTabTitleFormat: invalid })).ok).toBe(false);
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, sqlFormatterOptions, type SqlFormatterIndentStyle, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { formatSqlLayout, type SqlLayoutOptions } from "@/lib/sql/layout";
+import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
@@ -767,6 +767,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     newlineBeforeSemicolon: normalizedSettings.newlineBeforeSemicolon,
   };
   const usesDefaultStyle = normalizedSettings.layoutStyle === "dbx" && normalizedSettings.indentStyle === "standard";
+  const usesTabularRightFirstKeyword = normalizedSettings.indentStyle === "tabularRightFirstKeyword";
 
   const formatOnce = async (input: string): Promise<string> => {
     if (normalizedSettings.customRulesEnabled) {
@@ -776,6 +777,15 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       // Retry the original input through the saved base layout, without rule-only
       // empty-line markers or spacing overrides. The disabled flag bounds the retry.
       return formatSqlText(sql, dialect, { ...normalizedSettings, customRulesEnabled: false });
+    }
+    if (usesTabularRightFirstKeyword) {
+      const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+      if (primary !== null) return primary;
+      if (language !== "postgresql") {
+        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        if (pgFallback !== null) return pgFallback;
+      }
+      return formatWithFallback(input);
     }
     const laidOut = usesDefaultStyle ? await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions }) : null;
     return laidOut ?? formatWithFallback(input);

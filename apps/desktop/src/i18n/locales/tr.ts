@@ -9776,6 +9776,7 @@ export default withEnglishFallback({
     includeStructure: "Tablo yapısı (DDL)",
     includeCreateDatabase: "Veritabanı kurulumunu dâhil et (CREATE DATABASE / USE)",
     dropTableIfExists: "DDL'den önce DROP TABLE IF EXISTS ekle",
+    dropTableIfExistsWithoutObjects: "Hedefte dışa aktarıma dahil edilmemiş bir bağımlı görünüm varsa geri yükleme durur ve mevcut nesneler korunur.",
     omitAutoIncrement: "AUTO_INCREMENT'i atla (sıfırdan kurulum betikleri için)",
     omitDatabaseQualifier: "Tablo adlarında DB önekini atla",
     preserveOriginalLanguage: "SQL'de orijinal dili koru (\\uXXXX kaçış dizilerini çöz)",

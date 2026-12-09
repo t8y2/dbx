@@ -612,6 +612,45 @@ a {
   color: var(--color-landing-ink);
 }
 
+/* GitHub 星标胶囊：导航栏右侧，替代原来的纯图标链接 */
+.landing-star-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  margin-left: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--color-landing-line);
+  border-radius: 999px;
+  background: var(--color-landing-soft);
+  color: var(--color-landing-muted);
+  font-size: 13px;
+  font-weight: 680;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+
+.landing-star-pill:hover {
+  color: var(--color-landing-ink);
+  border-color: color-mix(in srgb, var(--color-landing-blue) 48%, transparent);
+  background: color-mix(in srgb, var(--color-landing-blue) 10%, var(--color-landing-soft));
+}
+
+.landing-mobile-menu-stars {
+  padding: 1px 7px;
+  border: 1px solid var(--color-landing-line);
+  border-radius: 999px;
+  color: var(--color-landing-ink);
+  font-size: 10.5px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
 .landing-mobile-menu {
   position: fixed;
   inset: 60px 0 0;

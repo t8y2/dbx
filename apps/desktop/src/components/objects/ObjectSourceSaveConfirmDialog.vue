@@ -76,7 +76,7 @@ function setOpen(value: boolean) {
             {{ t("objects.saveConfirmBackToSummary") }}
           </Button>
         </div>
-        <SideBySideTextDiff class="min-h-0 flex-1" :before-text="baseline" :after-text="current" :before-label="baselineLabel" :after-label="currentLabel" :copy-before-title="copyBaselineTitle" :copy-after-title="copyCurrentTitle" @copy="emit('copy', $event)" />
+        <SideBySideTextDiff class="min-h-0 flex-1" :before-text="baseline" :after-text="current" :before-label="baselineLabel" :after-label="currentLabel" :copy-before-title="copyBaselineTitle" :copy-after-title="copyCurrentTitle" show-change-rail @copy="emit('copy', $event)" />
       </div>
 
       <DialogFooter class="shrink-0">

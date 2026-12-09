@@ -2014,6 +2014,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];
@@ -2143,6 +2145,20 @@ export interface SqlTextSpan {
   start_column: number;
   end_line: number;
   end_column: number;
+}
+
+export interface SqlSyntaxDiagnostic {
+  message: string;
+  severity: "error" | "warning";
+  span: SqlTextSpan;
+  expected?: string[];
+  found?: string;
+}
+
+export interface SqlEditorAnalysis {
+  references?: SqlReferenceAnalysis;
+  parserError?: string;
+  syntax: SqlSyntaxDiagnostic[];
 }
 
 export interface SqlTableReference {

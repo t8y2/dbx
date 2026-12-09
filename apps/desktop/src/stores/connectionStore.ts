@@ -258,6 +258,7 @@ import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
 import i18n, { currentLocale } from "@/i18n";
 import { useToast } from "@/composables/useToast";
 import type { MqAdminConfig } from "@/types/mq";
+import type { MqttSavedTopic } from "@/types/mqtt";
 import { RABBITMQ_MQ_TENANT, resolveMqSystemKindFromConnection } from "@/lib/mq/mqConsoleDefaults";
 import { applySidebarDatabaseStorage, applySidebarTableStorage, sidebarDatabaseNames, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { connectionHasConfiguredSidebarVisibleFilter, nacosVisibleNamespaceSummary, sidebarVisibleFilterSummary } from "@/lib/sidebar/sidebarVisibleFilterSummary";
@@ -615,6 +616,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const databaseCompatibilityModes = ref<Record<string, string>>({});
   const databaseCompatibilityRefreshes = new Map<string, Promise<void>>();
   const lastConnectionHealthCheckAt = ref<Record<string, number>>({});
+  const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
   /** Per pool-target timestamp of the last successful driver/pool warm-up (see
    * `warmConnection`). Fire-and-forget: a skipped warm-up only means the pool is
    * created by the first real request instead. */
@@ -1688,20 +1690,17 @@ export const useConnectionStore = defineStore("connection", () => {
     return metadataLoadBudgetMs(config?.query_timeout_secs);
   }
 
-  async function withConnectionHealthTimeout(connectionId: string, promise: Promise<void>): Promise<void> {
+  async function checkConnectionHealthWithTimeout(connectionId: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        promise,
+        api.checkConnectionHealth(connectionId),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`Connection health check timed out after ${Math.ceil(CONNECTION_HEALTH_CHECK_TIMEOUT_MS / 1000)}s.`));
           }, CONNECTION_HEALTH_CHECK_TIMEOUT_MS);
         }),
       ]);
-    } catch (error) {
-      clearConnectionNodeLoading(connectionId);
-      throw error;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -5440,6 +5439,19 @@ export const useConnectionStore = defineStore("connection", () => {
     // Edit forms do not own server-derived hints. Retain the previous hint only
     // while its protected URL still refers to the same saved JDBC target.
     config = { ...config, jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined };
+    if (previousConfig.db_type === "mqtt" && config.db_type === "mqtt") {
+      const previousExternal = previousConfig.external_config && typeof previousConfig.external_config === "object" && !Array.isArray(previousConfig.external_config) ? (previousConfig.external_config as Record<string, unknown>) : null;
+      const nextExternal = config.external_config && typeof config.external_config === "object" && !Array.isArray(config.external_config) ? (config.external_config as Record<string, unknown>) : null;
+      if (previousExternal && nextExternal && Array.isArray(previousExternal.savedTopics)) {
+        config = {
+          ...config,
+          external_config: {
+            ...nextExternal,
+            savedTopics: previousExternal.savedTopics,
+          },
+        };
+      }
+    }
     if (mysqlDataCharsetChanged(previousConfig, config)) {
       const { useQueryStore } = await import("@/stores/queryStore");
       if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
@@ -5487,6 +5499,31 @@ export const useConnectionStore = defineStore("connection", () => {
       await reloadConnectionDatabaseChildren(config.id);
     }
     if (shouldReconnectPlugin) await reconnectPluginConnectionAfterConfigUpdate(config);
+  }
+
+  function syncMqttSavedTopics(connectionId: string, topics: MqttSavedTopic[]) {
+    const index = connections.value.findIndex((connection) => connection.id === connectionId);
+    if (index < 0) return;
+    const current = connections.value[index];
+    if (current.db_type !== "mqtt") return;
+    const currentExternal = current.external_config && typeof current.external_config === "object" && !Array.isArray(current.external_config) ? (current.external_config as Record<string, unknown>) : {};
+    const normalizedTopics: MqttSavedTopic[] = topics.map((topic) => ({
+      topic: topic.topic,
+      alias: topic.alias ?? "",
+      qos: topic.qos,
+      noLocal: topic.noLocal === true,
+      enabled: topic.enabled !== false,
+    }));
+    if (JSON.stringify(currentExternal.savedTopics ?? []) === JSON.stringify(normalizedTopics)) return;
+    const nextConnections = [...connections.value];
+    nextConnections[index] = {
+      ...current,
+      external_config: {
+        ...currentExternal,
+        savedTopics: normalizedTopics,
+      },
+    };
+    connections.value = nextConnections;
   }
 
   async function updateRedisKeyGrouping(connectionId: string, grouping: import("@/lib/redis/redisKeyGrouping").RedisKeyGrouping) {
@@ -6534,6 +6571,39 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateConnectionMetadataLifetime(connectionId, database);
   }
 
+  function checkConnectedPool(connectionId: string, revision: number): Promise<boolean> {
+    const pending = connectionHealthChecks.get(connectionId);
+    if (pending?.revision === revision) return pending.promise;
+
+    const promise = (async () => {
+      const healthy = await checkConnectionHealthWithTimeout(connectionId).then(
+        () => true,
+        () => false,
+      );
+      // A late probe must not undo an explicit disconnect or a newer reconnect.
+      if (!isCurrentConnectionStateRevision(connectionId, revision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+      if (healthy) {
+        markConnectionHealthChecked(connectionId);
+      } else {
+        clearConnectionNodeLoading(connectionId);
+        cancelObjectDdlLoadsForConnection(connectionId);
+        cancelObjectMetadataLoadsForConnection(connectionId);
+        clearMetadataRuntimeCacheForConnection(connectionId);
+        connectedIds.value.delete(connectionId);
+        clearEtcdAccessCapabilities(connectionId);
+        clearPrimaryVisibleObjectNames(connectionId);
+        clearConnectionHealthCheck(connectionId);
+        // A replacement pool must not reuse metadata from the dead pool (#6623).
+        invalidateConnectionMetadataLifetime(connectionId);
+      }
+      return healthy;
+    })().finally(() => {
+      if (connectionHealthChecks.get(connectionId)?.promise === promise) connectionHealthChecks.delete(connectionId);
+    });
+    connectionHealthChecks.set(connectionId, { revision, promise });
+    return promise;
+  }
+
   /**
    * 确保连接可用。默认语义是"需要就建连"，用户主动入口（点侧栏连接、按 Run、打开表数据）
    * 保持该语义。
@@ -6553,29 +6623,13 @@ export const useConnectionStore = defineStore("connection", () => {
       if (options.verifyHealth === false) return;
       if (hasRecentConnectionHealthCheck(connectionId)) return;
       const stateRevision = connectionStateRevision(connectionId);
-      // Optimistic: verify backend pool is actually healthy
-      try {
-        await withConnectionHealthTimeout(connectionId, api.checkConnectionHealth(connectionId));
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        markConnectionHealthChecked(connectionId);
-        return;
-      } catch {
-        // A late probe must not undo an explicit disconnect or a newer reconnect.
-        if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        // Backend pool is dead — remove from connectedIds and reconnect.
-        // 死池重连同样跨越了连接生命周期：shared 表元数据缓存与数据标签页的
-        // 元数据 freshness 都必须作废，否则自动重连后仍可能复用断链前的旧
-        // 字段结构（issue #6623）。
-        cancelObjectDdlLoadsForConnection(connectionId);
-        cancelObjectMetadataLoadsForConnection(connectionId);
-        clearMetadataRuntimeCacheForConnection(connectionId);
-        connectedIds.value.delete(connectionId);
-        clearEtcdAccessCapabilities(connectionId);
-        clearPrimaryVisibleObjectNames(connectionId);
-        clearConnectionHealthCheck(connectionId);
-        if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-        invalidateConnectionMetadataLifetime(connectionId);
+      const healthy = await checkConnectedPool(connectionId, stateRevision);
+      if (!isCurrentConnectionStateRevision(connectionId, stateRevision)) {
+        // Another waiter may already be reconnecting after the shared failure.
+        if (healthy || !connectInFlight.has(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (healthy) return;
+      if (options.activate !== false && activeConnectionId.value === connectionId) activeConnectionId.value = null;
     }
     let config = getConfig(connectionId);
     if (!config) {
@@ -7901,7 +7955,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (useCachedChildren(node, options, load)) return;
       const config = getConfig(connectionId);
       const database = sqlServerLinkedRuntimeDatabase(config);
-      const linkedServers = await api.listSqlServerLinkedServers(connectionId);
+      const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers");
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(
@@ -7936,7 +7990,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const catalogs = await api.listSqlServerLinkedServerCatalogs(connectionId, server);
+      const catalogs = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServerCatalogs(connectionId, server), `linked server catalogs for ${server}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -7972,7 +8026,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(node.connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
-      const schemas = await api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog);
+      const schemas = await withMetadataLoadTimeout(node.connectionId, api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog), `linked server schemas for ${node.linkedServer}.${node.linkedCatalog}`);
       const database = node.database || sqlServerLinkedRuntimeDatabase(getConfig(node.connectionId));
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -13135,6 +13189,7 @@ export const useConnectionStore = defineStore("connection", () => {
     pasteConnectionClipboard,
     addEphemeralConnection,
     updateConnection,
+    syncMqttSavedTopics,
     updateRedisKeyGrouping,
     renameConnection,
     applyGlobalTimeouts,

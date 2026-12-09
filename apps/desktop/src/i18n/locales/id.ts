@@ -7424,7 +7424,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "Kapitalisasi nama kolom target",
     quoteTargetColumnNames: "Beri tanda kutip pada nama kolom target",
     stripNotNull: "Hapus batasan NOT NULL",
-    stripNotNullHint: "Menghilangkan batasan NOT NULL pada kolom non-primary key saat membuat tabel target agar kompatibel dengan dialek seperti Oracle yang memperlakukan string kosong sebagai NULL.",
+    stripNotNullHint: "Khusus pembuatan tabel lintas dialek: menghilangkan batasan NOT NULL pada kolom non-primary key (mis. untuk Oracle yang memperlakukan string kosong sebagai NULL). Transfer dalam dialek yang sama mempertahankan DDL asli tanpa perubahan.",
     tableNameCasePreserve: "Pertahankan",
     tableNameCaseLower: "Huruf kecil",
     tableNameCaseUpper: "Huruf besar",

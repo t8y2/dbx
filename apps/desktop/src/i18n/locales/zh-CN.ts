@@ -9379,7 +9379,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "目标字段名大小写",
     quoteTargetColumnNames: "引用目标字段名",
     stripNotNull: "去除 NOT NULL 约束",
-    stripNotNullHint: "建表时移除非主键列的 NOT NULL 约束，兼容 Oracle 将空字符串视为 NULL 的场景。",
+    stripNotNullHint: "仅用于跨方言建表：移除非主键列的 NOT NULL 约束，兼容 Oracle 将空字符串视为 NULL 的场景；同方言复制保持原生 DDL 不变。",
     tableNameCasePreserve: "保持原样",
     tableNameCaseLower: "转为小写",
     tableNameCaseUpper: "转为大写",

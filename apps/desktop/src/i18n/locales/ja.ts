@@ -8499,7 +8499,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "対象列名の大小文字",
     quoteTargetColumnNames: "対象列名を引用",
     stripNotNull: "NOT NULL 制約を除去",
-    stripNotNullHint: "対象テーブル作成時に主キー以外の列から NOT NULL 制約を除外します。空文字を NULL として扱う Oracle などへの移行に適しています。",
+    stripNotNullHint: "異種方言間のテーブル作成のみ対象：主キー以外の列から NOT NULL 制約を除外します（空文字を NULL として扱う Oracle などへの移行向け）。同一方言のコピーではネイティブ DDL をそのまま保持します。",
     tableNameCasePreserve: "そのまま",
     tableNameCaseLower: "小文字に変換",
     tableNameCaseUpper: "大文字に変換",

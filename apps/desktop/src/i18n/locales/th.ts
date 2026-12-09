@@ -9940,7 +9940,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อคอลัมน์เป้าหมาย",
     quoteTargetColumnNames: "ใส่ Quote ชื่อ Column เป้าหมาย",
     stripNotNull: "ลบข้อจำกัด NOT NULL",
-    stripNotNullHint: "ละเว้นข้อจำกัด NOT NULL บนคอลัมน์ที่ไม่ใช่ Primary Key เมื่อสร้างตารางเป้าหมาย เพื่อรองรับฐานข้อมูลอย่าง Oracle ที่ถือว่าสตริงว่างเป็น NULL",
+    stripNotNullHint: "ใช้เฉพาะการสร้างตารางข้ามประเภทฐานข้อมูล: ละเว้นข้อจำกัด NOT NULL บนคอลัมน์ที่ไม่ใช่ Primary Key (เช่น รองรับ Oracle ที่ถือว่าสตริงว่างเป็น NULL) การโอนย้ายในประเภทฐานข้อมูลเดียวกันจะคง DDL ดั้งเดิมไว้ตามเดิม",
     tableNameCasePreserve: "คงเดิม",
     tableNameCaseLower: "ตัวพิมพ์เล็ก",
     tableNameCaseUpper: "ตัวพิมพ์ใหญ่",

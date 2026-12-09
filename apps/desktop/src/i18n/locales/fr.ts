@@ -8623,7 +8623,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "Casse des noms de colonnes cibles",
     quoteTargetColumnNames: "Mettre les noms de colonnes cibles entre guillemets",
     stripNotNull: "Supprimer les contraintes NOT NULL",
-    stripNotNullHint: "Omet les contraintes NOT NULL sur les colonnes hors clé primaire lors de la création des tables cibles, pour la compatibilité avec des dialectes comme Oracle qui traitent les chaînes vides comme NULL.",
+    stripNotNullHint: "Uniquement pour la création de tables entre dialectes différents : omet les contraintes NOT NULL sur les colonnes hors clé primaire (par exemple pour Oracle qui traite les chaînes vides comme NULL). Les transferts du même dialecte conservent le DDL natif intact.",
     tableNameCasePreserve: "Conserver",
     tableNameCaseLower: "Minuscules",
     tableNameCaseUpper: "Majuscules",

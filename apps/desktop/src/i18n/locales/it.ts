@@ -8147,7 +8147,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "Maiuscole/minuscole colonna destinazione",
     quoteTargetColumnNames: "Quota colonne di destinazione",
     stripNotNull: "Rimuovi vincoli NOT NULL",
-    stripNotNullHint: "Omette i vincoli NOT NULL sulle colonne non chiave primaria durante la creazione delle tabelle di destinazione, per compatibilità con dialetti come Oracle che trattano le stringhe vuote come NULL.",
+    stripNotNullHint: "Solo per la creazione di tabelle tra dialetti diversi: omette i vincoli NOT NULL sulle colonne non chiave primaria (ad es. per dialetti come Oracle che trattano le stringhe vuote come NULL). I trasferimenti nello stesso dialetto mantengono invariato il DDL nativo.",
     tableNameCasePreserve: "Mantieni",
     tableNameCaseLower: "Converti in minuscolo",
     tableNameCaseUpper: "Converti in maiuscolo",

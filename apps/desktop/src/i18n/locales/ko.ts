@@ -8176,7 +8176,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "대상 컬럼 이름 대소문자",
     quoteTargetColumnNames: "대상 열 이름 인용",
     stripNotNull: "NOT NULL 제약 조건 제거",
-    stripNotNullHint: "대상 테이블 생성 시 기본 키가 아닌 열에서 NOT NULL 제약 조건을 제외합니다. 빈 문자열을 NULL로 처리하는 Oracle 등으로 마이그레이션할 때 호환됩니다.",
+    stripNotNullHint: "이기종 방언 간 테이블 생성에만 적용됩니다. 기본 키가 아닌 열에서 NOT NULL 제약 조건을 제외합니다(빈 문자열을 NULL로 처리하는 Oracle 등 호환). 동일 방언 복사는 원본 DDL을 그대로 유지합니다.",
     tableNameCasePreserve: "유지",
     tableNameCaseLower: "소문자",
     tableNameCaseUpper: "대문자",

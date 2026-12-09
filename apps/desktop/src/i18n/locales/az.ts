@@ -6752,7 +6752,7 @@ export default withEnglishFallback({
     targetColumnNameCase: "Hədəf sütun adının hərf registri",
     quoteTargetColumnNames: "Hədəf sütun adlarını dırnağa al",
     stripNotNull: "NOT NULL məhdudiyyətlərini sil",
-    stripNotNullHint: "Hədəf cədvəllər yaradılarkən əsas açar olmayan sütunlardan NOT NULL məhdudiyyətini çıxarır; boş sətirləri NULL kimi qəbul edən Oracle və oxşar verilənlər bazaları ilə uyğunluq üçündür.",
+    stripNotNullHint: "Yalnız fərqli dialektlər arası cədvəl yaradarkən tətbiq olunur: əsas açar olmayan sütunlardan NOT NULL məhdudiyyətini çıxarır (boş sətirləri NULL kimi qəbul edən Oracle və oxşar sistemlər üçün). Eyni dialektdə köçürmələr doğma DDL-i dəyişməz saxlayır.",
     tableNameCasePreserve: "Qoru",
     tableNameCaseLower: "Kiçik hərflər",
     tableNameCaseUpper: "Böyük hərflər",

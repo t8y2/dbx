@@ -146,6 +146,7 @@ async fn live_oracle_database_export_replays_trigger_sequences() {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         execute_sql_file_path(

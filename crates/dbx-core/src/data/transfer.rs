@@ -18944,6 +18944,48 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn supports_transfer_strip_not_null_matches_cross_dialect_pairs() {
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::Sqlite, DatabaseType::Sqlite, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, None, None),
+            (DatabaseType::Mysql, DatabaseType::Doris, None, None),
+            (DatabaseType::Mysql, DatabaseType::StarRocks, None, None),
+            (DatabaseType::Postgres, DatabaseType::Postgres, None, None),
+            (DatabaseType::Postgres, DatabaseType::Kingbase, None, None),
+            (DatabaseType::Postgres, DatabaseType::OpenGauss, None, None),
+            (DatabaseType::Oracle, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::SqlServer, None, None),
+            (DatabaseType::Dameng, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), Some("oceanbase")),
+        ] {
+            assert!(
+                !supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "same-dialect pair {source:?} -> {target:?} must keep native DDL reuse"
+            );
+        }
+
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::SqlServer, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Oracle, None, None),
+            (DatabaseType::Postgres, DatabaseType::Oracle, None, None),
+            (DatabaseType::Sqlite, DatabaseType::Oracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Postgres, None, None),
+            (DatabaseType::Mysql, DatabaseType::Xugu, None, None),
+            (DatabaseType::Oracle, DatabaseType::Xugu, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), None),
+        ] {
+            assert!(
+                supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "cross-dialect pair {source:?} -> {target:?} must support strip_not_null"
+            );
+        }
+    }
+
+    #[test]
     fn strip_not_null_omits_non_pk_constraints_while_preserving_primary_keys_for_sqlserver_to_oracle() {
         let columns = vec![
             db::ColumnInfo {

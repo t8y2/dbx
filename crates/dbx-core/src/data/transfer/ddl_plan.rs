@@ -712,69 +712,176 @@ mod tests {
         assert!(stripped.ddl.contains("PRIMARY KEY (\"ID\")"), "{}", stripped.ddl);
     }
 
-    #[tokio::test]
-    async fn prepare_table_ddl_strip_not_null_bypasses_same_dialect_ddl_reuse_and_allows_null_writes() {
+    #[test]
+    fn same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null() {
+        // `preview_transfer_ownership` + `transfer_table` debug futures exceed
+        // Linux's 2 MiB default test-thread stack; run on a 16 MiB stack thread.
+        let handle = std::thread::Builder::new()
+            .name("same-dialect-strip-not-null".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build same-dialect strip_not_null test runtime")
+                    .block_on(
+                        run_same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null(),
+                    );
+            })
+            .expect("spawn same-dialect strip_not_null test thread");
+        if let Err(panic) = handle.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    async fn run_same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null(
+    ) {
         let (state, directory) = state_fixture().await;
-        let path = directory.path().join("source_strip.db");
-        let pool = crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
-        pool.with_connection(|connection| {
-            connection
-                .execute_batch("CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, code TEXT NOT NULL, note TEXT);")
-                .map_err(|error| error.to_string())
-        })
-        .unwrap();
-        let config: ConnectionConfig = serde_json::from_value(json!({
-            "id": "source", "name": "source", "db_type": "sqlite", "host": path.to_str().unwrap(),
-            "port": 0, "username": "", "password": "", "database": null,
-            "one_time": false, "save_password": false, "read_only": false
-        }))
-        .unwrap();
-        state.configs.write().await.insert("source".into(), config);
+        let source_path = directory.path().join("source_rich.db");
+        let target_path = directory.path().join("target_rich.db");
+        let source_pool =
+            crate::db::sqlite::connect_path_create_if_missing(source_path.to_str().unwrap()).await.unwrap();
+        let target_pool =
+            crate::db::sqlite::connect_path_create_if_missing(target_path.to_str().unwrap()).await.unwrap();
+        source_pool
+            .with_connection(|connection| {
+                connection
+                    .execute_batch(
+                        "CREATE TABLE rich_items (
+                            id TEXT PRIMARY KEY NOT NULL,
+                            code TEXT NOT NULL,
+                            amount INTEGER NOT NULL CHECK (amount >= 0),
+                            tag TEXT GENERATED ALWAYS AS (code || '_gen') STORED
+                        ) STRICT, WITHOUT ROWID;",
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        for (id, path) in [("source", &source_path), ("target", &target_path)] {
+            let config: ConnectionConfig = serde_json::from_value(json!({
+                "id": id, "name": id, "db_type": "sqlite", "host": path.to_str().unwrap(),
+                "port": 0, "username": "", "password": "", "database": null,
+                "one_time": false, "save_password": false, "read_only": false
+            }))
+            .unwrap();
+            state.configs.write().await.insert(id.into(), config);
+        }
         let source_pool_key = ensure_transfer_pool(&state, "source", "main", None).await.unwrap();
-        let source_columns = crate::db::sqlite::get_columns(&pool, "main", "items").await.unwrap();
+        let target_pool_key = ensure_transfer_pool(&state, "target", "main", None).await.unwrap();
+        let source_columns = crate::db::sqlite::get_columns(&source_pool, "main", "rich_items").await.unwrap();
 
         let mut req = request(false);
+        req.tables = vec!["rich_items".into()];
+        req.content = TransferContent::StructureOnly;
         req.strip_not_null = true;
-        let prepared = prepare_table_ddl(
+
+        // 1. Structure preview must reuse native DDL intact (generated column, CHECK, STRICT, WITHOUT ROWID, NOT NULL).
+        let ownership_preview = Box::pin(preview_transfer_ownership(
             &state,
             &req,
-            "items",
-            "items",
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &target_pool_key,
+        ))
+        .await
+        .unwrap();
+        let structure = ownership_preview.structure.expect("structure-only preview must be present");
+        assert_eq!(structure.tables.len(), 1);
+        let preview_sql = &structure.tables[0].sql;
+        assert!(preview_sql.contains("GENERATED ALWAYS AS"), "preview lost generated column: {preview_sql}");
+        assert!(preview_sql.contains("CHECK (amount >= 0)"), "preview lost CHECK constraint: {preview_sql}");
+        assert!(preview_sql.contains("STRICT"), "preview lost STRICT table option: {preview_sql}");
+        assert!(preview_sql.contains("WITHOUT ROWID"), "preview lost WITHOUT ROWID table option: {preview_sql}");
+        assert!(
+            preview_sql.contains("code TEXT NOT NULL"),
+            "preview unexpectedly mutated same-dialect NOT NULL: {preview_sql}"
+        );
+
+        // 2. prepare_table_ddl directly must confirm native DDL reuse was not bypassed.
+        let prepared = Box::pin(prepare_table_ddl(
+            &state,
+            &req,
+            "rich_items",
+            "rich_items",
             &DatabaseType::Sqlite,
             &DatabaseType::Sqlite,
             &source_pool_key,
             &source_columns,
             None,
             &HashMap::new(),
-        )
+        ))
         .await
         .unwrap();
-        assert!(!prepared.reused_source_ddl);
-        assert!(prepared.ddl.contains("\"id\" TEXT NOT NULL"), "{}", prepared.ddl);
-        assert!(!prepared.ddl.contains("\"code\" TEXT NOT NULL"), "{}", prepared.ddl);
+        assert!(prepared.reused_source_ddl, "same-dialect copy must keep reusing native source DDL: {}", prepared.ddl);
 
-        let target = crate::db::sqlite::connect_path_create_if_missing(
-            directory.path().join("target_strip.db").to_str().unwrap(),
+        // 3. Actual transfer execution must create a target table matching preview & enforcing every source attribute.
+        Box::pin(transfer_table(
+            &state,
+            &req,
+            "rich_items",
+            0,
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &target_pool_key,
+            &HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        ))
+        .await
+        .unwrap();
+
+        let target_ddl_rows = crate::db::sqlite::execute_query(
+            &target_pool,
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rich_items'",
         )
         .await
         .unwrap();
-        target
-            .with_connection(|connection| connection.execute_batch(&prepared.ddl).map_err(|error| error.to_string()))
-            .unwrap();
-        let target_columns = crate::db::sqlite::get_columns(&target, "main", "items").await.unwrap();
-        assert!(!target_columns.iter().find(|c| c.name == "id").unwrap().is_nullable);
-        assert!(target_columns.iter().find(|c| c.name == "code").unwrap().is_nullable);
-        assert!(crate::db::sqlite::execute_query(
-            &target,
-            "INSERT INTO items (id, code, note) VALUES ('k1', NULL, NULL)"
+        let target_ddl = target_ddl_rows.rows[0][0].as_str().expect("target table DDL");
+        assert_eq!(target_ddl.trim(), prepared.ddl.trim(), "actual target table DDL must match planned preview DDL");
+        assert!(target_ddl.contains("GENERATED ALWAYS AS"), "{target_ddl}");
+        assert!(target_ddl.contains("CHECK (amount >= 0)"), "{target_ddl}");
+        assert!(target_ddl.contains("STRICT"), "{target_ddl}");
+        assert!(target_ddl.contains("WITHOUT ROWID"), "{target_ddl}");
+
+        // Verify runtime behavior on the created target table: generated column, CHECK, STRICT, and NOT NULL all intact.
+        crate::db::sqlite::execute_query(
+            &target_pool,
+            "INSERT INTO rich_items (id, code, amount) VALUES ('k1', 'abc', 10)",
         )
         .await
-        .is_ok());
-        assert!(crate::db::sqlite::execute_query(
-            &target,
-            "INSERT INTO items (id, code, note) VALUES (NULL, 'x', 'y')"
-        )
-        .await
-        .is_err());
+        .unwrap();
+        let tag_row =
+            crate::db::sqlite::execute_query(&target_pool, "SELECT tag FROM rich_items WHERE id = 'k1'").await.unwrap();
+        assert_eq!(tag_row.rows[0][0], json!("abc_gen"));
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k2', 'abc', -1)",
+            )
+            .await
+            .is_err(),
+            "CHECK (amount >= 0) must still reject negative amounts on target table"
+        );
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k3', 'abc', 'not_int')",
+            )
+            .await
+            .is_err(),
+            "STRICT table option must still reject wrong storage types on target table"
+        );
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k4', NULL, 5)",
+            )
+            .await
+            .is_err(),
+            "same-dialect copy must keep original column NOT NULL constraint intact"
+        );
     }
 }

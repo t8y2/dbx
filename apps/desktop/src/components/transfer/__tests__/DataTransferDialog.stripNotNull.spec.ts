@@ -19,15 +19,16 @@ const calls = vi.hoisted(() => ({
 }));
 
 const sqlServerConnection = { id: "mssql-conn", name: "SQL Server Source", db_type: "sqlserver", database: "appdb" };
+const sqlServerTargetConnection = { id: "mssql-target-conn", name: "SQL Server Target", db_type: "sqlserver", database: "appdb_copy", is_production: false, production_databases: [] as string[] };
 const oracleConnection = { id: "oracle-conn", name: "Oracle Target", db_type: "oracle", database: "ORCL", is_production: false, production_databases: [] as string[] };
 const mongoConnection = { id: "mongo-conn", name: "MongoDB Target", db_type: "mongodb", database: "analytics", is_production: false, production_databases: [] as string[] };
-const connections = [sqlServerConnection, oracleConnection, mongoConnection];
+const connections = [sqlServerConnection, sqlServerTargetConnection, oracleConnection, mongoConnection];
 
 vi.mock("@/lib/backend/api", () => ({
   previewTransferOwnership: calls.preview,
   startTransfer: calls.start,
   cancelTransfer: calls.cancelTransfer,
-  listDatabases: vi.fn(async (connId: string) => (connId === "oracle-conn" ? [{ name: "ORCL" }] : connId === "mongo-conn" ? [{ name: "analytics" }] : [{ name: "appdb" }])),
+  listDatabases: vi.fn(async (connId: string) => (connId === "oracle-conn" ? [{ name: "ORCL" }] : connId === "mongo-conn" ? [{ name: "analytics" }] : connId === "mssql-target-conn" ? [{ name: "appdb_copy" }] : [{ name: "appdb" }])),
   listSchemas: vi.fn(async (connId: string) => (connId === "oracle-conn" ? ["APP"] : ["dbo"])),
   listTables: calls.tables,
   listObjects: vi.fn(async () => [{ name: "users" }]),
@@ -311,6 +312,26 @@ describe("DataTransferDialog stripNotNull option (#16482)", () => {
     });
     await nextTick();
     await vi.waitFor(() => expect(document.body.querySelector("#transfer-strip-not-null")).toBeNull());
+  });
+
+  it("hides stripNotNull for same-dialect transfers and sends stripNotNull: false", async () => {
+    mountSqlServerToOracle({
+      prefillTargetConnectionId: sqlServerTargetConnection.id,
+      prefillTargetDatabase: "appdb_copy",
+      prefillTargetSchema: "dbo",
+    });
+
+    const startBtn = await vi.waitFor(() => {
+      const btn = findButton((text) => text === "Start Transfer" || text === "Start");
+      expect(btn).toBeDefined();
+      expect(btn!.disabled).toBe(false);
+      return btn!;
+    });
+    expect(document.body.querySelector("#transfer-strip-not-null")).toBeNull();
+
+    startBtn.click();
+    await vi.waitFor(() => expect(calls.preview).toHaveBeenCalledTimes(1));
+    expect((calls.preview.mock.calls[0]?.[0] as TransferRequest | undefined)?.stripNotNull).toBe(false);
   });
 
   it("preserves stripNotNull when re-executing a completed transfer task", async () => {

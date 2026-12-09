@@ -457,7 +457,9 @@ pub async fn list_databases(client: &InfluxdbClient) -> Result<Vec<DatabaseInfo>
 pub async fn list_tables(client: &InfluxdbClient, database: &str) -> Result<Vec<TableInfo>, String> {
     if client.version == InfluxdbApiVersion::V2 {
         let query = format!(
-            "import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"{}\", start: 0)",
+            // InfluxDB 2.1.x schema.measurements does not accept `start`;
+            // newer Flux packages added it — omit for 2.1 compatibility.
+            "import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"{}\")",
             escape_flux_string(database)
         );
         let result = influx_flux_query(client, &query).await?;
@@ -691,6 +693,14 @@ pub async fn execute_query(client: &InfluxdbClient, database: &str, sql: &str) -
     if client.version == InfluxdbApiVersion::V2 && looks_like_flux_query(sql) {
         return influx_flux_query(client, sql).await;
     }
+    // Click-to-open generates InfluxQL (`SELECT * FROM "meas" …`). On InfluxDB 2.1.x that
+    // path needs a DBRP and still scans poorly for large measurements. Prefer an equivalent
+    // Flux query with an explicit range so the data grid stays usable.
+    if client.version == InfluxdbApiVersion::V2 {
+        if let Some(flux) = rewrite_simple_influxql_select_to_flux(database, sql) {
+            return influx_flux_query(client, &flux).await;
+        }
+    }
     let start = Instant::now();
     let json = influx_query(client, sql, Some(database)).await?;
     let series = json.results.iter().flat_map(|r| r.series.iter()).collect::<Vec<_>>();
@@ -791,13 +801,14 @@ async fn influx_query_with_timeout(
 }
 
 async fn get_columns_v2(client: &InfluxdbClient, bucket: &str, measurement: &str) -> Result<Vec<ColumnInfo>, String> {
+    // Omit `start` — InfluxDB 2.1.x rejects or type-checks it differently than newer Flux.
     let tag_query = format!(
-        "import \"influxdata/influxdb/schema\"\nschema.measurementTagKeys(bucket: \"{}\", measurement: \"{}\", start: 0)",
+        "import \"influxdata/influxdb/schema\"\nschema.measurementTagKeys(bucket: \"{}\", measurement: \"{}\")",
         escape_flux_string(bucket),
         escape_flux_string(measurement)
     );
     let field_query = format!(
-        "import \"influxdata/influxdb/schema\"\nschema.measurementFieldKeys(bucket: \"{}\", measurement: \"{}\", start: 0)",
+        "import \"influxdata/influxdb/schema\"\nschema.measurementFieldKeys(bucket: \"{}\", measurement: \"{}\")",
         escape_flux_string(bucket),
         escape_flux_string(measurement)
     );
@@ -861,6 +872,116 @@ fn looks_like_flux_query(sql: &str) -> bool {
         || trimmed.starts_with("import ")
         || trimmed.starts_with("option ")
         || trimmed.contains("|>")
+}
+
+/// Translate the data-grid's default InfluxQL into Flux for InfluxDB 2.x.
+///
+/// Only handles the common click-to-open shape:
+/// `SELECT * FROM "measurement" [WHERE …] [ORDER BY time DESC] LIMIT n`
+/// Anything richer falls through to the InfluxQL `/query` endpoint (needs DBRP).
+fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<String> {
+    let trimmed = sql.trim().trim_end_matches(';').trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("select") || !lower.contains(" from ") {
+        return None;
+    }
+    // Keep SHOW / DELETE / multi-statement scripts on the InfluxQL path.
+    if lower.contains(';') || lower.starts_with("show ") || lower.starts_with("delete ") {
+        return None;
+    }
+
+    let from_idx = lower.find(" from ")?;
+    let after_from = trimmed[from_idx + " from ".len()..].trim_start();
+    let (measurement_token, rest) = split_influxql_identifier(after_from)?;
+    let measurement = unquote_influxql_identifier(measurement_token);
+
+    let rest_lower = rest.to_ascii_lowercase();
+    // Default a short window: unbounded InfluxQL click-to-open hangs on large 2.x buckets
+    // (see t8y2/dbx#6791 / #15673 tradeoff). Prefer recent points over a full scan.
+    let mut range_start = "-15m".to_string();
+    if let Some(where_idx) = rest_lower.find(" where ") {
+        let after_where = rest[where_idx + " where ".len()..].trim_start();
+        let where_lower = after_where.to_ascii_lowercase();
+        let where_end = [" order by ", " limit ", " offset "]
+            .iter()
+            .filter_map(|marker| where_lower.find(marker))
+            .min()
+            .unwrap_or(after_where.len());
+        let predicate = after_where[..where_end].trim().trim_start_matches('(').trim_end_matches(')');
+        if let Some(duration) = parse_influxql_relative_time_predicate(predicate) {
+            range_start = duration;
+        } else if !predicate.is_empty() {
+            // Non-time predicates are not rewritten — keep InfluxQL semantics.
+            return None;
+        }
+    }
+
+    // Cap hard: Flux long-form multiplies rows by field count (hundreds on paas_history).
+    let mut limit_n = 50u64;
+    if let Some(limit_idx) = rest_lower.rfind(" limit ") {
+        let after_limit = rest[limit_idx + " limit ".len()..].trim_start();
+        let digits: String = after_limit.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u64>() {
+            limit_n = n.clamp(1, 50);
+        }
+    }
+
+    Some(format!(
+        "from(bucket: \"{}\")\n  |> range(start: {})\n  |> filter(fn: (r) => r._measurement == \"{}\")\n  |> limit(n: {})",
+        escape_flux_string(bucket),
+        range_start,
+        escape_flux_string(&measurement),
+        limit_n
+    ))
+}
+
+fn split_influxql_identifier(input: &str) -> Option<(&str, &str)> {
+    let input = input.trim_start();
+    if input.is_empty() {
+        return None;
+    }
+    if input.starts_with('"') {
+        let mut escaped = false;
+        for (idx, ch) in input.char_indices().skip(1) {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '"' {
+                let end = idx + ch.len_utf8();
+                return Some((&input[..end], input[end..].trim_start()));
+            }
+        }
+        return None;
+    }
+    let end = input.find(|c: char| c.is_whitespace() || c == ';').unwrap_or(input.len());
+    Some((&input[..end], input[end..].trim_start()))
+}
+
+fn unquote_influxql_identifier(token: &str) -> String {
+    let token = token.trim();
+    if token.len() >= 2 && token.starts_with('"') && token.ends_with('"') {
+        return token[1..token.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\");
+    }
+    token.to_string()
+}
+
+fn parse_influxql_relative_time_predicate(predicate: &str) -> Option<String> {
+    // `time > now() - 1h` / `time >= now()-24h`
+    let compact = predicate.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let prefixes = ["time>now()-", "time>=now()-"];
+    for prefix in prefixes {
+        if let Some(rest) = compact.strip_prefix(prefix) {
+            if rest.chars().all(|c| c.is_ascii_alphanumeric()) && !rest.is_empty() {
+                return Some(format!("-{rest}"));
+            }
+        }
+    }
+    None
 }
 
 fn is_influx_system_column(name: &str) -> bool {
@@ -1414,5 +1535,40 @@ mod tests {
         assert!(is_influx_system_column("_measurement"));
         assert!(!is_influx_system_column("host"));
         assert!(!is_influx_system_column("usage"));
+    }
+
+    #[test]
+    fn rewrites_click_open_influxql_to_bounded_flux() {
+        let flux = rewrite_simple_influxql_select_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" ORDER BY time DESC LIMIT 100;",
+        )
+        .unwrap();
+        assert!(flux.contains("from(bucket: \"paas_bucket\")"));
+        assert!(flux.contains("range(start: -15m)"));
+        assert!(flux.contains("r._measurement == \"paas_history\""));
+        // Cap LIMIT 100 → 50 so wide measurements stay usable.
+        assert!(flux.contains("limit(n: 50)"));
+        assert!(!flux.contains("sort("));
+    }
+
+    #[test]
+    fn rewrites_honors_relative_time_where() {
+        let flux = rewrite_simple_influxql_select_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_perf\" WHERE (time > now() - 5m) LIMIT 10;",
+        )
+        .unwrap();
+        assert!(flux.contains("range(start: -5m)"));
+        assert!(flux.contains("limit(n: 10)"));
+    }
+
+    #[test]
+    fn does_not_rewrite_non_time_predicates() {
+        assert!(rewrite_simple_influxql_select_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" WHERE device = 'x' LIMIT 10;",
+        )
+        .is_none());
     }
 }

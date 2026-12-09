@@ -2169,6 +2169,10 @@ impl MySqlConnectError {
         self.authentication_denied
     }
 
+    pub fn is_password_expired(&self) -> bool {
+        is_mysql_password_expired_error(&self.message)
+    }
+
     fn allows_retry(&self, predicate: impl FnOnce(&str) -> bool) -> bool {
         !self.authentication_denied && predicate(&self.message)
     }
@@ -2382,7 +2386,7 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             Ok(verified) => return Ok(verified),
             Err(err) => err,
         };
-        if error.is_authentication_denial() || is_mysql_password_expired_error(&error.message) {
+        if error.is_authentication_denial() || error.is_password_expired() {
             return Err(error);
         }
 

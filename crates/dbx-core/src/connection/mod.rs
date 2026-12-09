@@ -1728,8 +1728,8 @@ pub async fn connect_mysql_metadata_pool(
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) if err.is_authentication_denial() => Err(err.into()),
             Err(err) => {
-                if db::mysql::is_mysql_password_expired_error(&err) {
-                    return Err(err);
+                if err.is_password_expired() {
+                    return Err(err.into());
                 }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
@@ -1786,8 +1786,8 @@ pub async fn connect_mysql_metadata_pool(
         }
         Err(err) if err.is_authentication_denial() => Err(err.into()),
         Err(err) => {
-            if db::mysql::is_mysql_password_expired_error(&err) {
-                return Err(err);
+            if err.is_password_expired() {
+                return Err(err.into());
             }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {

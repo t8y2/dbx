@@ -668,6 +668,45 @@ describe("MySQL storage engine column", () => {
 
     await vi.waitFor(() => expect(document.querySelector("[data-test-danger-sql]")?.textContent).toBe("ALTER TABLE `pgdemo`.`Orders` ENGINE = MyISAM"));
   });
+
+  it("addresses the lowercase table when its own collation is changed", async () => {
+    mocks.listObjects.mockResolvedValue([
+      { name: "Orders", object_type: "TABLE", schema: "pgdemo" },
+      { name: "orders", object_type: "TABLE", schema: "pgdemo" },
+    ]);
+    mocks.listObjectStatistics.mockResolvedValue([
+      { name: "Orders", schema: "pgdemo", engine: "InnoDB", collation: "utf8mb4_bin" },
+      { name: "orders", schema: "pgdemo", engine: "MyISAM", collation: "latin1_swedish_ci" },
+    ]);
+    mocks.executeQuery.mockImplementation((_id: unknown, _database: unknown, sql: string) =>
+      sql === "SHOW COLLATION"
+        ? Promise.resolve({
+            columns: ["Collation", "Charset", "Id", "Default", "Compiled", "Sortlen"],
+            rows: [
+              ["latin1_swedish_ci", "latin1", 8, "Yes", "Yes", 1],
+              ["latin1_bin", "latin1", 47, "", "Yes", 1],
+            ],
+            affected_rows: 0,
+            execution_time_ms: 1,
+          })
+        : Promise.resolve({ columns: [], rows: [], affected_rows: 1, execution_time_ms: 1 }),
+    );
+
+    const host = await mountBrowser(ref("pgdemo"), ref("pgdemo"), "all");
+    await vi.waitFor(() => expect(tableRow(host, "orders")?.textContent).toContain("latin1_swedish_ci"));
+
+    tableRow(host, "orders")!.querySelector<HTMLButtonElement>("[data-object-collation-trigger]")!.click();
+    let option: HTMLElement | undefined;
+    await vi.waitFor(() => {
+      option = document.querySelector<HTMLElement>('[data-object-collation-option="latin1_bin"]') ?? undefined;
+      expect(option).toBeTruthy();
+    });
+    option!.click();
+
+    // Only the collation of `orders` may be touched; `Orders` keeps utf8mb4_bin.
+    await vi.waitFor(() => expect(document.querySelector("[data-test-danger-sql]")?.textContent).toBe("ALTER TABLE `pgdemo`.`orders` DEFAULT CHARACTER SET latin1 COLLATE latin1_bin"));
+    expect(document.querySelector("[data-test-danger-sql]")?.textContent).not.toContain("`Orders`");
+  });
 });
 
 describe("MySQL table charset and collation pickers", () => {

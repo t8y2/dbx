@@ -776,10 +776,15 @@ export function buildSimpleObjectTreeNodes({ nodeId, connectionId, database, sch
       continue;
     }
 
-    const name = schemaIndex || postgresSequence ? obj.name : normalizeDatabaseObjectName(obj.name);
-    if (!name) continue;
+    // The simple (non-grouped) display must preserve table identifiers for the
+    // same reason the grouped one does: ` orders` and `orders` are two tables,
+    // and folding them here drops one node and points the survivor at the wrong
+    // table. Any other object kind keeps the normalized identity it always had.
+    const exactTableIdentifier = isTableLikeObjectKind(objectType);
+    const name = schemaIndex || postgresSequence || exactTableIdentifier ? obj.name : normalizeDatabaseObjectName(obj.name);
+    if (!name.trim()) continue;
 
-    const childSchema = schemaIndex || postgresSequence ? (obj.schema ?? schema) : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema;
+    const childSchema = schemaIndex || postgresSequence || exactTableIdentifier ? (obj.schema ?? schema) : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema;
     const signature = obj.signature?.trim() || "";
     const triggerParentName = schemaIndex ? (obj.parent_name ?? undefined) : objectType === "TRIGGER" && obj.parent_name ? normalizeDatabaseObjectName(obj.parent_name) : undefined;
     const triggerParentSchema = schemaIndex ? (obj.parent_schema ?? undefined) : objectType === "TRIGGER" && obj.parent_schema ? normalizeDatabaseObjectName(obj.parent_schema) : undefined;
@@ -799,6 +804,7 @@ export function buildSimpleObjectTreeNodes({ nodeId, connectionId, database, sch
       valid: obj.valid,
       parentSchema: obj.parent_schema,
       parentName: obj.parent_name,
+      preserveIdentifier: exactTableIdentifier,
     });
     if (objectType === "TABLE") {
       tableEntries.push(entry);

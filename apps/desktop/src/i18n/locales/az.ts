@@ -9626,6 +9626,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Alt proqramın mənbə kodu",
     mcpToolGetSchemaContext: "Sxem konteksti",
     mcpToolSearchSchema: "Sxem metadatasını axtar",
+    mcpToolExplainQuery: "SQL sorğusunun icra planını göstər",
     mcpToolExecuteQuery: "SQL / Mongo əmrlərini icra et",
     mcpToolExecuteBatch: "SQL əmrlərini toplu icra et",
     mcpToolOpenSession: "Sorğu sessiyasını aç",

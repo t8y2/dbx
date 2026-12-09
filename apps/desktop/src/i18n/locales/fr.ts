@@ -11410,6 +11410,7 @@ export default withEnglishFallback({
     mcpToolListRoutines: "Lister les routines",
     mcpToolGetRoutineSource: "Source de la routine",
     mcpToolGetSchemaContext: "Contexte du schéma",
+    mcpToolExplainQuery: "Afficher le plan d'exécution d'une requête SQL",
     mcpToolExecuteQuery: "Exécuter des commandes SQL / Mongo",
     mcpToolExecuteBatch: "Exécuter un lot SQL",
     mcpToolOpenSession: "Ouvrir une session de requête",

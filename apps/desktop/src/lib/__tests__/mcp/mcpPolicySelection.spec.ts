@@ -121,6 +121,14 @@ describe("MCP tool permission selection", () => {
     expect(toggleMcpAllowedToolName(["dbx_execute_query", "dbx_execute_batch"], "dbx_execute_batch", false)).toEqual(["dbx_execute_query"]);
     expect(MCP_TOOL_OPTIONS.find((tool) => tool.name === "dbx_execute_batch")?.labelKey).toBe("settings.mcpToolExecuteBatch");
   });
+
+  it("exposes dbx_explain_query independently with its settings label", () => {
+    expect(MCP_TOOL_OPTIONS.find((tool) => tool.name === "dbx_explain_query")?.labelKey).toBe("settings.mcpToolExplainQuery");
+    const withoutExplain = toggleMcpAllowedToolName(null, "dbx_explain_query", false);
+    expect(withoutExplain).not.toContain("dbx_explain_query");
+    expect(withoutExplain).toContain("dbx_query");
+    expect(toggleMcpAllowedToolName(["dbx_query"], "dbx_explain_query", true)).toEqual(["dbx_query", "dbx_explain_query"]);
+  });
 });
 
 describe("MCP policy settings state", () => {

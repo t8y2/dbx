@@ -900,6 +900,7 @@ export const mqCreateTopic = forward("mqCreateTopic");
 export const mqDeleteTopic = forward("mqDeleteTopic");
 export const mqUpdatePartitions = forward("mqUpdatePartitions");
 export const mqGetTopicStats = forward("mqGetTopicStats");
+export const mqGetTopicMessageCounts = forward("mqGetTopicMessageCounts");
 export const mqGetTopicInternalStats = forward("mqGetTopicInternalStats");
 export const mqListExchanges = forward("mqListExchanges");
 export const mqListExchangesPage = forward("mqListExchangesPage");

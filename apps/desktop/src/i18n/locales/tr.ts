@@ -9548,6 +9548,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Yordam kaynağı",
     mcpToolGetSchemaContext: "Şema bağlamı",
     mcpToolSearchSchema: "Şema meta verilerinde ara",
+    mcpToolExplainQuery: "SQL sorgusu yürütme planını görüntüle",
     mcpToolExecuteQuery: "SQL / Mongo komutlarını çalıştır",
     mcpToolExecuteBatch: "SQL toplu işlemini çalıştır",
     mcpToolOpenSession: "Sorgu oturumu aç",

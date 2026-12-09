@@ -11477,6 +11477,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "ルーチンソース",
     mcpToolGetSchemaContext: "Schema コンテキスト",
     mcpToolSearchSchema: "スキーマのメタデータを検索",
+    mcpToolExplainQuery: "SQLクエリの実行計画を取得",
     mcpToolExecuteQuery: "SQL / Mongo コマンドを実行",
     mcpToolExecuteBatch: "SQL バッチを実行",
     mcpToolOpenSession: "クエリセッションを開く",

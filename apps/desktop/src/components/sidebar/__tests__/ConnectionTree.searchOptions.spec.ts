@@ -7,7 +7,9 @@ import en from "@/i18n/locales/en";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
 import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { createSidebarLabelMatcher, matchSidebarLabel } from "@/lib/sidebar/sidebarSearch";
+import { buildHighlightSegments, collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver, type SidebarNodeHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterLocallySearchedTables, filterSidebarTree, narrowRemotelySearchedTables, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
+import type { TreeNode } from "@/types/database";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 vi.mock("@/lib/backend/api", () => ({ loadEditorSettings: vi.fn(async () => DEFAULT_EDITOR_SETTINGS), saveEditorSettings: vi.fn(async () => {}) }));
@@ -161,18 +163,23 @@ it("filters globally indexed names exactly while retaining regex comment matchin
   expect(filter([])[0].entries).toHaveLength(3);
 });
 
-it("applies sidebarSearchMatchMode to database table search in both local and remote modes (#16496)", () => {
-  const compiledNodes = compileConnectionTreeTestScript(["connectionSearchNodeTypes", "filteredNodes"]);
+it("applies global sidebarSearchMatchMode changes to database table search results and highlights in both local and remote modes (#16496)", () => {
+  const compiledPipeline = compileConnectionTreeTestScript(["searchMatchMode", "selectSidebarListOption", "connectionSearchNodeTypes", "filteredNodes", "sidebarSearchHighlightResolver"]);
   const settingsStore = reactive({
     editorSettings: {
+      sidebarSearchMatchMode: "fuzzy" as "fuzzy" | "contains" | "exact",
+      sidebarGlobalSearchLocal: false,
+      sidebarSearchOpenedDatabasesOnly: true,
       sidebarTableSearchLocal: true,
       hideCommonColumns: false,
       sidebarObjectDisplay: "simple" as const,
       sidebarSimpleHideIndexes: false,
     },
+    updateEditorSettings(partial: Partial<{ sidebarSearchMatchMode: "fuzzy" | "contains" | "exact"; sidebarSearchOpenedDatabasesOnly: boolean }>) {
+      Object.assign(settingsStore.editorSettings, partial);
+    },
   });
-  const searchMatchMode = ref<"fuzzy" | "contains" | "exact">("fuzzy");
-  const displayedTreeNodes = ref([
+  const displayedTreeNodes = ref<TreeNode[]>([
     {
       id: "conn",
       label: "MySQL 5.7",
@@ -188,71 +195,102 @@ it("applies sidebarSearchMatchMode to database table search in both local and re
           database: "shop",
           isExpanded: true,
           children: [
-            { id: "conn:shop:t_101", label: "t_101", type: "table", connectionId: "conn", database: "shop" },
-            { id: "conn:shop:t_1001", label: "t_1001", type: "table", connectionId: "conn", database: "shop" },
+            { id: "conn:shop:101", label: "101", type: "table", connectionId: "conn", database: "shop", comment: "批次101核心表" },
+            { id: "conn:shop:t_101", label: "t_101", type: "table", connectionId: "conn", database: "shop", comment: "订单101" },
+            { id: "conn:shop:t_1001", label: "t_1001", type: "table", connectionId: "conn", database: "shop", comment: "跳字子序列" },
             { id: "conn:shop:order_101_bak", label: "order_101_bak", type: "table", connectionId: "conn", database: "shop" },
+            { id: "conn:shop:biz_note", label: "biz_note", type: "table", connectionId: "conn", database: "shop", comment: "历史101归档" },
           ],
         },
       ],
     },
   ]);
-  const store = {
+  const store = reactive({
     connectedIds: new Set(["conn"]),
-    sidebarTableSearchQueries: { "conn:shop": "101" },
-    resolveSidebarSearchDetailTable: (node: unknown) => node,
+    sidebarTableSearchQueries: { "conn:shop": "101" } as Record<string, string>,
+    resolveSidebarSearchDetailTable: (node: TreeNode) => node,
     getConfig: () => undefined,
-  };
+  });
   const bindings = {
     computed,
     displayedTreeNodes,
     showConnectedConnectionsOnly: ref(false),
     store,
     isTreeSearchFiltering: ref(false),
-    filterConnectionIndexes: (nodes: unknown) => nodes,
+    filterConnectionIndexes: (nodes: TreeNode[]) => nodes,
     indexSearchConnectionIds: ref(new Set<string>()),
     connectionIndexSearchQueries: ref({}),
     filterLocallySearchedTables,
     narrowRemotelySearchedTables,
+    collectScopedSidebarSearchQueries,
+    createSidebarSearchHighlightResolver,
     settingsStore,
     localTableSearchResults: ref({}),
     qualifiedGlobalSearch: ref(null),
     regexMode: ref(false),
-    searchMatchMode,
     searchExpandedIds: ref(new Set<string>()),
     t: (key: string) => key,
     searchableNodeTypes: ref(undefined),
     filterSidebarTree,
     deferredSearchQuery: ref(""),
     searchCollapsedIds: ref(new Set<string>()),
-    filterGloballyIndexedTables: (nodes: unknown) => nodes,
-    mergeSidebarRemoteSearchResults: (nodes: unknown) => nodes,
+    filterGloballyIndexedTables: (nodes: TreeNode[]) => nodes,
+    mergeSidebarRemoteSearchResults: (nodes: TreeNode[]) => nodes,
     remoteSearchResults: ref([]),
-    hideSidebarCommonColumns: (nodes: unknown) => nodes,
+    hideSidebarCommonColumns: (nodes: TreeNode[]) => nodes,
     resolveHiddenCommonColumnNames: () => new Set<string>(),
     tableStructureIdentifierComparisonKey: (name: string) => name,
     effectiveDatabaseTypeForConnection: () => "mysql",
-    hideSimpleSidebarIndexes: (nodes: unknown) => nodes,
-    filterSidebarSearchRootsByConnectionState: (nodes: unknown) => nodes,
-    filterSidebarTreeToConnectedConnections: (nodes: unknown) => nodes,
+    hideSimpleSidebarIndexes: (nodes: TreeNode[]) => nodes,
+    filterSidebarSearchRootsByConnectionState: (nodes: TreeNode[]) => nodes,
+    filterSidebarTreeToConnectedConnections: (nodes: TreeNode[]) => nodes,
+    updateConnectionListSortMode: vi.fn(),
+    toggleSearchScope: vi.fn(),
+    clearSearchScopeFilter: vi.fn(),
   };
-  const filteredNodes = new Function(...Object.keys(bindings), `${compiledNodes}; return filteredNodes;`)(...Object.values(bindings)) as {
-    value: Array<{ children?: Array<{ children?: Array<{ label: string }> }> }>;
+  const state = new Function(...Object.keys(bindings), `${compiledPipeline}; return { selectSidebarListOption, filteredNodes, sidebarSearchHighlightResolver };`)(...Object.values(bindings)) as {
+    selectSidebarListOption: (value: string) => void;
+    filteredNodes: { value: TreeNode[] };
+    sidebarSearchHighlightResolver: { value: SidebarNodeHighlightResolver | null };
   };
 
-  const visibleTables = () => filteredNodes.value[0]?.children?.[0]?.children?.map((node) => node.label);
+  const visibleTableNodes = () => state.filteredNodes.value[0]?.children?.[0]?.children ?? [];
+  const visibleTableLabels = () => visibleTableNodes().map((node) => node.label);
+  const labelMarks = (label: string) => {
+    const node = visibleTableNodes().find((item) => item.label === label)!;
+    const ranges = state.sidebarSearchHighlightResolver.value?.(node)?.matchLabel(node.label) ?? [];
+    return (buildHighlightSegments(node.label, ranges) ?? []).filter((segment) => segment.matched).map((segment) => segment.text);
+  };
+  const commentMarks = (label: string) => {
+    const node = visibleTableNodes().find((item) => item.label === label)!;
+    const matcher = state.sidebarSearchHighlightResolver.value?.(node);
+    if (!node.comment || !matcher?.matchComment) return [];
+    const ranges = matcher.matchComment(node.comment);
+    return (buildHighlightSegments(node.comment, ranges) ?? []).filter((segment) => segment.matched).map((segment) => segment.text);
+  };
 
-  // Local mode: fuzzy matches t_1001, contains excludes it.
-  expect(visibleTables()).toEqual(["t_101", "t_1001", "order_101_bak"]);
-  searchMatchMode.value = "contains";
-  expect(visibleTables()).toEqual(["t_101", "order_101_bak"]);
+  for (const localMode of [true, false]) {
+    settingsStore.editorSettings.sidebarTableSearchLocal = localMode;
 
-  // Remote mode: fuzzy keeps remote superset, contains narrows out t_1001, exact keeps exact name only.
-  settingsStore.editorSettings.sidebarTableSearchLocal = false;
-  searchMatchMode.value = "fuzzy";
-  expect(visibleTables()).toEqual(["t_101", "t_1001", "order_101_bak"]);
-  searchMatchMode.value = "contains";
-  expect(visibleTables()).toEqual(["t_101", "order_101_bak"]);
-  store.sidebarTableSearchQueries = { "conn:shop": "t_101" };
-  searchMatchMode.value = "exact";
-  expect(visibleTables()).toEqual(["t_101"]);
+    // Smart matching (fuzzy) via existing global menu entry
+    state.selectSidebarListOption("match:fuzzy");
+    expect(visibleTableLabels()).toEqual(["101", "t_101", "t_1001", "order_101_bak", "biz_note"]);
+    expect(labelMarks("t_1001")).toEqual(["10", "1"]);
+    expect(labelMarks("t_101")).toEqual(["101"]);
+    expect(commentMarks("biz_note")).toEqual(["101"]);
+
+    // Contiguous contains via existing global menu entry
+    state.selectSidebarListOption("match:contains");
+    expect(visibleTableLabels()).toEqual(["101", "t_101", "order_101_bak", "biz_note"]);
+    expect(labelMarks("101")).toEqual(["101"]);
+    expect(commentMarks("101")).toEqual(["101"]);
+    expect(labelMarks("t_101")).toEqual(["101"]);
+    expect(commentMarks("biz_note")).toEqual(["101"]);
+
+    // Exact name via existing global menu entry: only exact name matches and comment highlight is disabled
+    state.selectSidebarListOption("match:exact");
+    expect(visibleTableLabels()).toEqual(["101"]);
+    expect(labelMarks("101")).toEqual(["101"]);
+    expect(commentMarks("101")).toEqual([]);
+  }
 });

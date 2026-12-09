@@ -2859,6 +2859,33 @@ body.dbx-is-resizing .cm-scroller,
   padding: 0;
   background: var(--dbx-chrome);
 }
+/* With the pinned sidebar collapsed the editor surface reaches both window
+ * edges. Hairlines on either side keep it reading as a framed panel instead of
+ * an unbounded canvas, matching the sidebar's own border when it is open. */
+.app-workbench--sidebar-collapsed {
+  position: relative;
+}
+.app-workbench--sidebar-collapsed::before,
+.app-workbench--sidebar-collapsed::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--dbx-hairline, var(--border));
+  pointer-events: none;
+  z-index: 10;
+}
+.app-workbench--sidebar-collapsed::before {
+  left: 0;
+}
+.app-workbench--sidebar-collapsed::after {
+  right: 0;
+}
+html.dark .app-workbench--sidebar-collapsed::before,
+html.dark .app-workbench--sidebar-collapsed::after {
+  background: color-mix(in srgb, var(--foreground) 14%, var(--background));
+}
 .dark .app-panel-gutter {
   background: var(--dbx-chrome);
 }

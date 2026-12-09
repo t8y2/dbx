@@ -12779,24 +12779,26 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function readSqlarkImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
-    let zipBase64: string;
+    let bytes: Uint8Array;
+    let fileName = "";
 
     if (isTauriRuntime()) {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const { readFile } = await import("@tauri-apps/plugin-fs");
       const path = await open({
-        filters: [{ name: "SQLark 配置备份", extensions: ["zip"] }],
+        filters: [{ name: "SQLark (.zip, .xml)", extensions: ["zip", "xml"] }],
         multiple: false,
       });
       if (!path) return null;
-      // The backup is a ZIP, so it must be read as bytes: the parser needs the
-      // raw member bytes, not a decoded text form.
-      zipBase64 = bytesToBase64(await readFile(path as string));
+      fileName = String(path);
+      // Read raw bytes so ZIP archives stay intact and XML files can be decoded
+      // regardless of UTF-8 BOM or UTF-16 encoding.
+      bytes = await readFile(fileName);
     } else {
-      zipBase64 = await new Promise<string>((resolve, reject) => {
+      const picked = await new Promise<{ bytes: Uint8Array; name: string }>((resolve, reject) => {
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = ".zip";
+        input.accept = ".zip,.xml";
         input.onchange = () => {
           const file = input.files?.[0];
           if (!file) {
@@ -12805,14 +12807,27 @@ export const useConnectionStore = defineStore("connection", () => {
           }
           file
             .arrayBuffer()
-            .then((buffer) => resolve(bytesToBase64(new Uint8Array(buffer))))
+            .then((buffer) => resolve({ bytes: new Uint8Array(buffer), name: file.name }))
             .catch(reject);
         };
         input.click();
       });
+      bytes = picked.bytes;
+      fileName = picked.name;
     }
 
-    return { content: JSON.stringify({ format: "sqlark-import", zipBase64 }), encrypted: false };
+    const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    const isZipExt = /\.zip$/i.test(fileName);
+    const isXmlExt = /\.xml$/i.test(fileName);
+    if (!isZipMagic && (isXmlExt || !isZipExt)) {
+      const { decodeImportFileText } = await import("@/lib/common/decodeText");
+      const xmlContent = decodeImportFileText(bytes);
+      if (isXmlExt || xmlContent.trimStart().startsWith("<")) {
+        return { content: JSON.stringify({ format: "sqlark-import", xmlContent }), encrypted: false };
+      }
+    }
+
+    return { content: JSON.stringify({ format: "sqlark-import", zipBase64: bytesToBase64(bytes) }), encrypted: false };
   }
 
   async function readImportFile(source: ImportSource = "dbx"): Promise<{ content: string; encrypted: boolean } | null> {
@@ -12868,6 +12883,12 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function parseConnectionsImport(content: string, passphrase: string | null): Promise<ConnectionConfigBundle> {
     if (!passphrase && content.trimStart().startsWith("<")) {
+      const { isSqlarkXmlDocument, parseSqlarkXmlImport } = await import("@/lib/imports/sqlarkImport");
+      if (isSqlarkXmlDocument(content)) {
+        const result = await parseSqlarkXmlImport(content);
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount };
+        return { connections: result.connections, layout: result.layout };
+      }
       const { parseNavicatConnections } = await import("@/lib/imports/navicatImport");
       return { connections: await parseNavicatConnections(content) };
     }

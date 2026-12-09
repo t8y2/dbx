@@ -213,29 +213,56 @@ impl WebView2RuntimeHealth {
     }
 }
 
-/// Directory names that may host the Evergreen runtime: per-machine 32/64-bit and
-/// per-user installations.
-fn evergreen_application_roots() -> Vec<(std::path::PathBuf, &'static str)> {
-    let mut roots = Vec::new();
-    if let Some(program_files_x86) = env_non_empty_os("ProgramFiles(x86)") {
-        roots.push((
-            std::path::PathBuf::from(program_files_x86).join("Microsoft\\EdgeWebView\\Application"),
-            "program_files_x86",
-        ));
+/// Folder suffix every Evergreen runtime root shares below `ProgramFiles`,
+/// `ProgramFiles(x86)` and `LOCALAPPDATA`.
+const EVERGREEN_APPLICATION_SUFFIX: &str = "Microsoft\\EdgeWebView\\Application";
+
+/// Directories that may host the Evergreen runtime, in lookup order.
+///
+/// The EdgeUpdate-registered `location` comes first: it is the runtime's own
+/// record of where it was installed, so it remains correct when
+/// `ProgramFiles`/`ProgramFiles(x86)` point at a different drive than the one
+/// WebView2 lives on (#16646). Per-machine 32/64-bit and per-user environment
+/// folders stay as fallbacks for a missing or unrecognized registry value.
+fn evergreen_application_roots_from(
+    registry_location: Option<&str>,
+    program_files_x86: Option<&str>,
+    program_files: Option<&str>,
+    local_appdata: Option<&str>,
+) -> Vec<(std::path::PathBuf, &'static str)> {
+    let mut roots: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
+    let mut push = |path: std::path::PathBuf, source: &'static str| {
+        if !roots.iter().any(|(known, _source)| known.as_os_str().eq_ignore_ascii_case(path.as_os_str())) {
+            roots.push((path, source));
+        }
+    };
+    if let Some(location) = registry_location {
+        if let Some(root) = application_root_from_location(std::path::Path::new(location.trim())) {
+            push(root, "registry_location");
+        }
     }
-    if let Some(program_files) = env_non_empty_os("ProgramFiles") {
-        roots.push((
-            std::path::PathBuf::from(program_files).join("Microsoft\\EdgeWebView\\Application"),
-            "program_files",
-        ));
-    }
-    if let Some(local_appdata) = env_non_empty_os("LOCALAPPDATA") {
-        roots.push((
-            std::path::PathBuf::from(local_appdata).join("Microsoft\\EdgeWebView\\Application"),
-            "local_appdata",
-        ));
+    for (value, source) in
+        [(program_files_x86, "program_files_x86"), (program_files, "program_files"), (local_appdata, "local_appdata")]
+    {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            push(std::path::PathBuf::from(value).join(EVERGREEN_APPLICATION_SUFFIX), source);
+        }
     }
     roots
+}
+
+/// EdgeUpdate records `location` as the `...\Microsoft\EdgeWebView\Application`
+/// folder itself. Accept the `EdgeWebView` parent too, and ignore any other shape
+/// so a malformed value cannot shadow the environment-derived fallbacks.
+fn application_root_from_location(location: &std::path::Path) -> Option<std::path::PathBuf> {
+    let file_name = location.file_name().and_then(|name| name.to_str())?;
+    if file_name.eq_ignore_ascii_case("Application") {
+        Some(location.to_path_buf())
+    } else if file_name.eq_ignore_ascii_case("EdgeWebView") {
+        Some(location.join("Application"))
+    } else {
+        None
+    }
 }
 
 /// Use the same bundled runtime path as Tauri's builder before probing the
@@ -278,24 +305,50 @@ pub(crate) fn runtime_health() -> WebView2RuntimeHealth {
     if std::env::var_os("DBX_SKIP_WEBVIEW2_RUNTIME_CHECK").is_some_and(|value| value == "1") {
         return WebView2RuntimeHealth::Available;
     }
+    // A fixed runtime is located by folder only; querying the registry first would
+    // waste a loader start and must not override the bundled installer.
     if let Some(folder) = fixed_runtime_folder() {
-        return if has_fixed_runtime_files(&folder) {
+        return runtime_health_from(Some(&folder), None, &[]);
+    }
+    let (registered_version, registered_location) = match registry_webview2_entry() {
+        Some((version, location, _source)) => (Some(version), location),
+        None => (None, None),
+    };
+    let registered_version = registered_version.or_else(|| api_webview2_version(None));
+    let roots = evergreen_application_roots_from(
+        registered_location.as_deref(),
+        env_non_empty("ProgramFiles(x86)").as_deref(),
+        env_non_empty("ProgramFiles").as_deref(),
+        env_non_empty("LOCALAPPDATA").as_deref(),
+    );
+    runtime_health_from(None, registered_version.as_deref(), &roots)
+}
+
+/// Decide the health from already-resolved inputs, so every branch is testable
+/// without touching the real registry or environment. `registered_version` is the
+/// version the runtime claims to have; `roots` are the candidate
+/// `EdgeWebView\Application` folders in lookup order.
+fn runtime_health_from(
+    fixed_runtime: Option<&std::path::Path>,
+    registered_version: Option<&str>,
+    roots: &[(std::path::PathBuf, &'static str)],
+) -> WebView2RuntimeHealth {
+    if let Some(folder) = fixed_runtime {
+        return if has_fixed_runtime_files(folder) {
             WebView2RuntimeHealth::Available
         } else {
             WebView2RuntimeHealth::RegisteredButDamaged
         };
     }
-    let registered_version =
-        registry_webview2_version().map(|(version, _source)| version).or_else(|| api_webview2_version(None));
     let Some(registered_version) = registered_version else {
         return WebView2RuntimeHealth::Missing;
     };
     let mut runtime_files_found = false;
-    for (root, _source) in evergreen_application_roots() {
-        if root.join(&registered_version).join("msedgewebview2.exe").is_file() {
+    for (root, _source) in roots {
+        if root.join(registered_version).join("msedgewebview2.exe").is_file() {
             return WebView2RuntimeHealth::Available;
         }
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
         for entry in entries.flatten() {
             let candidate = entry.path().join("msedgewebview2.exe");
             if candidate.is_file() {
@@ -410,20 +463,26 @@ fn detect_runtime_version(fixed_runtime_folder: Option<&str>) -> (Option<String>
     }
 }
 
-/// Read the Evergreen runtime version from EdgeUpdate's per-machine (64-bit and
-/// WOW6432Node) and per-user registry hives.
-fn registry_webview2_version() -> Option<(String, &'static str)> {
+/// Read the Evergreen runtime record from EdgeUpdate's per-machine (64-bit and
+/// WOW6432Node) and per-user registry hives: the `pv` version and the `location`
+/// folder the runtime is actually installed in.
+fn registry_webview2_entry() -> Option<(String, Option<String>, &'static str)> {
     let locations: [(HKEY, &str, u32, &'static str); 3] = [
         (HKEY_LOCAL_MACHINE, EDGE_UPDATE_CLIENT_KEY, KEY_READ | KEY_WOW64_64KEY, "registry_hklm"),
         (HKEY_LOCAL_MACHINE, EDGE_UPDATE_CLIENT_KEY_WOW, KEY_READ, "registry_hklm"),
         (HKEY_CURRENT_USER, EDGE_UPDATE_CLIENT_KEY, KEY_READ, "registry_hkcu"),
     ];
     for (root, path, access, source) in locations {
-        if let Some(version) = reg_read_string_value(root, path, "pv", access) {
-            return Some((version, source));
-        }
+        let Some(version) = reg_read_string_value(root, path, "pv", access) else { continue };
+        let location = reg_read_string_value(root, path, "location", access);
+        return Some((version, location, source));
     }
     None
+}
+
+/// Version-only view of [`registry_webview2_entry`] for the diagnostics snapshot.
+fn registry_webview2_version() -> Option<(String, &'static str)> {
+    registry_webview2_entry().map(|(version, _location, source)| (version, source))
 }
 
 /// Ask the WebView2 loader for the browser version. Passing `None` queries the
@@ -1513,5 +1572,169 @@ mod tests {
         assert_eq!(scrubbed, r"--user-data-dir=local_appdata\DBX\EBWebView");
         assert_eq!(replace_ci("abc", "", "x"), "abc");
         assert_eq!(replace_ci("abc ABC", "abc", "z"), "z z");
+    }
+
+    // -----------------------------------------------------------------------
+    // WebView2 location detection (#16646). These tests build fake Evergreen
+    // install trees under %TEMP% and pass their paths in directly, so no test
+    // reads or writes the real registry, environment or Program Files folders.
+    // -----------------------------------------------------------------------
+
+    /// Instance version and redirected `ProgramFiles` values reported in #16646.
+    const INSTALLED_VERSION: &str = "158.0.4370.61";
+    const REDIRECTED_PROGRAM_FILES_X86: &str = r"D:\Program Files (x86)";
+    const REDIRECTED_PROGRAM_FILES: &str = r"D:\Program Files";
+
+    /// Throwaway `<temp>\<label>\Microsoft\EdgeWebView\Application` tree. The
+    /// outer folder stands in for a `ProgramFiles(x86)` value, the inner one for
+    /// the EdgeUpdate `location`.
+    struct FakeInstallation {
+        program_files: std::path::PathBuf,
+    }
+
+    impl FakeInstallation {
+        fn new(label: &str, versions: &[(&str, bool)]) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let program_files = std::env::temp_dir().join(format!(
+                "dbx-webview2-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let application = program_files.join(EVERGREEN_APPLICATION_SUFFIX);
+            std::fs::create_dir_all(&application).expect("create fake application folder");
+            for (version, with_executable) in versions {
+                let folder = application.join(version);
+                std::fs::create_dir_all(&folder).expect("create fake version folder");
+                if *with_executable {
+                    std::fs::write(folder.join("msedgewebview2.exe"), b"stub").expect("write fake runtime");
+                }
+            }
+            Self { program_files }
+        }
+
+        fn program_files_value(&self) -> String {
+            self.program_files.to_string_lossy().into_owned()
+        }
+
+        /// The folder an EdgeUpdate `location` value would name.
+        fn location_value(&self) -> String {
+            self.program_files.join(EVERGREEN_APPLICATION_SUFFIX).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for FakeInstallation {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.program_files);
+        }
+    }
+
+    #[test]
+    fn registry_location_rescues_a_redirected_program_files() {
+        // Precondition: this machine has no runtime below the redirected drive, so
+        // environment-only roots look damaged exactly like the reported case.
+        assert!(
+            !std::path::Path::new(REDIRECTED_PROGRAM_FILES_X86).join(EVERGREEN_APPLICATION_SUFFIX).exists(),
+            "{REDIRECTED_PROGRAM_FILES_X86} has a WebView2 runtime; the test needs it absent"
+        );
+        let installed = FakeInstallation::new("registered", &[(INSTALLED_VERSION, true)]);
+
+        // Before the fix the environment variables were the only source, so the
+        // runtime on C: was never probed and the machine was blocked.
+        let environment_only = evergreen_application_roots_from(
+            None,
+            Some(REDIRECTED_PROGRAM_FILES_X86),
+            Some(REDIRECTED_PROGRAM_FILES),
+            None,
+        );
+        assert_eq!(
+            runtime_health_from(None, Some(INSTALLED_VERSION), &environment_only),
+            WebView2RuntimeHealth::RegisteredButDamaged
+        );
+
+        // With the EdgeUpdate location first, the same machine is recognised.
+        let location = installed.location_value();
+        let roots = evergreen_application_roots_from(
+            Some(&location),
+            Some(REDIRECTED_PROGRAM_FILES_X86),
+            Some(REDIRECTED_PROGRAM_FILES),
+            None,
+        );
+        assert_eq!(
+            roots.first().map(|(path, source)| (path.clone(), *source)),
+            Some((std::path::PathBuf::from(&location), "registry_location"))
+        );
+        assert_eq!(runtime_health_from(None, Some(INSTALLED_VERSION), &roots), WebView2RuntimeHealth::Available);
+    }
+
+    #[test]
+    fn broken_or_missing_registration_stays_damaged() {
+        // Registered but the folder holds no runtime: the original verdict survives.
+        let empty = FakeInstallation::new("empty", &[(INSTALLED_VERSION, false)]);
+        let empty_location = empty.location_value();
+        let roots = evergreen_application_roots_from(
+            Some(&empty_location),
+            Some(REDIRECTED_PROGRAM_FILES_X86),
+            Some(REDIRECTED_PROGRAM_FILES),
+            None,
+        );
+        assert_eq!(
+            runtime_health_from(None, Some(INSTALLED_VERSION), &roots),
+            WebView2RuntimeHealth::RegisteredButDamaged
+        );
+
+        // A location that does not exist at all is equally unusable.
+        let absent = FakeInstallation::new("absent", &[]);
+        let absent_location = absent.program_files.join("never-installed").join(EVERGREEN_APPLICATION_SUFFIX);
+        let roots = evergreen_application_roots_from(Some(&absent_location.to_string_lossy()), None, None, None);
+        assert_eq!(
+            runtime_health_from(None, Some(INSTALLED_VERSION), &roots),
+            WebView2RuntimeHealth::RegisteredButDamaged
+        );
+
+        // An unrecognized registry shape is ignored, leaving the environment fallbacks.
+        let odd_location = absent.program_files.join("Installers");
+        let roots = evergreen_application_roots_from(Some(&odd_location.to_string_lossy()), None, None, None);
+        assert!(roots.is_empty(), "unexpected roots: {roots:?}");
+
+        // Nothing registered: genuinely missing rather than damaged.
+        assert_eq!(runtime_health_from(None, None, &roots), WebView2RuntimeHealth::Missing);
+    }
+
+    #[test]
+    fn agreeing_environment_and_registry_probe_the_folder_once() {
+        let installed = FakeInstallation::new("agreeing", &[(INSTALLED_VERSION, true)]);
+        let location = installed.location_value();
+        let program_files = installed.program_files_value();
+        let roots = evergreen_application_roots_from(Some(&location), Some(&program_files), Some(&program_files), None);
+        assert_eq!(roots.len(), 1, "the same folder must not be probed twice: {roots:?}");
+        assert_eq!(runtime_health_from(None, Some(INSTALLED_VERSION), &roots), WebView2RuntimeHealth::Available);
+
+        // A stale version in a leftover folder still counts as available, exactly as before.
+        let older = FakeInstallation::new("older", &[(INSTALLED_VERSION, false), ("151.0.4123.30", true)]);
+        let older_location = older.location_value();
+        let roots = evergreen_application_roots_from(Some(&older_location), None, None, None);
+        assert_eq!(runtime_health_from(None, Some(INSTALLED_VERSION), &roots), WebView2RuntimeHealth::Available);
+    }
+
+    #[test]
+    fn accepts_application_and_edgewebview_location_shapes() {
+        let application = std::path::Path::new(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application");
+        assert_eq!(application_root_from_location(application), Some(application.to_path_buf()));
+        let parent = std::path::Path::new(r"C:\Program Files (x86)\Microsoft\EdgeWebView");
+        assert_eq!(application_root_from_location(parent), Some(parent.join("Application")));
+        // Unrecognized shapes are ignored so the environment fallbacks still apply.
+        assert_eq!(application_root_from_location(std::path::Path::new(r"C:\Temp")), None);
+        assert_eq!(application_root_from_location(std::path::Path::new("")), None);
+    }
+
+    #[test]
+    fn fixed_runtime_folder_keeps_its_own_file_check() {
+        let broken = FakeInstallation::new("fixed-broken", &[]);
+        let application = broken.program_files.join("fixed-runtime");
+        std::fs::create_dir_all(&application).expect("create fake fixed runtime folder");
+        assert_eq!(runtime_health_from(Some(&application), None, &[]), WebView2RuntimeHealth::RegisteredButDamaged);
+        std::fs::write(application.join("msedgewebview2.exe"), b"stub").expect("write fake fixed runtime");
+        assert_eq!(runtime_health_from(Some(&application), None, &[]), WebView2RuntimeHealth::Available);
     }
 }

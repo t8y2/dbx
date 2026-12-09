@@ -48,6 +48,7 @@ vi.mock("@/components/icons/DatabaseIcon.vue", () => ({
 }));
 
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
+import { setUiAnimationsEnabled, uiAnimationsEnabled } from "@/lib/app/appMotion";
 import { TAB_DRAG_SELECTION_CLASS } from "@/lib/tabs/tabDragSelection";
 import { TAB_WINDOW_TRANSFER, type useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS, type EditorToolbarActions } from "../editorToolbarActions";
@@ -1172,7 +1173,10 @@ describe("active tab reveal scrolling (issue #12010)", () => {
   // re-centered tabs that were already fully visible, which shoved those
   // trailing special tabs out of the viewport as soon as the user switched back
   // to the tab before Settings.
-  it("reveals an activated tab without recentering it", async () => {
+  it.each([
+    [false, "instant"],
+    [true, "smooth"],
+  ] as const)("reveals an activated tab and layout changes without recentering it (animations %s)", async (animationsEnabled, expectedBehavior) => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useQueryStore();
@@ -1183,7 +1187,13 @@ describe("active tab reveal scrolling (issue #12010)", () => {
     const activeTabId = ref(tabIds[0]!);
     const host = createHost();
 
+    const previousAnimations = uiAnimationsEnabled.value;
+    setUiAnimationsEnabled(animationsEnabled);
     const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
     try {
       const Root = defineComponent({
         setup() {
@@ -1211,11 +1221,18 @@ describe("active tab reveal scrolling (issue #12010)", () => {
       activeTabId.value = tabIds[tabIds.length - 2]!;
       await settle();
 
-      expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ inline: "nearest" }));
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
+
+      scrollIntoView.mockClear();
+      settings.editorSettings.tabMaxWidth = 240;
+      await settle();
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
 
       app.unmount();
     } finally {
+      animation.mockRestore();
       scrollIntoView.mockRestore();
+      setUiAnimationsEnabled(previousAnimations);
       host.remove();
     }
   });

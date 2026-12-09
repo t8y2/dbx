@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Search, X, RefreshCw, Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -74,7 +74,7 @@ const overviewHasContent = computed(() => overviewCategories.value.some((categor
 const collapsedOverviewCategories = ref(new Set<McpCapabilityCategoryId>());
 const builtinFilter = ref("");
 const pluginFilter = ref("");
-const pendingToolNavigation = ref<{ toolName: string } | null>(null);
+const pendingToolNavigation = shallowRef<{ toolName: string; abort: AbortController; resolve: (row: HTMLElement | null) => void } | null>(null);
 const filteredCategories = computed(() => {
   const query = builtinFilter.value.trim().toLocaleLowerCase();
   if (!query) return categories.value;
@@ -103,9 +103,9 @@ function focusSearch() {
   rootElement.value?.querySelector?.<HTMLInputElement>("[data-mcp-global-search]")?.focus();
 }
 
-function revealSearchTarget(target?: McpCapabilityNavigationTarget) {
+function revealSearchTarget(target?: McpCapabilityNavigationTarget): Promise<HTMLElement | null> {
   pendingToolNavigation.value = null;
-  if (!target) return;
+  if (!target) return Promise.resolve(null);
   builtinFilter.value = "";
   pluginFilter.value = "";
   batchChanged.value = false;
@@ -113,8 +113,23 @@ function revealSearchTarget(target?: McpCapabilityNavigationTarget) {
     ...initialMcpCapabilityBrowserState(),
     ...(target.kind === "advanced" ? { selected: "advanced" as const } : { search: target.toolName }),
   };
-  pendingToolNavigation.value = target.kind === "tool" ? { toolName: target.toolName } : null;
+  if (target.kind === "advanced") return nextTick(() => rootElement.value?.querySelector<HTMLElement>("[data-mcp-plugin-tool-entries]") ?? null);
+  return new Promise((resolve) => {
+    pendingToolNavigation.value = { toolName: target.toolName, abort: new AbortController(), resolve };
+  });
 }
+
+watch(
+  pendingToolNavigation,
+  (_next, previous) => {
+    previous?.abort.abort();
+    previous?.resolve(null);
+  },
+  { flush: "sync" },
+);
+onBeforeUnmount(() => {
+  pendingToolNavigation.value = null;
+});
 
 // A settings result can arrive before the catalog. Keep the exact-name search
 // visible during loading/errors, then reveal the tool without changing grants.
@@ -123,7 +138,10 @@ watch(
   async ([target, catalog, loading, loadError], _previous, onCleanup) => {
     if (!target || !catalog || loading || loadError) return;
     const toolset = catalog.toolsets.find((entry) => entry.tools.some((tool) => tool.name === target.toolName));
-    if (!toolset) return;
+    if (!toolset) {
+      pendingToolNavigation.value = null;
+      return;
+    }
     let cancelled = false;
     onCleanup(() => {
       cancelled = true;
@@ -131,7 +149,9 @@ watch(
     state.value = { ...state.value, selected: mcpCapabilityCategoryId(toolset.id), search: "", onlyEnabled: false, viewMode: "manage" };
     await nextTick();
     if (cancelled || pendingToolNavigation.value !== target) return;
-    builtinPanel.value?.openDetail(toolset.id, "tools", target.toolName);
+    const row = await builtinPanel.value?.revealToolRow(toolset.id, target.toolName, target.abort.signal);
+    if (cancelled || pendingToolNavigation.value !== target) return;
+    target.resolve(row ?? null);
     pendingToolNavigation.value = null;
   },
   { flush: "post" },
@@ -321,10 +341,10 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               <span class="mt-1 block text-xs text-muted-foreground">{{ t(`settings.mcpBrowser.category.${category.id}.description`) }}</span>
             </button>
             <div class="flex shrink-0 flex-wrap gap-1.5">
-              <Button variant="outline" size="sm" class="h-7 text-[11px]" :disabled="!editable || !category.tools.length || category.enabled === category.tools.length" :data-mcp-overview-category-enable="category.id" @click="batchCategory(category.id, true)">{{
+              <Button variant="outline" size="sm" class="h-7 text-px-11" :disabled="!editable || !category.tools.length || category.enabled === category.tools.length" :data-mcp-overview-category-enable="category.id" @click="batchCategory(category.id, true)">{{
                 t("settings.mcpBrowser.enableCategory")
               }}</Button>
-              <Button variant="outline" size="sm" class="h-7 text-[11px]" :disabled="!editable || !category.tools.length || category.enabled === 0" :data-mcp-overview-category-disable="category.id" @click="batchCategory(category.id, false)">{{ t("settings.mcpBrowser.disableCategory") }}</Button>
+              <Button variant="outline" size="sm" class="h-7 text-px-11" :disabled="!editable || !category.tools.length || category.enabled === 0" :data-mcp-overview-category-disable="category.id" @click="batchCategory(category.id, false)">{{ t("settings.mcpBrowser.disableCategory") }}</Button>
             </div>
           </header>
           <ul v-if="overviewCategoryExpanded(category.id)" class="divide-y">
@@ -333,8 +353,8 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
                 <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span class="break-words text-sm font-medium">{{ mcpToolsetTitle(toolset.id, t) }}</span>
                   <span class="text-xs text-muted-foreground">{{ t("settings.mcpBrowser.enabledToolCount", { enabled: toolset.tools.filter((tool) => mcpToolAllowed(allowedToolNames, tool.name)).length, total: toolset.tools.length }) }}</span>
-                  <span v-if="mcpToolsetState(allowedToolNames, toolset) === 'partial'" class="rounded border border-amber-500/40 px-1.5 text-[11px] text-amber-700 dark:text-amber-300" data-mcp-overview-partial>{{ t("settings.mcpBrowser.partialEnabled") }}</span>
-                  <span v-for="level in mcpToolsetAccessLevels(toolset)" :key="level" class="rounded border px-1.5 text-[10px] leading-4">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
+                  <span v-if="mcpToolsetState(allowedToolNames, toolset) === 'partial'" class="rounded border border-amber-500/40 px-1.5 text-px-11 text-amber-700 dark:text-amber-300" data-mcp-overview-partial>{{ t("settings.mcpBrowser.partialEnabled") }}</span>
+                  <span v-for="level in mcpToolsetAccessLevels(toolset)" :key="level" class="rounded border px-1.5 text-px-10 leading-4">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
                 </span>
                 <span v-if="overviewToolsetDescription(toolset)" class="mt-0.5 block break-words text-xs text-muted-foreground">{{ overviewToolsetDescription(toolset) }}</span>
                 <span class="mt-1 block text-xs text-muted-foreground">{{ overviewToolsetCoverage(toolset) }}</span>
@@ -360,17 +380,17 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               <h3 class="text-sm font-semibold">{{ t("settings.mcpBrowser.plugins") }}</h3>
               <p class="text-xs text-muted-foreground">{{ t("settings.mcpBrowser.overviewPluginsHint") }}</p>
             </div>
-            <Button variant="ghost" size="sm" class="h-7 text-[11px]" :disabled="pluginsLoading" data-mcp-overview-plugins-refresh @click="emit('refresh:plugins')">{{ t("settings.mcpPluginsRefresh") }}</Button>
+            <Button variant="ghost" size="sm" class="h-7 text-px-11" :disabled="pluginsLoading" data-mcp-overview-plugins-refresh @click="emit('refresh:plugins')">{{ t("settings.mcpPluginsRefresh") }}</Button>
           </header>
           <ul v-if="overviewPlugins.length" class="divide-y">
             <li v-for="plugin in overviewPlugins" :key="plugin.pluginId" class="flex items-start gap-3 px-3 py-3" :data-mcp-overview-plugin="plugin.pluginId">
               <button type="button" class="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-mcp-overview-plugin-open @click="openOverviewPlugin(plugin, $event)">
                 <span class="flex flex-wrap items-center gap-x-2 gap-y-1"
                   ><span class="break-words text-sm font-medium">{{ plugin.pluginName }}</span
-                  ><span class="rounded border px-1.5 text-[10px] text-muted-foreground">{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span></span
+                  ><span class="rounded border px-1.5 text-px-10 text-muted-foreground">{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span></span
                 >
                 <span class="mt-0.5 block break-words text-xs text-muted-foreground">{{ overviewPluginSummary(plugin) }}</span>
-                <span v-if="pluginMcpPendingTools(plugin).length" class="mt-1 block text-[11px] text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginPendingTools", { count: pluginMcpPendingTools(plugin).length }) }}</span>
+                <span v-if="pluginMcpPendingTools(plugin).length" class="mt-1 block text-px-11 text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginPendingTools", { count: pluginMcpPendingTools(plugin).length }) }}</span>
               </button>
               <span class="mt-1 text-xs text-muted-foreground">{{ t("settings.mcpBrowser.overviewOpenDetails") }}</span>
             </li>
@@ -394,7 +414,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               </p>
               <div class="mcp-nav-filter-control" :class="{ active: builtinFilter }" :title="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.builtin')}`" @click="focusNavigationFilter">
                 <Search class="mcp-nav-filter-icon" aria-hidden="true" />
-                <Input v-model="builtinFilter" class="mcp-nav-filter-input h-6 border-0 bg-transparent px-0 text-[11px] shadow-none focus-visible:ring-0" :placeholder="''" :aria-label="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.builtin')}`" data-mcp-builtin-filter />
+                <Input v-model="builtinFilter" class="mcp-nav-filter-input h-6 border-0 bg-transparent px-0 text-px-11 shadow-none focus-visible:ring-0" :placeholder="''" :aria-label="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.builtin')}`" data-mcp-builtin-filter />
                 <Button v-if="builtinFilter" variant="ghost" size="icon-sm" class="mcp-nav-filter-action size-6 shrink-0" :aria-label="t('settings.mcpBrowser.clearSearch')" data-mcp-clear-builtin-filter @click="builtinFilter = ''"><X class="size-3" /></Button>
               </div>
             </div>
@@ -411,7 +431,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               <span class="min-w-0 break-words [overflow-wrap:anywhere]">{{ mcpCategoryTitle(category.id, t) }}</span
               ><span class="shrink-0 text-xs tabular-nums" :aria-label="t('settings.mcpBrowser.categoryCount', { count: category.toolsets.length })">{{ category.toolsets.length }}</span>
             </button>
-            <p v-if="filteredCategories.length === 0" class="px-2 py-2 text-[11px] text-muted-foreground">{{ t("settings.mcpCapabilitiesSearchEmpty") }}</p>
+            <p v-if="filteredCategories.length === 0" class="px-2 py-2 text-px-11 text-muted-foreground">{{ t("settings.mcpCapabilitiesSearchEmpty") }}</p>
           </div>
           <div v-if="showPlugins" class="mcp-nav-section" data-mcp-nav-section="plugins">
             <div class="mcp-nav-section-header">
@@ -421,7 +441,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               </p>
               <div class="mcp-nav-filter-control mcp-nav-filter-control-with-refresh" :class="{ active: pluginFilter }" :title="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.plugins')}`" @click="focusNavigationFilter">
                 <Search class="mcp-nav-filter-icon" aria-hidden="true" />
-                <Input v-model="pluginFilter" class="mcp-nav-filter-input h-6 border-0 bg-transparent px-0 text-[11px] shadow-none focus-visible:ring-0" :placeholder="''" :aria-label="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.plugins')}`" data-mcp-plugin-filter />
+                <Input v-model="pluginFilter" class="mcp-nav-filter-input h-6 border-0 bg-transparent px-0 text-px-11 shadow-none focus-visible:ring-0" :placeholder="''" :aria-label="`${t('settings.mcpCapabilitiesFilterLabel')}: ${t('settings.mcpBrowser.plugins')}`" data-mcp-plugin-filter />
                 <Button v-if="pluginFilter" variant="ghost" size="icon-sm" class="mcp-nav-filter-action size-6 shrink-0" :aria-label="t('settings.mcpBrowser.clearSearch')" data-mcp-clear-plugin-filter @click="pluginFilter = ''"><X class="size-3" /></Button>
                 <Button
                   variant="ghost"
@@ -447,10 +467,10 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
               @click="select(`plugin:${plugin.pluginId}`)"
             >
               <span class="min-w-0 break-words [overflow-wrap:anywhere]">{{ plugin.pluginName }}</span>
-              <span class="rounded border px-1 text-[10px] font-normal">{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span>
-              <span v-if="pluginMcpPendingTools(plugin).length" class="max-w-full truncate text-[11px] font-normal text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginPendingTools", { count: pluginMcpPendingTools(plugin).length }) }}</span>
+              <span class="rounded border px-1 text-px-10 font-normal">{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span>
+              <span v-if="pluginMcpPendingTools(plugin).length" class="max-w-full truncate text-px-11 font-normal text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginPendingTools", { count: pluginMcpPendingTools(plugin).length }) }}</span>
             </button>
-            <p v-if="filteredPlugins.length === 0" class="px-2 py-2 text-[11px] text-muted-foreground">{{ t(plugins?.length ? "settings.mcpCapabilitiesSearchEmpty" : "settings.mcpPluginsEmpty") }}</p>
+            <p v-if="filteredPlugins.length === 0" class="px-2 py-2 text-px-11 text-muted-foreground">{{ t(plugins?.length ? "settings.mcpCapabilitiesSearchEmpty" : "settings.mcpPluginsEmpty") }}</p>
           </div>
           <button
             type="button"
@@ -482,7 +502,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
           </div>
           <section v-for="group in results" :key="group.id" class="space-y-2" :data-mcp-search-group="group.id">
             <h4 class="flex flex-wrap items-center gap-2 text-sm font-medium">
-              {{ group.title }}<span class="rounded border px-1.5 text-[10px] font-normal text-muted-foreground">{{ t(group.source === "plugin" ? "settings.mcpBrowser.plugins" : "settings.mcpBrowser.builtin") }}</span>
+              {{ group.title }}<span class="rounded border px-1.5 text-px-10 font-normal text-muted-foreground">{{ t(group.source === "plugin" ? "settings.mcpBrowser.plugins" : "settings.mcpBrowser.builtin") }}</span>
             </h4>
             <ul class="divide-y rounded-md border">
               <li v-for="item in group.items" :key="item.key">
@@ -605,12 +625,12 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
   line-height: 1.2;
   letter-spacing: 0.015em;
   color: var(--foreground);
-  font-size: 11px;
+  font-size: calc(0.6875rem * var(--dbx-text-scale, 1));
   font-weight: 650;
 }
 .mcp-nav-section-count {
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: calc(0.625rem * var(--dbx-text-scale, 1));
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -683,7 +703,7 @@ async function openResult(item: McpCapabilitySearchItem, event: Event) {
   border-radius: var(--radius-sm);
   padding: 6px 8px;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.25;
   transition:
     background-color 140ms ease,

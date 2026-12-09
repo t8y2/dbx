@@ -40,6 +40,27 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it("routes newly merged controls to their existing settings themes", () => {
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, translate, categoryLabels);
+    for (const [id, route] of [
+      ["editor-qualify-columns", { editorTheme: "completion" }],
+      ["navigation-column-double-click", { navigationTheme: "opening" }],
+      ["navigation-connection-tab-title-format", { navigationTheme: "tabs" }],
+      ["navigation-auto-expand-on-database-activation", { navigationTheme: "opening" }],
+      ["data-data-grid-order-by-visible", { dataTheme: "results" }],
+      ["data-data-grid-where-ratio", { dataTheme: "results" }],
+    ] as const) {
+      expect(entries.find((entry) => entry.id === id)).toMatchObject({ targetId: id, route });
+    }
+  });
+
+  it("locates the ORDER BY switch when its ratio setting is hidden", () => {
+    const context = { isWeb: false, visibleCategories: allCategories, dataControls: { resultSourceNaming: true, crosshair: false, stripedRows: false, fullFilterEditor: true, orderByVisible: false } };
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, context, translate, categoryLabels);
+    expect(entries.find((entry) => entry.id === "data-data-grid-where-ratio")).toMatchObject({ targetId: "data-data-grid-order-by-visible", route: { dataTheme: "results" } });
+    expect(context.dataControls.orderByVisible).toBe(false);
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],
@@ -52,7 +73,7 @@ describe("settings search", () => {
 
   it("finds connection tab colors by their Chinese label", () => {
     const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.colorizeConnectionTabs" ? "按连接颜色区分标签页" : key), categoryLabels);
-    expect(searchSettings(entries, "连接颜色", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "appearance-connection-tab-colors", category: "appearance", targetId: "appearance" })]));
+    expect(searchSettings(entries, "连接颜色", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "appearance-connection-tab-colors", category: "appearance", targetId: "appearance-connection-tab-colors", route: { appearanceTheme: "tabs" } })]));
   });
 
   const definitions: readonly SettingsSearchDefinition[] = [
@@ -117,7 +138,7 @@ describe("settings search", () => {
     expect(searchSettings(formatterEntries, "empty line", "en").map((entry) => entry.id)).toContain("formatter-empty-line-mode");
     expect(searchSettings(formatterEntries, "align UPDATE", "en").map((entry) => entry.id)).toContain("formatter-align-update-assignments");
     expect(searchSettings(formatterEntries, "WHERE logical", "en").map((entry) => entry.id)).toContain("formatter-where-logical-newline");
-    expect(formatterEntries.find((entry) => entry.id === "formatter-custom-rules")?.targetId).toBe("formatter");
+    expect(formatterEntries.find((entry) => entry.id === "formatter-custom-rules")).toMatchObject({ targetId: "formatter-custom-rules", route: { formatterMode: "form", formatterTheme: "rules" } });
     expect(formatterEntries.every((entry) => entry.route?.formatterMode === "form" || entry.route?.formatterMode === "json")).toBe(true);
   });
 
@@ -145,16 +166,51 @@ describe("settings search", () => {
       expect.objectContaining({
         id: "editor-caret-browsing",
         category: "editor",
-        targetId: "editor",
+        targetId: "editor-caret-browsing",
+        route: { editorTheme: "editing" },
       }),
     ]);
     expect(searchSettings(entries, "F7", "zh-CN")).toEqual([
       expect.objectContaining({
         id: "editor-caret-browsing",
         category: "editor",
-        targetId: "editor",
+        targetId: "editor-caret-browsing",
+        route: { editorTheme: "editing" },
       }),
     ]);
+  });
+
+  it("locates the dependency for the hidden editor close behavior", () => {
+    const definition = SETTINGS_SEARCH_DEFINITIONS.find((entry) => entry.id === "editor-app-close-unsaved-tabs")!;
+    const context = { isWeb: false, visibleCategories: new Set(["editor"] as const) };
+    const resolve = (confirmUnsavedSqlClose: boolean) => resolveSettingsSearchEntries([definition], { ...context, confirmUnsavedSqlClose }, (key) => key, categoryLabels)[0];
+    expect(resolve(true)).toMatchObject({ targetId: "editor-app-close-unsaved-tabs", route: { editorTheme: "files" } });
+    expect(resolve(false)).toMatchObject({ targetId: "editor-unsaved-close", description: "settings.appCloseUnsavedTabsModeRequiresConfirm", route: { editorTheme: "files" } });
+  });
+
+  it("keeps hidden data and sync settings in search and routes to their visible dependency", () => {
+    const ids = ["data-data-grid-crosshair-row-bg", "sync-sync-git-lab-instance", "sync-secrets-passphrase", "sync-sync-snippet-secrets-passphrase"];
+    const definitions = SETTINGS_SEARCH_DEFINITIONS.filter((entry) => ids.includes(entry.id));
+    const resolved = resolveSettingsSearchEntries(
+      definitions,
+      {
+        isWeb: false,
+        visibleCategories: new Set(["data", "sync"] as const),
+        dataControls: { resultSourceNaming: true, crosshair: false, stripedRows: true, fullFilterEditor: true },
+        syncControls: { gitLab: false, webDavSecrets: false, snippetSecrets: false },
+      },
+      (key) => key,
+      categoryLabels,
+    );
+
+    expect(resolved).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: ids[0], targetId: "data-grid-crosshair", description: "settings.searchDependencyCrosshair", route: { dataTheme: "results" } }),
+        expect.objectContaining({ id: ids[1], targetId: "sync-snippet-provider", description: "settings.searchDependencyGitLab", route: { syncMethodTab: "snippet" } }),
+        expect.objectContaining({ id: ids[2], targetId: "sync-secrets", description: "settings.searchDependencyWebDavSecrets", route: { syncMethodTab: "webdav" } }),
+        expect.objectContaining({ id: ids[3], targetId: "sync-sync-snippet-include-secrets", description: "settings.searchDependencySnippetSecrets", route: { syncMethodTab: "snippet" } }),
+      ]),
+    );
   });
 
   it("indexes SQL Server space confirmation when SQL Server exists or an exported setting is enabled", () => {
@@ -246,7 +302,7 @@ describe("settings search", () => {
     expect(webEntries.map((entry) => entry.id)).toEqual(expect.arrayContaining(["sql-file-editor-max-mb", "sql-file-web-upload-max-mb"]));
   });
 
-  it("points the debug logging result at the About tab that renders the switch", () => {
+  it("points the debug logging result at its exact row in About", () => {
     // The 启用调试日志 switch (id="debug-logging-enabled") is rendered inside the
     // About section, next to the debug log copy/download/clear actions. The
     // search entry used to claim "appearance", so picking the result switched
@@ -265,7 +321,7 @@ describe("settings search", () => {
     const entry = desktopEntries.find((item) => item.id === "about-debug-logs");
     expect(entry?.category).toBe("about");
     expect(entry?.categoryLabel).toBe("About");
-    expect(entry?.targetId).toBe("about");
+    expect(entry?.targetId).toBe("about-debug-logs");
 
     const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["appearance", "about"]) }, translate, categoryLabels);
     expect(webEntries.map((item) => item.id)).not.toContain("about-debug-logs");
@@ -480,8 +536,6 @@ describe("settings search", () => {
       { titleKey: "settings.globalDateTimeDisplayFormat", category: "data", targetId: "data" },
       { titleKey: "settings.globalDateTimeExportFormat", category: "data", targetId: "data" },
       { titleKey: "settings.globalDateTimeImportFormat", category: "data", targetId: "data" },
-      { titleKey: "settings.exportRowLimitEnabled", category: "data", targetId: "data" },
-      { titleKey: "settings.exportRowLimit", category: "data", targetId: "data" },
       { titleKey: "settings.queryExportKeysetOptimizationEnabled", category: "data", targetId: "data" },
       { titleKey: "ai.defaultAiMode", category: "ai", targetId: "ai" },
       { titleKey: "ai.defaultAutoRouting", category: "ai", targetId: "ai" },

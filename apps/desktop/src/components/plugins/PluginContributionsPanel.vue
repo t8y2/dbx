@@ -1,36 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, TransitionGroup } from "vue";
-import {
-  ArrowUp,
-  BadgeCheck,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Download,
-  ExternalLink,
-  FileUp,
-  FolderTree,
-  Globe,
-  Info,
-  LayoutGrid,
-  Link2,
-  List,
-  Loader2,
-  PackageCheck,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Settings2,
-  ShieldCheck,
-  Store,
-  Trash2,
-  X,
-} from "@lucide/vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
+import { ArrowUp, BadgeCheck, Check, ChevronDown, ChevronRight, CircleAlert, Download, ExternalLink, FileUp, FolderTree, Globe, LayoutGrid, Link2, List, Loader2, PackageCheck, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Store, Trash2, X } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { isSensitivePluginPermission } from "@/lib/plugins/pluginPermissions";
 import { Button } from "@/components/ui/button";
@@ -1459,7 +1430,7 @@ onBeforeUnmount(() => {
         >
         <TabsTrigger value="installed" class="h-7 min-w-0 max-w-full flex-auto text-xs">
           <PackageCheck class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.installed") }}</span>
-          <span v-if="installedUpdateCount" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-amber-950 dark:text-amber-950">{{ installedUpdateCount > 99 ? "99+" : installedUpdateCount }}</span>
+          <span v-if="installedUpdateCount" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-px-10 font-semibold text-amber-950 dark:text-amber-950">{{ installedUpdateCount > 99 ? "99+" : installedUpdateCount }}</span>
         </TabsTrigger>
         <TabsTrigger value="settings" class="h-7 min-w-0 max-w-full flex-auto text-xs"
           ><Settings2 class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.settings") }}</span></TabsTrigger
@@ -1492,7 +1463,7 @@ onBeforeUnmount(() => {
               </Button>
               <span
                 v-if="marketplaceQuery || marketplacePublisher || marketplaceRepositoryId !== 'all'"
-                class="shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                class="shrink-0 text-px-10 tabular-nums text-muted-foreground"
                 aria-live="polite"
                 :aria-label="
                   t('pluginPlatform.marketplaceFiltered', { count: marketplaceLoading || marketplaceUnavailable ? '—' : sortedMarketplaceListings.length }) + ' · ' + t('pluginPlatform.marketplaceTotal', { count: marketplaceLoading || marketplaceUnavailable ? '—' : marketplaceListings.length })
@@ -1568,7 +1539,7 @@ onBeforeUnmount(() => {
             <div class="mt-3 text-sm font-medium">{{ t("pluginPlatform.noMarketplacePlugins") }}</div>
             <div class="mt-1 text-xs text-muted-foreground">{{ t("pluginPlatform.noMarketplacePluginsDescription") }}</div>
           </div>
-          <TransitionGroup v-else-if="marketplaceViewMode === 'grid'" name="marketplace-cards" tag="div" class="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
+          <TransitionGroup :css="uiMotionEnabled" v-else-if="marketplaceViewMode === 'grid'" name="marketplace-cards" tag="div" class="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
             <article
               v-for="listing in sortedMarketplaceListings"
               :key="listing.key"
@@ -1584,7 +1555,7 @@ onBeforeUnmount(() => {
                 <div class="min-w-0 flex-1">
                   <div class="flex min-w-0 items-center gap-1.5">
                     <div class="truncate text-sm font-semibold" :title="listing.name">{{ listing.name }}</div>
-                    <span v-if="marketplacePluginProvidesMcpTools(listing.plugin)" class="shrink-0 rounded border border-primary/40 px-1 text-[10px] font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-marketplace-mcp-badge>{{
+                    <span v-if="marketplacePluginProvidesMcpTools(listing.plugin)" class="shrink-0 rounded border border-primary/40 px-1 text-px-10 font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-marketplace-mcp-badge>{{
                       t("pluginPlatform.mcpToolsBadge")
                     }}</span>
                   </div>
@@ -1636,17 +1607,17 @@ onBeforeUnmount(() => {
                      tooltip lists the overflow (sensitive permissions highlighted in the tooltip). -->
                 <Tooltip v-for="badge in marketplaceCardBadges(listing).visible" :key="badge.value" :delay-duration="500">
                   <TooltipTrigger as-child>
-                    <Badge :variant="badge.sensitive ? 'destructive' : 'outline'" class="h-5 min-w-0 max-w-full truncate px-1.5 text-[10px]" :class="badge.kind === 'permission' ? 'font-mono' : ''" :title="badge.value" :data-sensitive-permission="badge.sensitive ? badge.value : undefined">{{
+                    <Badge :variant="badge.sensitive ? 'destructive' : 'outline'" class="h-5 min-w-0 max-w-full truncate px-1.5 text-px-10" :class="badge.kind === 'permission' ? 'font-mono' : ''" :title="badge.value" :data-sensitive-permission="badge.sensitive ? badge.value : undefined">{{
                       badge.value
                     }}</Badge>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" class="max-w-md break-all text-[11px]" :class="badge.kind === 'permission' ? 'font-mono' : ''">{{ badge.value }}</TooltipContent>
+                  <TooltipContent side="bottom" class="max-w-md break-all text-px-11" :class="badge.kind === 'permission' ? 'font-mono' : ''">{{ badge.value }}</TooltipContent>
                 </Tooltip>
                 <Tooltip v-if="marketplaceCardBadges(listing).hidden.length" :delay-duration="500">
                   <TooltipTrigger as-child>
-                    <Badge :variant="marketplaceCardBadges(listing).hiddenSensitive ? 'destructive' : 'outline'" class="h-5 shrink-0 px-1.5 text-[10px]">+{{ marketplaceCardBadges(listing).hidden.length }}</Badge>
+                    <Badge :variant="marketplaceCardBadges(listing).hiddenSensitive ? 'destructive' : 'outline'" class="h-5 shrink-0 px-1.5 text-px-10">+{{ marketplaceCardBadges(listing).hidden.length }}</Badge>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" class="max-w-md break-all text-[11px]">
+                  <TooltipContent side="bottom" class="max-w-md break-all text-px-11">
                     <div class="flex flex-col gap-0.5 font-mono">
                       <span v-for="badge in marketplaceCardBadges(listing).hidden" :key="badge.value" :class="badge.sensitive ? 'text-destructive' : ''">{{ badge.value }}</span>
                     </div>
@@ -1661,7 +1632,7 @@ onBeforeUnmount(() => {
               </Tooltip>
               <div class="marketplace-footer mt-auto flex items-center justify-between gap-3 pt-4">
                 <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div class="flex min-w-0 items-baseline gap-1.5 text-[11px] text-muted-foreground">
+                  <div class="flex min-w-0 items-baseline gap-1.5 text-px-11 text-muted-foreground">
                     <span v-if="listing.status === 'unsupported'" class="min-w-0 truncate">{{ t("pluginPlatform.unsupportedTarget", { target: listing.target }) }}</span>
                     <!-- Versions are stated only in this footer (no separate badge above): the update case
                          keeps installed and catalog latest in one sentence so neither reads as the other,
@@ -1676,8 +1647,8 @@ onBeforeUnmount(() => {
                       >
                     </template>
                   </div>
-                  <div v-if="isEngineBlockedStatus(listing.status)" class="text-[11px] leading-4 text-amber-700 dark:text-amber-300">{{ pluginRequiresNewerDbxHint(listing) }}</div>
-                  <div v-if="listingInstallCount(listing.plugin.id)" class="text-[11px] tabular-nums text-muted-foreground">{{ t("pluginPlatform.installCount", { count: formatInstallCount(listingInstallCount(listing.plugin.id)) }) }}</div>
+                  <div v-if="isEngineBlockedStatus(listing.status)" class="text-px-11 leading-4 text-amber-700 dark:text-amber-300">{{ pluginRequiresNewerDbxHint(listing) }}</div>
+                  <div v-if="listingInstallCount(listing.plugin.id)" class="text-px-11 tabular-nums text-muted-foreground">{{ t("pluginPlatform.installCount", { count: formatInstallCount(listingInstallCount(listing.plugin.id)) }) }}</div>
                 </div>
                 <button
                   type="button"
@@ -1693,7 +1664,7 @@ onBeforeUnmount(() => {
               </div>
             </article>
           </TransitionGroup>
-          <TransitionGroup v-else name="marketplace-cards" tag="div" class="flex w-full flex-col gap-2">
+          <TransitionGroup v-else :css="uiMotionEnabled" name="marketplace-cards" tag="div" class="flex w-full flex-col gap-2">
             <article
               v-for="listing in sortedMarketplaceListings"
               :key="listing.key"
@@ -1721,7 +1692,7 @@ onBeforeUnmount(() => {
                 <div class="flex min-w-0 items-center gap-1">
                   <span class="truncate text-sm font-semibold" :title="listing.name">{{ listing.name }}</span>
                   <BadgeCheck v-if="listing.verified" class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" :title="t('pluginPlatform.verified')" :aria-label="t('pluginPlatform.verified')" />
-                  <span v-if="marketplacePluginProvidesMcpTools(listing.plugin)" class="shrink-0 rounded border border-primary/40 px-1 text-[10px] font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-marketplace-mcp-badge>{{
+                  <span v-if="marketplacePluginProvidesMcpTools(listing.plugin)" class="shrink-0 rounded border border-primary/40 px-1 text-px-10 font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-marketplace-mcp-badge>{{
                     t("pluginPlatform.mcpToolsBadge")
                   }}</span>
                 </div>
@@ -1764,11 +1735,11 @@ onBeforeUnmount(() => {
               <div class="hidden min-w-0 max-w-52 shrink-0 flex-wrap items-center gap-1.5 @min-[64rem]:flex">
                 <Tooltip v-for="tag in listing.plugin.tags.slice(0, 3)" :key="tag" :delay-duration="500">
                   <TooltipTrigger as-child>
-                    <Badge variant="outline" class="h-5 min-w-0 max-w-full truncate px-1.5 text-[10px]" :title="tag">{{ tag }}</Badge>
+                    <Badge variant="outline" class="h-5 min-w-0 max-w-full truncate px-1.5 text-px-10" :title="tag">{{ tag }}</Badge>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" class="max-w-md break-all text-[11px]">{{ tag }}</TooltipContent>
+                  <TooltipContent side="bottom" class="max-w-md break-all text-px-11">{{ tag }}</TooltipContent>
                 </Tooltip>
-                <Badge v-if="listing.plugin.tags.length > 3" variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] text-muted-foreground" :title="listing.plugin.tags.slice(3).join(' · ')">+{{ listing.plugin.tags.length - 3 }}</Badge>
+                <Badge v-if="listing.plugin.tags.length > 3" variant="outline" class="h-5 shrink-0 px-1.5 text-px-10 text-muted-foreground" :title="listing.plugin.tags.slice(3).join(' · ')">+{{ listing.plugin.tags.length - 3 }}</Badge>
               </div>
               <button
                 type="button"
@@ -1856,7 +1827,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="grid min-h-0 flex-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
             <div class="space-y-1 rounded-lg border bg-muted/10 p-2">
-              <label v-if="installedMcpCount || installedMcpOnly" class="flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted-foreground" data-plugin-mcp-filter>
+              <label v-if="installedMcpCount || installedMcpOnly" class="flex items-center gap-1.5 px-2 py-1 text-px-11 text-muted-foreground" data-plugin-mcp-filter>
                 <input v-model="installedMcpOnly" type="checkbox" />
                 {{ t("pluginPlatform.mcpToolsFilter", { count: installedMcpCount }) }}
               </label>
@@ -1879,23 +1850,23 @@ onBeforeUnmount(() => {
                   <span class="min-w-0 flex-1">
                     <span class="block truncate text-sm font-medium">{{ definition.plugin.manifest.name }}</span>
                     <span class="mt-1 flex flex-wrap gap-1">
-                      <Badge variant="outline" class="h-4 px-1.5 text-[10px]">v{{ definition.plugin.manifest.version || "-" }}</Badge>
+                      <Badge variant="outline" class="h-4 px-1.5 text-px-10">v{{ definition.plugin.manifest.version || "-" }}</Badge>
                       <span
                         v-if="installedUpdateEntryFor(definition.plugin.manifest.id)"
-                        class="inline-flex h-4 items-center gap-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                        class="inline-flex h-4 items-center gap-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 text-px-10 font-medium text-amber-700 dark:text-amber-300"
                         :title="t('pluginPlatform.installedVersionUpdatable', { installed: definition.plugin.manifest.version || '0.0.0', latest: installedUpdateEntryFor(definition.plugin.manifest.id)?.listing.plugin.latestVersion })"
                       >
                         <ArrowUp class="size-2.5" />v{{ installedUpdateEntryFor(definition.plugin.manifest.id)?.listing.plugin.latestVersion }}
                       </span>
-                      <Badge :variant="definition.plugin.compatibility.compatible ? 'secondary' : 'destructive'" class="h-4 px-1.5 text-[10px]">{{ definition.plugin.compatibility.compatible ? t("pluginPlatform.compatible") : t("pluginPlatform.blocked") }}</Badge>
-                      <Badge v-if="installedPluginProvidesMcpTools(definition.plugin)" variant="outline" class="h-4 border-primary/40 px-1.5 text-[10px] text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-plugin-mcp-badge>{{ t("pluginPlatform.mcpToolsBadge") }}</Badge>
-                      <Badge v-if="catalogChecked && !catalogPartialFailure && !pluginInCatalog(definition.plugin.manifest.id)" variant="outline" class="h-4 border-dashed px-1.5 text-[10px] text-muted-foreground" :title="t('pluginPlatform.notInRepositoriesHint')">{{
+                      <Badge :variant="definition.plugin.compatibility.compatible ? 'secondary' : 'destructive'" class="h-4 px-1.5 text-px-10">{{ definition.plugin.compatibility.compatible ? t("pluginPlatform.compatible") : t("pluginPlatform.blocked") }}</Badge>
+                      <Badge v-if="installedPluginProvidesMcpTools(definition.plugin)" variant="outline" class="h-4 border-primary/40 px-1.5 text-px-10 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')" data-plugin-mcp-badge>{{ t("pluginPlatform.mcpToolsBadge") }}</Badge>
+                      <Badge v-if="catalogChecked && !catalogPartialFailure && !pluginInCatalog(definition.plugin.manifest.id)" variant="outline" class="h-4 border-dashed px-1.5 text-px-10 text-muted-foreground" :title="t('pluginPlatform.notInRepositoriesHint')">{{
                         t("pluginPlatform.notInRepositories")
                       }}</Badge>
                       <Badge
                         v-else-if="installedUnsupportedListingFor(definition.plugin.manifest.id)"
                         variant="outline"
-                        class="h-4 border-dashed px-1.5 text-[10px] text-muted-foreground"
+                        class="h-4 border-dashed px-1.5 text-px-10 text-muted-foreground"
                         :title="t('pluginPlatform.unsupportedTarget', { target: installedUnsupportedListingFor(definition.plugin.manifest.id)?.target })"
                         >{{ t("pluginPlatform.marketplaceStatus.unsupported") }}</Badge
                       >
@@ -1930,7 +1901,7 @@ onBeforeUnmount(() => {
                       <div class="text-sm font-medium">{{ selectedDefinition.plugin.manifest.name }}</div>
                       <div class="mt-1 text-xs leading-5 text-muted-foreground">{{ selectedDefinition.plugin.manifest.description }}</div>
                       <div class="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span class="font-mono text-[10px] text-muted-foreground">{{ selectedDefinition.plugin.manifest.id }}</span>
+                        <span class="font-mono text-px-10 text-muted-foreground">{{ selectedDefinition.plugin.manifest.id }}</span>
                         <button
                           v-if="selectedDefinition.plugin.manifest.source"
                           type="button"
@@ -1963,7 +1934,7 @@ onBeforeUnmount(() => {
                       <Button size="sm" variant="outline" class="gap-1.5" :disabled="mutationRunning" @click="rollbackSelectedPlugin"><RotateCcw class="size-3.5" />{{ t("pluginPlatform.rollback") }}</Button>
                       <Button size="sm" variant="outline" class="gap-1.5 text-destructive" :disabled="mutationRunning" @click="uninstallSelectedPlugin"><Trash2 class="size-3.5" />{{ t("pluginPlatform.uninstall") }}</Button>
                     </div>
-                    <span v-if="selectedUpdateEntry" class="text-[11px] text-muted-foreground"
+                    <span v-if="selectedUpdateEntry" class="text-px-11 text-muted-foreground"
                       >{{ t("pluginPlatform.installedVersionUpdatable", { installed: selectedDefinition?.plugin.manifest.version || "0.0.0", latest: selectedUpdateEntry.listing.plugin.latestVersion }) }} · {{ selectedUpdateEntry.repositoryName }}</span
                     >
                   </div>
@@ -2050,8 +2021,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="flex flex-wrap items-center gap-3">
               <Button variant="outline" size="sm" class="h-8 gap-1.5" :disabled="mutationRunning" @click="choosePluginPackage"><Loader2 v-if="installing" class="size-3.5 animate-spin" /><FileUp v-else class="size-3.5" />{{ t("pluginPlatform.installPackage") }}</Button>
-              <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground"><ShieldCheck class="size-3.5 text-emerald-600 dark:text-emerald-400" />{{ t("pluginPlatform.signedPackagesVerifiedAutomatically") }}</div>
-              <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground"><FileUp class="size-3.5" />{{ t("pluginPlatform.dropInstallHint") }}</div>
+              <div class="flex items-center gap-1.5 text-px-11 text-muted-foreground"><ShieldCheck class="size-3.5 text-emerald-600 dark:text-emerald-400" />{{ t("pluginPlatform.signedPackagesVerifiedAutomatically") }}</div>
+              <div class="flex items-center gap-1.5 text-px-11 text-muted-foreground"><FileUp class="size-3.5" />{{ t("pluginPlatform.dropInstallHint") }}</div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <div class="relative min-w-0 flex-1 sm:max-w-md">
@@ -2064,7 +2035,7 @@ onBeforeUnmount(() => {
               <div class="h-1.5 overflow-hidden rounded-full bg-muted">
                 <div class="h-full rounded-full bg-primary transition-[width]" :class="urlProgressPercent === null ? 'w-1/3 animate-pulse' : ''" :style="{ width: urlProgressPercent === null ? undefined : `${urlProgressPercent}%` }" />
               </div>
-              <div class="text-[10px] text-muted-foreground">{{ urlProgressLabel }}</div>
+              <div class="text-px-10 text-muted-foreground">{{ urlProgressLabel }}</div>
             </div>
           </section>
 
@@ -2081,11 +2052,11 @@ onBeforeUnmount(() => {
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 text-xs font-medium">
                     <span>{{ repository.name }}</span
-                    ><Badge variant="outline" class="h-4 px-1.5 text-[9px]">{{ t(`pluginPlatform.repositoryKind.${repository.kind}`) }}</Badge>
+                    ><Badge variant="outline" class="h-4 px-1.5 text-px-9">{{ t(`pluginPlatform.repositoryKind.${repository.kind}`) }}</Badge>
                   </div>
-                  <div class="mt-1 truncate font-mono text-[10px] text-muted-foreground">{{ repository.catalogUrl || t("pluginPlatform.repositoryNotConfigured") }}</div>
+                  <div class="mt-1 truncate font-mono text-px-10 text-muted-foreground">{{ repository.catalogUrl || t("pluginPlatform.repositoryNotConfigured") }}</div>
                 </div>
-                <Badge :variant="repository.enabled ? 'secondary' : 'outline'" class="h-5 px-1.5 text-[10px]">{{ repository.enabled ? t("pluginPlatform.enabled") : t("pluginPlatform.disabled") }}</Badge>
+                <Badge :variant="repository.enabled ? 'secondary' : 'outline'" class="h-5 px-1.5 text-px-10">{{ repository.enabled ? t("pluginPlatform.enabled") : t("pluginPlatform.disabled") }}</Badge>
                 <Button v-if="!repository.managed" size="sm" variant="ghost" class="h-7" :disabled="mutationRunning" @click="toggleRepository(repository)">{{ repository.enabled ? t("pluginPlatform.disable") : t("pluginPlatform.enable") }}</Button>
                 <Button v-if="!repository.managed" size="icon" variant="ghost" class="size-7 text-destructive" :disabled="mutationRunning" @click="removeRepository(repository)"><Trash2 class="size-3.5" /></Button>
               </div>
@@ -2118,7 +2089,7 @@ onBeforeUnmount(() => {
               <div class="flex items-center justify-between gap-4 rounded-lg border bg-background p-3">
                 <div class="min-w-0">
                   <div class="text-xs font-medium">{{ t("pluginPlatform.pluginDevelopmentDocsTitle") }}</div>
-                  <div class="mt-1 text-[11px] leading-5 text-muted-foreground">{{ t("pluginPlatform.pluginDevelopmentDocsDescription") }}</div>
+                  <div class="mt-1 text-px-11 leading-5 text-muted-foreground">{{ t("pluginPlatform.pluginDevelopmentDocsDescription") }}</div>
                 </div>
                 <Button size="sm" variant="outline" class="shrink-0 gap-1.5" @click="openExternal(pluginDevelopmentDocsUrl)"><ExternalLink class="size-3.5" />{{ t("pluginPlatform.pluginDevelopmentDocsOpen") }}</Button>
               </div>
@@ -2126,7 +2097,7 @@ onBeforeUnmount(() => {
               <div class="flex items-start justify-between gap-4 rounded-lg border bg-background p-3">
                 <div class="min-w-0">
                   <Label for="allow-unsigned-plugin-package" class="text-xs font-medium">{{ t("pluginPlatform.allowUnsignedDevelopmentPackage") }}</Label>
-                  <div class="mt-1 text-[11px] leading-5 text-muted-foreground">{{ t("pluginPlatform.allowUnsignedDevelopmentPackageDescription") }}</div>
+                  <div class="mt-1 text-px-11 leading-5 text-muted-foreground">{{ t("pluginPlatform.allowUnsignedDevelopmentPackageDescription") }}</div>
                 </div>
                 <Switch id="allow-unsigned-plugin-package" v-model="allowUnsigned" size="sm" class="mt-0.5 shrink-0" />
               </div>
@@ -2140,7 +2111,7 @@ onBeforeUnmount(() => {
                   <div v-for="key in trustedKeys" :key="key.keyId" class="flex items-center gap-3 px-3 py-2">
                     <div class="min-w-0 flex-1">
                       <div class="text-xs font-medium">{{ key.keyId }}</div>
-                      <div class="truncate font-mono text-[10px] text-muted-foreground" :title="key.publicKey">{{ abbreviatedPublicKey(key.publicKey) }}</div>
+                      <div class="truncate font-mono text-px-10 text-muted-foreground" :title="key.publicKey">{{ abbreviatedPublicKey(key.publicKey) }}</div>
                     </div>
                     <Button size="icon" variant="ghost" class="size-7 text-destructive" :disabled="mutationRunning" @click="removeTrustedKey(key.keyId)"><Trash2 class="size-3.5" /></Button>
                   </div>
@@ -2170,13 +2141,13 @@ onBeforeUnmount(() => {
                 </DialogTitle>
                 <DialogDescription class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                   <BadgeCheck v-if="selectedMarketplaceListing.verified" class="size-3.5 text-emerald-600 dark:text-emerald-400" :title="t('pluginPlatform.verified')" />
-                  <span v-if="marketplacePluginProvidesMcpTools(selectedMarketplaceListing.plugin)" class="rounded border border-primary/40 px-1 text-[10px] font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')">{{ t("pluginPlatform.mcpToolsBadge") }}</span>
+                  <span v-if="marketplacePluginProvidesMcpTools(selectedMarketplaceListing.plugin)" class="rounded border border-primary/40 px-1 text-px-10 font-medium leading-4 text-primary" :title="t('pluginPlatform.mcpToolsBadgeHint')">{{ t("pluginPlatform.mcpToolsBadge") }}</span>
                   <button type="button" class="rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click.stop="filterByPublisher(selectedMarketplaceListing.plugin.publisher)">
                     {{ selectedMarketplaceListing.plugin.publisher }}
                   </button>
                   <span aria-hidden="true">·</span>
                   <span>{{ selectedMarketplaceListing.repository.name }}</span>
-                  <span class="font-mono text-[10px]">{{ selectedMarketplaceListing.plugin.id }}</span>
+                  <span class="font-mono text-px-10">{{ selectedMarketplaceListing.plugin.id }}</span>
                 </DialogDescription>
               </div>
               <div class="col-span-2 flex flex-wrap items-center gap-2 @min-[34rem]:col-span-1 @min-[34rem]:justify-end">
@@ -2252,7 +2223,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
                 <div v-if="selectedMarketplaceListing.plugin.tags.length" class="flex flex-wrap gap-1.5">
-                  <Badge v-for="tag in selectedMarketplaceListing.plugin.tags" :key="tag" variant="outline" class="text-[11px]">{{ tag }}</Badge>
+                  <Badge v-for="tag in selectedMarketplaceListing.plugin.tags" :key="tag" variant="outline" class="text-px-11">{{ tag }}</Badge>
                 </div>
                 <div class="flex flex-wrap gap-2">
                   <Button v-if="selectedMarketplaceListing.plugin.source" variant="outline" size="sm" class="h-8 gap-1.5 text-xs" @click.stop="openExternal(selectedMarketplaceListing.plugin.source)"><GithubIcon />{{ t("pluginPlatform.sourceRepository") }}</Button>
@@ -2283,7 +2254,7 @@ onBeforeUnmount(() => {
                   <div v-if="isMarketplaceVersionExpanded(version.version)" class="border-t px-3 py-2.5">
                     <p class="whitespace-pre-wrap text-xs leading-5 text-muted-foreground">{{ version.releaseNotes || t("pluginPlatform.noReleaseNotes") }}</p>
                     <div v-if="version.artifacts.length" class="mt-2 flex flex-wrap gap-1.5">
-                      <Badge v-for="artifact in version.artifacts" :key="artifact.target" variant="secondary" class="font-mono text-[10px]">{{ artifact.target }}</Badge>
+                      <Badge v-for="artifact in version.artifacts" :key="artifact.target" variant="secondary" class="font-mono text-px-10">{{ artifact.target }}</Badge>
                     </div>
                     <Button v-if="marketplaceVersionReleaseUrl(version)" type="button" variant="ghost" size="sm" class="mt-3 h-7 gap-1.5 px-2 text-xs" @click.stop="openExternal(marketplaceVersionReleaseUrl(version))">
                       <ExternalLink class="size-3" />
@@ -2297,7 +2268,7 @@ onBeforeUnmount(() => {
                 <section class="space-y-2">
                   <h3 class="text-sm font-semibold">{{ t("pluginPlatform.pluginDetailsPermissions") }}</h3>
                   <div v-if="selectedMarketplaceListing.plugin.permissions.length" class="flex flex-wrap gap-1.5">
-                    <Badge v-for="permission in selectedMarketplaceListing.plugin.permissions" :key="permission" :variant="isSensitivePluginPermission(permission) ? 'destructive' : 'outline'" class="font-mono text-[10px]">{{ permission }}</Badge>
+                    <Badge v-for="permission in selectedMarketplaceListing.plugin.permissions" :key="permission" :variant="isSensitivePluginPermission(permission) ? 'destructive' : 'outline'" class="font-mono text-px-10">{{ permission }}</Badge>
                   </div>
                   <p v-else class="text-xs text-muted-foreground">{{ t("pluginPlatform.noPermissions") }}</p>
                 </section>
@@ -2354,7 +2325,7 @@ onBeforeUnmount(() => {
         </DialogHeader>
         <div v-if="pendingSourceChange" class="grid grid-cols-2 gap-2 text-xs">
           <div class="rounded-lg border p-3">
-            <div class="mb-2 text-[11px] font-semibold text-muted-foreground">{{ t("pluginPlatform.provenanceCurrentInstall") }}</div>
+            <div class="mb-2 text-px-11 font-semibold text-muted-foreground">{{ t("pluginPlatform.provenanceCurrentInstall") }}</div>
             <dl class="space-y-1">
               <div class="flex justify-between gap-2">
                 <dt class="shrink-0 text-muted-foreground">{{ t("pluginPlatform.provenanceRepository") }}</dt>
@@ -2366,12 +2337,12 @@ onBeforeUnmount(() => {
               </div>
               <div class="flex justify-between gap-2">
                 <dt class="shrink-0 text-muted-foreground">{{ t("pluginPlatform.provenanceSigningKey") }}</dt>
-                <dd class="truncate font-mono text-[10px]">{{ pendingSourceChange.listing.installed?.provenance?.signingKeyId || "-" }}</dd>
+                <dd class="truncate font-mono text-px-10">{{ pendingSourceChange.listing.installed?.provenance?.signingKeyId || "-" }}</dd>
               </div>
             </dl>
           </div>
           <div class="rounded-lg border border-amber-500/40 p-3">
-            <div class="mb-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">{{ t("pluginPlatform.provenanceCandidate") }}</div>
+            <div class="mb-2 text-px-11 font-semibold text-amber-700 dark:text-amber-300">{{ t("pluginPlatform.provenanceCandidate") }}</div>
             <dl class="space-y-1">
               <div class="flex justify-between gap-2">
                 <dt class="shrink-0 text-muted-foreground">{{ t("pluginPlatform.provenanceRepository") }}</dt>
@@ -2383,7 +2354,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="flex justify-between gap-2">
                 <dt class="shrink-0 text-muted-foreground">{{ t("pluginPlatform.provenanceSigningKey") }}</dt>
-                <dd class="truncate font-mono text-[10px]">{{ pendingSourceChange.listing.artifact?.signingKeyId || "-" }}</dd>
+                <dd class="truncate font-mono text-px-10">{{ pendingSourceChange.listing.artifact?.signingKeyId || "-" }}</dd>
               </div>
             </dl>
           </div>

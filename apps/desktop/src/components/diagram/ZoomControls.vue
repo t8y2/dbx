@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useVueFlow } from "@vue-flow/core";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { Button } from "@/components/ui/button";
 import { ZoomIn, ZoomOut, Maximize2, RotateCcw, Undo2, Redo2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -17,22 +19,23 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const { zoomIn: vfZoomIn, zoomOut: vfZoomOut, fitView } = useVueFlow();
 
-const FIT_OPTIONS = { padding: 0.15, duration: 150, minZoom: 0.05, maxZoom: 2 } as const;
+const FIT_OPTIONS = { padding: 0.15, minZoom: 0.05, maxZoom: 2 } as const;
+const motion = computed(() => ({ duration: uiMotionEnabled.value ? 150 : 0 }));
 
 function zoomIn() {
-  vfZoomIn({ duration: 150 });
+  vfZoomIn(motion.value);
 }
 
 function zoomOut() {
-  vfZoomOut({ duration: 150 });
+  vfZoomOut(motion.value);
 }
 
 function resetZoom() {
-  void fitView({ ...FIT_OPTIONS });
+  void fitView({ ...FIT_OPTIONS, ...motion.value });
 }
 
 function fitToView() {
-  void fitView({ ...FIT_OPTIONS });
+  void fitView({ ...FIT_OPTIONS, ...motion.value });
 }
 </script>
 

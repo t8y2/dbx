@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cssFontFamilyForName, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FALLBACK_FONTS, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, FONT_FAMILIES, LEGACY_PRESET_FONT_MAP, normalizeCustomFontFamilyInput, readableFontFamily } from "../appFonts";
+import { cssFontFamilyForName, DEFAULT_MONO_FALLBACK_FONTS, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, FONT_FAMILIES, LEGACY_PRESET_FONT_MAP, normalizeCustomFontFamilyInput, normalizeCustomUiFontFamilyInput, readableFontFamily, DEFAULT_DATA_GRID_FONT_FAMILY } from "../appFonts";
 import { displayFontFamily, isPresetFontFamily } from "../fontFamilyOptions";
 
 describe("appFonts", () => {
@@ -54,6 +54,7 @@ describe("appFonts", () => {
     expect(cssFontFamilyForName("Ubuntu Mono")).toBe(`'Ubuntu Mono', ${DEFAULT_MONO_FALLBACK_FONTS}`);
     expect(cssFontFamilyForName("JetBrains Mono")).toBe(`'JetBrains Mono', ${DEFAULT_MONO_FALLBACK_FONTS}`);
     expect(cssFontFamilyForName("Font's Name")).toBe(`'Font\\'s Name', ${DEFAULT_MONO_FALLBACK_FONTS}`);
+    expect(["Consolas"].map(cssFontFamilyForName)).toEqual([`'Consolas', ${DEFAULT_MONO_FALLBACK_FONTS}`]);
   });
 
   it("extracts readable font family name from font stacks", () => {
@@ -69,6 +70,12 @@ describe("appFonts", () => {
     // Custom font stacks with quotes or commas are preserved verbatim
     expect(normalizeCustomFontFamilyInput("'My Custom Font', monospace")).toBe("'My Custom Font', monospace");
     expect(normalizeCustomFontFamilyInput("Fira Code, PingFang SC, monospace")).toBe("Fira Code, PingFang SC, monospace");
+  });
+
+  it("uses the interface fallback for a newly entered interface font", () => {
+    expect(normalizeCustomUiFontFamilyInput("Arial")).toBe(`'Arial', ${DEFAULT_UI_FONT_FAMILY}`);
+    expect(normalizeCustomUiFontFamilyInput("'My Font', sans-serif")).toBe("'My Font', sans-serif");
+    expect(normalizeCustomUiFontFamilyInput("   ")).toBe("");
   });
 
   it("recognizes preset font labels for both current and legacy preset values", () => {

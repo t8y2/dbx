@@ -11,7 +11,6 @@ import {
   FolderPlus,
   ChevronRight,
   ChevronDown,
-  X,
   Trash2,
   RefreshCw,
   FolderSearch,
@@ -78,11 +77,10 @@ import { useSqlFileReorder } from "@/composables/useSqlFileReorder";
 import { useSqlFileWatch } from "@/composables/useSqlFileWatch";
 import SqlFileInteractionSettingsDialog from "@/components/layout/SqlFileInteractionSettingsDialog.vue";
 
-const props = defineProps<{ locateRequest?: { id: number; path: string } | null }>();
+const props = defineProps<{ locateRequest?: { id: number; path: string } | null; toolbarTarget?: HTMLElement }>();
 
 const emit = defineEmits<{
   "locate-handled": [id: number];
-  close: [];
 }>();
 
 const { t } = useI18n();
@@ -1629,62 +1627,55 @@ function clearContextTarget() {
 
 <template>
   <div class="h-full flex flex-col overflow-hidden isolate">
-    <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
-      <span class="text-[13px] font-medium">{{ t("sqlFileTree.title") }}</span>
-      <HelpTooltip :label="t('sqlFileTree.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
-        {{ t("sqlFileTree.storageHelp") }}
-      </HelpTooltip>
-      <span class="flex-1" />
-      <LightTooltip :text="t('sqlFileTree.locateActiveFile')" side="bottom" :delay="0" :close-delay="0" nowrap>
-        <SidebarLocateButton class="disabled:pointer-events-none disabled:opacity-50" :label="t('sqlFileTree.locateActiveFile')" :disabled="!currentFilePath || locatingFile || folders.some((folder) => folder.loading || folder.refreshing)" @locate="locateCurrentFile" />
-      </LightTooltip>
-      <LightTooltip :text="t('sqlFileTree.panelSettings')" side="bottom" :delay="0" :close-delay="0" nowrap>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="h-5 w-5"
-          @click="
-            fileFilterDraft = getSqlFileFilter();
-            openModeDraft = openMode;
-            displayModeDraft = displayMode;
-            filterSettingsOpen = true;
-          "
-        >
-          <Settings class="h-3 w-3" />
-        </Button>
-      </LightTooltip>
-      <DropdownMenu>
-        <LightTooltip :text="sortOrder === 'manual' ? t('sqlFileTree.sortManualHint') : currentSortOption.label" side="bottom" :delay="0" :close-delay="0" nowrap>
-          <DropdownMenuTrigger as-child>
-            <Button data-sql-file-sort-btn variant="ghost" size="icon" class="h-5 w-5" :aria-label="currentSortOption.label">
-              <component :is="currentSortOption.icon" class="h-3 w-3" />
-            </Button>
-          </DropdownMenuTrigger>
+    <Teleport :to="toolbarTarget" :disabled="!toolbarTarget">
+      <div class="flex items-center">
+        <LightTooltip :text="t('sqlFileTree.locateActiveFile')" side="bottom" :delay="0" :close-delay="0" nowrap>
+          <SidebarLocateButton class="disabled:pointer-events-none disabled:opacity-50" :label="t('sqlFileTree.locateActiveFile')" :disabled="!currentFilePath || locatingFile || folders.some((folder) => folder.loading || folder.refreshing)" @locate="locateCurrentFile" />
         </LightTooltip>
-        <DropdownMenuContent align="end" @close-auto-focus="restoreTreeFocus">
-          <DropdownMenuItem v-for="option in sortOptions" :key="option.order" class="gap-2" @select="setSortOrder(option.order)">
-            <component :is="option.icon" class="h-3.5 w-3.5" />
-            {{ option.label }}
-            <Check v-if="sortOrder === option.order" class="ml-auto h-3.5 w-3.5" />
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <LightTooltip v-if="folders.length > 0" :text="t('sqlFileTree.refreshAll')" side="bottom" :delay="0" :close-delay="0" nowrap>
-        <Button variant="ghost" size="icon" class="h-5 w-5" @click="refreshAll">
-          <RefreshCw class="h-3 w-3" />
-        </Button>
-      </LightTooltip>
-      <LightTooltip :text="t('sqlFileTree.openFolder')" side="bottom" :delay="0" :close-delay="0" nowrap>
-        <Button variant="ghost" size="icon" class="h-5 w-5" @click="pickFolder">
-          <FolderOpen class="h-3 w-3" />
-        </Button>
-      </LightTooltip>
-      <LightTooltip :text="t('sqlFileTree.closePanel')" side="bottom" :delay="0" :close-delay="0" nowrap>
-        <Button variant="ghost" size="icon" class="h-5 w-5" @click="emit('close')">
-          <X class="h-3 w-3" />
-        </Button>
-      </LightTooltip>
-    </div>
+        <LightTooltip :text="t('sqlFileTree.panelSettings')" side="bottom" :delay="0" :close-delay="0" nowrap>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-5 w-5"
+            :aria-label="t('sqlFileTree.panelSettings')"
+            @click="
+              fileFilterDraft = getSqlFileFilter();
+              openModeDraft = openMode;
+              displayModeDraft = displayMode;
+              filterSettingsOpen = true;
+            "
+          >
+            <Settings class="h-3 w-3" />
+          </Button>
+        </LightTooltip>
+        <DropdownMenu>
+          <LightTooltip :text="sortOrder === 'manual' ? t('sqlFileTree.sortManualHint') : currentSortOption.label" side="bottom" :delay="0" :close-delay="0" nowrap>
+            <DropdownMenuTrigger as-child>
+              <Button data-sql-file-sort-btn variant="ghost" size="icon" class="h-5 w-5" :aria-label="currentSortOption.label">
+                <component :is="currentSortOption.icon" class="h-3 w-3" />
+              </Button>
+            </DropdownMenuTrigger>
+          </LightTooltip>
+          <DropdownMenuContent align="end" @close-auto-focus="restoreTreeFocus">
+            <DropdownMenuItem v-for="option in sortOptions" :key="option.order" class="gap-2" @select="setSortOrder(option.order)">
+              <component :is="option.icon" class="h-3.5 w-3.5" />
+              {{ option.label }}
+              <Check v-if="sortOrder === option.order" class="ml-auto h-3.5 w-3.5" />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <LightTooltip v-if="folders.length > 0" :text="t('sqlFileTree.refreshAll')" side="bottom" :delay="0" :close-delay="0" nowrap>
+          <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlFileTree.refreshAll')" @click="refreshAll">
+            <RefreshCw class="h-3 w-3" />
+          </Button>
+        </LightTooltip>
+        <LightTooltip :text="t('sqlFileTree.openFolder')" side="bottom" :delay="0" :close-delay="0" nowrap>
+          <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlFileTree.openFolder')" @click="pickFolder">
+            <FolderOpen class="h-3 w-3" />
+          </Button>
+        </LightTooltip>
+      </div>
+    </Teleport>
 
     <div v-if="folders.length > 0" class="border-b shrink-0 px-2 py-1">
       <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="file" @query="searchQuery = $event" @pending="searchInputPending = $event" />
@@ -1732,7 +1723,7 @@ function clearContextTarget() {
               <button
                 type="button"
                 data-sql-file-row="true"
-                class="flex w-full items-center gap-1 px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] select-none focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                class="flex w-full items-center gap-1 px-2 py-1.5 text-left text-px-11 font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] select-none focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 :data-sql-file-connection="group.connectionId || 'unassociated'"
                 :aria-expanded="isConnectionExpanded(group.connectionId)"
                 @click.stop="toggleConnection(group.connectionId)"
@@ -1767,7 +1758,7 @@ function clearContextTarget() {
                     <span class="w-3.5 shrink-0" />
                     <FileCode class="h-4 w-4 shrink-0 text-blue-500" />
                     <span class="truncate ml-1 flex-1" :title="row.entry.path">{{ row.entry.name }}</span>
-                    <span class="max-w-[45%] truncate text-[10px] text-muted-foreground" :title="row.folder.path">{{ row.folder.path }}</span>
+                    <span class="max-w-[45%] truncate text-px-10 text-muted-foreground" :title="row.folder.path">{{ row.folder.path }}</span>
                     <LightTooltip :text="t('sqlFileTree.renameFile')" side="bottom" :delay="0" :close-delay="0" nowrap>
                       <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="openRenameDialog({ kind: 'file', folderPath: row.folder.path, entry: row.entry })">
                         <Pencil class="h-3 w-3" />
@@ -1800,7 +1791,7 @@ function clearContextTarget() {
                 data-sql-file-row="true"
                 :data-sql-file-drop-path="folder.path"
                 :data-sql-file-drop-root="folder.path"
-                class="flex cursor-default items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] sticky top-0 z-10 select-none"
+                class="flex cursor-default items-center gap-1 px-2 py-1.5 text-px-11 font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] sticky top-0 z-10 select-none"
                 :class="[
                   fileDropTarget?.root === folder.path && fileDropTarget.path === folder.path && fileDropTarget.position === 'inside' ? 'ring-2 ring-inset ring-primary' : '',
                   isPathHighlighted(folder.path, 'folderHeader', folder.path) ? 'bg-accent text-accent-foreground' : 'hover:bg-[color-mix(in_oklab,var(--accent)_40%,var(--background))]',
@@ -1826,7 +1817,7 @@ function clearContextTarget() {
                 <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <FolderOpen class="h-3.5 w-3.5 shrink-0 text-amber-500" />
                 <span class="truncate shrink-0" :title="folder.path">{{ folderName(folder.path) }}</span>
-                <span class="truncate flex-1 text-[10px] text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
+                <span class="truncate flex-1 text-px-10 text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
                 <LightTooltip :text="t('sqlFileTree.refreshFolder')" side="bottom" :delay="0" :close-delay="0" nowrap>
                   <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="refreshFolder(folder.path)">
                     <RefreshCw class="h-3 w-3" :class="folder.loading || folder.refreshing ? 'animate-spin' : ''" />

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, nextTick, onBeforeUnmount, watch } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
@@ -536,7 +537,13 @@ defineExpose({
 </script>
 
 <template>
-  <Transition enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]" leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]" enter-from-class="opacity-0 -translate-y-1" leave-to-class="opacity-0 -translate-y-1">
+  <Transition
+    :css="uiMotionEnabled"
+    enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]"
+    leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]"
+    enter-from-class="opacity-0 -translate-y-1"
+    leave-to-class="opacity-0 -translate-y-1"
+  >
     <div
       v-if="searchVisible"
       class="editor-search-panel isolate flex flex-col gap-1 border-border bg-popover p-1.5 text-popover-foreground"
@@ -595,7 +602,7 @@ defineExpose({
         >
           <TextSelect class="h-4 w-4" />
         </button>
-        <span v-if="inSelectionScope" class="shrink-0 rounded bg-accent px-1 py-0.5 text-[10px] font-medium text-muted-foreground" :title="t('editor.search.inSelection')">
+        <span v-if="inSelectionScope" class="shrink-0 rounded bg-accent px-1 py-0.5 text-px-10 font-medium text-muted-foreground" :title="t('editor.search.inSelection')">
           {{ t("editor.search.inSelection") }}
         </span>
         <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.prevMatch')" @click="prevMatch">
@@ -689,7 +696,7 @@ defineExpose({
 }
 
 .editor-search-panel--editor :deep(button) {
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .editor-search-panel--editor :deep(button.px-2) {
@@ -719,7 +726,7 @@ defineExpose({
 
 .editor-search-panel--editor :deep(input) {
   color: var(--foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .editor-search-panel--editor :deep(input::placeholder) {

@@ -44,6 +44,7 @@ import { useToast } from "@/composables/useToast";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useAppUpdater";
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
@@ -223,7 +224,7 @@ import type { DriverStoreFocus, DriverStoreTab } from "@/lib/connection/agentDri
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { webPath } from "@/lib/common/webPath";
 import { eventTargetAllowsNativeClipboard, shouldBlockAppNativeSelectAll } from "@/lib/common/clipboard";
-import { APP_FONT_SANS_CSS_VAR, DATA_GRID_FONT_FAMILY_CSS_VAR, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, EDITOR_FONT_FAMILY_CSS_VAR, FONT_MONO_CSS_VAR } from "@/lib/app/appFonts";
+import { APP_FONT_SANS_CSS_VAR, DATA_GRID_FONT_FAMILY_CSS_VAR, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, EDITOR_FONT_FAMILY_CSS_VAR, FONT_MONO_CSS_VAR, typographyTokens } from "@/lib/app/appFonts";
 import { DATA_GRID_TYPE_COLOR_KEYS, dataGridTypeColorCssVar, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { rankSavedSqlHistory } from "@/lib/savedSql/savedSqlHistory";
 import { getSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
@@ -389,6 +390,7 @@ const {
   checkingUpdates,
   updateInfo,
   visibleUpdateInfo,
+  appUpdateCheckOutcome,
   updateCheckMessage,
   updateCheckFailed,
   showUpdateDialog,
@@ -1799,8 +1801,7 @@ async function checkAllUpdates() {
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
   try {
-    // A user-triggered check must replace any in-flight background snapshot that may predate the update,
-    // and must keep running even when the toolbar update entry is hidden (without forcing the modal open).
+    // Settings can start a manual check even when the toolbar update entry is hidden.
     const [, componentRefresh] = await Promise.allSettled([checkUpdates({ openDialog: false }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
@@ -2115,6 +2116,14 @@ const appUiFontFamilyStyle = computed<Record<string, string>>(() => {
 });
 
 const appShellMinSizeStyle = computed(() => (isDesktop ? appShellMinSizeStyleForScale(appliedUiScale.value) : undefined));
+
+watch(
+  () => typographyTokens(settingsStore.editorSettings, uiFontFamilyPreview.value || undefined),
+  (tokens) => {
+    for (const [name, value] of Object.entries(tokens)) writeRootToken(name, value, { debounceMs: 16 });
+  },
+  { immediate: true },
+);
 
 function isGlobalUiZoomTarget(target: EventTarget | null): target is Element {
   if (!(target instanceof Element)) return false;
@@ -2632,7 +2641,7 @@ async function notifyNewSqlLibrarySaved(origin: { x: number; y: number } | null)
 
   const target = document.querySelector<HTMLElement>("[data-sql-library-trigger]");
   const destination = elementCenter(target);
-  if (!origin || !destination || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (!origin || !destination || !uiMotionEnabled.value) {
     sqlLibrarySaveFeedbackId.value += 1;
     return;
   }
@@ -2655,6 +2664,10 @@ function finishSqlLibraryFlyAnimation(animationId: number) {
   sqlLibraryFlyAnimation.value = null;
   sqlLibrarySaveFeedbackId.value += 1;
 }
+
+watch(uiMotionEnabled, (active) => {
+  if (!active && sqlLibraryFlyAnimation.value) finishSqlLibraryFlyAnimation(sqlLibraryFlyAnimation.value.id);
+});
 
 function closePendingSavedTab() {
   if (!pendingSaveAndCloseTabId.value) return;
@@ -6077,9 +6090,10 @@ onUnmounted(() => {
                   :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
                   :app-update-available="hasUpdateAvailable"
                   :app-update-version="updateInfo?.latest_version"
-                  :driver-update-count="toolbarDriverUpdateCount"
-                  :jdbc-update-available="toolbarJdbcUpdateAvailable"
-                  :mcp-update-available="toolbarMcpUpdateAvailable"
+                  :update-check-outcomes="{ ...componentUpdates.checkOutcomes.value, app: appUpdateCheckOutcome }"
+                  :driver-update-count="componentUpdates.driverUpdateCount.value"
+                  :jdbc-update-available="componentUpdates.jdbcUpdateAvailable.value"
+                  :mcp-update-available="componentUpdates.mcpUpdateAvailable.value"
                   :plugin-update-count="componentUpdates.pluginUpdateCount.value"
                   class="flex-1 min-h-0"
                   @update:open="(open: boolean) => (open ? activateSettingsPage() : finishCloseSettingsPage())"

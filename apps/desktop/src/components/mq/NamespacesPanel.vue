@@ -244,7 +244,7 @@ watch(
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -281,7 +281,7 @@ th {
   padding: 10px 12px;
   text-align: left;
   font-weight: 600;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   color: var(--color-text-secondary);
   border-bottom: 1px solid var(--color-border);
 }
@@ -338,7 +338,7 @@ button:disabled {
   background: var(--color-primary-alpha);
   color: var(--color-primary);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .tag-remove {
@@ -347,7 +347,7 @@ button:disabled {
   color: inherit;
   cursor: pointer;
   padding: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   line-height: 1;
 }
 
@@ -383,7 +383,7 @@ button:disabled {
 
 .dialog-header h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: calc(18px * var(--dbx-text-scale, 1));
 }
 
 .dialog-body {
@@ -400,7 +400,7 @@ button:disabled {
   display: block;
   margin-bottom: 6px;
   font-weight: 500;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .form-group input[type="text"],
@@ -409,7 +409,7 @@ button:disabled {
   padding: 8px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   box-sizing: border-box;
 }
 
@@ -429,7 +429,7 @@ button:disabled {
 
 .form-hint {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   color: var(--color-text-tertiary);
 }
 
@@ -439,7 +439,7 @@ button:disabled {
   background: var(--color-error-bg);
   color: var(--color-error);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .dialog-footer {

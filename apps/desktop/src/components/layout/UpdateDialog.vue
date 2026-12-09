@@ -411,7 +411,7 @@ watch(
               @click="selectTab(tab.id)"
             >
               <span>{{ tab.label }}</span>
-              <span v-if="tab.count > 0" class="rounded-full bg-foreground/10 px-1.5 text-[11px]">{{ tab.count }}</span>
+              <span v-if="tab.count > 0" class="rounded-full bg-foreground/10 px-1.5 text-px-11">{{ tab.count }}</span>
             </button>
           </div>
         </div>
@@ -445,13 +445,13 @@ watch(
               </p>
               <div
                 v-if="updateInfo?.update_available && updateInfo.release_notes"
-                class="max-h-64 overflow-auto rounded-md border bg-muted/30 p-3 text-xs [&_h1]:mb-1 [&_h1]:text-sm [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_li]:my-0.5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[11px] [&_a]:text-primary [&_a]:underline"
+                class="max-h-64 overflow-auto rounded-md border bg-muted/30 p-3 text-xs [&_h1]:mb-1 [&_h1]:text-sm [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_li]:my-0.5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-px-11 [&_a]:text-primary [&_a]:underline"
                 v-html="renderedNotes"
                 @click="handleReleaseNotesClick"
               />
               <p v-if="!isDesktop && updateInfo?.update_available" class="text-xs text-muted-foreground">
                 {{ t("updates.dockerUsersRun") }}
-                <code class="rounded bg-muted px-1 py-0.5 text-[11px]">docker compose pull && docker compose up -d</code>
+                <code class="rounded bg-muted px-1 py-0.5 text-px-11">docker compose pull && docker compose up -d</code>
                 {{ t("updates.toUpdate") }}
               </p>
               <p v-if="isDesktop && updateInfo?.update_available && updateInfo.portable_mode && !updateInfo.manual_update_only" class="text-xs text-muted-foreground">
@@ -606,7 +606,7 @@ watch(
                 <span data-download-progress-label class="min-w-0 truncate text-xs font-medium" :title="downloadVersion ?? updateInfo?.latest_version">{{ downloadVersion ?? updateInfo?.latest_version }}</span>
                 <div class="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-label="t('updates.downloadInBackground')" :aria-valuenow="downloadProgress ?? undefined">
                   <div v-if="downloadProgressWidth !== null" data-download-progress-fill class="h-full rounded-full bg-primary motion-safe:transition-[width] motion-safe:duration-200" :style="{ width: `${downloadProgressWidth}%` }" />
-                  <div v-else data-download-progress-indeterminate class="h-full w-1/2 rounded-full bg-primary/70 motion-safe:animate-pulse" />
+                  <div v-else data-download-progress-indeterminate data-indeterminate-progress class="h-full w-1/2 rounded-full bg-primary/70 motion-safe:animate-pulse" />
                 </div>
                 <span data-download-progress-value class="w-8 shrink-0 text-right text-xs font-medium tabular-nums" aria-hidden="true">{{ downloadProgress === null ? "—" : `${downloadProgress}%` }}</span>
                 <Button

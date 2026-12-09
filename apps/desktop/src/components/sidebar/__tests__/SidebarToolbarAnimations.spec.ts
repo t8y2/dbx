@@ -2,6 +2,7 @@
 
 import { createApp, defineComponent, h, nextTick, reactive, type App, type Component } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setUiAnimationsEnabled } from "@/lib/app/appMotion";
 import SidebarListOptionsIcon from "../SidebarListOptionsIcon.vue";
 import SidebarLocateButton from "../SidebarLocateButton.vue";
 import SidebarRegexToggleButton from "../SidebarRegexToggleButton.vue";
@@ -20,11 +21,13 @@ async function mount(component: Component) {
 
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
+  setUiAnimationsEnabled(false);
   document.body.innerHTML = "";
 });
 
 describe("sidebar toolbar animations", () => {
   it("restarts the locate pulse on every click without changing the button size", async () => {
+    setUiAnimationsEnabled(true);
     const locate = vi.fn();
     const container = await mount(
       defineComponent({

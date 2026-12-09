@@ -51,6 +51,13 @@ impl DataDirResolution {
         matches!(self.mode, DataDirMode::EnvOverride | DataDirMode::Portable { .. })
     }
 
+    pub fn appearance_storage_scope(&self, instance_secret: &str) -> Option<String> {
+        self.uses_custom_data_dir().then(|| {
+            let digest = Sha256::digest(format!("dbx-appearance:{instance_secret}"));
+            digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+        })
+    }
+
     pub fn custom_data_dir(&self) -> Option<&Path> {
         self.uses_custom_data_dir().then_some(self.data_dir.as_path())
     }
@@ -183,6 +190,9 @@ mod tests {
         assert_eq!(first.single_instance_secret(), first.clone().single_instance_secret());
         assert_eq!(first.single_instance_secret().len(), 32);
         assert!(first.single_instance_secret().bytes().all(|value| value.is_ascii_hexdigit()));
+        let first_scope = first.appearance_storage_scope(&first.single_instance_secret()).unwrap();
+        assert_ne!(first_scope, second.appearance_storage_scope(&second.single_instance_secret()).unwrap());
+        assert_ne!(first_scope, first.single_instance_secret());
     }
 
     #[test]

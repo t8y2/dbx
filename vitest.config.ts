@@ -19,6 +19,7 @@ export default defineConfig({
     // extension), which silently skipped every mounted-component regression test.
     include: ["packages/app-tests/*.test.ts", "apps/desktop/src/**/*.spec.ts", "apps/desktop/src/**/*.component.spec.ts", "docs/lib/*.test.ts"],
     globalSetup: "packages/test-globals.ts",
+    setupFiles: ["apps/desktop/src/test-setup/preloadEnglishLocale.ts"],
     // Many specs dynamically import the large store modules (connectionStore,
     // queryStore) inside test bodies; when several workers pay that first
     // import at once, CPU contention can stall a worker's event loop past the

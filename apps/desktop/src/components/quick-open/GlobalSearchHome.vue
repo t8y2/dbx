@@ -63,9 +63,9 @@ function iconFor(item: QuickOpenItem): typeof Table2 {
     </div>
 
     <div v-if="groups.length > 0" class="space-y-4">
-      <div class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.homeRecentWork") }}</div>
+      <div class="text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.homeRecentWork") }}</div>
       <section v-for="group in groups" :key="group.id">
-        <div class="mb-1.5 flex items-center justify-between px-1 text-[11px] font-medium text-muted-foreground">
+        <div class="mb-1.5 flex items-center justify-between px-1 text-px-11 font-medium text-muted-foreground">
           <span>{{ group.label }}</span
           ><span>{{ group.items.length }}</span>
         </div>
@@ -81,7 +81,7 @@ function iconFor(item: QuickOpenItem): typeof Table2 {
           >
             <component :is="iconFor(item)" class="h-4 w-4 shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ item.label }}</span>
-            <span class="max-w-[45%] truncate text-[10px] text-muted-foreground">{{ item.connectionName || item.description }}</span>
+            <span class="max-w-[45%] truncate text-px-10 text-muted-foreground">{{ item.connectionName || item.description }}</span>
           </button>
         </div>
       </section>

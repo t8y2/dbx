@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/sijms/go-ora/v2"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -3889,12 +3890,21 @@ func (s *server) loadObjectSourceText(schema, name, objectType string) (string, 
 	return s.loadObjectSourceTextRows(schema, name, objectType)
 }
 
+// loadAggregatedObjectSourceText reads the whole source in one round trip.
+//
+// XMLAGG is fast but not faithful: XML whitespace handling drops text nodes that
+// hold only whitespace, so an ALL_SOURCE row whose TEXT is a bare newline (a blank
+// line inside the body) can disappear from the aggregate. The loss is silent and
+// proportional to the source, and a lost blank line changes the stored definition
+// that strict routine readback compares against. The dictionary's own character
+// count travels with the aggregate so the caller can fall back to the row-by-row
+// read instead of returning a shorter source.
 func (s *server) loadAggregatedObjectSourceText(schema, name, objectType string) (string, bool, error) {
 	rows, err := s.queryRows(`
 SELECT DBMS_XMLGEN.CONVERT(
   XMLAGG(XMLELEMENT(E, TEXT) ORDER BY LINE).EXTRACT('//text()').GETCLOBVAL(),
   1
-)
+) AS SOURCE, SUM(LENGTH4(TEXT)) AS SOURCE_CHARS
 FROM ALL_SOURCE
 WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 	if err != nil {
@@ -3905,11 +3915,15 @@ WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 		return "", false, rows.Err()
 	}
 	var source sql.NullString
-	if err := rows.Scan(&source); err != nil {
+	var expectedChars sql.NullInt64
+	if err := rows.Scan(&source, &expectedChars); err != nil {
 		return "", false, err
 	}
 	if err := rows.Err(); err != nil {
 		return "", false, err
+	}
+	if source.Valid && expectedChars.Valid && int64(utf8.RuneCountInString(source.String)) != expectedChars.Int64 {
+		return "", false, errors.New("aggregated object source lost characters; reading it line by line")
 	}
 	return source.String, source.Valid, nil
 }

@@ -10234,9 +10234,7 @@ fn pool_key_for_session_role(
     let pool_key = session_scoped_pool_key_for(config, base_pool_key, client_session_id);
     if session_role == AgentSessionRole::Metadata
         && config.is_some_and(|config| {
-            database_capabilities::is_agent_type(&config.db_type)
-                || sqlserver_uses_legacy_driver(config)
-                || is_postgres_jdbc(config)
+            uses_agent_metadata_sessions(config)
                 || (config.db_type == DatabaseType::Mysql
                     && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
                     && normalize_client_session_id(client_session_id).is_some())

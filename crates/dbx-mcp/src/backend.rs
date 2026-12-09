@@ -1837,7 +1837,7 @@ impl DbxBackend for LocalBackend {
         command: &str,
         skip_safety_check: bool,
     ) -> Result<RedisCommandResult, String> {
-        dbx_core::redis_ops::redis_execute_command_core(
+        dbx_core::redis_ops::redis_execute_mcp_command_core(
             &self.state,
             &connection.id,
             database,

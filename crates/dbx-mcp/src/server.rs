@@ -4018,7 +4018,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_redis_command",
-        description = "Execute a Redis command on a Redis connection. Use the db argument to select a logical database instead of sending SELECT. Use SCAN rather than KEYS when enumerating keys.",
+        description = "Execute a Redis command on a Redis connection. Use the db argument to select a logical database instead of sending SELECT. Use SCAN rather than KEYS when enumerating keys. On Redis Cluster, SCAN cursors are opaque DBX cursors. Pass the returned cursor back with the same MATCH pattern and database; TYPE is not supported.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_redis_command(
@@ -12349,6 +12349,68 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         assert!(result_text(&result).contains("REDIS_DATABASE_SELECTION_REQUIRED"));
         assert!(result_text(&result).contains("Set the db argument"));
+    }
+
+    #[tokio::test]
+    async fn redis_scan_rejects_databases_outside_the_connection_scope() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("redis", "redis", "redis", "0")],
+            policy: McpGlobalPolicy {
+                connection_policies: vec![serde_json::from_value(json!({
+                    "connectionId": "redis",
+                    "databaseScope": "selected",
+                    "allowedDatabases": ["0"]
+                }))
+                .unwrap()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let result = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false)
+            .execute_redis_command(Parameters(ExecuteRedisCommandRequest {
+                selector: selector("redis"),
+                db: Some(1),
+                command: "SCAN 0".into(),
+            }))
+            .await;
+        assert!(result.is_error.unwrap_or(false));
+        assert!(result_text(&result).contains("DATABASE_OUT_OF_SCOPE"));
+    }
+
+    #[tokio::test]
+    async fn redis_scan_keeps_mcp_tool_and_read_only_gates() {
+        let arguments = |value: serde_json::Value| value.as_object().cloned().unwrap();
+        for (policy, command, expected) in [
+            (
+                McpGlobalPolicy { allowed_tool_names: Some(Vec::new()), ..Default::default() },
+                "SCAN 0",
+                "TOOL_OUT_OF_SCOPE",
+            ),
+            (McpGlobalPolicy { read_only: true, ..Default::default() }, "SET key value", "MCP_READ_ONLY"),
+            // Read-only SCAN is admitted, then the fake Redis adapter reports unsupported.
+            (McpGlobalPolicy { read_only: true, ..Default::default() }, "SCAN 0", "REDIS_COMMAND_ERROR"),
+        ] {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("redis", "redis", "redis", "0")],
+                policy,
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+            let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+            let server_task = tokio::spawn(async move { server.serve(server_transport).await.unwrap() });
+            let client = ().serve(client_transport).await.unwrap();
+            let result = client
+                .peer()
+                .call_tool(CallToolRequestParams::new("dbx_execute_redis_command").with_arguments(arguments(json!({
+                    "connection_id": "redis", "db": 0, "command": command
+                }))))
+                .await
+                .unwrap();
+            assert!(result.is_error.unwrap_or(false), "{command}: {result:?}");
+            assert!(result_text(&result).contains(expected), "{command}: {}", result_text(&result));
+            client.cancel().await.unwrap();
+            server_task.await.unwrap().cancel().await.unwrap();
+        }
     }
 
     #[tokio::test]

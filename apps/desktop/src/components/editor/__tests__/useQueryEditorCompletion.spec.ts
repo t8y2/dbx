@@ -1179,3 +1179,67 @@ describe("unexecuted local DDL completion", () => {
     expect(result?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["Mixed", "mixed"]));
   });
 });
+
+describe("auto-alias column prefix acceptance (#16222)", () => {
+  beforeEach(() => vi.useRealTimers());
+
+  const userDetailColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "user_detail", dataType: "bigint" },
+    { name: "user_id", table: "user_detail", dataType: "bigint" },
+    { name: "user_name", table: "user_detail", dataType: "varchar(64)" },
+    { name: "created_at", table: "user_detail", dataType: "datetime" },
+  ];
+
+  function setupAliasedQuery(markedSql: string, options: { autoAliasTables?: boolean; qualifyColumnCompletions?: boolean; databaseType?: "mysql" | "postgres" } = {}) {
+    const cursor = markedSql.indexOf("|");
+    const modelValue = markedSql.replace("|", "");
+    const databaseType = options.databaseType ?? "mysql";
+    const harness = createHarness({ databaseType, dialect: databaseType, modelValue }, undefined, true);
+    harness.settings.editorSettings.autoAliasTables = options.autoAliasTables ?? true;
+    (harness.settings.editorSettings as Record<string, unknown>).qualifyColumnCompletions = options.qualifyColumnCompletions ?? true;
+    harness.store.lookupLocalCompletionColumns.mockReturnValue(userDetailColumns);
+    harness.store.listCompletionColumns.mockResolvedValue(userDetailColumns);
+    harness.currentView.dispatch({ selection: { anchor: cursor } });
+    return { ...harness, cursor };
+  }
+
+  it.each([
+    ["SELECT", "SELECT u|\nFROM user_detail t\nWHERE user_id = 610106680;", "t.user_id", "SELECT t.user_id\nFROM user_detail t\nWHERE user_id = 610106680;"],
+    ["WHERE", "SELECT id, user_id\nFROM user_detail t\nWHERE u|", "t.user_id", "SELECT id, user_id\nFROM user_detail t\nWHERE t.user_id"],
+    ["ORDER BY", "SELECT id\nFROM user_detail t\nORDER BY c|", "t.created_at", "SELECT id\nFROM user_detail t\nORDER BY t.created_at"],
+    ["GROUP BY", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY |", "t.user_id", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY t.user_id"],
+  ])("inserts the table alias prefix when accepting a column completion in %s", async (_clause, markedSql, displayLabel, expectedDoc) => {
+    const { currentView, provide, cursor } = setupAliasedQuery(markedSql);
+    const result = await provide(true);
+    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+    expect(option).toBeDefined();
+    expect(typeof option?.apply).toBe("function");
+    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe(expectedDoc);
+  });
+
+  it("keeps column completions bare when autoAliasTables is disabled or alias prefix is already typed", async () => {
+    const disabled = setupAliasedQuery("SELECT * FROM user_detail t WHERE u|", { autoAliasTables: false });
+    const disabledResult = await disabled.provide(true);
+    const bareOption = disabledResult?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === "user_id");
+    expect(bareOption).toBeDefined();
+    (bareOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(disabled.currentView, bareOption, disabledResult!.from, disabled.cursor);
+    expect(disabled.currentView.state.doc.toString()).toBe("SELECT * FROM user_detail t WHERE user_id");
+
+    const explicit = setupAliasedQuery("SELECT * FROM user_detail t WHERE t.u|", { autoAliasTables: true });
+    const explicitResult = await explicit.provide(true);
+    const explicitOption = explicitResult?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === "user_id");
+    expect(explicitOption).toBeDefined();
+    (explicitOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(explicit.currentView, explicitOption, explicitResult!.from, explicit.cursor);
+    expect(explicit.currentView.state.doc.toString()).toBe("SELECT * FROM user_detail t WHERE t.user_id");
+  });
+
+  it("expands SELECT * with the single-table alias when autoAliasTables is enabled", async () => {
+    const { currentView, provide, cursor } = setupAliasedQuery("SELECT *| FROM user_detail t", { autoAliasTables: true, qualifyColumnCompletions: true });
+    const result = await provide(true);
+    const starOption = result?.options.find((candidate) => candidate.label === "* → columns");
+    expect(starOption).toBeDefined();
+    (starOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, starOption, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe("SELECT t.id, t.user_id, t.user_name, t.created_at FROM user_detail t");
+  });
+});

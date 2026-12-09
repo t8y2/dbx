@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use dbx_core::db::ssh_prompt::{SshPromptAnswer, SshPromptRequest};
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -23,20 +23,23 @@ pub struct ResolveSshPromptRequest {
 pub async fn stream_ssh_prompts(
     State(state): State<Arc<WebState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    Sse::new(ssh_prompt_stream(&state).map(Ok)).keep_alive(KeepAlive::default())
+}
+
+pub(super) fn ssh_prompt_stream(state: &WebState) -> impl Stream<Item = Event> {
     let (replay, mut receiver) = state.ssh_prompts.subscribe();
-    let stream = async_stream::stream! {
+    async_stream::stream! {
         for event in replay {
-            yield Ok(ssh_prompt_event(event));
+            yield ssh_prompt_event(event);
         }
         loop {
             match receiver.recv().await {
-                Ok(event) => yield Ok(ssh_prompt_event(event)),
+                Ok(event) => yield ssh_prompt_event(event),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    };
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }
 }
 
 pub async fn resolve_ssh_prompt(

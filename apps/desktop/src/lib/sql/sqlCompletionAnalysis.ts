@@ -11,7 +11,7 @@ import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion"
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { buildSqlLocalSchemaOverlay, MAX_LOCAL_SCHEMA_SQL_LENGTH, type SqlLocalSchemaOverlay } from "@/lib/sql/semantic/localSchema";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
-import { isMyBatisParameterSyntaxEnabled } from "@/lib/sql/sqlBracedParameter";
+import { hasExplicitMyBatisParameterSyntax } from "@/lib/sql/sqlBracedParameter";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 import type { SqlSemanticBuildOptions } from "./semantic/types";
@@ -71,12 +71,17 @@ export class SqlCompletionAnalysisEngine {
       return undefined;
     }
     const dialectName = request.syntaxDialect ?? (request.dialect === "doris" ? "mysql" : request.dialect) ?? "mysql";
-    const enabledSyntaxesKey = request.parameterOptions?.enabledSyntaxes ? request.parameterOptions.enabledSyntaxes.join(",") : "*";
+    const enabledSyntaxesKey = request.parameterOptions?.enabledSyntaxes ? request.parameterOptions.enabledSyntaxes.join(",") : "";
     const dialectKey = `${request.databaseType ?? ""}:${dialectName}:${request.driverProfile ?? ""}:${enabledSyntaxesKey}`;
     if (!this.state || this.dialectKey !== dialectKey) {
+      const dialectParameterOptions: SqlParameterOptions = {
+        ...request.parameterOptions,
+        databaseType: request.parameterOptions?.databaseType ?? request.databaseType,
+        enabledSyntaxes: request.parameterOptions?.enabledSyntaxes ?? [],
+      };
       this.state = EditorState.create({
         doc: request.sql,
-        extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, request.databaseType, request.driverProfile, request.parameterOptions) })],
+        extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, request.databaseType, request.driverProfile, dialectParameterOptions) })],
       });
       this.document = request.sql;
       this.dialectKey = dialectKey;
@@ -105,7 +110,7 @@ export function analyzeSqlCompletion(request: SqlCompletionAnalysisRequest, edit
   const cteSource =
     request.sql.length > MAX_LOCAL_SCHEMA_SQL_LENGTH
       ? (() => {
-          const window = expandToBoundedSqlStatementWindow(request.sql, request.cursor, request.cursor, resolveSqlDialectId(options), undefined, isMyBatisParameterSyntaxEnabled(request.parameterOptions));
+          const window = expandToBoundedSqlStatementWindow(request.sql, request.cursor, request.cursor, resolveSqlDialectId(options), undefined, hasExplicitMyBatisParameterSyntax(request.parameterOptions));
           return request.sql.slice(window.from, window.to);
         })()
       : request.sql;

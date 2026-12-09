@@ -19,8 +19,18 @@ export const MYBATIS_BRACED_PARAMETER_OPTIONS: Readonly<SqlBracedParameterOption
 
 const BRACED_PARAMETER_PATTERN = /([#$])\{\s*([\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*)\s*\}/uy;
 
-export function isMyBatisParameterSyntaxEnabled(options?: SqlBracedParameterOptions): boolean {
-  return !options?.enabledSyntaxes || options.enabledSyntaxes.includes("mybatis");
+/**
+ * True only when the caller explicitly enables MyBatis `#{...}` placeholders.
+ * Public lexical and statement-window APIs default to `false` so omitting
+ * `parameterOptions` preserves dialect comment rules (such as MySQL `#` lines).
+ */
+export function hasExplicitMyBatisParameterSyntax(options?: SqlBracedParameterOptions): boolean {
+  return !!options?.enabledSyntaxes?.includes("mybatis");
+}
+
+/** True only when the caller explicitly passes one or more enabled braced parameter syntaxes. */
+export function hasExplicitBracedParameterSyntax(options?: SqlBracedParameterOptions): boolean {
+  return !!options?.enabledSyntaxes?.length;
 }
 
 export function readSqlBracedParameterAt(sql: string, start: number, options?: SqlBracedParameterOptions): SqlBracedParameter | null {

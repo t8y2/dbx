@@ -1,5 +1,5 @@
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
-import { readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
+import { hasExplicitBracedParameterSyntax, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
 function characterAt(input: string, index: number): string {
@@ -135,7 +135,7 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
-    if ((ch === "#" || ch === "$") && next === "{") {
+    if ((ch === "#" || ch === "$") && next === "{" && hasExplicitBracedParameterSyntax(options?.parameterOptions)) {
       const parameter = readSqlBracedParameterAt(input, start, options?.parameterOptions);
       if (parameter) {
         index = parameter.end;

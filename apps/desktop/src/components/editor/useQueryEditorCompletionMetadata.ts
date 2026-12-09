@@ -73,7 +73,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   function parameterOptionsCacheKey(parameterOptions?: SqlParameterOptions): string {
-    return parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*";
+    return parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "";
   }
 
   function sqlCompletionDialectOptions() {

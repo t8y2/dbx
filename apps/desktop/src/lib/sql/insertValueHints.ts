@@ -680,7 +680,7 @@ export function findEnclosingDollarQuoteStartInText(doc: SqlTextSlice, position:
   return openTag !== null ? openPos : null;
 }
 
-export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", allowMyBatisPlaceholders = true): TextRange {
+export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", allowMyBatisPlaceholders = false): TextRange {
   if (statementWindowMemo && statementWindowMemo.sql === sql && statementWindowMemo.from === from && statementWindowMemo.to === to && statementWindowMemo.dialectId === dialectId && statementWindowMemo.allowMyBatisPlaceholders === allowMyBatisPlaceholders) {
     return statementWindowMemo.result;
   }
@@ -702,7 +702,7 @@ export const BOUNDED_STATEMENT_WINDOW_PADDING = 32 * 1024;
  * Callers that decide behaviour from the window (execution, completion) must keep using
  * `expandToSqlStatementWindow`.
  */
-export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING, allowMyBatisPlaceholders = true): TextRange {
+export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING, allowMyBatisPlaceholders = false): TextRange {
   const safeFrom = Math.max(0, Math.min(from, sql.length));
   const safeTo = Math.max(safeFrom, Math.min(to, sql.length));
   let sliceFrom = Math.max(0, safeFrom - padding);

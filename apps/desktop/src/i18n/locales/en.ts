@@ -12979,6 +12979,7 @@ export default {
     includeStructure: "Table structure (DDL)",
     includeCreateDatabase: "Include database setup (CREATE DATABASE / USE)",
     dropTableIfExists: "Add DROP TABLE IF EXISTS before DDL",
+    dropTableIfExistsWithoutObjects: "Restore stops and preserves existing objects if a dependent view in the target is missing from the export.",
     omitAutoIncrement: "Omit AUTO_INCREMENT (for fresh-install scripts)",
     omitDatabaseQualifier: "Omit database prefix in table names",
     preserveOriginalLanguage: "Preserve original language in SQL (decode \\uXXXX escapes)",

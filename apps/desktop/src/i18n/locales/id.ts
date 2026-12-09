@@ -10716,6 +10716,7 @@ export default withEnglishFallback({
     includeStructure: "Struktur tabel (DDL)",
     includeCreateDatabase: "Sertakan pengaturan database (CREATE DATABASE / USE)",
     dropTableIfExists: "Tambahkan DROP TABLE IF EXISTS sebelum DDL",
+    dropTableIfExistsWithoutObjects: "Pemulihan berhenti dan mempertahankan objek yang ada jika target memiliki view dependen yang tidak disertakan dalam ekspor.",
     omitAutoIncrement: "Abaikan AUTO_INCREMENT (untuk skrip instalasi baru)",
     omitDatabaseQualifier: "Hilangkan awalan DB pada nama tabel",
     preserveOriginalLanguage: "Pertahankan bahasa asli dalam SQL (dekode escape \\uXXXX)",

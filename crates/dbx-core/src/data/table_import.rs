@@ -5458,6 +5458,7 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
         DatabaseType::Iris => 1,
         DatabaseType::SapHana => 1,
+        DatabaseType::Oscar => 1,
         DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
@@ -5781,7 +5782,11 @@ fn text_data_type(db_type: &DatabaseType) -> &'static str {
     match db_type {
         DatabaseType::SqlServer => "NVARCHAR(MAX)",
         DatabaseType::SapHana => "NCLOB",
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng | DatabaseType::Db2 => "CLOB",
+        DatabaseType::Oracle
+        | DatabaseType::OceanbaseOracle
+        | DatabaseType::Dameng
+        | DatabaseType::Db2
+        | DatabaseType::Oscar => "CLOB",
         DatabaseType::ClickHouse => "String",
         DatabaseType::Hive
         | DatabaseType::Transwarp
@@ -13984,6 +13989,47 @@ second</t></si>
     }
 
     #[test]
+    fn oscar_create_table_plan_uses_clob_and_native_oscar_types() {
+        let data = ParsedImportFile {
+            columns: vec![
+                "id".to_string(),
+                "active".to_string(),
+                "amount".to_string(),
+                "created_on".to_string(),
+                "created_at".to_string(),
+                "notes".to_string(),
+            ],
+            rows: vec![vec![
+                serde_json::json!(1),
+                serde_json::json!(true),
+                serde_json::json!("12.5"),
+                serde_json::json!("2026-07-07"),
+                serde_json::json!("2026-07-07 08:15:00"),
+                serde_json::json!("long text"),
+            ]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = data
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+
+        let plan = build_import_create_table_plan(&data, &mappings, "events", "SYSDBA", &DatabaseType::Oscar).unwrap();
+
+        assert_eq!(
+            plan.sql,
+            "CREATE TABLE \"SYSDBA\".\"events\" (\n  \"id\" BIGINT,\n  \"active\" BOOLEAN,\n  \"amount\" DOUBLE,\n  \"created_on\" DATE,\n  \"created_at\" TIMESTAMP,\n  \"notes\" CLOB\n)"
+        );
+    }
+
+    #[test]
     fn create_table_plan_uses_sqlserver_float_for_inferred_decimals() {
         let data = ParsedImportFile {
             columns: vec![
@@ -14365,6 +14411,70 @@ second</t></si>
     }
 
     #[test]
+    fn oscar_import_uses_schema_qualified_single_row_inserts_with_literal_backslashes() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "ID".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "active".to_string(),
+                target_column: "ACTIVE".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "path".to_string(),
+                target_column: "PATH".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "active".to_string(), "path".to_string()],
+            rows: vec![
+                vec![serde_json::json!(1), serde_json::json!(true), serde_json::json!(r"C:\tmp\o'clock")],
+                vec![serde_json::json!(2), serde_json::json!(false), serde_json::json!("Grace")],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[
+                ("ID".to_string(), "BIGINT".to_string()),
+                ("ACTIVE".to_string(), "BOOLEAN".to_string()),
+                ("PATH".to_string(), "CLOB".to_string()),
+            ],
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(1, TRUE, 'C:\\tmp\\o''clock')"
+                        .to_string(),
+                    row_count: 1,
+                },
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(2, FALSE, 'Grace')"
+                        .to_string(),
+                    row_count: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn transwarp_import_batches_preserve_values_across_multiple_statements() {
         let mappings = vec!["id", "label", "payload"]
             .into_iter()
@@ -14598,6 +14708,7 @@ second</t></si>
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Postgres, 1000), 1000);

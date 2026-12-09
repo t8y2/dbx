@@ -4,7 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { buildSqlCompletionItemsFromContext, isSqlCompletionSuppressedContext, isSqlLikeCompletionStatement, shouldAutoOpenSqlCompletion } from "@/lib/sql/sqlCompletion";
-import { analyzeSqlCompletion } from "@/lib/sql/sqlCompletionAnalysis";
+import { analyzeSqlCompletion, SqlCompletionAnalysisEngine } from "@/lib/sql/sqlCompletionAnalysis";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
@@ -91,7 +91,7 @@ describe("isSqlLikeCompletionStatement with a live EditorState", () => {
     expect(model.tokens.every((token) => token.span.start >= filler.length)).toBe(true);
   });
 
-  it("isolates next-statement completion after MySQL MyBatis placeholders with a live EditorState (#16436)", () => {
+  it("contrasts MyBatis enabled vs disabled/omitted completion with a live EditorState and analysis engine (#16436)", () => {
     const metadata = {
       databaseType: "mysql" as const,
       tables: [{ name: "users", type: "table" as const }],
@@ -105,10 +105,12 @@ describe("isSqlLikeCompletionStatement with a live EditorState", () => {
         ],
       ]),
     };
+    const enabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const disabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: [] };
 
     for (const sql of ["SELECT * FROM users WHERE id = #{id};\nsel", "SELECT * FROM users WHERE id IN (#{id});\nsel", "SELECT * FROM users WHERE id = #{id}; sel"]) {
-      const state = stateFor(sql, "mysql", "mysql");
-      const analysis = analyzeSqlCompletion({ sql, cursor: sql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, state);
+      const state = stateFor(sql, "mysql", "mysql", enabledOptions);
+      const analysis = analyzeSqlCompletion({ sql, cursor: sql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: enabledOptions }, state);
       const items = buildSqlCompletionItemsFromContext(analysis.completionContext, metadata);
 
       expect(analysis.suppressed, sql).toBe(false);
@@ -129,22 +131,39 @@ describe("isSqlLikeCompletionStatement with a live EditorState", () => {
     }
 
     const sameLineSql = "SELECT * FROM users WHERE id = #{id} AND sel";
-    const sameLineState = stateFor(sameLineSql, "mysql", "mysql");
-    const sameLineAnalysis = analyzeSqlCompletion({ sql: sameLineSql, cursor: sameLineSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, sameLineState);
+    const sameLineState = stateFor(sameLineSql, "mysql", "mysql", enabledOptions);
+    const sameLineAnalysis = analyzeSqlCompletion({ sql: sameLineSql, cursor: sameLineSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: enabledOptions }, sameLineState);
     expect(sameLineAnalysis.suppressed).toBe(false);
     expect(sameLineAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
     expect(buildSqlCompletionItemsFromContext(sameLineAnalysis.completionContext, metadata).some((item) => item.type === "column" && item.label === "seller_id")).toBe(true);
 
     const beforePlaceholderSql = "SELECT sel, #{id} FROM users;";
     const beforePlaceholderCursor = beforePlaceholderSql.indexOf(",");
-    const beforePlaceholderAnalysis = analyzeSqlCompletion({ sql: beforePlaceholderSql, cursor: beforePlaceholderCursor, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true }, stateFor(beforePlaceholderSql, "mysql", "mysql"));
+    const beforePlaceholderAnalysis = analyzeSqlCompletion({ sql: beforePlaceholderSql, cursor: beforePlaceholderCursor, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: enabledOptions }, stateFor(beforePlaceholderSql, "mysql", "mysql", enabledOptions));
     expect(beforePlaceholderAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
     expect(buildSqlCompletionItemsFromContext(beforePlaceholderAnalysis.completionContext, metadata).some((item) => item.type === "column" && item.label === "seller_id")).toBe(true);
 
-    const disabledSql = "SELECT * FROM users WHERE id = #{id};\nAND sel";
-    const disabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: [] };
-    const disabledAnalysis = analyzeSqlCompletion({ sql: disabledSql, cursor: disabledSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: disabledOptions }, stateFor(disabledSql, "mysql", "mysql", disabledOptions));
-    expect(disabledAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
-    expect(disabledAnalysis.completionContext.suggestColumns).toBe(true);
+    // Contrast: disabled or omitted parameterOptions keeps MySQL '#' comment rules intact.
+    const nextSql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const engine = new SqlCompletionAnalysisEngine();
+    for (const parameterOptions of [undefined, disabledOptions]) {
+      const offAnalysis = engine.analyze({ sql: nextSql, cursor: nextSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions });
+      expect(offAnalysis.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
+      expect(offAnalysis.completionContext.suggestColumns).toBe(true);
+      expect(buildSqlCompletionItemsFromContext(offAnalysis.completionContext, metadata).some((item) => item.type === "column" && item.label === "seller_id")).toBe(true);
+    }
+    const engineEnabled = engine.analyze({ sql: nextSql, cursor: nextSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: enabledOptions });
+    expect(engineEnabled.completionContext.referencedTables).toEqual([]);
+    expect(engineEnabled.completionContext.suggestColumns).toBe(false);
+
+    // Contrast on leading `#{tag} SELECT ...`: comment when OFF/omitted, active SQL when ON.
+    const leadingCommentSql = "#{tag} SELECT * FROM users WHERE sel";
+    for (const parameterOptions of [undefined, disabledOptions]) {
+      const commentAnalysis = engine.analyze({ sql: leadingCommentSql, cursor: leadingCommentSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions });
+      expect(commentAnalysis.suppressed).toBe(true);
+    }
+    const leadingEnabled = engine.analyze({ sql: leadingCommentSql, cursor: leadingCommentSql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true, parameterOptions: enabledOptions });
+    expect(leadingEnabled.suppressed).toBe(false);
+    expect(leadingEnabled.completionContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
   });
 });

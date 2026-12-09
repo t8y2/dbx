@@ -121,30 +121,57 @@ describe("QueryEditor language capabilities", () => {
     expect(onExecute.mock.calls[0][0].fullSql).toBe(sql);
   });
 
-  it("resets SQL completion after a MyBatis placeholder semicolon and honors disabling MyBatis syntax (#16436)", async () => {
+  it("contrasts next-statement SQL completion with MyBatis parameter syntax enabled vs disabled (#16436)", async () => {
     const sql = "CREATE TABLE users (id INT, seller_id INT);\nSELECT * FROM users WHERE id = #{id};\nsel";
+    const placeholderPos = sql.indexOf("#{id}") + 2;
     const { view, settings } = await mountEditor({
       modelValue: sql,
       databaseType: "mysql",
       dialect: "mysql",
       initialSelection: { anchor: sql.length, head: sql.length },
     });
+
+    // Enabled (default): #{id} is highlighted as a parameter and ';' terminates the previous SQL.
     ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("SqlParameter");
     expect(startCompletion(view)).toBe(true);
     await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
-    const labels = currentCompletions(view.state).map((option) => option.label);
-    expect(labels).toContain("SELECT");
-    expect(labels).toContain("select *");
-    expect(labels).not.toContain("seller_id");
+    const enabledLabels = currentCompletions(view.state).map((option) => option.label);
+    expect(enabledLabels).toContain("SELECT");
+    expect(enabledLabels).toContain("select *");
+    expect(enabledLabels).not.toContain("seller_id");
 
+    // Disabled via per-dialect MyBatis toggle: on the exact same document, #{id}; reverts to a MySQL
+    // '#' comment line so moving the cursor to `sel` keeps `users` in scope.
     settings.updateEditorSettings({ sqlVariableSyntaxOverrides: { mysql: { mybatis: false } } });
     await nextTick();
-    const disabledSql = "CREATE TABLE users (id INT, seller_id INT);\nSELECT * FROM users WHERE id = #{id};\nAND sel";
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: disabledSql },
-      selection: { anchor: disabledSql.length },
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("LineComment");
+    view.dispatch({ selection: { anchor: sql.length } });
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("seller_id"));
+    expect(currentCompletions(view.state).map((option) => option.label)).not.toContain("select *");
+
+    // Re-enabled: next-statement completion returns to SQL templates/keywords without leaking columns.
+    settings.updateEditorSettings({ sqlVariableSyntaxOverrides: {} });
+    await nextTick();
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("SqlParameter");
+    view.dispatch({ selection: { anchor: sql.length } });
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => {
+      const restoredLabels = currentCompletions(view.state).map((option) => option.label);
+      expect(restoredLabels).toContain("SELECT");
+      expect(restoredLabels).toContain("select *");
+      expect(restoredLabels).not.toContain("seller_id");
     });
-    ensureSyntaxTree(view.state, disabledSql.length, 1000);
+
+    // Disabled globally: #{id}; again behaves as a standard MySQL '#' comment line.
+    settings.updateEditorSettings({ sqlVariableSubstitutionEnabled: false });
+    await nextTick();
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("LineComment");
+    view.dispatch({ selection: { anchor: sql.length } });
     expect(startCompletion(view)).toBe(true);
     await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("seller_id"));
   });

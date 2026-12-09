@@ -84,25 +84,48 @@ describe("resolveStatementWindowFromSyntaxTree", () => {
     ["cursor before #{x} on the same line", "SELECT col, #{x} FROM users;", 10, "SELECT col, #{x} FROM users"],
   ] as const)("falls back when a MySQL SqlParameterLine overlay makes tree boundaries incomplete: %s", (_label, sql, offset, expected) => {
     const cursor = offset < 0 ? sql.length : offset;
-    const state = stateFor(sql, "mysql", "mysql");
+    const mybatisOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const state = stateFor(sql, "mysql", "mysql", mybatisOptions);
 
     expect(resolveStatementWindowFromSyntaxTree(state, cursor)).toBeNull();
-    const resolved = resolveSqlStatementWindow(sql, cursor, state, "mysql");
+    const resolved = resolveSqlStatementWindow(sql, cursor, state, "mysql", mybatisOptions);
     expect(sql.slice(resolved.from, resolved.to)).toBe(expected);
   });
 
+  it("contrasts MyBatis enabled vs disabled/omitted statement windows on the same MySQL script", () => {
+    const sql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const enabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const disabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: [] };
+
+    const enabledState = stateFor(sql, "mysql", "mysql", enabledOptions);
+    const enabledWindow = resolveSqlStatementWindow(sql, sql.length, enabledState, "mysql", enabledOptions);
+    expect(sql.slice(enabledWindow.from, enabledWindow.to)).toBe("sel");
+
+    // Omitting parameterOptions keeps default dialect '#' comment rules even when falling back.
+    const defaultWindow = resolveSqlStatementWindow(sql, sql.length, enabledState, "mysql");
+    expect(sql.slice(defaultWindow.from, defaultWindow.to)).toBe(sql);
+
+    const disabledState = stateFor(sql, "mysql", "mysql", disabledOptions);
+    const disabledTreeWindow = resolveStatementWindowFromSyntaxTree(disabledState, sql.length);
+    expect(disabledTreeWindow && sql.slice(disabledTreeWindow.from, disabledTreeWindow.to)).toBe(sql);
+    const disabledWindow = resolveSqlStatementWindow(sql, sql.length, disabledState, "mysql", disabledOptions);
+    expect(sql.slice(disabledWindow.from, disabledWindow.to)).toBe(sql);
+  });
+
   it("keeps trusting the syntax tree for string literals, real hash comments, and disabled MyBatis syntax", () => {
+    const mybatisOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
     const quotedSql = "SELECT '#{id}' FROM users;\nsel";
-    const quotedWindow = resolveStatementWindowFromSyntaxTree(stateFor(quotedSql, "mysql", "mysql"), quotedSql.indexOf("FROM"));
+    const quotedWindow = resolveStatementWindowFromSyntaxTree(stateFor(quotedSql, "mysql", "mysql", mybatisOptions), quotedSql.indexOf("FROM"));
     expect(quotedWindow && quotedSql.slice(quotedWindow.from, quotedWindow.to)).toBe("SELECT '#{id}' FROM users");
 
     const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
-    const commentWindow = resolveStatementWindowFromSyntaxTree(stateFor(commentSql, "mysql", "mysql"), commentSql.length);
+    const commentWindow = resolveStatementWindowFromSyntaxTree(stateFor(commentSql, "mysql", "mysql", mybatisOptions), commentSql.length);
     expect(commentWindow && commentSql.slice(commentWindow.from, commentWindow.to)).toBe(commentSql);
 
-    const disabledSql = "SELECT * FROM users WHERE id = #{id};\nsel";
-    const disabledWindow = resolveStatementWindowFromSyntaxTree(stateFor(disabledSql, "mysql", "mysql", { databaseType: "mysql", enabledSyntaxes: [] }), disabledSql.length);
-    expect(disabledWindow && disabledSql.slice(disabledWindow.from, disabledWindow.to)).toBe(disabledSql);
+    const tagCommentSql = "#{tag} SELECT * FROM users;\nsel";
+    const disabledState = stateFor(tagCommentSql, "mysql", "mysql", { databaseType: "mysql", enabledSyntaxes: [] });
+    const tagCommentLeaf = resolveLexicalLeafFromSyntaxTree(disabledState, tagCommentSql.indexOf("SELECT") + 1);
+    expect(tagCommentLeaf).toEqual({ inLineComment: true, inBlockComment: false, inStringLiteral: false });
   });
 });
 

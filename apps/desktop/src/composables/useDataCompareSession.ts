@@ -3,7 +3,18 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openDataCompareSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { inferCompareKeyColumns, intersectCompareColumns, matchColumnNameIgnoreCase, normalizeKeyColumns, resolveEffectiveIgnoredColumns, type DataCompareFromTablesPreparation, type DataCompareResult, type DataCompareSyncPlan, type DataCompareSyncPlanTableOptions } from "@/lib/dataGrid/dataCompare";
+import {
+  inferCompareKeyColumns,
+  intersectCompareColumns,
+  matchColumnNameIgnoreCase,
+  normalizeKeyColumns,
+  resolveEffectiveIgnoredColumns,
+  type DataCompareFromTablesPreparation,
+  type DataCompareResult,
+  type DataCompareSyncPlan,
+  type DataCompareSyncPlanTableOptions,
+  type ValueComparison,
+} from "@/lib/dataGrid/dataCompare";
 import { createDataCompareSelection, selectedCompareRows, type DataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -83,6 +94,11 @@ export interface DataCompareSessionConfig {
   globalIgnoredColumns?: string[];
   /** Additional ignored columns per source table, merged with the global list. */
   ignoredColumnsByTable?: Record<string, string[]>;
+  /**
+   * Value comparison mode of this compare run. Absent means the caller did not
+   * configure one; the dialog always passes it explicitly (`strict` by default).
+   */
+  valueComparison?: ValueComparison;
   label: string;
 }
 
@@ -410,6 +426,9 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
               keyColumns: canonicalKeyColumns,
             }),
             sourceColumns: matched.sourceColumns,
+            // Omitted when the caller did not configure a mode, so the backend
+            // default applies; the dialog always sends an explicit value.
+            ...(input.valueComparison ? { valueComparison: input.valueComparison } : {}),
           });
           keyColumns = canonicalKeyColumns;
           results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));

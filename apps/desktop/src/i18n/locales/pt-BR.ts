@@ -8591,6 +8591,7 @@ export default withEnglishFallback({
     tableFilterPlaceholder: "ex.: id <= 90000   ou   select * from t_order where id <= 90000",
     tableFilterExamples: "Há duas formas suportadas: um predicado WHERE (id <= 90000) ou um SELECT completo (select * from t_order where id <= 90000). Prefira select * e inclua todas as colunas transferidas.",
     tableFilterSave: "Salvar",
+    batchSizeAuto: "Automático",
   },
   tableImport: {
     title: "Importar Dados da Tabela",

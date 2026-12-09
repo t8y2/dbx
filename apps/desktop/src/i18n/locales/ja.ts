@@ -8648,6 +8648,7 @@ export default withEnglishFallback({
     tableFilterPlaceholder: "例: id <= 90000 または select * from t_order where id <= 90000",
     tableFilterExamples: "2つの形式に対応しています: WHERE 条件式（id <= 90000）または完全な SELECT 文（select * from t_order where id <= 90000）。SELECT 文は select * を推奨し、転送対象のすべての列を含めてください。",
     tableFilterSave: "保存",
+    batchSizeAuto: "自動",
   },
   tableImport: {
     title: "テーブルデータをインポート",

@@ -9754,6 +9754,7 @@ export default withEnglishFallback({
     tableRenameHint: "На целевом узле таблица будет создана и записана под этим именем. Если указать имя исходной таблицы, оно останется прежним.",
     tableRenameCollision: "Другая выбранная таблица уже использует это имя: «{table}».",
     tableRenameSave: "Сохранить",
+    batchSizeAuto: "Авто",
   },
   tableImport: {
     title: "Импорт данных таблицы",

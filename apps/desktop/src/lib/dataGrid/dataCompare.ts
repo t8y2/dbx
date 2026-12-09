@@ -2,6 +2,17 @@ import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
 
 export type DataCompareCellValue = QueryResult["rows"][number][number];
 
+/**
+ * How two cell values are compared.
+ *
+ * `normalized` compares numeric columns by canonical decimal, so a value the
+ * native MySQL driver returns as `"1504"` equals a JDBC agent's `1504`.
+ * `strict` compares the raw representation, which is what the desktop defaults
+ * to: it never hides an encoding difference and keeps a compare reproducible
+ * against the values as the drivers returned them.
+ */
+export type ValueComparison = "normalized" | "strict";
+
 export type SamplingStrategy = "Random" | "ExtremeValues" | "Hybrid";
 
 export interface DegradationThreshold {
@@ -15,6 +26,12 @@ export interface DataCompareChangedCell {
   column: string;
   source: DataCompareCellValue;
   target: DataCompareCellValue;
+  /**
+   * Set by the backend when `source` and `target` are the same value in a
+   * different representation (e.g. `"1504"` vs `1504`) while comparing raw
+   * representations. Such a change carries no data difference of its own.
+   */
+  representationOnly?: boolean;
 }
 
 export interface DataCompareRow {
@@ -37,6 +54,8 @@ export interface DataCompareResult {
   modified: DataCompareModifiedRow[];
   /** Rows matching on key columns whose differences all fall in ignored columns; identical for diff and sync purposes. */
   ignoredOnlyCount?: number;
+  /** Rows that differ only in their representation under a type-aware (`normalized`) compare; identical for diff and sync purposes. */
+  representationOnlyCount?: number;
 }
 
 export interface DataComparePreparationOptions {
@@ -50,6 +69,8 @@ export interface DataComparePreparationOptions {
   sourceRows: DataCompareCellValue[][];
   targetRows: DataCompareCellValue[][];
   databaseType?: DatabaseType;
+  /** Value comparison mode; the backend defaults to `normalized` when omitted. */
+  valueComparison?: ValueComparison;
 }
 
 export interface DataComparePreparation {
@@ -77,6 +98,11 @@ export interface DataCompareFromTablesOptions {
   degradationThreshold?: DegradationThreshold;
   samplingStrategy?: SamplingStrategy;
   enableChecksum?: boolean;
+  /**
+   * Value comparison mode. The desktop always sends an explicit value, so a
+   * missing field means "not configured" rather than the backend default.
+   */
+  valueComparison?: ValueComparison;
 }
 
 export interface DataCompareMissingTargetOptions {

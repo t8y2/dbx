@@ -11,6 +11,8 @@ import { ref } from "vue";
  */
 export const schemaOptionsByKey = ref<Record<string, string[]>>({});
 export const loadingSchemaOptionsByKey = ref<Record<string, boolean>>({});
+export const schemaOptionRequests = new Map<string, Promise<void>>();
+export const schemaOptionMetadata = new Map<string, { selection: string | undefined; oracleMaintainedSchemas?: ReadonlySet<string>; revision: number }>();
 
 /**
  * Drops the cached schema lists for a connection, or for a single database of it.
@@ -20,6 +22,8 @@ export const loadingSchemaOptionsByKey = ref<Record<string, boolean>>({});
 export function invalidateSchemaOptionsCache(connectionId: string, database?: string): void {
   const prefix = database === undefined ? `${connectionId}:` : `${connectionId}:${database}:`;
   for (const key of Object.keys(schemaOptionsByKey.value)) {
-    if (key.startsWith(prefix)) delete schemaOptionsByKey.value[key];
+    if (!key.startsWith(prefix)) continue;
+    delete schemaOptionsByKey.value[key];
+    schemaOptionMetadata.delete(key);
   }
 }

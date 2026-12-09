@@ -57,6 +57,124 @@ use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
 mod credential_reset;
 pub use credential_reset::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenameEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub database: String,
+    pub url_authority: Option<String>,
+    pub transport: Vec<PostgresSchemaRenameTransport>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenameTransport {
+    kind: String,
+    profile_id: String,
+    host: String,
+    port: Option<u16>,
+    username: String,
+}
+
+fn postgres_schema_rename_url_authority(url: &str) -> Option<String> {
+    let url = url.trim();
+    let parsed = reqwest::Url::parse(url.strip_prefix("jdbc:").unwrap_or(url)).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+impl From<&ConnectionConfig> for PostgresSchemaRenameEndpoint {
+    fn from(config: &ConnectionConfig) -> Self {
+        Self {
+            host: config.host.clone(),
+            port: config.port,
+            username: config.username.clone(),
+            database: config
+                .database
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("postgres")
+                .to_owned(),
+            url_authority: config.connection_string.as_deref().and_then(postgres_schema_rename_url_authority),
+            transport: config
+                .transport_layers
+                .iter()
+                .filter_map(|layer| {
+                    let (kind, profile_id, host, port, username) = match layer {
+                        TransportLayerConfig::Ssh(value) if value.enabled => {
+                            ("ssh", &value.profile_id, value.host.clone(), Some(value.port), value.user.clone())
+                        }
+                        TransportLayerConfig::Proxy(value) if value.enabled => {
+                            ("proxy", &value.profile_id, value.host.clone(), Some(value.port), value.username.clone())
+                        }
+                        TransportLayerConfig::HttpTunnel(value) if value.enabled => (
+                            "http_tunnel",
+                            &value.profile_id,
+                            postgres_schema_rename_url_authority(&value.url).unwrap_or_default(),
+                            None,
+                            String::new(),
+                        ),
+                        _ => return None,
+                    };
+                    Some(PostgresSchemaRenameTransport {
+                        kind: kind.to_owned(),
+                        profile_id: profile_id.clone(),
+                        host,
+                        port,
+                        username,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenamePreferences {
+    pub default_schema: Option<String>,
+    pub visible_schemas: Option<Vec<String>>,
+    pub schema_visibility: Option<HashMap<String, bool>>,
+    pub migrate_legacy: Option<bool>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenamePreferenceUpdate {
+    pub connection_id: String,
+    pub database: String,
+    pub old_name: String,
+    pub new_name: String,
+    pub expected: String,
+}
+
+impl PostgresSchemaRenamePreferences {
+    pub(crate) fn apply_to_config(&self, config: &mut ConnectionConfig, database: &str) {
+        let key = if database == "_" { "" } else { database };
+        config.default_schema.clone_from(&self.default_schema);
+        if let Some(names) = &self.visible_schemas {
+            config.visible_schemas.get_or_insert_with(HashMap::new).insert(key.to_owned(), names.clone());
+        } else if let Some(visible) = &mut config.visible_schemas {
+            visible.remove(key);
+        }
+        if let Some(overrides) = &self.schema_visibility {
+            let visibility =
+                config.schema_visibility.get_or_insert_with(|| crate::models::connection::SchemaVisibility {
+                    migrate_legacy: self.migrate_legacy.unwrap_or(true),
+                    databases: HashMap::new(),
+                });
+            visibility.databases.insert(key.to_owned(), overrides.clone());
+        } else if let Some(visibility) = &mut config.schema_visibility {
+            visibility.databases.remove(key);
+        }
+    }
+}
+
 const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
 const URL_PARAMS_SECRET_KEY: &str = "url_params";
@@ -7542,6 +7660,66 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
     Ok(())
 }
 
+pub(crate) fn postgres_schema_rename_stamp(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "persist")
+}
+
+pub fn postgres_schema_rename_client_proof(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "client")
+}
+
+fn postgres_schema_rename_digest(config: &ConnectionConfig, owner: &str, purpose: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
+    if config.db_type != DatabaseType::Postgres
+        || config.driver_profile.as_deref().is_some_and(|profile| profile != "postgres")
+    {
+        return None;
+    }
+    let sanitized = sanitized_connection_config(config);
+    let identity = serde_json::json!({
+        "connection": config.id,
+        "owner": owner,
+        "purpose": purpose,
+        "readOnly": config.read_only,
+        "endpoint": PostgresSchemaRenameEndpoint::from(config),
+        "transport": sanitized.transport_layers,
+        "connectionString": config.connection_string.as_deref().filter(|value| !value.is_empty()),
+        "urlParams": config.url_params.as_deref().filter(|value| !value.is_empty()),
+        "initScript": config.init_script.as_deref().filter(|value| !value.is_empty()),
+        "ssl": config.ssl,
+        "caCertPath": config.ca_cert_path,
+        "clientCertPath": config.client_cert_path,
+        "clientKeyPath": config.client_key_path,
+        "jdbcDriverClass": config.jdbc_driver_class,
+        "jdbcDriverPaths": config.jdbc_driver_paths,
+        "agentJavaOptions": config.agent_java_options,
+    });
+    let mut hash = Sha256::new();
+    hash.update(NONCE.get_or_init(uuid::Uuid::new_v4).as_bytes());
+    hash.update(identity.to_string().as_bytes());
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn load_postgres_schema_rename_config(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    connection_id: &str,
+) -> Result<Option<(serde_json::Value, ConnectionConfig)>, String> {
+    let json: Option<String> = tx
+        .query_row("SELECT config_json FROM connections WHERE id = ?1", [connection_id], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(json) = json else { return Ok(None) };
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let mut config: ConnectionConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    config.connection_string =
+        get_secret_in_tx(tx, codec, connection_id, "connection_string")?.or(config.connection_string);
+    config.url_params = get_secret_in_tx(tx, codec, connection_id, URL_PARAMS_SECRET_KEY)?.or(config.url_params);
+    config.init_script = get_secret_in_tx(tx, codec, connection_id, "init_script")?.or(config.init_script);
+    Ok(Some((document, config)))
+}
+
 fn persist_connection_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
@@ -8430,6 +8608,104 @@ impl Storage {
             conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![json, connection_id])
                 .map(|_| ())
                 .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn capture_postgres_schema_rename_target(
+        &self,
+        runtime: &ConnectionConfig,
+        owner: &str,
+        allow_read_only: bool,
+    ) -> Result<Option<String>, String> {
+        if runtime.read_only && !allow_read_only {
+            return Ok(None);
+        }
+        let Some(expected) = postgres_schema_rename_stamp(runtime, owner) else { return Ok(None) };
+        let connection_id = runtime.id.clone();
+        let owner = owner.to_owned();
+        let codec = self.secret_codec(false)?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let Some((_, saved)) = load_postgres_schema_rename_config(&tx, &codec, &connection_id)? else {
+                return Ok(None);
+            };
+            let stamp = postgres_schema_rename_stamp(&saved, &owner).filter(|stamp| stamp == &expected);
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(stamp)
+        })
+        .await
+    }
+
+    /// Rename the latest preferences for one database, even when another window
+    /// saved an unrelated connection edit after the operation started.
+    pub async fn save_postgres_schema_rename_preferences(
+        &self,
+        update: PostgresSchemaRenamePreferenceUpdate,
+        owner: &str,
+        allow_read_only: bool,
+    ) -> Result<Option<PostgresSchemaRenamePreferences>, String> {
+        let PostgresSchemaRenamePreferenceUpdate { connection_id, database, old_name, new_name, expected } = update;
+        if database.is_empty() || old_name.is_empty() || new_name.is_empty() || old_name == new_name {
+            return Ok(None);
+        }
+        let owner = owner.to_owned();
+        let codec = self.secret_codec(false)?;
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let Some((mut document, config)) = load_postgres_schema_rename_config(&tx, &codec, &connection_id)? else {
+                return Ok(None);
+            };
+            if (config.read_only && !allow_read_only)
+                || postgres_schema_rename_stamp(&config, &owner).as_deref() != Some(expected.as_str())
+            {
+                return Ok(None);
+            }
+            let key = if database == "_" { "" } else { database.as_str() };
+            let mut preferences = PostgresSchemaRenamePreferences {
+                default_schema: config.default_schema.clone(),
+                visible_schemas: config.visible_schemas.as_ref().and_then(|databases| databases.get(key)).cloned(),
+                schema_visibility: config
+                    .schema_visibility
+                    .as_ref()
+                    .and_then(|visibility| visibility.databases.get(key))
+                    .cloned(),
+                migrate_legacy: config.schema_visibility.as_ref().map(|visibility| visibility.migrate_legacy),
+            };
+            let mut changed = false;
+            if PostgresSchemaRenameEndpoint::from(&config).database == database
+                && preferences.default_schema.as_deref() == Some(old_name.as_str())
+            {
+                preferences.default_schema = Some(new_name.clone());
+                document["default_schema"] = serde_json::json!(&preferences.default_schema);
+                changed = true;
+            }
+            if let Some(names) = preferences.visible_schemas.as_mut().filter(|names| names.contains(&old_name)) {
+                let mut seen = HashSet::new();
+                for name in names.iter_mut().filter(|name| name.as_str() == old_name) {
+                    name.clone_from(&new_name);
+                }
+                names.retain(|name| seen.insert(name.clone()));
+                document["visible_schemas"][key] = serde_json::json!(names);
+                changed = true;
+            }
+            if let Some(overrides) = preferences.schema_visibility.as_mut() {
+                if let Some(visible) = overrides.remove(&old_name) {
+                    overrides.insert(new_name, visible);
+                    document["schema_visibility"]["databases"][key] = serde_json::json!(overrides);
+                    changed = true;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "UPDATE connections SET config_json = ?1 WHERE id = ?2",
+                    params![document.to_string(), connection_id],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(Some(preferences))
         })
         .await
     }
@@ -14096,10 +14372,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -14182,10 +14460,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -14466,6 +14746,122 @@ mod tests {
         assert_eq!(mq_token(&loaded[0]), Some("mq-secret"));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_rename_preferences_merge_latest_row_and_leave_saved_secrets_untouched() {
+        use super::PostgresSchemaRenamePreferenceUpdate;
+        use std::collections::HashMap;
+
+        let path = temp_db_path("postgres-schema-rename-preferences");
+        let first = crate::persistence::test_storage::open(&path).await.unwrap();
+        let second = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("postgres-schema-rename", "");
+        config.db_type = DatabaseType::Postgres;
+        config.driver_profile = None;
+        config.host = "original.example".into();
+        config.port = 5432;
+        config.username = "owner".into();
+        config.password = "original-password".into();
+        config.save_password = true;
+        config.database = Some("app".into());
+        config.default_schema = Some("old".into());
+        config.external_config = None;
+        config.connection_string = Some("jdbc:postgresql://original.example:5432/app".into());
+        config.visible_schemas =
+            Some(HashMap::from([("app".into(), vec!["old".into()]), ("other".into(), vec!["old".into()])]));
+        config.schema_visibility = Some(crate::models::connection::SchemaVisibility {
+            migrate_legacy: true,
+            databases: HashMap::from([
+                ("app".into(), HashMap::from([("old".into(), false)])),
+                ("other".into(), HashMap::from([("old".into(), true)])),
+            ]),
+        });
+        first.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        let stamp = first.capture_postgres_schema_rename_target(&config, "first-window", false).await.unwrap().unwrap();
+        let update = |old_name: &str, new_name: &str| PostgresSchemaRenamePreferenceUpdate {
+            connection_id: config.id.clone(),
+            database: "app".into(),
+            old_name: old_name.into(),
+            new_name: new_name.into(),
+            expected: stamp.clone(),
+        };
+        assert!(first
+            .save_postgres_schema_rename_preferences(update("old", "wrong"), "another-owner", false)
+            .await
+            .unwrap()
+            .is_none());
+
+        let mut newer = config.clone();
+        newer.note = "edit from the other window".into();
+        newer.password = "new-password".into();
+        newer.visible_schemas.as_mut().unwrap().get_mut("app").unwrap().push("other-visible".into());
+        newer.schema_visibility.as_mut().unwrap().databases.get_mut("app").unwrap().insert("another".into(), true);
+        second.save_connections(std::slice::from_ref(&newer)).await.unwrap();
+        let id = config.id.clone();
+        let read_secret = |storage: Storage, id: String| async move {
+            storage
+                .with_conn(move |conn| {
+                    conn.query_row(
+                        "SELECT secret, secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = 'password'",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap()
+        };
+        let before_secret = read_secret(first.clone(), id.clone()).await;
+        let preferences = first
+            .save_postgres_schema_rename_preferences(update("old", "new"), "first-window", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preferences.default_schema.as_deref(), Some("new"));
+        assert_eq!(preferences.visible_schemas.unwrap(), ["new", "other-visible"]);
+        assert_eq!(
+            preferences.schema_visibility.unwrap(),
+            HashMap::from([("new".into(), false), ("another".into(), true)])
+        );
+        let mut expected = newer;
+        expected.default_schema = Some("new".into());
+        expected.visible_schemas.as_mut().unwrap().get_mut("app").unwrap()[0] = "new".into();
+        let visibility = expected.schema_visibility.as_mut().unwrap().databases.get_mut("app").unwrap();
+        visibility.remove("old");
+        visibility.insert("new".into(), false);
+        let saved = second.load_connections().await.unwrap().remove(0);
+        assert_eq!(saved.note, expected.note);
+        assert_eq!(saved.password, expected.password);
+        assert_eq!(saved.default_schema, expected.default_schema);
+        assert_eq!(saved.visible_schemas, expected.visible_schemas);
+        assert_eq!(saved.schema_visibility, expected.schema_visibility);
+        assert_eq!(read_secret(second.clone(), id.clone()).await, before_secret);
+
+        let mut changed_host = saved.clone();
+        changed_host.host = "replacement.example".into();
+        let mut changed_url = saved.clone();
+        changed_url.connection_string = Some("jdbc:postgresql://replacement.example:5432/app".into());
+        let mut read_only = saved.clone();
+        read_only.read_only = true;
+        for changed in [changed_host, changed_url, read_only] {
+            second.save_connections(std::slice::from_ref(&changed)).await.unwrap();
+            assert!(first
+                .capture_postgres_schema_rename_target(&saved, "first-window", false)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(first
+                .save_postgres_schema_rename_preferences(update("new", "wrong"), "first-window", false)
+                .await
+                .unwrap()
+                .is_none());
+            let after = second.load_connections().await.unwrap().remove(0);
+            assert_eq!(after.host, changed.host);
+            assert_eq!(after.connection_string, changed.connection_string);
+            assert_eq!(after.read_only, changed.read_only);
+            assert_eq!(after.default_schema.as_deref(), Some("new"));
+        }
     }
 
     #[tokio::test]

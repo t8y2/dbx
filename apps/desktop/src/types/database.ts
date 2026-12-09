@@ -7,6 +7,7 @@ import type { DatabaseType } from "@/types/generated/databaseTypes";
 import type { SavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
+import type { NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
 import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
 
 export type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -148,6 +149,8 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  /** Server-issued identity for a saved PostgreSQL target whose URL may be masked in Web. */
+  readonly postgres_schema_rename_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -163,11 +166,16 @@ export interface ConnectionConfig {
   visible_databases?: string[];
   visible_database_patterns?: string[];
   visible_schemas?: Record<string, string[]>;
+  schema_visibility?: {
+    migrate_legacy: boolean;
+    databases: Record<string, Record<string, boolean>>;
+  };
   show_system_schemas?: boolean;
-  /** Connection-level sidebar display preferences. Absent means shown. */
+  /** Legacy sidebar preferences accepted on import and omitted from effective writes. */
   show_database_links?: boolean;
   show_native_jobs?: boolean;
   show_user_admin?: boolean;
+  show_extensions?: boolean;
   /** Load every page when the sidebar's Tables group is opened for this connection. */
   sidebar_auto_load_all_tables?: boolean;
   attached_databases?: AttachedDatabaseConfig[];
@@ -285,6 +293,22 @@ export interface DatabaseConnectionInfo {
   driverName?: string;
   driverVersion?: string;
   jdbcVersion?: string;
+}
+
+export interface PostgresSchemaRenameEndpoint {
+  host: string;
+  port: number;
+  username: string;
+  database: string;
+  urlAuthority: string | null;
+  transport: { kind: TransportLayerConfig["type"]; profileId: string; host: string; port: number | null; username: string }[];
+}
+
+export interface PostgresSchemaRenamePreferences {
+  defaultSchema: string | null;
+  visibleSchemas: string[] | null;
+  schemaVisibility: Record<string, boolean> | null;
+  migrateLegacy: boolean | null;
 }
 
 export interface ConnectionTestResult {
@@ -1663,6 +1687,7 @@ export interface TriggerInfo {
 /** Missing metadata means a provider has not established exact identity. */
 export interface MetadataReadOptions {
   lightweight?: boolean;
+  directoryPage?: boolean;
   identityMode?: "exact";
   catalog?: string;
 }
@@ -2207,6 +2232,7 @@ export interface SqlReferenceAnalysis {
 }
 
 export type TreeNodeType =
+  | "relational-scope"
   | "connection"
   | "connection-group"
   | "database"
@@ -2260,8 +2286,15 @@ export type TreeNodeType =
   | "group-package-bodies"
   | "group-partitions"
   | "group-extensions"
+  | "connection-extensions"
+  | "process-list"
+  | "server-dashboard"
   | "group-event-triggers"
   | "group-tablespaces"
+  | "oracle-shared-objects"
+  | "native-job-group"
+  | "native-job-scheduler"
+  | "native-job"
   | "group-datafiles"
   | "extension"
   | "event-trigger"
@@ -2371,6 +2404,9 @@ export interface TreeNode {
   signature?: string;
   customTypeKind?: CustomTypeKind;
   hasMembers?: boolean;
+  databaseLinkScope?: { kind: "schema"; schema: string } | { kind: "public" } | { kind: "tenant" };
+  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
+  nativeJobSelection?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string };
   /** Owning programmable object for a nested metadata member. */
   parentName?: string;
   parentSchema?: string;
@@ -2389,6 +2425,12 @@ export interface TreeNode {
   xuguDatafile?: XuguDatafileInfo;
   xuguDatafilePath?: string;
   objectCount?: number;
+  relationalNavigationSources?: string[];
+  relationalNavigationOwner?: string;
+  relationalNavigationContainer?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationContainer;
+  relationalNavigationSelection?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationSelection;
+  relationalNavigationOptions?: string[];
+  oracleNavigationStatus?: { kind: "denied" | "error" | "unknown" | "unsupported" | "truncated"; reason: string };
   loadedKeyCount?: number;
   totalKeyCount?: number;
   partitionParentSchema?: string;
@@ -2956,7 +2998,14 @@ export interface QueryTab {
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
-  /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
+  /** Stable page scope, separate from the selected object and backend context. */
+  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
+  nativeJobCreationTargets?: { database: string; schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }[];
+  /** One-shot category creation intent; not persisted. */
+  nativeJobCreateRequest?: number;
+  /** Session-only inputs and verified draft anchors; excluded from tab persistence. */
+  nativeJobWorkspace?: import("vue").Raw<NativeJobWorkspaceState>;
+  /** Native Job selection; bodies and backend context IDs are not persisted. */
   nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;
   mqInitialTab?: "topics";
@@ -2969,6 +3018,9 @@ export interface QueryTab {
   nacosTargetRequestId?: number;
   nacosConfigEditorViewport?: NacosConfigEditorViewport;
   structureTableName?: string;
+  structureCreationTargets?: { database: string; schema?: string; catalog?: string }[];
+  structureCreationTargetIndex?: number;
+  queryCreation?: { targets: { database: string; schema?: string; catalog?: string; nodeType: TreeNodeType }[]; selected?: number };
   structureExactIdentity?: boolean;
   /** Navigation type of the opened structure object; views matter for "view data" routing. */
   structureTableType?: "table" | "view" | "materialized_view";

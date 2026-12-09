@@ -1,3 +1,4 @@
+import { menuCustomization } from "./menuCustomization.pt-BR";
 import { tableColumnPastePtBR as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuPtBR as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogPtBR as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  menuCustomization,
   oracleTrigger: {
     errorPositionUnavailable: "Código-fonte aberto. Não foi possível verificar a posição do erro; confira a linha e a coluna indicadas.",
     reconcileStructure: "Reconciliar alterações aplicadas",
@@ -4233,6 +4235,7 @@ export default withEnglishFallback({
     loadFailed: "Não foi possível carregar o DBX. Tente novamente.",
   },
   common: {
+    all: "Todos",
     fileNotFound: "O arquivo não existe: {path}",
     loading: "Carregando...",
     stopping: "Parando...",
@@ -5191,6 +5194,10 @@ export default withEnglishFallback({
     menuPreferencesSecondaryActions: "Ações agrupadas ou ocultas",
     menuPreferencesInGroup: "No submenu",
     menuPreferencesHidden: "Oculta",
+    viewObjects: "Visualizar objetos",
+    refreshObjects: "Atualizar objetos",
+    confirmDeleteConnectionConfig: "Excluir a configuração de conexão salva “{name}”?",
+    confirmDeleteSelectedConnectionConfigs: "Excluir as {count} configurações de conexão salvas selecionadas?",
     splitTab: "Dividir",
     batchCloseTabs: "Fechar várias abas",
     copyTabName: "Copiar nome da aba",
@@ -5200,12 +5207,12 @@ export default withEnglishFallback({
     closeConnection: "Fechar Conexão",
     closeSelectedConnections: "Fechar {count} conexões selecionadas",
     closeDatabaseConnection: "Fechar Conexão do Banco de Dados",
-    deleteConnection: "Excluir Conexão",
-    deleteSelectedConnections: "Excluir {count} conexões selecionadas",
+    deleteConnection: "Excluir Conexão…",
+    deleteSelectedConnections: "Excluir {count} conexões selecionadas…",
     confirmDeleteTitle: "Excluir Conexão",
     confirmDeleteMessage: 'Tem certeza de que deseja excluir "{name}"? Esta ação não pode ser desfeita.',
     confirmDeleteSelectedMessage: "Excluir as {count} conexões selecionadas? Esta ação não pode ser desfeita.",
-    editConnection: "Editar Conexão",
+    editConnection: "Editar Conexão…",
     revealDatabaseFile: "Mostrar no gerenciador de arquivos",
     selectVisibleDatabases: "Selecionar Bancos de Dados Visíveis",
     configureVisibleObjects: "Filtro de Objetos Visíveis",
@@ -5355,6 +5362,7 @@ export default withEnglishFallback({
     renameObject: "Renomear",
     renameSchema: "Renomear esquema",
     renameSchemaCloseTabs: "Feche as abas abertas deste esquema antes de renomeá-lo.",
+    renameSchemaTargetChanged: "A conexão ou o esquema mudou. Abra novamente a opção para renomear o esquema na barra lateral.",
     renameSchemaInvalidName: "Use até 63 bytes. O nome do esquema não pode começar com pg_ nem conter um caractere nulo.",
     renameSchemaRefreshFailed: "O esquema foi renomeado, mas não foi possível atualizar a barra lateral. Atualize-a manualmente. {message}",
     renameObjectTitle: "Renomear Objeto",
@@ -5755,10 +5763,13 @@ export default withEnglishFallback({
     emptySelection: "Selecione pelo menos um banco de dados, ou use Mostrar todos para limpar o filtro.",
     loadFailed: "Falha ao carregar bancos de dados: {message}",
   },
+  navigationPreferences: { refreshFailed: "Configurações salvas, mas a atualização da navegação falhou: {message}", connectionUnavailable: "A conexão não existe mais. Abra novamente." },
   visibleSchemas: {
     applyToOtherDatabases: "Aplicar a outros bancos de dados visíveis",
     applyToOtherDatabasesHint: "Substitui os filtros dos bancos de dados visíveis nesta conexão que contêm algum esquema selecionado.",
     batchSaveFailed: "Não foi possível aplicar os filtros de esquema: {message}",
+    ordinaryGroup: "Schemas de usuário",
+    systemGroup: "Schemas do sistema",
     title: "Filtro de Schema",
     detailLabel: "Schemas visíveis",
     detailActionLabel: 'Configurar schemas visíveis para "{connection}"',
@@ -5777,6 +5788,9 @@ export default withEnglishFallback({
     loadFailed: "Falha ao carregar schemas: {message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "O link privado de outro usuário é somente leitura.",
+    privateSchemaUnavailable: "Não é possível criar um link privado no esquema de outro usuário. Use o esquema do usuário conectado.",
+    permissionUnknown: "A permissão de exclusão não foi confirmada; o banco de dados a verificará na execução. Atualize para verificar novamente.",
     remoteTenant: "Tenant remoto",
     remoteProtocol: "Protocolo do banco de dados remoto",
     remoteCluster: "Cluster remoto (opcional)",
@@ -5802,8 +5816,19 @@ export default withEnglishFallback({
     manage: "Manage database links",
   },
   tree: {
+    navigationStatus: { denied: "Sem permissão", error: "Falha ao carregar", unknown: "A confirmar", unsupported: "Não suportado", truncated: "Resultados parciais" },
     nativeJobs: "Jobs nativos",
     databaseLinks: "Database Links",
+    publicObjects: "Objetos públicos",
+    tenantObjects: "Objetos do locatário",
+    jobs: "Trabalhos",
+    jobCategories: {
+      regular: "Trabalhos agendados",
+      lightweight: "Trabalhos leves",
+      inMemory: "Trabalhos em memória",
+      legacy: "Trabalhos legados",
+    },
+    openList: "Abrir lista",
     savedSql: "Biblioteca SQL",
     queries: "Consultas",
     userAdmin: "Usuários e Privilégios",
@@ -6085,6 +6110,11 @@ export default withEnglishFallback({
     operationFailedWithMessage: "A operação falhou: {message}",
   },
   nativeJobs: {
+    contextChanged: "O contexto do trabalho mudou ou expirou. Atualize a lista e tente novamente.",
+    scopeMismatch: "O trabalho não pertence ao esquema ou à categoria desta página. Reabra-o pela categoria correspondente.",
+    scopeInvalid: "Esquema ou categoria inválidos. Reabra pela árvore de objetos.",
+    legacySchemaCreationUnavailable: "Este método não cria trabalhos legados no esquema de outro usuário. Use o esquema do usuário conectado.",
+    scopeResolutionUnavailable: "Não foi possível verificar o esquema. Confira a conexão e as permissões do catálogo e tente novamente.",
     readOnlyNotice: "Nesta versão, os jobs do GaussDB são somente leitura: é possível consultá-los, mas criar, editar e excluir ainda não estão disponíveis.",
     datePrecisionMicroseconds: "As datas de jobs nesta versão do OceanBase aceitam apenas precisão de microssegundos. Defina como 0 os dígitos 7–9 dos segundos fracionários e gere a prévia novamente; a entrada original foi mantida.",
     previousContext: "Resultado da operação do contexto anterior",
@@ -10170,6 +10200,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "Clique duplo",
     sidebarActivationDoubleDescription: "Clique único seleciona linhas; clique duplo abre itens.",
     sidebarObjectDisplay: "Layout de objetos da barra lateral",
+    sidebarShowTreeTools: "Mostrar ferramentas e consultas salvas na árvore de objetos",
     sidebarObjectDisplayGrouped: "Visualização avançada",
     sidebarObjectDisplayGroupedDescription: "Agrupar objetos por tabelas, views, procedures e funções para bancos de dados com mais tipos de objetos.",
     sidebarObjectDisplaySimple: "Visualização simples",
@@ -10525,6 +10556,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Preenchimento de SQL",
     selectFirstCompletionOnOpen: "Selecionar automaticamente a primeira sugestão",
     selectFirstCompletionOnOpenDescription: "Quando ativado, a primeira sugestão é selecionada ao abrir a lista e aceita com Enter ou Tab. Quando desativado, Enter insere uma nova linha e Tab aceita a primeira sugestão.",
+    compactSqlCompletionSources: "Ocultar informações repetidas na lista de preenchimento",
+    compactSqlCompletionSourcesDescription: "Exibe uma única vez a tabela ou o esquema em comum. Desative para restaurar a exibição anterior. O SQL inserido permanece igual.",
     completionTriggerMode: "Modo de acionamento do autocompletar SQL",
     completionMatchMode: "Modo de correspondência do autocompletar SQL",
     completionMatchModeDescription: "Escolha a regra de correspondência usada para filtrar os candidatos de autocompletar SQL.",

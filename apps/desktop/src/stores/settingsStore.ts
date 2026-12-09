@@ -48,9 +48,10 @@ import { REDIS_DATABASE_DISPLAY_LIMIT_DEFAULT, REDIS_DATABASE_DISPLAY_LIMIT_MIN,
 import { normalizeSidebarHiddenTablePrefixes } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { normalizeSidebarCopyTableNameSeparator } from "@/lib/sidebar/sidebarTableNameCopy";
 import { normalizeSidebarTableDoubleClickAction, type SidebarActivation, type SidebarTableDoubleClickAction } from "@/lib/sidebar/treeNodeClick";
-import { normalizeCellMenuPreferences, type CellMenuPreferences } from "@/lib/dataGrid/cellMenuPreferences";
+import { migrateCellMenuPreferences, normalizeCellMenuPreferences, type CellMenuPreferences } from "@/lib/dataGrid/cellMenuPreferences";
+import { restoredEditorSettingsPatches } from "@/lib/sidebar/restoreMenuSettings";
 import { normalizeTabMenuPreferences, type TabMenuPreferences } from "@/lib/tabs/tabMenuPreferences";
-import { normalizeSidebarMenuPinnedActions, normalizeSidebarMenuOrder, type SidebarMenuLayout, type SidebarMenuPinnedActions, type SidebarMenuOrder } from "@/lib/sidebar/sidebarMenuPreferences";
+import { emptyMenuCustomizationProfile, menuCustomizationSettingsPatch, normalizeMenuCustomizationSettings, normalizeStoredMenuCustomizationProfile, type StoredMenuCustomizationProfile } from "@/lib/sidebar/menuCustomization";
 import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlSnippetTemplates";
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { canonicalSqlShortcutSql, DEFAULT_SQL_SHORTCUTS, deriveSqlShortcutDatabaseTypes, mergeDefaultSqlShortcuts, normalizeSqlShortcutDatabaseTypes, normalizeSqlShortcutKind, normalizeSqlShortcutLimit, normalizeSqlShortcutSqlByDatabaseType } from "@/lib/sql/sqlShortcutActions";
@@ -1076,6 +1077,7 @@ export interface EditorSettings {
   sequenceCompletionEnabled: boolean;
   sortCompletionColumnsAlphabetically: boolean;
   selectFirstCompletionOnOpen: boolean;
+  compactSqlCompletionSources: boolean;
   /** Delay before the completion popup opens after typing, in milliseconds (#15340). */
   completionAutoActivationDelayMs: number;
   completionAutoActivationDelayDefaultVersion: number;
@@ -1253,17 +1255,16 @@ export interface EditorSettings {
   shortcuts: ShortcutSettings;
   sqlFormatter: SqlFormatterSettings;
   sidebarActivation: SidebarActivation;
+  navigationMenuCustomization: StoredMenuCustomizationProfile;
+  sqlEditorMenuCustomization: StoredMenuCustomizationProfile;
   sidebarColumnDoubleClickAction: "structure" | "query";
   cellMenuPreferences: CellMenuPreferences;
   tabMenuPreferences: TabMenuPreferences;
-  sidebarMenuLayout: SidebarMenuLayout;
-  sidebarMenuPinnedActions: SidebarMenuPinnedActions;
-  sidebarMenuHiddenPrimaryActions: SidebarMenuPinnedActions;
-  sidebarMenuOrder: SidebarMenuOrder;
   sidebarConnectionSortMode: ConnectionListSortMode;
   sidebarSearchMatchMode: "fuzzy" | "contains" | "exact";
   sidebarObjectDisplay: "grouped" | "simple";
   sidebarSimpleHideIndexes: boolean;
+  sidebarShowTreeTools: boolean;
   routineSourceOpenMode: "query-tab" | "dialog";
   sidebarTableSearchEnabled: boolean;
   sidebarTableSearchLocal: boolean;
@@ -1561,6 +1562,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   snippetTriggerKey: "tab",
   sortCompletionColumnsAlphabetically: true,
   selectFirstCompletionOnOpen: true,
+  compactSqlCompletionSources: true,
   completionAutoActivationDelayMs: 50,
   completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
   wordWrap: false,
@@ -1701,17 +1703,16 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   shortcuts: normalizeShortcutSettings(),
   sqlFormatter: normalizeSqlFormatterSettings(DEFAULT_SQL_FORMATTER_SETTINGS),
   sidebarActivation: "single",
+  navigationMenuCustomization: emptyMenuCustomizationProfile(),
+  sqlEditorMenuCustomization: emptyMenuCustomizationProfile(),
   sidebarColumnDoubleClickAction: "structure",
-  cellMenuPreferences: { placements: {}, order: [] },
+  cellMenuPreferences: { placements: {}, order: [], version: 2 },
   tabMenuPreferences: { placements: {}, order: [] },
-  sidebarMenuLayout: "grouped",
-  sidebarMenuPinnedActions: {},
-  sidebarMenuHiddenPrimaryActions: {},
-  sidebarMenuOrder: {},
   sidebarConnectionSortMode: "manual",
   sidebarSearchMatchMode: "fuzzy",
   sidebarObjectDisplay: "grouped",
   sidebarSimpleHideIndexes: false,
+  sidebarShowTreeTools: false,
   routineSourceOpenMode: "query-tab",
   sidebarTableSearchEnabled: false,
   sidebarTableSearchLocal: true,
@@ -2415,6 +2416,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     snippetTriggerKey: settings.snippetTriggerKey === "space" || settings.snippetTriggerKey === "both" ? settings.snippetTriggerKey : DEFAULT_EDITOR_SETTINGS.snippetTriggerKey,
     sortCompletionColumnsAlphabetically: typeof settings.sortCompletionColumnsAlphabetically === "boolean" ? settings.sortCompletionColumnsAlphabetically : DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically,
     selectFirstCompletionOnOpen: typeof settings.selectFirstCompletionOnOpen === "boolean" ? settings.selectFirstCompletionOnOpen : DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen,
+    compactSqlCompletionSources: typeof settings.compactSqlCompletionSources === "boolean" ? settings.compactSqlCompletionSources : (existing?.compactSqlCompletionSources ?? DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources),
     completionAutoActivationDelayMs:
       !hasCurrentCompletionDelayDefault && settings.completionAutoActivationDelayMs === LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS ? DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs : normalizeCompletionAutoActivationDelay(settings.completionAutoActivationDelayMs),
     completionAutoActivationDelayDefaultVersion,
@@ -2554,17 +2556,15 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     shortcuts: normalizeShortcutSettings(settings.shortcuts),
     sqlFormatter: normalizeSqlFormatterSettings(settings.sqlFormatter),
     sidebarActivation: settings.sidebarActivation === "single" || settings.sidebarActivation === "double" ? settings.sidebarActivation : DEFAULT_EDITOR_SETTINGS.sidebarActivation,
+    ...normalizeMenuCustomizationSettings(settings),
     sidebarColumnDoubleClickAction: settings.sidebarColumnDoubleClickAction === "query" ? "query" : "structure",
-    cellMenuPreferences: normalizeCellMenuPreferences(settings.cellMenuPreferences),
+    cellMenuPreferences: migrateCellMenuPreferences(settings.cellMenuPreferences, (settings as { resultGridMenuCustomization?: unknown }).resultGridMenuCustomization),
     tabMenuPreferences: normalizeTabMenuPreferences(settings.tabMenuPreferences),
-    sidebarMenuLayout: settings.sidebarMenuLayout === "full" ? "full" : "grouped",
-    sidebarMenuPinnedActions: normalizeSidebarMenuPinnedActions(settings.sidebarMenuPinnedActions),
-    sidebarMenuHiddenPrimaryActions: normalizeSidebarMenuPinnedActions(settings.sidebarMenuHiddenPrimaryActions),
-    sidebarMenuOrder: normalizeSidebarMenuOrder(settings.sidebarMenuOrder),
     sidebarConnectionSortMode: normalizeConnectionListSortMode(settings.sidebarConnectionSortMode),
     sidebarSearchMatchMode: settings.sidebarSearchMatchMode === "contains" || settings.sidebarSearchMatchMode === "exact" ? settings.sidebarSearchMatchMode : "fuzzy",
     sidebarObjectDisplay: settings.sidebarObjectDisplay === "simple" || settings.sidebarObjectDisplay === "grouped" ? settings.sidebarObjectDisplay : DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay,
     sidebarSimpleHideIndexes: settings.sidebarSimpleHideIndexes === true,
+    sidebarShowTreeTools: settings.sidebarShowTreeTools === true,
     routineSourceOpenMode: settings.routineSourceOpenMode === "query-tab" || settings.routineSourceOpenMode === "dialog" ? settings.routineSourceOpenMode : DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode,
     sidebarTableSearchEnabled: typeof settings.sidebarTableSearchEnabled === "boolean" ? settings.sidebarTableSearchEnabled : DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled,
     sidebarTableSearchLocal: typeof settings.sidebarTableSearchLocal === "boolean" ? settings.sidebarTableSearchLocal : DEFAULT_EDITOR_SETTINGS.sidebarTableSearchLocal,
@@ -2729,8 +2729,30 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
  * from the returned patch so it never reaches apply/mark/save.
  */
 function migrateLegacyEditorSettingsPatch(partial: Partial<EditorSettings>): Partial<EditorSettings> {
-  const patch = partial as Partial<EditorSettings> & { dataGridAutoHideFilterBuilder?: unknown; excludeDdlStorage?: unknown; sidebarTableClickNavigation?: unknown };
-  const { dataGridAutoHideFilterBuilder: legacyAutoHide, excludeDdlStorage: legacyExcludeStorage, sidebarTableClickNavigation: legacyTableClickNavigation, ...current } = patch;
+  const patch = partial as Partial<EditorSettings> & {
+    dataGridAutoHideFilterBuilder?: unknown;
+    excludeDdlStorage?: unknown;
+    sidebarTableClickNavigation?: unknown;
+    menuCustomization?: unknown;
+    sidebarMenuLayout?: unknown;
+    sidebarMenuPinnedActions?: unknown;
+    sidebarMenuHiddenPrimaryActions?: unknown;
+    sidebarMenuOrder?: unknown;
+  };
+  const {
+    dataGridAutoHideFilterBuilder: legacyAutoHide,
+    excludeDdlStorage: legacyExcludeStorage,
+    sidebarTableClickNavigation: legacyTableClickNavigation,
+    menuCustomization,
+    sidebarMenuLayout: _sidebarMenuLayout,
+    sidebarMenuPinnedActions,
+    sidebarMenuHiddenPrimaryActions,
+    sidebarMenuOrder,
+    ...current
+  } = patch;
+  if (menuCustomization !== undefined || sidebarMenuPinnedActions !== undefined || sidebarMenuHiddenPrimaryActions !== undefined || sidebarMenuOrder !== undefined) {
+    Object.assign(current, menuCustomizationSettingsPatch(patch));
+  }
   if (!Object.prototype.hasOwnProperty.call(patch, "dataGridKeepFilterEditorExpanded") && typeof legacyAutoHide === "boolean") {
     current.dataGridKeepFilterEditorExpanded = !legacyAutoHide;
   }
@@ -3475,6 +3497,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.snippetTriggerKey !== undefined) editorSettings.value.snippetTriggerKey = partial.snippetTriggerKey === "space" || partial.snippetTriggerKey === "both" ? partial.snippetTriggerKey : "tab";
     if (partial.sortCompletionColumnsAlphabetically !== undefined) editorSettings.value.sortCompletionColumnsAlphabetically = partial.sortCompletionColumnsAlphabetically === true;
     if (partial.selectFirstCompletionOnOpen !== undefined) editorSettings.value.selectFirstCompletionOnOpen = partial.selectFirstCompletionOnOpen === true;
+    if (partial.compactSqlCompletionSources !== undefined) editorSettings.value.compactSqlCompletionSources = partial.compactSqlCompletionSources === true;
     if (partial.completionAutoActivationDelayMs !== undefined) {
       editorSettings.value.completionAutoActivationDelayMs = normalizeCompletionAutoActivationDelay(partial.completionAutoActivationDelayMs);
       // Stamping the current version marks this as a deliberate choice (see
@@ -3631,17 +3654,16 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.shortcuts !== undefined) editorSettings.value.shortcuts = normalizeShortcutSettings(partial.shortcuts);
     if (partial.sqlFormatter !== undefined) editorSettings.value.sqlFormatter = normalizeSqlFormatterSettings(partial.sqlFormatter);
     if (partial.sidebarActivation !== undefined) editorSettings.value.sidebarActivation = partial.sidebarActivation;
+    if (partial.navigationMenuCustomization !== undefined) editorSettings.value.navigationMenuCustomization = normalizeStoredMenuCustomizationProfile(partial.navigationMenuCustomization, "navigation");
+    if (partial.sqlEditorMenuCustomization !== undefined) editorSettings.value.sqlEditorMenuCustomization = normalizeStoredMenuCustomizationProfile(partial.sqlEditorMenuCustomization, "editor");
     if (partial.sidebarColumnDoubleClickAction !== undefined) editorSettings.value.sidebarColumnDoubleClickAction = partial.sidebarColumnDoubleClickAction === "query" ? "query" : "structure";
-    if (partial.cellMenuPreferences !== undefined) editorSettings.value.cellMenuPreferences = normalizeCellMenuPreferences(partial.cellMenuPreferences);
+    if (partial.cellMenuPreferences !== undefined) editorSettings.value.cellMenuPreferences = { ...normalizeCellMenuPreferences(partial.cellMenuPreferences), version: 2 };
     if (partial.tabMenuPreferences !== undefined) editorSettings.value.tabMenuPreferences = normalizeTabMenuPreferences(partial.tabMenuPreferences);
-    if (partial.sidebarMenuLayout !== undefined) editorSettings.value.sidebarMenuLayout = partial.sidebarMenuLayout === "full" ? "full" : "grouped";
-    if (partial.sidebarMenuPinnedActions !== undefined) editorSettings.value.sidebarMenuPinnedActions = normalizeSidebarMenuPinnedActions(partial.sidebarMenuPinnedActions);
-    if (partial.sidebarMenuHiddenPrimaryActions !== undefined) editorSettings.value.sidebarMenuHiddenPrimaryActions = normalizeSidebarMenuPinnedActions(partial.sidebarMenuHiddenPrimaryActions);
-    if (partial.sidebarMenuOrder !== undefined) editorSettings.value.sidebarMenuOrder = normalizeSidebarMenuOrder(partial.sidebarMenuOrder);
     if (partial.sidebarConnectionSortMode !== undefined) editorSettings.value.sidebarConnectionSortMode = normalizeConnectionListSortMode(partial.sidebarConnectionSortMode);
     if (partial.sidebarSearchMatchMode !== undefined) editorSettings.value.sidebarSearchMatchMode = partial.sidebarSearchMatchMode === "contains" || partial.sidebarSearchMatchMode === "exact" ? partial.sidebarSearchMatchMode : "fuzzy";
     if (partial.sidebarObjectDisplay !== undefined) editorSettings.value.sidebarObjectDisplay = partial.sidebarObjectDisplay;
     if (partial.sidebarSimpleHideIndexes !== undefined) editorSettings.value.sidebarSimpleHideIndexes = partial.sidebarSimpleHideIndexes === true;
+    if (partial.sidebarShowTreeTools !== undefined) editorSettings.value.sidebarShowTreeTools = partial.sidebarShowTreeTools === true;
     if (partial.routineSourceOpenMode !== undefined) editorSettings.value.routineSourceOpenMode = partial.routineSourceOpenMode;
     if (partial.sidebarTableSearchEnabled !== undefined) editorSettings.value.sidebarTableSearchEnabled = partial.sidebarTableSearchEnabled;
     if (partial.sidebarTableSearchLocal !== undefined) editorSettings.value.sidebarTableSearchLocal = partial.sidebarTableSearchLocal;
@@ -3776,11 +3798,12 @@ export const useSettingsStore = defineStore("settings", () => {
     return enqueueEditorSettingsOperation(mutation);
   }
 
-  function updateEditorSettingsAndPersist(partial: Partial<EditorSettings>): Promise<void> {
+  function updateEditorSettingsAndPersist(partial: Partial<EditorSettings> | (() => Partial<EditorSettings>)): Promise<void> {
     return enqueueEditorSettingsAtomicMutation(async () => {
       await initEditorSettings();
       const previous = editorSettingsSnapshot(editorSettings.value);
-      const patch = migrateLegacyEditorSettingsPatch(partial);
+      const previousPendingFields = new Map(pendingSharedSettingsFields);
+      const patch = migrateLegacyEditorSettingsPatch(typeof partial === "function" ? partial() : partial);
       applyEditorSettingsPatch(patch);
       const revision = markEditorSettingsPatch(patch);
       try {
@@ -3792,6 +3815,11 @@ export const useSettingsStore = defineStore("settings", () => {
         for (const key of Object.keys(patch) as (keyof EditorSettings)[]) {
           if (patch[key] === undefined || editorSettingsFieldRevisions.get(key) !== revision) continue;
           restored[key] = previousSettings[key];
+          if (pendingSharedSettingsFields.get(key) === revision) {
+            const previousRevision = previousPendingFields.get(key);
+            if (previousRevision === undefined) pendingSharedSettingsFields.delete(key);
+            else pendingSharedSettingsFields.set(key, previousRevision);
+          }
           editorSettingsFieldRevisions.set(key, ++editorSettingsPatchRevision);
           changed = true;
         }
@@ -3799,6 +3827,13 @@ export const useSettingsStore = defineStore("settings", () => {
         throw error;
       }
     });
+  }
+
+  async function applyRestoredEditorSettings(value: unknown, selectedKeys: readonly string[] = []): Promise<void> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const { other, menus } = restoredEditorSettingsPatches(value as Record<string, unknown>, selectedKeys, editorSettings.value);
+    if (Object.keys(other).length) updateEditorSettings(other);
+    if (Object.keys(menus).length) await updateEditorSettingsAndPersist(menus);
   }
 
   /**
@@ -3994,6 +4029,7 @@ export const useSettingsStore = defineStore("settings", () => {
     syncAlwaysOnTopToolbarVisibility,
     updateEditorSettings,
     updateEditorSettingsAndPersist,
+    applyRestoredEditorSettings,
     persistEditorSettings,
     initDesktopSettings,
     updateDesktopSettings,

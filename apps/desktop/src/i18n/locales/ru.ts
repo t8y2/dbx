@@ -1,3 +1,4 @@
+import { menuCustomization } from "./menuCustomization.ru";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -8,6 +9,7 @@ import { meilisearchManagementRu } from "./meilisearchManagement";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
+  menuCustomization,
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",
@@ -4181,6 +4183,7 @@ export default withEnglishFallback({
     unknown: "Произошла непредвиденная ошибка бэкенда.",
   },
   common: {
+    all: "Все",
     fileNotFound: "Файл не существует: {path}",
     loading: "Загрузка...",
     stopping: "Остановка...",
@@ -5133,6 +5136,10 @@ export default withEnglishFallback({
     menuPreferencesSecondaryActions: "Сгруппированные или скрытые действия",
     menuPreferencesInGroup: "В подменю",
     menuPreferencesHidden: "Скрыто",
+    viewObjects: "Просмотр объектов",
+    refreshObjects: "Обновить объекты",
+    confirmDeleteConnectionConfig: "Удалить сохранённую конфигурацию подключения «{name}»?",
+    confirmDeleteSelectedConnectionConfigs: "Удалить выбранные сохранённые конфигурации подключений ({count})?",
     splitTab: "Разделить",
     batchCloseTabs: "Закрыть несколько вкладок",
     copyTabName: "Копировать имя вкладки",
@@ -5140,12 +5147,12 @@ export default withEnglishFallback({
     closeConnection: "Закрыть подключение",
     closeSelectedConnections: "Закрыть выбранные подключения ({count})",
     closeDatabaseConnection: "Закрыть подключение к базе данных",
-    deleteConnection: "Удалить подключение",
-    deleteSelectedConnections: "Удалить выбранные подключения ({count})",
+    deleteConnection: "Удалить подключение…",
+    deleteSelectedConnections: "Удалить выбранные подключения ({count})…",
     confirmDeleteTitle: "Удалить подключение",
     confirmDeleteMessage: 'Вы уверены, что хотите удалить "{name}"? Это действие необратимо.',
     confirmDeleteSelectedMessage: "Вы уверены, что хотите удалить выбранные подключения ({count})? Это действие необратимо.",
-    editConnection: "Изменить подключение",
+    editConnection: "Изменить подключение…",
     revealDatabaseFile: "Показать в проводнике",
     selectVisibleDatabases: "Выбрать видимые базы данных",
     configureVisibleObjects: "Фильтр видимых объектов",
@@ -5334,6 +5341,7 @@ export default withEnglishFallback({
     renameObject: "Переименовать",
     renameSchema: "Переименовать схему",
     renameSchemaCloseTabs: "Перед переименованием закройте открытые вкладки этой схемы.",
+    renameSchemaTargetChanged: "Подключение или схема изменились. Снова откройте переименование схемы в боковой панели.",
     renameSchemaInvalidName: "Имя схемы должно занимать не более 63 байт, не начинаться с pg_ и не содержать нулевой символ.",
     renameSchemaRefreshFailed: "Схема переименована, но боковую панель обновить не удалось. Обновите её вручную. {message}",
     renameObjectTitle: "Переименовать объект",
@@ -5684,10 +5692,13 @@ export default withEnglishFallback({
     emptySelection: "Выберите хотя бы одну базу данных или используйте «Показать все», чтобы сбросить фильтр.",
     loadFailed: "Не удалось загрузить базы данных: {message}",
   },
+  navigationPreferences: { refreshFailed: "Настройки сохранены, но обновить навигацию не удалось: {message}", connectionUnavailable: "Подключение больше не существует. Откройте заново." },
   visibleSchemas: {
     applyToOtherDatabases: "Применить к другим видимым базам данных",
     applyToOtherDatabasesHint: "Заменяет фильтры видимых баз данных этого подключения, в которых есть хотя бы одна выбранная схема.",
     batchSaveFailed: "Не удалось применить фильтры схем: {message}",
+    ordinaryGroup: "Пользовательские схемы",
+    systemGroup: "Системные схемы",
     title: "Фильтр схем",
     detailLabel: "Видимые схемы",
     detailActionLabel: "Настроить видимые схемы для «{connection}»",
@@ -5706,6 +5717,9 @@ export default withEnglishFallback({
     loadFailed: "Не удалось загрузить схемы: {message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "Частная ссылка другого пользователя доступна только для просмотра.",
+    privateSchemaUnavailable: "Нельзя создать частную ссылку в схеме другого пользователя. Используйте схему текущего пользователя.",
+    permissionUnknown: "Право удаления не подтверждено; база данных проверит его при выполнении. Обновите для повторной проверки.",
     remoteTenant: "Удалённый тенант",
     remoteProtocol: "Протокол удалённой базы данных",
     remoteCluster: "Удалённый кластер (необязательно)",
@@ -5731,6 +5745,7 @@ export default withEnglishFallback({
     manage: "Управление ссылками на базы данных",
   },
   tree: {
+    navigationStatus: { denied: "Нет прав", error: "Ошибка загрузки", unknown: "Неизвестно", unsupported: "Не поддерживается", truncated: "Частичные результаты" },
     nativeJobs: "Нативные задания",
     savedSql: "Библиотека SQL",
     queries: "Запросы",
@@ -5788,6 +5803,16 @@ export default withEnglishFallback({
     sequences: "Последовательности",
     schedulerJobs: "Запланированные задания",
     databaseLinks: "Ссылки на базы данных",
+    publicObjects: "Общие объекты",
+    tenantObjects: "Объекты арендатора",
+    jobs: "Задания",
+    jobCategories: {
+      regular: "Запланированные задания",
+      lightweight: "Облегчённые задания",
+      inMemory: "Задания в памяти",
+      legacy: "Устаревшие задания",
+    },
+    openList: "Открыть список",
     synonyms: "Синонимы",
     packages: "Пакеты",
     packageBodies: "Тела пакетов",
@@ -6547,6 +6572,11 @@ export default withEnglishFallback({
     generatePassword: "Сгенерировать пароль",
   },
   nativeJobs: {
+    contextChanged: "Контекст задания изменился или недействителен. Обновите список и повторите попытку.",
+    scopeMismatch: "Задание не относится к схеме или категории этой страницы. Откройте его из соответствующей категории.",
+    scopeInvalid: "Недействительная схема или категория. Откройте страницу из дерева объектов.",
+    legacySchemaCreationUnavailable: "Этот способ не создаёт традиционные задания в схеме другого пользователя. Используйте схему текущего пользователя.",
+    scopeResolutionUnavailable: "Не удалось подтвердить схему. Проверьте соединение и права на каталог, затем повторите попытку.",
     readOnlyNotice: "В этой версии задания GaussDB доступны только для чтения: их можно просматривать, но создание, изменение и удаление пока недоступны.",
     datePrecisionMicroseconds: "Даты заданий в этой версии OceanBase поддерживают только микросекундную точность. Установите цифры 7–9 дробной части секунды в 0 и повторите предварительный просмотр; исходный ввод сохранён.",
     previousContext: "Результат операции из предыдущего контекста",
@@ -11391,6 +11421,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "Двойной клик",
     sidebarActivationDoubleDescription: "Один клик выделяет строки; двойной клик открывает элементы.",
     sidebarObjectDisplay: "Расположение объектов в боковой панели",
+    sidebarShowTreeTools: "Показывать инструменты и сохранённые запросы в дереве объектов",
     sidebarObjectDisplayGrouped: "Расширенный вид",
     sidebarObjectDisplayGroupedDescription: "Группировать объекты по таблицам, представлениям, процедурам и функциям для баз данных с большим числом типов объектов.",
     sidebarObjectDisplaySimple: "Простой вид",
@@ -11784,6 +11815,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Отключите, чтобы сохранять исходный порядок полей таблицы в базе данных",
     selectFirstCompletionOnOpen: "Автоматически выбирать первое автодополнение",
     selectFirstCompletionOnOpenDescription: "Если включено, при открытии списка выбирается первый кандидат, и Enter или Tab его принимает. Если отключено, Enter вставляет новую строку, а Tab принимает первого кандидата.",
+    compactSqlCompletionSources: "Скрывать повторы в списке автодополнения",
+    compactSqlCompletionSourcesDescription: "Общая таблица или схема отображается один раз. Отключите параметр, чтобы вернуть прежний вид. Вставляемый SQL не меняется.",
     completionTriggerMode: "Режим вызова автодополнения SQL",
     completionMatchMode: "Режим сопоставления автодополнения SQL",
     completionMatchModeDescription: "Выберите правило сопоставления для фильтрации вариантов автодополнения SQL.",

@@ -42,7 +42,7 @@ import { search as cmSearch } from "@codemirror/search";
 import { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import { useQueryEditorDiagnostics } from "./useQueryEditorDiagnostics";
 import { useQueryEditorDocumentState } from "./useQueryEditorDocumentState";
-import type { QueryEditorProps } from "./queryEditorTypes";
+import type { CompletionMetadataScope, QueryEditorProps } from "./queryEditorTypes";
 import { useQueryEditorLayout } from "./useQueryEditorLayout";
 import { useQueryEditorExecution } from "./useQueryEditorExecution";
 import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
@@ -97,6 +97,7 @@ import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStor
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
 import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sql/sqlCompletion";
+import { isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 
 import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
@@ -201,10 +202,9 @@ function statementDatabaseType() {
 }
 
 const COMPLETION_REMOTE_LATENCY_BUDGET_MS = 120;
-const COMPLETION_DEBOUNCE_DELAY_MS = 150;
 const COMPLETION_TRIGGER_DEFER_DELAY_MS = 50;
 const COMPLETION_TAB_RETRY_DELAY_MS = 16;
-const COMPLETION_TAB_MAX_WAIT_MS = COMPLETION_DEBOUNCE_DELAY_MS + COMPLETION_REMOTE_LATENCY_BUDGET_MS + 100;
+const COMPLETION_TAB_MAX_WAIT_MS = 370;
 // Enter waits for an in-flight completion re-query on the same budget as Tab. A
 // shorter window accepted only some of the pending queries: the rest expired and
 // turned the user's Enter into a newline while the popup was still showing the
@@ -1970,27 +1970,39 @@ function resultColumnsForSelectStar(target: SelectStarExpansionTarget, sql: stri
 async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const currentView = view.value;
   if (!currentView || props.readOnly) return;
-  if (!target) return;
+  const database = props.database;
+  if (!target || database == null) return;
 
-  const originalDocument = currentView.state.doc.toString();
+  const originalDocument = currentView.state.doc;
+  const contextKey = () => JSON.stringify([props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.databaseType, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion]);
+  const originalContext = contextKey();
+  const isCurrent = () => view.value === currentView && !props.readOnly && currentView.state.doc === originalDocument && contextKey() === originalContext;
+  let scope: CompletionMetadataScope | undefined;
   try {
-    await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
+    if (isOracleCompletionDatabase(props.databaseType) && target.references.some((reference) => !reference.schema)) {
+      const schema = await completionMetadata.resolveOracleCompletionSchema();
+      if (!isCurrent()) return;
+      scope = { database, schema };
+    }
+    await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference, scope)));
   } catch (error) {
+    if (!isCurrent()) return;
     console.warn("expandSelectStar: failed to load columns", error);
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;
   }
 
-  if (view.value !== currentView || currentView.state.doc.toString() !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
+  if (!isCurrent() || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
   const columnsByReference = new Map<string, SqlCompletionColumn[]>();
   for (const reference of target.references) {
-    const columns = cachedColumnsByTable.get(completionCacheKey(reference));
-    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument) : [];
+    const key = completionCacheKey(reference, scope);
+    const columns = cachedColumnsByTable.get(key);
+    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument.toString()) : [];
     if (expansionColumns.length === 0) {
       toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
       return;
     }
-    columnsByReference.set(completionCacheKey(reference), expansionColumns);
+    columnsByReference.set(key, expansionColumns);
   }
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
@@ -2249,7 +2261,6 @@ const completion = useQueryEditorCompletion({
   metadata: completionMetadata,
   batchSelection,
   isEditorComposing,
-  debounceDelayMs: COMPLETION_DEBOUNCE_DELAY_MS,
   triggerDeferDelayMs: COMPLETION_TRIGGER_DEFER_DELAY_MS,
   maxCompletionTables: MAX_COMPLETION_TABLES,
   onDemandTableLimit: PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT,
@@ -2561,7 +2572,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               run: createQueryEditorEscapeHandler({
                 clearBatchSelection: clearBatchColumnSelectionSession,
                 cancelPendingAcceptance: () => {
-                  clearDeferredCompletionTrigger();
+                  completion.invalidateRequests();
                   clearPendingCompletionEnter();
                   clearPendingCompletionTab();
                 },
@@ -2647,6 +2658,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           // Clear activeCompletionOrigin when the completion session ends.
           if (initializedRuntime.codeMirrorCompletionStatus) {
             const status = initializedRuntime.codeMirrorCompletionStatus(update.state) ?? null;
+            completion.syncMetadataCompletion(status);
             if (status === null) {
               completion.activeOrigin = null;
               clearBatchColumnSelectionSession();
@@ -2683,7 +2695,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             return insertDroppedTableReference(currentView, event);
           },
           blur(_event, currentView) {
-            clearDeferredCompletionTrigger();
+            completion.invalidateRequests();
             imeCompositionActive = false;
             imeCompositionRecovered = false;
             // Focus moving to the sidebar or toolbar is when the tab's selection is read (locate at cursor).
@@ -3020,7 +3032,7 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
-watch([() => props.clientSessionId, () => props.completionContextVersion], () => {
+watch([() => props.clientSessionId, () => props.txnSessionId, () => props.autoCommit, () => props.completionContextVersion], () => {
   completion.invalidateRequests();
   refreshCompletionCache();
   setSemanticDiagnostics([]);
@@ -3224,7 +3236,7 @@ function applyEditorCompletionExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs],
+  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.compactSqlCompletionSources, settingsStore.editorSettings.completionAutoActivationDelayMs],
   () => {
     applyEditorCompletionExtension();
   },

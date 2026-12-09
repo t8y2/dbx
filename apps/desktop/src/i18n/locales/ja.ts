@@ -1,3 +1,4 @@
+import { menuCustomization } from "./menuCustomization.ja";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -242,6 +243,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  menuCustomization,
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -4403,6 +4405,7 @@ export default withEnglishFallback({
     unknown: "予期しないバックエンドエラーが発生しました。",
   },
   common: {
+    all: "すべて",
     fileNotFound: "ファイルが存在しません: {path}",
     loading: "読み込み中...",
     stopping: "停止中...",
@@ -5360,6 +5363,10 @@ export default withEnglishFallback({
     menuPreferencesSecondaryActions: "グループ内または非表示の操作",
     menuPreferencesInGroup: "サブメニュー",
     menuPreferencesHidden: "非表示",
+    viewObjects: "オブジェクトを表示",
+    refreshObjects: "オブジェクトを更新",
+    confirmDeleteConnectionConfig: "保存済みの接続設定「{name}」を削除しますか？",
+    confirmDeleteSelectedConnectionConfigs: "選択した {count} 件の保存済み接続設定を削除しますか？",
     splitTab: "分割",
     batchCloseTabs: "タブをまとめて閉じる",
     copyTabName: "タブ名をコピー",
@@ -5369,12 +5376,12 @@ export default withEnglishFallback({
     closeConnection: "接続を閉じる",
     closeSelectedConnections: "選択した{count}件の接続を閉じる",
     closeDatabaseConnection: "データベース接続を閉じる",
-    deleteConnection: "接続を削除",
-    deleteSelectedConnections: "選択した{count}件の接続を削除",
+    deleteConnection: "接続を削除…",
+    deleteSelectedConnections: "選択した{count}件の接続を削除…",
     confirmDeleteTitle: "接続を削除",
     confirmDeleteMessage: "本当に「{name}」を削除しますか？この操作は取り消せません。",
     confirmDeleteSelectedMessage: "選択した{count}件の接続を削除しますか？この操作は取り消せません。",
-    editConnection: "接続を編集",
+    editConnection: "接続を編集…",
     revealDatabaseFile: "ファイルマネージャーで表示",
     selectVisibleDatabases: "表示するデータベースを選択",
     userAdmin: "ユーザーと権限",
@@ -5522,6 +5529,7 @@ export default withEnglishFallback({
     renameObject: "名前を変更",
     renameSchema: "スキーマの名前を変更",
     renameSchemaCloseTabs: "名前を変更する前に、このスキーマの開いているタブを閉じてください。",
+    renameSchemaTargetChanged: "接続またはスキーマが変更されました。サイドバーからスキーマ名の変更を開き直してください。",
     renameSchemaInvalidName: "スキーマ名は 63 バイト以内にし、pg_ で始めたりヌル文字を含めたりしないでください。",
     renameSchemaRefreshFailed: "スキーマ名は変更されましたが、サイドバーを更新できませんでした。手動で更新してください。{message}",
     renameObjectTitle: "オブジェクト名を変更",
@@ -5923,10 +5931,13 @@ export default withEnglishFallback({
     emptySelection: "少なくとも1つのデータベースを選択するか、すべて表示でフィルターをクリアしてください。",
     loadFailed: "データベースの読み込みに失敗しました: {message}",
   },
+  navigationPreferences: { refreshFailed: "設定は保存されましたが、ナビゲーションの更新に失敗しました：{message}", connectionUnavailable: "接続が存在しません。開き直してください。" },
   visibleSchemas: {
     applyToOtherDatabases: "ほかの表示中のデータベースにも適用",
     applyToOtherDatabasesHint: "この接続で、選択したスキーマを含む表示中のデータベースのフィルターを置き換えます。",
     batchSaveFailed: "スキーマフィルターを適用できませんでした：{message}",
+    ordinaryGroup: "ユーザースキーマ",
+    systemGroup: "システムスキーマ",
     title: "スキーマフィルター",
     detailLabel: "表示スキーマ",
     detailActionLabel: "「{connection}」の表示スキーマを設定",
@@ -5945,6 +5956,9 @@ export default withEnglishFallback({
     loadFailed: "スキーマの読み込みに失敗しました: {message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "他のユーザーのプライベートリンクは表示のみ可能です。",
+    privateSchemaUnavailable: "他のユーザーのスキーマにプライベートリンクは作成できません。ログインユーザーのスキーマを使用してください。",
+    permissionUnknown: "削除権限は未確認です。実行時にデータベースが確認します。再確認するには更新してください。",
     remoteTenant: "リモートテナント",
     remoteProtocol: "リモートデータベースのプロトコル",
     remoteCluster: "リモートクラスター（任意）",
@@ -5970,8 +5984,19 @@ export default withEnglishFallback({
     manage: "データベースリンクを管理",
   },
   tree: {
+    navigationStatus: { denied: "権限なし", error: "読み込み失敗", unknown: "未確認", unsupported: "未対応", truncated: "一部の結果" },
     nativeJobs: "ネイティブジョブ",
     databaseLinks: "データベースリンク",
+    publicObjects: "パブリックオブジェクト",
+    tenantObjects: "テナントオブジェクト",
+    jobs: "ジョブ",
+    jobCategories: {
+      regular: "スケジュールジョブ",
+      lightweight: "軽量ジョブ",
+      inMemory: "インメモリジョブ",
+      legacy: "従来のジョブ",
+    },
+    openList: "一覧を開く",
     savedSql: "SQLライブラリ",
     queries: "クエリ",
     userAdmin: "ユーザーと権限",
@@ -6200,6 +6225,11 @@ export default withEnglishFallback({
     generatePassword: "パスワードを生成",
   },
   nativeJobs: {
+    contextChanged: "ジョブのコンテキストが変更されたか、有効期限が切れました。一覧を更新して再試行してください。",
+    scopeMismatch: "ジョブはこのページのスキーマまたは分類に属していません。所属する分類から開き直してください。",
+    scopeInvalid: "スキーマまたは分類が無効です。オブジェクトツリーから開き直してください。",
+    legacySchemaCreationUnavailable: "この方法では他のユーザーのスキーマに従来のジョブを作成できません。ログインユーザーのスキーマを使用してください。",
+    scopeResolutionUnavailable: "スキーマを確認できませんでした。接続とカタログ権限を確認して再試行してください。",
     readOnlyNotice: "このバージョンでは GaussDB ジョブは参照のみです。詳細は確認できますが、作成・編集・削除はまだできません。",
     datePrecisionMicroseconds: "この OceanBase バージョンのジョブ日付はマイクロ秒精度のみ対応しています。小数秒の 7～9 桁目を 0 にして、もう一度プレビューしてください。元の入力は保持されています。",
     previousContext: "前のコンテキストでの操作結果",
@@ -10177,6 +10207,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "ダブルクリック",
     sidebarActivationDoubleDescription: "シングルクリックで行を選択、ダブルクリックで項目を開きます。",
     sidebarObjectDisplay: "サイドバーオブジェクトレイアウト",
+    sidebarShowTreeTools: "オブジェクトツリーにツールと保存済みクエリを表示",
     sidebarObjectDisplayGrouped: "詳細表示",
     sidebarObjectDisplayGroupedDescription: "オブジェクトタイプが多いデータベース向けに、テーブル、ビュー、プロシージャ、関数でグループ化します。",
     sidebarObjectDisplaySimple: "シンプル表示",
@@ -11637,6 +11668,8 @@ export default withEnglishFallback({
     insertSpaceAfterCompletionDescription: "キーワード、テーブル名、列名の補完を確定したとき、次の文字に応じて自動でスペースを挿入します。",
     selectFirstCompletionOnOpen: "最初の補完候補を自動選択",
     selectFirstCompletionOnOpenDescription: "有効にすると、候補一覧を開いた時に先頭項目を選択し、Enter または Tab で確定します。無効にすると、Enter は改行し、Tab で先頭候補を確定します。",
+    compactSqlCompletionSources: "補完候補の重複情報を省略",
+    compactSqlCompletionSourcesDescription: "同じテーブルやスキーマは一度だけ表示します。オフにすると元の表示に戻ります。挿入される SQL は変わりません。",
     completionTriggerMode: "SQL補完トリガーモード",
     completionMatchMode: "SQL補完の一致方式",
     completionMatchModeDescription: "SQL補完候補をフィルタリングする一致ルールを選択します。",

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { supportsOracleDatabaseLinks } from "@/lib/database/oracleDatabaseLinks";
+import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
+import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
@@ -131,10 +134,6 @@ import { MQ_PINNED_VERSION_OPTIONS, pinnedVersionToSelection, selectionToPinnedV
 import { looksLikeMongoSrvHost, mongodbAuthFailureHint, mongoConnectionUsesOidc, mongoSrvConnectionString, mongoUrlParam, mongoUrlParamIsTrue, normalizeMongoTlsFormState, setMongoUrlParam, setMongoUrlParamBoolean } from "@/lib/mongo/mongoConnectionOptions";
 import { isMongoLegacyDriverProfile } from "@/lib/mongo/mongoCapabilities";
 import { mysqlCleartextPasswordAuthEnabled, setMysqlCleartextPasswordAuthEnabled } from "@/lib/database/mysqlConnectionOptions";
-import { supportsOracleDatabaseLinks } from "@/lib/database/oracleDatabaseLinks";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
-import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { applyDamengSslUrlParams, damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { DAMENG_BUILTIN_DRIVER_PROFILE, DAMENG_CUSTOM_DRIVER_PROFILE, DAMENG_DEFAULT_JDBC_DRIVER_CLASS, damengCustomJdbcUrl, damengDriverModeForConfig, defaultDamengJdbcUrl, type DamengDriverMode } from "@/lib/database/damengDriverOptions";
 import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisible } from "@/lib/database/doltProfile";
@@ -227,13 +226,21 @@ import {
   filterDatabaseNamesForVisiblePicker,
   filterVisibleDatabaseNames,
   filterSchemaNamesForVisiblePicker,
+  filterSchemaNamesForConnection,
+  migrateSchemaVisibility,
+  schemaVisibilityDatabaseKey,
+  schemaVisibilityNeedsMigration,
+  schemaVisibilityOverrides,
   buildDraftVisibleSchemasConnectionId,
+  filterDatabaseNamesForConnection,
   normalizeVisibleSchemaSelection,
 } from "@/lib/database/visibleDatabases";
-import { isSchemaAware, isSingleDatabase, supportsDataDictionary, supportsShowSystemObjectsSetting, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
+import { isSchemaAware, isSingleDatabase, supportsDataDictionary, usesTreeSchemaMode, supportsShowSystemObjectsSetting, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { normalizeConnectionIdentityFields, normalizeConnectionScope, normalizeConnectionTimeouts } from "@/lib/connection/connectionSubmitNormalization";
 import { databaseConnectionFormKind, databaseManifestEntry } from "@/lib/database/databaseDriverManifest";
 import VisibleSchemasDialog from "@/components/sidebar/VisibleSchemasDialog.vue";
+import SchemaSelectionList from "@/components/sidebar/SchemaSelectionList.vue";
+import { loadSchemaSelection } from "@/lib/database/schemaSelection";
 import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1ConnectionFields.vue";
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
@@ -254,6 +261,7 @@ import {
 } from "@/lib/connection/elasticsearchKibanaProxy";
 import {
   GAUSSDB_M_JDBC_DRIVER_CLASS,
+  effectiveDatabaseTypeForConnection,
   gaussdbConnectionMode,
   gaussdbCountQueryDop,
   gaussdbIdentifierQuoteStyle,
@@ -387,6 +395,7 @@ let initialSqlSaveDirectory = "";
 
 const props = defineProps<{
   editConfig?: ConnectionConfig;
+  initialVisibleSchemaDatabase?: string;
   prefillConfig?: ConnectionDeepLinkDraft | null;
   updatePrefill?: ConnectionEditPrefill | null;
   pluginProvider?: PluginCenterFocus | null;
@@ -459,6 +468,9 @@ const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
 const visibleDatabaseSearchText = ref("");
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
+let visibleDatabaseRequest = 0;
+const visibleDatabaseSystemSchemas = ref<ReadonlySet<string>>();
+const visibleSchemaSystemNames = ref<ReadonlySet<string>>();
 const showVisibleNacosNamespacesDialog = ref(false);
 const isLoadingVisibleNacosNamespaces = ref(false);
 const visibleNacosNamespaces = ref<NacosNamespaceInfo[]>([]);
@@ -478,6 +490,10 @@ const productionDatabaseSearchText = ref("");
 const productionDatabaseError = ref("");
 const productionProtectionEnabled = ref(false);
 const showVisibleSchemasDialog = ref(false);
+const visibleSchemaDatabaseContext = ref<string | undefined>(undefined);
+let visibleSchemaRequest = 0;
+let visibleSchemaPickerDatabase: string | undefined;
+let visibleSchemaPickerFingerprint: string | undefined;
 const isLoadingVisibleSchemas = ref(false);
 const visibleSchemaNames = ref<string[]>([]);
 const visibleSchemaInitialSelection = ref<string[]>([]);
@@ -551,6 +567,7 @@ const defaultForm = (): ConnectionForm => ({
   show_database_links: true,
   show_native_jobs: true,
   show_user_admin: true,
+  schema_visibility: { migrate_legacy: false, databases: {} },
   sidebar_auto_load_all_tables: false,
   is_production: false,
   production_databases: [],
@@ -760,6 +777,36 @@ function sshLayersForConfig(config: LegacyConnectionConfig): SshTunnelConfig[] {
 }
 
 const form = ref(defaultForm());
+
+const navigationVisibilityFields = ["show_system_schemas", "visible_schemas", "schema_visibility", "visible_databases", "visible_database_patterns"] as const;
+let navigationVisibilityBaseline: Partial<Record<(typeof navigationVisibilityFields)[number], string>> = {};
+let navigationVisibilityKind = "";
+let editingTargetFingerprint: string | undefined;
+const editedNavigationVisibilityFields = new Set<(typeof navigationVisibilityFields)[number]>();
+const editedVisibleSchemaKeys = new Set<string>();
+function rememberNavigationVisibilityDraft() {
+  editedNavigationVisibilityFields.clear();
+  editedVisibleSchemaKeys.clear();
+  navigationVisibilityBaseline = Object.fromEntries(navigationVisibilityFields.map((field) => [field, JSON.stringify(form.value[field])]));
+  navigationVisibilityKind = JSON.stringify([form.value.db_type, form.value.driver_profile]);
+}
+function navigationVisibilityEditOptions() {
+  const sameKind = navigationVisibilityKind === JSON.stringify([form.value.db_type, form.value.driver_profile]);
+  const preserveNavigationVisibility = sameKind ? navigationVisibilityFields.filter((field) => !editedNavigationVisibilityFields.has(field) && JSON.stringify(form.value[field]) === navigationVisibilityBaseline[field]) : [];
+  const previousSchemas = (JSON.parse(navigationVisibilityBaseline.visible_schemas ?? "{}") ?? {}) as Record<string, string[]>;
+  const changedKeys = sameKind
+    ? [...new Set([...Object.keys(previousSchemas), ...Object.keys(form.value.visible_schemas ?? {}), ...editedVisibleSchemaKeys])].filter((key) => editedVisibleSchemaKeys.has(key) || JSON.stringify(previousSchemas[key]) !== JSON.stringify(form.value.visible_schemas?.[key]))
+    : [];
+  return { preserveNavigationVisibility, updatedVisibleSchemaKeys: changedKeys.length ? changedKeys : undefined, expectedFingerprint: editingTargetFingerprint };
+}
+function applySavedNavigationVisibility(config: ConnectionConfig) {
+  form.value.show_system_schemas = config.show_system_schemas === true;
+  form.value.visible_schemas = config.visible_schemas;
+  form.value.schema_visibility = config.schema_visibility;
+  form.value.visible_databases = config.visible_databases;
+  form.value.visible_database_patterns = config.visible_database_patterns;
+  rememberNavigationVisibilityDraft();
+}
 const parameterEditorOpen = ref(false);
 watch(open, (value) => {
   if (!value) parameterEditorOpen.value = false;
@@ -3323,6 +3370,7 @@ function switchGbaseProfile(profile: GbaseProfile) {
 }
 
 let applyingConnectionUpdate = false;
+let hydratingConnectionDraft = false;
 let appliedConnectionUpdate: ConnectionEditPrefill | null = null;
 
 /**
@@ -3357,6 +3405,7 @@ watch(
     }
     if (syncAction === "preserve") return;
     showConnectionUrlCopyConfirm.value = false;
+    resetVisibleSchemasState();
     // Hydrate a detached edit draft before form watchers observe it. Do not
     // mutate the saved record or apply create defaults to an ID update. Only
     // flag the update as applied when the prefill really targeted this
@@ -3371,6 +3420,9 @@ watch(
     editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
+      hydratingConnectionDraft = true;
+      visibleSchemaDatabaseContext.value = props.initialVisibleSchemaDatabase === "_" ? "" : props.initialVisibleSchemaDatabase;
+      editingTargetFingerprint = connectionConfigFingerprint(savedConfig!);
       appliedConnectionUpdate = connectionUpdate;
       if (connectionUpdate) applyingConnectionUpdate = true;
       clearSavedDatabaseInfo();
@@ -3454,8 +3506,10 @@ watch(
         // “显示全部（含系统库）”的 `%` 也会在下次打开编辑器时丢失。
         visible_database_patterns: config.visible_database_patterns,
         visible_schemas: config.visible_schemas,
+        schema_visibility: config.schema_visibility,
         save_password: config.save_password !== false,
       };
+      rememberNavigationVisibilityDraft();
       if (config.db_type === "sqlserver" && parseSqlServerHostPort(config.host, config.port).portExplicit) {
         markSqlServerPortExplicit();
       }
@@ -3549,12 +3603,18 @@ watch(
       // the saved baseline afterwards so those initial changes are not treated
       // as user edits that invalidate persisted database metadata.
       void nextTick(() => {
-        if (open.value && props.editConfig?.id === config.id && !props.updatePrefill) applySavedDatabaseInfo(config);
+        hydratingConnectionDraft = false;
+        if (open.value && props.editConfig?.id === config.id) {
+          if (!isSaving.value) rememberNavigationVisibilityDraft();
+          if (!props.updatePrefill) applySavedDatabaseInfo(config);
+        }
       });
     } else {
       appliedConnectionUpdate = null;
       clearSavedDatabaseInfo();
       editingId.value = null;
+      editingTargetFingerprint = undefined;
+      visibleSchemaDatabaseContext.value = undefined;
       selectedConnectionGroupId.value = initialConnectionGroupId();
       form.value = defaultForm();
       redisKeyTemplatesText.value = "";
@@ -4432,7 +4492,7 @@ const defaultListedVisibleDatabaseNames = computed(() => {
   if (visibleFilterUsesSchemas.value) return filterSchemaNamesForVisiblePicker(visibleDatabaseNames.value, connection);
   return filterDatabaseNamesForVisiblePicker(visibleDatabaseNames.value, connection);
 });
-const listedVisibleDatabaseNames = computed(() => (visibleDatabaseShowSystem.value ? visibleDatabaseNames.value : defaultListedVisibleDatabaseNames.value));
+const listedVisibleDatabaseNames = computed(() => (visibleFilterUsesSchemas.value || visibleDatabaseShowSystem.value ? visibleDatabaseNames.value : defaultListedVisibleDatabaseNames.value));
 const filteredVisibleDatabaseNames = computed(() => {
   const query = visibleDatabaseSearchText.value.trim().toLowerCase();
   if (!query) return listedVisibleDatabaseNames.value;
@@ -4444,7 +4504,7 @@ const visibleDatabaseSelectedCount = computed(() => {
   return listedVisibleDatabaseNames.value.filter((name) => visibleDatabaseSelection.value.has(name) || visibleDatabasePatternMatchedNames.value.has(name)).length;
 });
 const visibleDatabaseTotalCount = computed(() => listedVisibleDatabaseNames.value.length);
-const visibleDatabaseCanSave = computed(() => canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
+const visibleDatabaseCanSave = computed(() => visibleFilterUsesSchemas.value || canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
 const visibleDatabaseShowsNothing = computed(() => visibleDatabaseFilterShowsNothing(visibleDatabaseSelection.value, visibleDatabaseUserPatterns.value, visibleDatabasePatternMatchedNames.value));
 const visibleDatabaseHasSystemObjects = computed(() => defaultListedVisibleDatabaseNames.value.length < visibleDatabaseNames.value.length);
 const visibleSystemObjectsLabelKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.showSystemSchemas" : "visibleDatabases.showSystemDatabases"));
@@ -4504,21 +4564,16 @@ function setProductionProtectionEnabled(enabled: boolean) {
     form.value.is_production = true;
   }
 }
-const canChooseVisibleSchemas = computed(() => isSchemaAware(form.value.db_type));
-
-// MySQL-family engines have no schema level: their system namespaces
-// (information_schema, performance_schema, mysql, sys) are databases, so the
-// same `show_system_schemas` flag drives the database list instead.
-const showSystemObjectsSettingVisible = computed(() => supportsShowSystemObjectsSetting(form.value.db_type));
-const showSystemObjectsSettingLabelKey = computed(() => (isSchemaAware(form.value.db_type) ? "connection.showSystemSchemas" : "connection.showSystemDatabases"));
-const showSystemObjectsSettingHintKey = computed(() => (isSchemaAware(form.value.db_type) ? "connection.showSystemSchemasHint" : "connection.showSystemDatabasesHint"));
-
-const visibleSchemasDatabaseKey = computed(() => form.value.database || "");
+const canChooseVisibleSchemas = computed(() => isSchemaAware(effectiveDatabaseTypeForConnection(form.value)));
+const visibleSchemasDatabaseKey = computed(() => schemaVisibilityDatabaseKey(form.value, visibleSchemaDatabaseContext.value ?? form.value.database ?? ""));
 const hasVisibleSchemaFilter = computed(() => {
   const key = visibleSchemasDatabaseKey.value;
+  if (form.value.schema_visibility) return Object.prototype.hasOwnProperty.call(form.value.schema_visibility.databases, key);
   return Array.isArray(form.value.visible_schemas?.[key]);
 });
 const visibleSchemaObjectSelection = computed(() => {
+  if (form.value.schema_visibility && (!form.value.schema_visibility.migrate_legacy || Object.prototype.hasOwnProperty.call(form.value.schema_visibility.databases, visibleSchemasDatabaseKey.value)))
+    return filterSchemaNamesForConnection(visibleDatabaseNames.value, form.value, visibleSchemasDatabaseKey.value, { oracleMaintainedSchemas: visibleDatabaseSystemSchemas.value });
   const configured = form.value.visible_schemas?.[visibleSchemasDatabaseKey.value];
   if (Array.isArray(configured)) return configured;
   if (visibleFilterUsesSchemas.value && Array.isArray(form.value.visible_databases)) return form.value.visible_databases;
@@ -4526,7 +4581,7 @@ const visibleSchemaObjectSelection = computed(() => {
 });
 const visibleSchemaSummary = computed(() => {
   const key = visibleSchemasDatabaseKey.value;
-  const configured = form.value.visible_schemas?.[key];
+  const configured = form.value.schema_visibility ? filterSchemaNamesForConnection(visibleSchemaNames.value, form.value, key, { oracleMaintainedSchemas: visibleSchemaSystemNames.value }) : form.value.visible_schemas?.[key];
   if (!Array.isArray(configured)) return t("visibleSchemas.showAll");
   return t("visibleSchemas.selectedCount", { selected: configured.length, total: visibleSchemaNames.value.length });
 });
@@ -5900,6 +5955,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.show_database_links !== false && !preserveExistingShowDatabaseLinks) config.show_database_links = undefined;
   if (config.show_native_jobs !== false) config.show_native_jobs = undefined;
   if (config.show_user_admin !== false) config.show_user_admin = undefined;
+  config.show_extensions = props.editConfig?.show_extensions;
   if (!config.sidebar_auto_load_all_tables) config.sidebar_auto_load_all_tables = undefined;
   if (config.visible_schemas && Object.keys(config.visible_schemas).length === 0) config.visible_schemas = undefined;
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
@@ -6121,6 +6177,7 @@ function resetTestState() {
 }
 
 function resetVisibleDatabaseDraftState() {
+  visibleDatabaseRequest++;
   showVisibleDatabasesDialog.value = false;
   isLoadingVisibleDatabases.value = false;
   visibleDatabaseNames.value = [];
@@ -6186,39 +6243,49 @@ async function openVisibleDatabasesPicker() {
   visibleDatabaseError.value = "";
   visibleDatabaseSearchText.value = "";
   const draftId = buildDraftVisibleDatabasesConnectionId(uuid());
+  const request = ++visibleDatabaseRequest;
+  const editing = editingId.value;
+  const target = connectionConfigForSubmit(draftId);
+  const selectionConfig = { ...target, visible_databases: form.value.visible_databases, visible_database_patterns: form.value.visible_database_patterns };
+  const fingerprint = connectionConfigFingerprint(target);
+  const isSchemaFilter = connectionUsesVisibleSchemaFilter(target);
+  const isCurrent = () => open.value && request === visibleDatabaseRequest && editing === editingId.value && fingerprint === connectionConfigFingerprint(connectionConfigForSubmit(draftId));
+  let schemaSelection: Awaited<ReturnType<typeof loadSchemaSelection>> | undefined;
 
   try {
     const draftConfig = {
-      ...connectionConfigForSubmit(draftId),
+      ...target,
       id: draftId,
       one_time: true,
     };
     const names = await loadVisibleDatabasesPickerNames({
       connect: () => api.connectDb(draftConfig),
-      listNames: () => loadVisibleDatabaseNames(draftId, draftConfig),
+      listNames: async () => {
+        if (!isSchemaFilter) return loadVisibleDatabaseNames(draftId, draftConfig);
+        schemaSelection = await loadSchemaSelection(draftId, draftConfig.database || "", selectionConfig);
+        return schemaSelection.names;
+      },
       disconnect: () => api.disconnectDb(draftId),
       queryTimeoutSecs: form.value.query_timeout_secs,
     });
+    if (!isCurrent()) return;
     visibleDatabaseNames.value = names;
+    visibleDatabaseSystemSchemas.value = schemaSelection?.systemNames;
     visibleDatabaseShowSystem.value = false;
-    const configuredSchemas = visibleSchemaObjectSelection.value;
-    const initialSelection = visibleFilterUsesSchemas.value
-      ? Array.isArray(configuredSchemas)
-        ? normalizeVisibleSchemaSelection(configuredSchemas, names)
-        : filterSchemaNamesForVisiblePicker(names, draftConfig)
-      : initialVisibleDatabaseDialogSelection(names, { ...draftConfig, visible_databases: form.value.visible_databases, visible_database_patterns: form.value.visible_database_patterns });
+    const initialSelection = isSchemaFilter ? schemaSelection!.selected : initialVisibleDatabaseDialogSelection(names, { ...draftConfig, visible_databases: form.value.visible_databases, visible_database_patterns: form.value.visible_database_patterns });
     visibleDatabaseSelection.value = new Set(initialSelection);
     const defaultVisible = new Set(defaultListedVisibleDatabaseNames.value);
     visibleDatabaseShowSystem.value = initialSelection.some((name) => !defaultVisible.has(name));
     showVisibleDatabasesDialog.value = true;
   } catch (e: any) {
+    if (!isCurrent()) return;
     visibleDatabaseNames.value = [];
     visibleDatabaseSelection.value = new Set();
     visibleDatabaseError.value = mongodbAuthFailureHint(errorMessage(e));
     testResult.value = { ok: false, message: visibleDatabaseError.value };
     showVisibleDatabasesDialog.value = true;
   } finally {
-    isLoadingVisibleDatabases.value = false;
+    if (request === visibleDatabaseRequest) isLoadingVisibleDatabases.value = false;
   }
 }
 
@@ -6361,6 +6428,7 @@ function clearVisibleNacosNamespaceSelection() {
 }
 
 function showAllVisibleNacosNamespaces() {
+  editedNavigationVisibilityFields.add("visible_databases");
   nacosDynamicAllNamespaces.value = true;
   nacosManagedNamespacesText.value = "";
   form.value.visible_databases = undefined;
@@ -6394,7 +6462,8 @@ async function saveVisibleNacosNamespaceSelection() {
 
 async function loadVisibleDatabaseNames(connectionId: string, config: ConnectionConfig): Promise<string[]> {
   if (connectionUsesVisibleSchemaFilter(config)) {
-    return api.listSchemas(connectionId, config.database || "");
+    const result = await loadSchemaSelection(connectionId, config.database || "", config);
+    return result.names;
   }
   if (config.db_type === "redis") {
     return (await api.redisListDatabases(connectionId)).map((database) => String(database.db));
@@ -6511,22 +6580,21 @@ function selectAllVisibleDatabases() {
   visibleDatabaseSelection.value = new Set(listedVisibleDatabaseNames.value);
 }
 
+function selectVisibleSchemaSearchResults() {
+  visibleDatabaseSelection.value = new Set([...visibleDatabaseSelection.value, ...filteredVisibleDatabaseNames.value]);
+}
+
 function clearVisibleDatabaseSelection() {
   visibleDatabaseSelection.value = new Set();
 }
 
 function showAllVisibleDatabases() {
-  if (visibleFilterUsesSchemas.value) {
-    handleDraftSchemasShowAll();
-    form.value.visible_databases = undefined;
-    // schema 模式下的兜底通配符同样会重新隐藏对象；"显示全部"要一并清掉。
-    form.value.visible_database_patterns = undefined;
-  } else {
-    form.value.visible_databases = undefined;
-    // 未筛选时系统库默认隐藏。用户展开系统库后点“显示全部”，说明全选范围包含系统库：
-    // 用全匹配通配符记住这一意图，既不冻结当前库名，之后新建的库也仍然自动可见。
-    form.value.visible_database_patterns = visibleDatabaseShowSystem.value && visibleDatabaseHasSystemObjects.value ? [MATCH_ALL_VISIBLE_DATABASE_PATTERN] : undefined;
-  }
+  editedNavigationVisibilityFields.add("visible_databases");
+  editedNavigationVisibilityFields.add("visible_database_patterns");
+  form.value.visible_databases = undefined;
+  // 未筛选时系统库默认隐藏。用户展开系统库后点“显示全部”，说明全选范围包含系统库：
+  // 用全匹配通配符记住这一意图，既不冻结当前库名，之后新建的库也仍然自动可见。
+  form.value.visible_database_patterns = visibleDatabaseShowSystem.value && visibleDatabaseHasSystemObjects.value ? [MATCH_ALL_VISIBLE_DATABASE_PATTERN] : undefined;
   visibleDatabaseSelection.value = new Set();
   visibleDatabaseNames.value = [];
   showVisibleDatabasesDialog.value = false;
@@ -6535,12 +6603,7 @@ function showAllVisibleDatabases() {
 function saveVisibleDatabaseSelection() {
   if (!visibleDatabaseCanSave.value) return;
   if (visibleFilterUsesSchemas.value) {
-    const key = visibleSchemasDatabaseKey.value;
-    form.value.visible_databases = undefined;
-    form.value.visible_schemas = {
-      ...form.value.visible_schemas,
-      [key]: normalizeVisibleSchemaSelection([...visibleDatabaseSelection.value], visibleDatabaseNames.value),
-    };
+    handleDraftSchemasSave([...visibleDatabaseSelection.value], { names: visibleDatabaseNames.value, systemNames: visibleDatabaseSystemSchemas.value ?? new Set() }, visibleSchemasDatabaseKey.value);
   } else {
     // "全选"等价于不筛选：存成当时的库名快照会让之后新建的库永远看不到。
     const action = resolveVisibleDatabaseSaveAction({
@@ -6551,6 +6614,10 @@ function saveVisibleDatabaseSelection() {
       configuredPatterns: form.value.visible_database_patterns,
       patterns: visibleDatabasePatternsWithoutMatchAll(form.value.visible_database_patterns),
     });
+    if (action.type === "clear" || action.type === "set") {
+      editedNavigationVisibilityFields.add("visible_databases");
+      editedNavigationVisibilityFields.add("visible_database_patterns");
+    }
     if (action.type === "clear") {
       form.value.visible_databases = undefined;
       form.value.visible_database_patterns = undefined;
@@ -6563,9 +6630,13 @@ function saveVisibleDatabaseSelection() {
 }
 
 function resetVisibleSchemasState() {
+  visibleSchemaRequest++;
+  visibleSchemaPickerDatabase = undefined;
+  visibleSchemaPickerFingerprint = undefined;
   showVisibleSchemasDialog.value = false;
   isLoadingVisibleSchemas.value = false;
   visibleSchemaNames.value = [];
+  visibleSchemaSystemNames.value = undefined;
   visibleSchemaInitialSelection.value = [];
   visibleSchemaError.value = "";
 }
@@ -6576,41 +6647,95 @@ async function openVisibleSchemasPicker() {
   isLoadingVisibleSchemas.value = true;
   visibleSchemaError.value = "";
   const draftId = buildDraftVisibleSchemasConnectionId(uuid());
+  const request = ++visibleSchemaRequest;
+  const key = visibleSchemasDatabaseKey.value;
+  const isOpenRequest = () => open.value && request === visibleSchemaRequest && key === visibleSchemasDatabaseKey.value;
   try {
+    const target = connectionConfigForSubmit(draftId);
+    const fingerprint = connectionConfigFingerprint(target);
+    const isCurrent = () => isOpenRequest() && fingerprint === connectionConfigFingerprint(connectionConfigForSubmit(draftId));
     const draftConfig: ConnectionConfig = {
-      ...connectionConfigForSubmit(draftId),
+      ...target,
       id: draftId,
+      database: key,
     };
     await store.addEphemeralConnection(draftConfig);
+    if (!isCurrent()) return;
     await store.ensureConnected(draftId);
-    const names = await api.listSchemas(draftId, visibleSchemasDatabaseKey.value);
+    if (!isCurrent()) return;
+    const selection = await loadSchemaSelection(draftId, key, target);
+    if (!isCurrent()) return;
+    const names = selection.names;
     visibleSchemaNames.value = names;
-    const key = visibleSchemasDatabaseKey.value;
-    const configured = form.value.visible_schemas?.[key];
-    visibleSchemaInitialSelection.value = Array.isArray(configured) ? configured : [];
+    visibleSchemaSystemNames.value = selection.systemNames;
+    visibleSchemaPickerDatabase = key;
+    visibleSchemaPickerFingerprint = connectionConfigFingerprint({ ...target, id: "" });
+    visibleSchemaInitialSelection.value = selection.selected;
     showVisibleSchemasDialog.value = true;
   } catch (e: any) {
+    if (!isOpenRequest()) return;
     visibleSchemaNames.value = [];
     visibleSchemaInitialSelection.value = [];
     visibleSchemaError.value = String(e?.message || e);
   } finally {
-    isLoadingVisibleSchemas.value = false;
+    if (request === visibleSchemaRequest) isLoadingVisibleSchemas.value = false;
     store.removeConnection(draftId).catch(() => {});
   }
 }
 
-function handleDraftSchemasSave(selectedNames: string[]) {
-  const key = visibleSchemasDatabaseKey.value;
-  form.value.visible_schemas = { ...form.value.visible_schemas, [key]: selectedNames };
+const canApplyDraftSchemasToOtherDatabases = computed(() => !!editingId.value && !!visibleSchemasDatabaseKey.value && !connectionUsesVisibleSchemaFilter(form.value) && usesTreeSchemaMode(effectiveDatabaseTypeForConnection(form.value)));
+
+async function applyDraftSchemasToOtherDatabases(selectedNames: string[]) {
+  const database = visibleSchemaPickerDatabase;
+  const draftId = buildDraftVisibleSchemasConnectionId(uuid());
+  const target = connectionConfigForSubmit(draftId);
+  const request = visibleSchemaRequest;
+  const editingConnectionId = editingId.value;
+  const selectedCandidates = normalizeVisibleSchemaSelection(selectedNames, visibleSchemaNames.value);
+  const assertCurrent = () => {
+    if (!open.value || !showVisibleSchemasDialog.value || request !== visibleSchemaRequest || editingId.value !== editingConnectionId || database !== visibleSchemasDatabaseKey.value || connectionConfigFingerprint(connectionConfigForSubmit("")) !== visibleSchemaPickerFingerprint) {
+      throw new Error(t("navigationPreferences.connectionUnavailable"));
+    }
+    validateConnectionUpdateTarget();
+  };
+  if (!database || !canApplyDraftSchemasToOtherDatabases.value) throw new Error(t("navigationPreferences.connectionUnavailable"));
+  assertCurrent();
+  if (!selectedCandidates.length) {
+    handleDraftSchemasSave(selectedNames);
+    return;
+  }
+  try {
+    await store.addEphemeralConnection({ ...target, database });
+    assertCurrent();
+    await store.ensureConnected(draftId);
+    assertCurrent();
+    const databases = await store.withMetadataLoadTimeout(draftId, api.listDatabases(draftId), "databases");
+    assertCurrent();
+    const visibleDatabases = filterDatabaseNamesForConnection(
+      databases.map(({ name }) => name),
+      target,
+    );
+    const selections = [];
+    for (const name of new Set(visibleDatabases)) {
+      if (!name || name === "_" || name === database) continue;
+      const candidates = await store.withMetadataLoadTimeout(draftId, loadSchemaSelection(draftId, name, target), `schemas for ${name}`);
+      assertCurrent();
+      const matching = normalizeVisibleSchemaSelection(selectedCandidates, candidates.names);
+      if (matching.length) selections.push({ name, candidates, matching });
+    }
+    handleDraftSchemasSave(selectedNames);
+    for (const { name, candidates, matching } of selections) handleDraftSchemasSave(matching, candidates, name);
+  } finally {
+    store.removeConnection(draftId).catch(() => {});
+  }
 }
 
-function handleDraftSchemasShowAll() {
-  const key = visibleSchemasDatabaseKey.value;
-  if (form.value.visible_schemas) {
-    const next = { ...form.value.visible_schemas };
-    delete next[key];
-    form.value.visible_schemas = Object.keys(next).length > 0 ? next : undefined;
-  }
+function handleDraftSchemasSave(selectedNames: string[], candidates = { names: visibleSchemaNames.value, systemNames: visibleSchemaSystemNames.value ?? new Set<string>() }, key = visibleSchemaPickerDatabase ?? visibleSchemasDatabaseKey.value) {
+  editedNavigationVisibilityFields.add("schema_visibility");
+  editedVisibleSchemaKeys.add(key);
+  const visibility = form.value.schema_visibility;
+  const previous = schemaVisibilityNeedsMigration(form.value, key) ? migrateSchemaVisibility(form.value, key, candidates.names, candidates.systemNames).databases[key] : visibility?.databases[key];
+  form.value.schema_visibility = { migrate_legacy: visibility?.migrate_legacy ?? true, databases: { ...visibility?.databases, [key]: schemaVisibilityOverrides(candidates.names, selectedNames, candidates.systemNames, previous) } };
 }
 
 function applyConnectionUrl() {
@@ -6968,9 +7093,13 @@ watch([() => form.value.db_type, () => form.value.username], () => {
 watch(
   () => connectionConfigSnapshotForVisibleDatabases(),
   (current, previous) => {
-    if (applyingConnectionUpdate || !previous || !visibleObjectFiltersNeedReset(previous, current)) return;
+    if (!open.value || hydratingConnectionDraft || applyingConnectionUpdate || !previous || !visibleObjectFiltersNeedReset(previous, current)) return;
     form.value.visible_databases = undefined;
     form.value.visible_schemas = undefined;
+    form.value.schema_visibility = { migrate_legacy: false, databases: {} };
+    navigationVisibilityBaseline.visible_databases = undefined;
+    navigationVisibilityBaseline.visible_schemas = undefined;
+    navigationVisibilityBaseline.schema_visibility = JSON.stringify(form.value.schema_visibility);
     resetVisibleDatabaseDraftState();
     resetVisibleSchemasState();
   },
@@ -6997,6 +7126,7 @@ watch(
 );
 
 watch(visibleDatabaseShowSystem, (show) => {
+  if (visibleFilterUsesSchemas.value) return;
   if (show) return;
   const connection = connectionConfigSnapshotForVisibleDatabases();
   const visible = new Set(visibleFilterUsesSchemas.value ? filterSchemaNamesForVisiblePicker(visibleDatabaseNames.value, connection) : filterDatabaseNamesForVisiblePicker(visibleDatabaseNames.value, connection));
@@ -7329,6 +7459,10 @@ function startSavedConnection(config: ConnectionConfig) {
 }
 
 function validateConnectionUpdateTarget() {
+  if (editingId.value && editingTargetFingerprint !== undefined) {
+    const current = store.getConfig(editingId.value);
+    if (!current || connectionConfigFingerprint(current) !== editingTargetFingerprint) throw new Error(t("navigationPreferences.connectionUnavailable"));
+  }
   const update = props.updatePrefill ?? appliedConnectionUpdate;
   if (!update) return;
   const target = store.getConfig(update.connectionId);
@@ -7349,6 +7483,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
   const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
   const closeOnSuccess = options.closeOnSuccess ?? true;
   const databaseInfoForSave = visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value;
+  const visibilityOptions = navigationVisibilityEditOptions();
   isSaving.value = true;
   let connectionSaved = false;
   try {
@@ -7361,12 +7496,21 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       validateConnectionUpdateTarget();
       await persistGlobalTimeoutDrafts();
       await persistGlobalRedisValuePreviewLimit();
-      await store.updateConnection(updated);
-      savedConfig = updated;
+      validateConnectionUpdateTarget();
+      const previousVisibility = navigationVisibilityFields.map((field) => (field === "show_system_schemas" ? store.getConfig(updated.id)?.[field] === true : JSON.stringify(store.getConfig(updated.id)?.[field])));
+      const persisted = await store.updateConnection(updated, visibilityOptions);
+      if (!persisted) throw new Error(t("navigationPreferences.connectionUnavailable"));
+      savedConfig = { ...updated };
+      for (const field of navigationVisibilityFields) Object.assign(savedConfig, { [field]: persisted[field] });
+      editingTargetFingerprint = connectionConfigFingerprint(persisted);
+      applySavedNavigationVisibility(savedConfig);
       connectionSaved = true;
       if (changedSqlSaveDirectory !== undefined) {
         saveSqlFileDefaultSaveDirectory(updated.id, changedSqlSaveDirectory);
         initialSqlSaveDirectory = changedSqlSaveDirectory;
+      }
+      if (visibilityOptions.updatedVisibleSchemaKeys?.length || navigationVisibilityFields.some((field, index) => previousVisibility[index] !== (field === "show_system_schemas" ? persisted[field] === true : JSON.stringify(persisted[field])))) {
+        void store.refreshNavigationPresentation(updated.id, { visibilityChanged: true }).catch((cause) => toast(t("navigationPreferences.refreshFailed", { message: String(cause) }), 5000));
       }
       await persistConnectionNoteVisibilityDraft();
     } else {
@@ -7377,6 +7521,10 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await persistGlobalRedisValuePreviewLimit();
       await store.addConnection(config, selectedConnectionGroupId.value);
       savedConfig = config;
+      const persisted = store.getConfig(config.id) ?? config;
+      for (const field of navigationVisibilityFields) Object.assign(savedConfig, { [field]: persisted[field] });
+      editingTargetFingerprint = connectionConfigFingerprint(persisted);
+      applySavedNavigationVisibility(savedConfig);
       connectionSaved = true;
       await persistConnectionNoteVisibilityDraft();
       draftTestConnectionId.value = uuid();
@@ -11462,10 +11610,7 @@ function openExternalUrl(url: string) {
                     </label>
                   </div>
                 </section>
-                <section
-                  v-if="supportsDoltSystemTables || isSchemaAware(form.db_type) || supportsOracleDatabaseLinks(form.db_type) || sidebarVisibilitySettings.length > 0 || supportsAutomaticTableLoading || form.db_type === 'redis'"
-                  class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4"
-                >
+                <section class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4">
                   <h3 class="text-base font-bold">{{ t("connection.advancedObjectBrowsing") }}</h3>
                   <div v-if="supportsDoltSystemTables" class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.doltShowSystemTables") }}</Label>
@@ -11474,11 +11619,11 @@ function openExternalUrl(url: string) {
                       <span class="text-xs text-muted-foreground">{{ t("connection.doltShowSystemTablesHint") }}</span>
                     </label>
                   </div>
-                  <div v-if="showSystemObjectsSettingVisible" class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">{{ t(showSystemObjectsSettingLabelKey) }}</Label>
+                  <div v-if="supportsShowSystemObjectsSetting(form.db_type) && !canChooseVisibleSchemas" class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.showSystemDatabases") }}</Label>
                     <label class="col-span-3 flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" v-model="form.show_system_schemas" class="mr-0" />
-                      <span class="text-xs text-muted-foreground">{{ t(showSystemObjectsSettingHintKey) }}</span>
+                      <span class="text-xs text-muted-foreground">{{ t("connection.showSystemDatabasesHint") }}</span>
                     </label>
                   </div>
                   <div v-if="supportsOracleDatabaseLinks(form.db_type)" class="grid grid-cols-4 items-center gap-4">
@@ -11916,10 +12061,10 @@ function openExternalUrl(url: string) {
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
               {{ hasVisibleObjectFilter ? visibleObjectSummary : visibleFilterUsesSchemas ? t("contextMenu.configureVisibleObjects") : t("contextMenu.selectVisibleDatabases") }}
             </Button>
-            <Button v-if="canChooseVisibleSchemas && !visibleFilterUsesSchemas && hasVisibleSchemaFilter" variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || isLoadingVisibleSchemas || !hasRequiredConnectionTarget" @click="openVisibleSchemasPicker">
+            <Button v-if="canChooseVisibleSchemas && !visibleFilterUsesSchemas" variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || isLoadingVisibleSchemas || !hasRequiredConnectionTarget" @click="openVisibleSchemasPicker">
               <Loader2 v-if="isLoadingVisibleSchemas" class="mr-1.5 h-4 w-4 animate-spin" />
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
-              {{ visibleSchemaSummary }}
+              {{ hasVisibleSchemaFilter ? visibleSchemaSummary : t("visibleSchemas.title") }}
             </Button>
             <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError" @click="testConnection">
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
@@ -12136,10 +12281,13 @@ function openExternalUrl(url: string) {
           <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="selectAllVisibleDatabases">
             {{ t("visibleDatabases.selectAll") }}
           </button>
+          <button v-if="visibleFilterUsesSchemas && visibleDatabaseSearchText.trim()" class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="selectVisibleSchemaSearchResults">
+            {{ t("visibleSchemas.selectFiltered") }}
+          </button>
           <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="clearVisibleDatabaseSelection">
             {{ t("visibleDatabases.clear") }}
           </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">
+          <button v-if="!visibleFilterUsesSchemas" class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">
             {{ t("visibleDatabases.showAll") }}
           </button>
         </div>
@@ -12151,12 +12299,20 @@ function openExternalUrl(url: string) {
         {{ t("visibleDatabases.patternsNoMatch") }}
       </p>
 
-      <label v-if="visibleDatabaseHasSystemObjects" class="flex h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground">
+      <label v-if="!visibleFilterUsesSchemas && visibleDatabaseHasSystemObjects" class="flex h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground">
         <input v-model="visibleDatabaseShowSystem" type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError" />
         <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
+      <SchemaSelectionList
+        v-if="visibleFilterUsesSchemas && !isLoadingVisibleDatabases && !visibleDatabaseError"
+        v-model="visibleDatabaseSelection"
+        :names="visibleDatabaseNames"
+        :database-type="effectiveDatabaseTypeForConnection(form)"
+        :system-names="visibleDatabaseSystemSchemas"
+        :search="visibleDatabaseSearchText"
+      />
+      <div v-else class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoadingVisibleDatabases" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
@@ -12247,18 +12403,16 @@ function openExternalUrl(url: string) {
 
   <VisibleSchemasDialog
     v-model:open="showVisibleSchemasDialog"
-    draft-mode
-    :connection-id="''"
-    :connection-name="form.name || selectedProfile().label"
-    :database="visibleSchemasDatabaseKey"
-    :database-type="form.db_type"
+    :connection-name="`${form.name || selectedProfile().label}${visibleSchemasDatabaseKey ? ` · ${visibleSchemasDatabaseKey}` : ''}`"
+    :database-type="effectiveDatabaseTypeForConnection(form)"
     :username="form.username"
     :draft-schema-names="visibleSchemaNames"
+    :system-schema-names="visibleSchemaSystemNames"
     :draft-initial-selection="visibleSchemaInitialSelection"
     :draft-loading="isLoadingVisibleSchemas"
     :draft-error="visibleSchemaError"
+    :apply-to-other-databases="canApplyDraftSchemasToOtherDatabases ? applyDraftSchemasToOtherDatabases : undefined"
     @draft:save="handleDraftSchemasSave"
-    @draft:show-all="handleDraftSchemasShowAll"
   />
 </template>
 

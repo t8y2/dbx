@@ -33,6 +33,8 @@ vi.mock("@/stores/connectionStore", () => ({
     },
     ensureConnected: mocks.ensureConnected,
     getConfig: () => connection,
+    schemaChoiceRevision: () => 0,
+    readVisibleSchemaSelection: async (...args: unknown[]) => ({ visibleNames: await mocks.listSchemas(...args) }),
     tableNameFilterForScope: (...args: unknown[]) => mocks.tableNameFilterForScope(...args),
     orderByPinnedTreeNodes: (rows: unknown[]) => rows,
   }),
@@ -46,7 +48,6 @@ vi.mock("@/stores/settingsStore", () => ({
       objectBrowserShowCheckbox: false,
       sidebarCopyTableNameSeparator: "newline",
       sidebarCopyTableNameIncludeSchema: false,
-      sidebarMenuLayout: "grouped",
     },
   }),
 }));
@@ -251,16 +252,17 @@ describe("ObjectBrowser table copy", () => {
     rowFor(host, "users").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 14 }));
 
     const copyGroup = await vi.waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>('[data-menu-action="group.copy"]');
+      const button = document.querySelector<HTMLButtonElement>('[data-menu-action="menu.navigation.copyInfo"]');
       expect(button).not.toBeNull();
       return button!;
     });
     copyGroup.click();
     const copyAction = await vi.waitFor(() => {
-      const button = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((item) => item.textContent?.includes(action));
-      expect(button).toBeDefined();
+      const button = document.querySelector<HTMLButtonElement>(`[data-menu-action="${action}"]`);
+      expect(button).not.toBeNull();
       return button!;
     });
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
     copyAction.click();
 
     await vi.waitFor(() => expect(mocks.getColumns).toHaveBeenCalledWith(connection.id, "app", "app", "users", undefined));

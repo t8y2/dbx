@@ -1,3 +1,4 @@
+import { menuCustomization } from "./menuCustomization.zh-TW";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -70,6 +71,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  menuCustomization,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -4058,6 +4060,7 @@ export default withEnglishFallback({
     unknown: "發生未預期的後端錯誤。",
   },
   common: {
+    all: "全部",
     fileNotFound: "檔案不存在：{path}",
     loading: "載入中……",
     stopping: "正在停止……",
@@ -4992,6 +4995,10 @@ export default withEnglishFallback({
     testErrorServer: "伺服器端傳回了錯誤狀態碼（多為 5xx），通常來自自建閘道或代理——請檢查閘道是否正常轉發、是否傳回了錯誤頁面，以及後端服務是否可用。",
   },
   contextMenu: {
+    viewObjects: "檢視物件",
+    refreshObjects: "重新整理物件",
+    confirmDeleteConnectionConfig: "確定刪除已儲存的連線設定「{name}」嗎？",
+    confirmDeleteSelectedConnectionConfigs: "確定刪除所選的 {count} 個已儲存連線設定嗎？",
     splitTab: "分割",
     batchCloseTabs: "批次關閉",
     copyTabName: "複製分頁名稱",
@@ -5001,12 +5008,12 @@ export default withEnglishFallback({
     closeConnection: "關閉連線",
     closeSelectedConnections: "關閉選取的 {count} 個連線",
     closeDatabaseConnection: "關閉資料庫連線",
-    deleteConnection: "刪除連線",
-    deleteSelectedConnections: "刪除選取的 {count} 個連線",
+    deleteConnection: "刪除連線…",
+    deleteSelectedConnections: "刪除選取的 {count} 個連線…",
     confirmDeleteTitle: "刪除連線",
     confirmDeleteMessage: "確定要刪除「{name}」嗎？此操作無法復原。",
     confirmDeleteSelectedMessage: "確定要刪除選取的{count}個連線嗎？",
-    editConnection: "編輯連線",
+    editConnection: "編輯連線…",
     revealDatabaseFile: "在檔案管理員中顯示",
     selectVisibleDatabases: "選擇顯示資料庫",
     configureVisibleObjects: "可見物件過濾",
@@ -5157,6 +5164,7 @@ export default withEnglishFallback({
     renameObject: "重新命名",
     renameSchema: "重新命名 Schema",
     renameSchemaCloseTabs: "請先關閉此 Schema 下已開啟的分頁，再重新命名。",
+    renameSchemaTargetChanged: "連線或 Schema 已變更，請從側邊欄重新開啟重新命名 Schema。",
     renameSchemaInvalidName: "Schema 名稱不得超過 63 個位元組、以 pg_ 開頭，或包含空字元。",
     renameSchemaRefreshFailed: "已重新命名 Schema，但側邊欄重新整理失敗。請手動重新整理。{message}",
     renameObjectTitle: "重新命名物件",
@@ -5538,10 +5546,13 @@ export default withEnglishFallback({
     emptySelection: "至少選擇一個資料庫，或使用「顯示全部」清除篩選。",
     loadFailed: "載入資料庫失敗：{message}",
   },
+  navigationPreferences: { refreshFailed: "設定已儲存，重新整理導覽失敗：{message}", connectionUnavailable: "連線已不存在，請重新開啟。" },
   visibleSchemas: {
     applyToOtherDatabases: "套用至其他可見資料庫",
     applyToOtherDatabasesHint: "覆寫同一連線下包含所選 Schema 的可見資料庫的現有篩選。",
     batchSaveFailed: "無法套用 Schema 篩選：{message}",
+    ordinaryGroup: "一般 Schema",
+    systemGroup: "系統 Schema",
     title: "Schema 過濾器",
     detailLabel: "可見 Schema",
     detailActionLabel: "設定「{connection}」的可見 Schema",
@@ -5560,6 +5571,9 @@ export default withEnglishFallback({
     loadFailed: "載入 Schema 失敗：{message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "其他使用者的私有連結，僅可檢視。",
+    privateSchemaUnavailable: "無法在其他使用者的 Schema 建立私有資料庫連結。請從登入使用者的 Schema 建立。",
+    permissionUnknown: "刪除權限尚未確認；執行時由資料庫驗證。可重新整理後再試。",
     remoteTenant: "遠端租戶",
     remoteProtocol: "遠端資料庫協定",
     remoteCluster: "遠端叢集（選填）",
@@ -5585,8 +5599,19 @@ export default withEnglishFallback({
     manage: "Manage database links",
   },
   tree: {
+    navigationStatus: { denied: "無權限", error: "載入失敗", unknown: "待確認", unsupported: "不支援", truncated: "部分結果" },
     nativeJobs: "原生作業",
     databaseLinks: "Database Links",
+    publicObjects: "公共",
+    tenantObjects: "租戶物件",
+    jobs: "作業",
+    jobCategories: {
+      regular: "排程作業",
+      lightweight: "輕量作業",
+      inMemory: "記憶體作業",
+      legacy: "傳統作業",
+    },
+    openList: "開啟清單",
     savedSql: "SQL 庫",
     queries: "查詢",
     userAdmin: "使用者與權限",
@@ -5641,7 +5666,7 @@ export default withEnglishFallback({
     functions: "函式",
     aggregateFunctions: "聚合函式",
     sequences: "序列",
-    schedulerJobs: "排程工作",
+    schedulerJobs: "定時任務",
     synonyms: "同義詞",
     packages: "套件",
     packageBodies: "套裝程式主體",
@@ -8900,6 +8925,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "雙擊開啟",
     sidebarActivationDoubleDescription: "單擊選取項目，雙擊開啟項目。",
     sidebarObjectDisplay: "側邊欄物件配置",
+    sidebarShowTreeTools: "在物件樹中顯示工具與已儲存查詢",
     sidebarObjectDisplayGrouped: "進階檢視",
     sidebarObjectDisplayGroupedDescription: "針對包含更多物件類型的資料庫，依資料表、檢視、預存程序和函式分組物件。",
     sidebarObjectDisplaySimple: "簡單檢視",
@@ -9252,6 +9278,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "SQL 補全",
     selectFirstCompletionOnOpen: "自動選取第一個補全候選",
     selectFirstCompletionOnOpenDescription: "開啟後，候選清單彈出時會選取第一項，可用 Enter 或 Tab 接受；關閉後，Enter 換行，Tab 接受第一項。",
+    compactSqlCompletionSources: "精簡補全清單中的重複資訊",
+    compactSqlCompletionSourcesDescription: "同一張資料表或同一個 Schema 只顯示一次。關閉後恢復原顯示。不影響插入的 SQL。",
     completionTriggerMode: "SQL 補全觸發方式",
     completionMatchMode: "SQL 補全比對方式",
     completionMatchModeDescription: "選擇 SQL 補全候選的比對過濾規則。",
@@ -11306,6 +11334,11 @@ export default withEnglishFallback({
     stepSkipped: "因相依的前置步驟失敗而略過。",
   },
   nativeJobs: {
+    contextChanged: "作業脈絡已變更或失效。請重新整理清單後再試。",
+    scopeMismatch: "作業不屬於此頁面的 Schema 或類別。請從所屬分類重新開啟。",
+    scopeInvalid: "作業頁面的 Schema 或類別無效。請從物件樹重新開啟。",
+    legacySchemaCreationUnavailable: "目前的方式無法在非登入使用者的 Schema 建立傳統作業。請在登入使用者的 Schema 中建立。",
+    scopeResolutionUnavailable: "無法確認作業所屬的 Schema。請檢查連線及目錄權限後重試。",
     readOnlyNotice: "目前版本對 GaussDB 作業提供唯讀瀏覽：可檢視作業詳情，暫不支援新增、編輯與刪除。",
     datePrecisionMicroseconds: "此 OceanBase 版本的作業日期只支援微秒精度。請將小數秒第 7–9 位改為 0，再重新預覽；原輸入已保留。",
     previousContext: "原脈絡的操作結果",
@@ -11387,7 +11420,7 @@ export default withEnglishFallback({
     forceStop: "強制停止",
     legacyNoStop: "傳統 DBMS_JOB 沒有原生停止操作；終止工作階段不等於停止作業。",
     baselineUnavailable: "無法讀取物件身分或一致性基準，請重新讀取後操作。",
-    kinds: { scheduler: "Scheduler 作業", legacy: "傳統 Job", "dameng-native": "達夢代理作業" },
+    kinds: { scheduler: "定時任務", legacy: "作業", "dameng-native": "達夢代理作業" },
     argumentStates: { unset: "未設定", inherit: "繼承預設值", null: "SQL NULL", value: "明確值", opaque: "原生值" },
     referenceKinds: { program: "程式", schedule: "排程", chain: "鏈", credential: "認證資料", destination: "目的地", window: "視窗", "window-group": "視窗群組", "file-watcher": "檔案監視器", "destination-group": "目的地群組" },
     jobTypes: { PLSQL_BLOCK: "PL/SQL 區塊", STORED_PROCEDURE: "預存程序", CHAIN: "鏈", EXECUTABLE: "可執行程式", EXTERNAL_SCRIPT: "外部指令碼", SQL_SCRIPT: "SQL 指令碼", BACKUP_SCRIPT: "備份指令碼" },

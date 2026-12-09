@@ -1,3 +1,4 @@
+import { menuCustomizationZhCN as menuCustomization } from "./menuCustomizationMessages";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -14,6 +15,7 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  menuCustomization,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",
@@ -4452,6 +4454,7 @@ export default withEnglishFallback({
     loadFailed: "无法加载 DBX，请重试。",
   },
   common: {
+    all: "全部",
     fileNotFound: "文件不存在：{path}",
     loading: "加载中...",
     stopping: "正在停止...",
@@ -5398,6 +5401,10 @@ export default withEnglishFallback({
     noDatabasesFound: "未找到数据库",
   },
   contextMenu: {
+    viewObjects: "查看对象",
+    refreshObjects: "刷新对象",
+    confirmDeleteConnectionConfig: "确定删除已保存的连接配置「{name}」吗？",
+    confirmDeleteSelectedConnectionConfigs: "确定删除所选的 {count} 个已保存连接配置吗？",
     splitTab: "拆分",
     batchCloseTabs: "批量关闭",
     copyTabName: "复制标签页名称",
@@ -5405,12 +5412,12 @@ export default withEnglishFallback({
     closeConnection: "关闭连接",
     closeSelectedConnections: "关闭选中的 {count} 个连接",
     closeDatabaseConnection: "关闭数据库连接",
-    deleteConnection: "删除连接",
-    deleteSelectedConnections: "删除选中的 {count} 个连接",
+    deleteConnection: "删除连接…",
+    deleteSelectedConnections: "删除选中的 {count} 个连接…",
     confirmDeleteTitle: "删除连接",
     confirmDeleteMessage: "确定要删除「{name}」吗？此操作不可撤销。",
     confirmDeleteSelectedMessage: "确定要删除选中的{count}个连接吗？",
-    editConnection: "编辑连接",
+    editConnection: "编辑连接…",
     revealDatabaseFile: "在文件管理器中显示",
     selectVisibleDatabases: "选择显示数据库",
     configureVisibleObjects: "可见对象过滤器",
@@ -5628,6 +5635,7 @@ export default withEnglishFallback({
     renameObject: "重命名",
     renameSchema: "重命名 Schema",
     renameSchemaCloseTabs: "请先关闭此 Schema 下已打开的标签页，再重命名。",
+    renameSchemaTargetChanged: "连接或 Schema 已变化，请从侧栏重新打开重命名 Schema。",
     renameSchemaInvalidName: "Schema 名称不能超过 63 字节，也不能以 pg_ 开头或包含空字符。",
     renameSchemaRefreshFailed: "已重命名 Schema，但侧边栏刷新失败。请手动刷新。{message}",
     renameObjectTitle: "重命名对象",
@@ -5969,7 +5977,10 @@ export default withEnglishFallback({
     emptySelection: "至少选择一个数据库，或使用「显示全部」清除过滤。",
     loadFailed: "加载数据库失败：{message}",
   },
+  navigationPreferences: { refreshFailed: "设置已保存，刷新导航失败：{message}", connectionUnavailable: "连接已不存在，请重新打开。" },
   visibleSchemas: {
+    ordinaryGroup: "普通 Schema",
+    systemGroup: "系统 Schema",
     applyToOtherDatabases: "应用到其他可见数据库",
     applyToOtherDatabasesHint: "覆盖同一连接下含有已选 Schema 的可见数据库的现有筛选。",
     batchSaveFailed: "无法应用 Schema 筛选：{message}",
@@ -5991,6 +6002,9 @@ export default withEnglishFallback({
     loadFailed: "加载 Schema 失败：{message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "其他用户的私有链接，仅可查看。",
+    privateSchemaUnavailable: "不能在其他用户的模式创建私有数据库链接。请从登录用户的模式创建。",
+    permissionUnknown: "删除权限未确认；执行时由数据库校验。可刷新后重试。",
     remoteTenant: "远程租户",
     remoteProtocol: "远程数据库协议",
     remoteCluster: "远程集群（可选）",
@@ -6016,6 +6030,7 @@ export default withEnglishFallback({
     manage: "管理数据库链接",
   },
   tree: {
+    navigationStatus: { denied: "无权限", error: "加载失败", unknown: "待确认", unsupported: "不支持", truncated: "部分结果" },
     nativeJobs: "原生作业",
     savedSql: "SQL 库",
     queries: "查询",
@@ -6074,6 +6089,16 @@ export default withEnglishFallback({
     sequences: "序列",
     schedulerJobs: "定时作业",
     databaseLinks: "数据库链接",
+    publicObjects: "公共",
+    tenantObjects: "租户对象",
+    jobs: "作业",
+    jobCategories: {
+      regular: "调度作业",
+      lightweight: "轻量作业",
+      inMemory: "内存作业",
+      legacy: "传统作业",
+    },
+    openList: "打开列表",
     synonyms: "同义词",
     packages: "包",
     packageBodies: "包体",
@@ -6933,6 +6958,11 @@ export default withEnglishFallback({
     operationFailedWithMessage: "操作执行失败：{message}",
   },
   nativeJobs: {
+    contextChanged: "作业上下文已变化或失效。请刷新列表后重试。",
+    scopeMismatch: "作业不属于此页面的模式或类别。请从所属分类重新打开。",
+    scopeInvalid: "作业页面的模式或类别无效。请从对象树重新打开。",
+    legacySchemaCreationUnavailable: "当前方式不能在非登录用户的模式创建传统作业。请在登录用户的模式中创建。",
+    scopeResolutionUnavailable: "未能确认作业所属的模式。请检查连接和目录权限后重试。",
     readOnlyNotice: "当前版本对 GaussDB 作业提供只读浏览：可以查看作业详情，暂不支持新建、编辑和删除。",
     datePrecisionMicroseconds: "此 OceanBase 版本的作业日期只支持微秒精度。请将小数秒第 7–9 位改为 0，再重新预览；原输入已保留。",
     previousContext: "原上下文的操作结果",
@@ -7014,7 +7044,7 @@ export default withEnglishFallback({
     forceStop: "强制停止",
     legacyNoStop: "传统 DBMS_JOB 没有原生停止入口；停止会话不等同于停止作业。",
     baselineUnavailable: "对象身份或一致性基线不可读，请重新读取后操作。",
-    kinds: { scheduler: "Scheduler 作业", legacy: "传统 Job", "dameng-native": "达梦代理作业" },
+    kinds: { scheduler: "定时任务", legacy: "作业", "dameng-native": "达梦代理作业" },
     argumentStates: { unset: "未设置", inherit: "继承默认值", null: "SQL NULL", value: "显式值", opaque: "原生值" },
     referenceKinds: { program: "程序", schedule: "调度", chain: "链", credential: "凭据", destination: "目的地", window: "窗口", "window-group": "窗口组", "file-watcher": "文件监视器", "destination-group": "目的地组" },
     jobTypes: { PLSQL_BLOCK: "PL/SQL 块", STORED_PROCEDURE: "存储过程", CHAIN: "链", EXECUTABLE: "可执行程序", EXTERNAL_SCRIPT: "外部脚本", SQL_SCRIPT: "SQL 脚本", BACKUP_SCRIPT: "备份脚本" },
@@ -11222,6 +11252,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "双击打开",
     sidebarActivationDoubleDescription: "单击只选中高亮，双击打开项目。",
     sidebarObjectDisplay: "侧边栏对象层级",
+    sidebarShowTreeTools: "在对象树中显示工具与已保存查询",
     sidebarObjectDisplayGrouped: "高级视图",
     sidebarObjectDisplayGroupedDescription: "按表、视图、过程、函数分组展示，适合对象类型较多的库。",
     sidebarObjectDisplaySimple: "简单视图",
@@ -11651,6 +11682,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "关闭后，表字段将保持数据库中的原始顺序",
     selectFirstCompletionOnOpen: "自动选中首个补全候选",
     selectFirstCompletionOnOpenDescription: "开启后，候选列表弹出时会选中第一项，可用 Enter 或 Tab 接受；关闭后，Enter 换行，Tab 接受第一项。",
+    compactSqlCompletionSources: "精简补全列表中的重复信息",
+    compactSqlCompletionSourcesDescription: "同一张表或同一个 Schema 只显示一次。关闭后恢复原显示。不影响插入的 SQL。",
     completionAutoActivationDelay: "补全自动激活延迟（毫秒）",
     completionAutoActivationDelayDescription: "输入后延迟多久弹出补全候选，默认 50 毫秒；调大可避免连续输入时补全频繁弹出干扰编辑，0 表示立即弹出。",
     completionTriggerMode: "SQL 补全触发方式",

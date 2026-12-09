@@ -3989,7 +3989,7 @@ function onQueryEditorObjectSourceSaved() {
 
 async function changeActiveConnection(tabId: string, connectionId: string) {
   const tab = resolveToolbarTab(tabId);
-  if (!tab) return;
+  if (!tab || tab.queryCreation) return;
   const connection = connectionStore.getConfig(connectionId);
   if (!connection) return;
   if (connectionRequiredTabId.value === tab.id) {
@@ -5994,6 +5994,7 @@ onUnmounted(() => {
                 @export="dialogs.onExportClick"
                 @start-resize="startSidebarResize"
                 @collapse="setSidebarOpen(false)"
+                @new-connection="showConnectionDialog = true"
                 @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
                 @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
                 @add-to-ai="addToAi"

@@ -15,6 +15,37 @@ import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion"
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
 
+describe("completion for an entire column list", () => {
+  const names = ["id", "ID", ...Array.from({ length: 300 }, (_, index) => `column_${index}`)];
+  const columns = [...names, "id"].map((name) => ({ name, table: "example", schema: "public" }));
+  const columnsByTable = new Map([
+    ["public.example", columns],
+    ["example", columns],
+  ]);
+
+  it("deduplicates repeated metadata and preserves distinct quoted columns in SELECT", () => {
+    const sql = "SELECT  FROM public.example";
+    const items = buildSqlCompletionItems(sql, "SELECT ".length, { databaseType: "postgres", dialect: "postgres", tables: [], columnsByTable });
+    expect(items.filter((item) => item.type === "column" && item.label === "id")).toHaveLength(0);
+    expect(items.filter((item) => item.type === "column" && item.label === "example.id")).toHaveLength(1);
+    const expansion = items.find((item) => item.label === "example.*")?.apply;
+    expect(expansion?.split(", ")).toHaveLength(names.length);
+    expect(expansion).toContain('"ID"');
+    expect(expansion).toContain("column_299");
+  });
+
+  it("includes all INSERT columns and values, including the tail of a wide table", () => {
+    const sql = "INSERT INTO public.example (";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", dialect: "postgres", tables: [], columnsByTable });
+    const expansion = items.find((item) => item.label === "example.*")?.apply;
+    const [fields, values] = expansion?.split(") VALUES (") ?? [];
+    expect(fields?.split(", ")).toHaveLength(names.length);
+    expect(values?.split(", ")).toHaveLength(names.length);
+    expect(fields).toContain('"ID"');
+    expect(fields).toContain("column_299");
+  });
+});
+
 describe("OceanBase quoted routine lookup context", () => {
   it("does not trust a cached package owner when the current schema is unknown", () => {
     const sql = "CALL PKG.R";

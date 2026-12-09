@@ -524,10 +524,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -3438,6 +3440,23 @@ pub async fn save_connection_database_info(
     database_info: Option<DatabaseConnectionInfo>,
 ) -> Result<(), String> {
     state.save_connection_database_info(&connection_id, database_info).await
+}
+
+#[tauri::command]
+pub async fn capture_postgres_schema_rename_target(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
+) -> Result<Option<String>, String> {
+    state.capture_postgres_schema_rename_target(&connection_id, &endpoint, "desktop", None, false).await
+}
+
+#[tauri::command]
+pub async fn save_postgres_schema_rename_preferences(
+    state: State<'_, Arc<AppState>>,
+    update: dbx_core::storage::PostgresSchemaRenamePreferenceUpdate,
+) -> Result<Option<dbx_core::storage::PostgresSchemaRenamePreferences>, String> {
+    state.save_postgres_schema_rename_preferences(update, "desktop").await
 }
 
 #[derive(serde::Serialize)]

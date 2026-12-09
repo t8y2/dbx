@@ -1,3 +1,4 @@
+import { menuCustomizationEn as menuCustomization } from "./menuCustomizationMessages";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default {
+  menuCustomization,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",
@@ -4529,6 +4531,7 @@ export default {
     loadFailed: "Unable to load DBX. Please try again.",
   },
   common: {
+    all: "All",
     fileNotFound: "File does not exist: {path}",
     loading: "Loading...",
     stopping: "Stopping...",
@@ -5478,6 +5481,10 @@ export default {
     noDatabasesFound: "No databases found",
   },
   contextMenu: {
+    viewObjects: "View objects",
+    refreshObjects: "Refresh objects",
+    confirmDeleteConnectionConfig: "Delete the saved connection configuration “{name}”?",
+    confirmDeleteSelectedConnectionConfigs: "Delete the {count} selected saved connection configurations?",
     splitTab: "Split",
     batchCloseTabs: "Close multiple tabs",
     copyTabName: "Copy Tab Name",
@@ -5485,12 +5492,12 @@ export default {
     closeConnection: "Close Connection",
     closeSelectedConnections: "Close Selected {count} Connections",
     closeDatabaseConnection: "Close Database Connection",
-    deleteConnection: "Delete Connection",
-    deleteSelectedConnections: "Delete Selected {count} Connections",
+    deleteConnection: "Delete Connection…",
+    deleteSelectedConnections: "Delete Selected {count} Connections…",
     confirmDeleteTitle: "Delete Connection",
     confirmDeleteMessage: 'Are you sure you want to delete "{name}"? This cannot be undone.',
     confirmDeleteSelectedMessage: "Are you sure you want to delete the selected {count} connections? This cannot be undone.",
-    editConnection: "Edit Connection",
+    editConnection: "Edit Connection…",
     revealDatabaseFile: "Reveal in File Manager",
     selectVisibleDatabases: "Select Visible Databases",
     configureVisibleObjects: "Visible Object Filter",
@@ -5708,6 +5715,7 @@ export default {
     renameObject: "Rename",
     renameSchema: "Rename schema",
     renameSchemaCloseTabs: "Close open tabs for this schema before renaming it.",
+    renameSchemaTargetChanged: "The connection or schema changed. Open Rename schema again from the sidebar.",
     renameSchemaInvalidName: "Use up to 63 bytes. A schema name cannot start with pg_ or contain a null character.",
     renameSchemaRefreshFailed: "The schema was renamed, but the sidebar could not refresh. Refresh it manually. {message}",
     renameObjectTitle: "Rename Object",
@@ -6049,10 +6057,13 @@ export default {
     emptySelection: "Select at least one database, or use Show all to clear the filter.",
     loadFailed: "Failed to load databases: {message}",
   },
+  navigationPreferences: { refreshFailed: "Settings saved, but navigation refresh failed: {message}", connectionUnavailable: "Connection no longer exists. Please reopen." },
   visibleSchemas: {
     applyToOtherDatabases: "Apply to other visible databases",
     applyToOtherDatabasesHint: "Replace filters in visible databases on this connection that contain any selected schema.",
     batchSaveFailed: "Could not apply schema filters: {message}",
+    ordinaryGroup: "User schemas",
+    systemGroup: "System schemas",
     title: "Schema Filter",
     detailLabel: "Visible schemas",
     detailActionLabel: 'Configure visible schemas for "{connection}"',
@@ -6071,6 +6082,9 @@ export default {
     loadFailed: "Failed to load schemas: {message}",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "Another user's private link is read-only.",
+    privateSchemaUnavailable: "A private database link cannot be created in another user's schema. Use the logged-in user's schema.",
+    permissionUnknown: "Delete permission is unconfirmed; the database checks it on execution. Refresh to check again.",
     remoteTenant: "Remote tenant",
     remoteProtocol: "Remote database protocol",
     remoteCluster: "Remote cluster (optional)",
@@ -6096,6 +6110,7 @@ export default {
     manage: "Manage database links",
   },
   tree: {
+    navigationStatus: { denied: "No permission", error: "Load failed", unknown: "Unknown", unsupported: "Unsupported", truncated: "Partial results" },
     nativeJobs: "Native jobs",
     savedSql: "SQL Library",
     queries: "Queries",
@@ -6154,6 +6169,16 @@ export default {
     sequences: "Sequences",
     schedulerJobs: "Scheduled Jobs",
     databaseLinks: "Database Links",
+    publicObjects: "Public objects",
+    tenantObjects: "Tenant objects",
+    jobs: "Jobs",
+    jobCategories: {
+      regular: "Scheduled jobs",
+      lightweight: "Lightweight jobs",
+      inMemory: "In-memory jobs",
+      legacy: "Legacy jobs",
+    },
+    openList: "Open list",
     synonyms: "Synonyms",
     packages: "Packages",
     packageBodies: "Package bodies",
@@ -6965,6 +6990,11 @@ export default {
     operationFailedWithMessage: "Operation failed: {message}",
   },
   nativeJobs: {
+    contextChanged: "The job context has changed or expired. Refresh the list and try again.",
+    scopeMismatch: "The job does not belong to this page's schema or category. Reopen it from its own category.",
+    scopeInvalid: "The job page has an invalid schema or category. Reopen it from the object tree.",
+    legacySchemaCreationUnavailable: "This creation method cannot create a legacy job in another user's schema. Use the logged-in user's schema.",
+    scopeResolutionUnavailable: "The job's schema could not be verified. Check the connection and catalog permissions, then retry.",
     readOnlyNotice: "GaussDB jobs are read-only in this version: you can inspect them, but creating, editing and deleting are not available yet.",
     datePrecisionMicroseconds: "Job dates in this OceanBase version support microsecond precision only. Set fractional-second digits 7–9 to 0 and preview again; your original input has been retained.",
     previousContext: "Operation result from the previous context",
@@ -11265,6 +11295,7 @@ export default {
     sidebarActivationDouble: "Double click",
     sidebarActivationDoubleDescription: "Single click selects rows; double click opens items.",
     sidebarObjectDisplay: "Sidebar object layout",
+    sidebarShowTreeTools: "Show tools and saved queries in the object tree",
     sidebarObjectDisplayGrouped: "Advanced view",
     sidebarObjectDisplayGroupedDescription: "Group objects by tables, views, procedures, and functions for databases with more object types.",
     sidebarObjectDisplaySimple: "Simple view",
@@ -11697,6 +11728,8 @@ export default {
     sortCompletionColumnsAlphabeticallyDescription: "Turn off to keep table fields in their original database order",
     selectFirstCompletionOnOpen: "Automatically select the first completion",
     selectFirstCompletionOnOpenDescription: "When enabled, the first candidate is selected when the list opens, and Enter or Tab accepts it. When disabled, Enter inserts a new line and Tab accepts the first candidate.",
+    compactSqlCompletionSources: "Hide repeated details in the completion list",
+    compactSqlCompletionSourcesDescription: "Show a shared table or schema once. Turn off to restore the previous display. The SQL inserted by completion stays the same.",
     completionAutoActivationDelay: "Completion auto-activation delay (ms)",
     completionAutoActivationDelayDescription: "How long to wait after typing before the completion list opens, 50 ms by default. Increase it to keep fast typing uninterrupted; 0 opens the list immediately.",
     completionTriggerMode: "SQL completion trigger mode",

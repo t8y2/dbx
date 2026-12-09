@@ -46,8 +46,6 @@ pub struct ExecuteQueryRequest {
     pub preserve_explicit_transaction: bool,
     #[serde(default)]
     pub report_compilation_errors: bool,
-    #[serde(default)]
-    pub password_change_receipt: Option<uuid::Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -715,33 +713,6 @@ pub async fn execute_multi(
         RunningTaskMetadata::query(req.connection_id.clone(), database.clone(), req.client_session_id.clone()),
     );
     let cancel_token = registered.token();
-
-    if let Some(receipt) = req.password_change_receipt {
-        if !req.database.is_empty() || req.schema.is_some() || req.catalog.is_some() || req.client_session_id.is_some()
-        {
-            return Err(AppError::bad_request("A prepared password change requires its original connection context"));
-        }
-        let owner = super::connection::connection_credential_owner(&state, &headers);
-        let started = std::time::Instant::now();
-        let result = dbx_core::query::execute_prepared_password_change(
-            &state.app,
-            &req.connection_id,
-            &owner,
-            false,
-            receipt,
-            &req.sql,
-            Some(cancel_token),
-            dbx_core::query::QueryExecutionOptions {
-                max_rows: req.max_rows,
-                execution_id: Some(execution_id),
-                ..Default::default()
-            },
-        )
-        .await;
-        registered.finish_with_late_cancel(&result, keep_timeout_reachable);
-        let rows = result.map_err(|error| AppError::from(error.into_backend_error()))?;
-        return execute_multi_response(rows, started.elapsed().as_millis());
-    }
 
     tracing::debug!(connection_id = %req.connection_id, "execute_multi");
 

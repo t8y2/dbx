@@ -289,7 +289,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.sqlFormatterIndentStyle",
     targetId: "formatter",
     route: { formatterMode: "form" },
-    keywordKeys: ["settings.sqlFormatterIndentStyleStandard", "settings.sqlFormatterIndentStyleTabularLeft", "settings.sqlFormatterIndentStyleTabularRight"],
+    keywordKeys: ["settings.sqlFormatterIndentStyleStandard", "settings.sqlFormatterIndentStyleTabularLeft", "settings.sqlFormatterIndentStyleTabularRight", "settings.sqlFormatterIndentStyleTabularRightFirstKeyword"],
   },
   { id: "formatter-layout-style", category: "formatter", titleKey: "settings.sqlFormatterLayoutStyle", targetId: "formatter", route: { formatterMode: "form" }, keywordKeys: ["settings.sqlFormatterLayoutStyleClassic", "settings.sqlFormatterLayoutStyleDbx"] },
   {
@@ -474,6 +474,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     descriptionKey: "settings.duplicateTabTitleModeDescription",
     targetId: "navigation",
     keywordKeys: ["settings.duplicateTabTitleModeOrdinal", "settings.duplicateTabTitleModeConnection"],
+  },
+  {
+    id: "navigation-connection-tab-title-format",
+    category: "navigation",
+    titleKey: "settings.connectionTabTitleFormat",
+    descriptionKey: "settings.connectionTabTitleFormatDescription",
+    targetId: "connection-tab-title-format",
+    keywordKeys: ["settings.connectionTabTitleFormatConnection", "settings.connectionTabTitleFormatUserAtConnection", "settings.connectionTabTitleFormatConnectionDescription", "settings.connectionTabTitleFormatUserAtConnectionDescription"],
   },
   { id: "query-page-size", category: "data", titleKey: "settings.queryPageSize", descriptionKey: "settings.queryPageSizeDescription", targetId: "data" },
   { id: "data-page-size", category: "data", titleKey: "settings.tableOpenPageSize", descriptionKey: "settings.tableOpenPageSizeDescription", targetId: "data" },

@@ -1,6 +1,5 @@
 pub mod cloud_sync;
 pub mod config;
-mod connection_edits;
 pub mod history;
 pub mod saved_sql;
 pub mod secret_codec;

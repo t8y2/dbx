@@ -1,4 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
+import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -87,7 +88,6 @@ export function prepareDatabaseBackupRestore(runId: string, index: number): Prom
 }
 import type {
   ConnectionConfig,
-  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -413,7 +413,7 @@ import type {
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { collectBrowserSupportInfo } from "@/lib/app/supportInfo";
-import { normalizeConnectionConnectResult, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
+import { normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import { uuid } from "@/lib/common/utils";
 
@@ -605,45 +605,8 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return get(`/api/salesforce/current-user?${qs({ connection_id: connectionId })}`);
 }
 
-async function postWebConnectionAttempt<T>(path: string, body: unknown): Promise<T | undefined> {
-  const response = await fetch(apiUrl(path), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (response.status === 404) return undefined;
-  if (!response.ok) throw await backendResponseError(response);
-  return response.json();
-}
-
-export async function reserveWebConnectionAttempt(connectionId: string): Promise<string | undefined> {
-  const attempt = await postWebConnectionAttempt<unknown>("/api/connection/reserve-web-attempt", { connectionId });
-  if (attempt === undefined) return;
-  if (typeof attempt !== "string" || !attempt) throw new Error("Invalid Web connection attempt");
-  return attempt;
-}
-
-export function webConnectionAttemptStatus(connectionId: string): Promise<{ open: boolean; attempt?: string } | undefined> {
-  return postWebConnectionAttempt("/api/connection/web-attempt-status", { connectionId });
-}
-
-export async function closeWebConnectionAttempt(connectionId: string, attempt: string, forgetSessionCredential: boolean): Promise<boolean> {
-  return (await postWebConnectionAttempt<boolean>("/api/connection/close-web-attempt", { connectionId, attempt, forgetSessionCredential })) === true;
-}
-
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number, _automatic?: boolean, webAttempt?: string): Promise<string> {
-  return post("/api/connection/connect", { config, clientAttempt, webAttempt });
-}
-
-export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, _automatic?: boolean, webAttempt?: string): Promise<ConnectionConnectResult> {
-  const response = await fetch(apiUrl("/api/connection/connect-info"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ config, clientAttempt, webAttempt }),
-  });
-  if (response.status === 404) return { id: await connectDb(config, clientAttempt, undefined, webAttempt) };
-  if (!response.ok) throw await backendResponseError(response);
-  return normalizeConnectionConnectResult(await response.json(), config);
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
+  return post("/api/connection/connect", { config, clientAttempt });
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -723,13 +686,13 @@ export async function closeDatabaseConnection(connectionId: string, database: st
   return post("/api/connection/close-database", { connectionId, database });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").ConnectionSaveResult> {
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
   // Saving upserts; ids this client deleted are sent explicitly so that a
   // stale local list can never drop connections another client created.
   if (removedIds.length) {
-    return post("/api/connection/save", { configs, removedIds, options });
+    return post("/api/connection/save", { configs, removedIds });
   }
-  return post("/api/connection/save", { configs, options });
+  return post("/api/connection/save", { configs });
 }
 
 export async function loadConnections(legacySidebarShowUserAdmin?: boolean): Promise<ConnectionConfig[]> {
@@ -1017,15 +980,10 @@ export async function clearPluginObservationInterest(_ownerId: string): Promise<
 /**
  * Subscribe to backend connection-liveness messages (#4339).
  *
- * The SSE payload is one `ConnectionLivenessMessage`: the plugin stream's `{ kind }` wrapper
- * multiplexes two streams, whereas here `kind` is the message's own discriminator.
+ * The SSE payload matches the `ConnectionLivenessMessage` emitted by the desktop shell.
  */
 export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLivenessMessage) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/liveness-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionLivenessMessage);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-liveness", (data) => onEvent(JSON.parse(data) as ConnectionLivenessMessage));
 }
 
 /**
@@ -1034,11 +992,7 @@ export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLiv
  * `{ connectionId }`，因此前端在 desktop（Tauri 事件）与 web 两种传输上解析同一种结构。
  */
 export async function subscribeConnectionIdleClosed(onEvent: (event: ConnectionIdleClosedEvent) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/idle-closed-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionIdleClosedEvent);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-idle-closed", (data) => onEvent(JSON.parse(data) as ConnectionIdleClosedEvent));
 }
 
 async function pluginAssetPayload(path: string): Promise<PluginUiAssetPayload> {
@@ -1861,7 +1815,6 @@ export async function executeMulti(
     preserveExplicitTransaction?: boolean;
     /** Oracle SQL editor: fail a statement whose PL/SQL object stays INVALID. */
     reportCompilationErrors?: boolean;
-    passwordChangeReceipt?: string;
   },
 ): Promise<QueryResult[]> {
   return postQueryWithDiagnostics(

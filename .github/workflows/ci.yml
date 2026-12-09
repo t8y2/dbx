@@ -411,16 +411,13 @@ jobs:
       contents: read
     env:
       CARGO_INCREMENTAL: "0"
-      # Bound compiler and LLVM codegen concurrency on the hosted Windows runner.
-      CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the Windows PE
       # keeps the 1 MiB linker default and deep connect/serde call stacks abort
       # with 0xC00000FD ("DBX 已停止工作"). Guarded by assert-win7-pe-compat.ps1.
-      # Cargo's job limit alone does not prevent memory exhaustion inside dbx_lib codegen.
-      RUSTFLAGS: -C debuginfo=line-tables-only -C target-feature=+crt-static -C link-arg=/STACK:8388608 -Zunstable-options --jobs-backend=1
+      RUSTFLAGS: -C debuginfo=line-tables-only -C target-feature=+crt-static -C link-arg=/STACK:8388608
       RUSTC_WRAPPER: sccache
       # Prefer S3 when available; GitHub's 10 GB cache quota evicts the shared
       # Linux target caches when thousands of GHA sccache entries pile up.
@@ -1132,6 +1129,13 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
+          if [[ "$RUST_TEST_GROUP" == "application" ]]; then
+            export CARGO_BUILD_JOBS=3
+            echo "Cargo build jobs: $CARGO_BUILD_JOBS"
+            python3 -u .github/scripts/ci-runner-resources.py "$$" &
+            monitor_pid=$!
+            trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+          fi
           mold -run node .github/scripts/ci-rust.mjs test "$RUST_TEST_GROUP" "$RUST_FEATURE_MODE"
 
       - name: Rust doc tests

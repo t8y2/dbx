@@ -61,10 +61,6 @@ fn live_sqlserver_config(id: &str, database: &str) -> dbx_core::models::connecti
         redis_sentinel_master: String::new(),
         redis_sentinel_nodes: String::new(),
         redis_sentinel_username: String::new(),
-        redis_auth_mode: None,
-        redis_sentinel_auth_mode: None,
-        redis_password_provided: false,
-        redis_sentinel_password_provided: false,
         redis_sentinel_password: String::new(),
         redis_sentinel_tls: false,
         redis_cluster_nodes: String::new(),
@@ -1342,6 +1338,7 @@ async fn live_sqlserver_sql_file_import_executes_go_batches() {
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
     let done_seen = AtomicBool::new(false);

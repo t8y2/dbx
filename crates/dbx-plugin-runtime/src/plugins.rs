@@ -491,7 +491,6 @@ pub struct PluginDriverSession {
     driver_id: String,
     _activity: Option<lifecycle::PluginUsageGuard>,
     logical: Option<Arc<jdbc_sessions::JdbcLogicalSession>>,
-    raw_requests: tokio::sync::RwLock<()>,
 }
 
 impl PluginDriverSession {
@@ -504,7 +503,7 @@ impl PluginDriverSession {
     ) -> Result<Self, String> {
         let runtime_lease = activity.runtime_lease()?;
         let sidecar = PluginSidecarSession::start_with_runtime_lease(plugin, app_version, env, runtime_lease).await?;
-        Ok(Self { sidecar, driver_id, _activity: Some(activity), logical: None, raw_requests: Default::default() })
+        Ok(Self { sidecar, driver_id, _activity: Some(activity), logical: None })
     }
 
     pub async fn invoke<T>(&self, method: &str, params: serde_json::Value) -> Result<T, String>
@@ -526,32 +525,7 @@ impl PluginDriverSession {
         if let Some(logical) = &self.logical {
             return logical.invoke(method, params, timeout_duration).await;
         }
-        let _request = self.raw_requests.read().await;
-        self.invoke_raw(method, params, timeout_duration).await
-    }
-
-    /// Runs a probe only when it can claim the session immediately.
-    pub async fn invoke_if_idle<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<Option<T>, String> {
-        if let Some(logical) = &self.logical {
-            return logical.invoke_if_idle(method, params).await;
-        }
-        let Ok(_exclusive) = self.raw_requests.try_write() else { return Ok(None) };
-        if self.sidecar.has_pending_requests() {
-            return Ok(None);
-        }
-        self.invoke_raw(method, params, None).await.map(Some)
-    }
-
-    async fn invoke_raw<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        mut params: serde_json::Value,
-        timeout_duration: Option<Duration>,
-    ) -> Result<T, String> {
+        let mut params = params;
         let mut cancel = self.cancel_statement_on_drop(&mut params);
         let result = self.sidecar.invoke_with_timeout(method, params, Some(&self.driver_id), timeout_duration).await;
         if let Some(cancel) = cancel.as_mut() {

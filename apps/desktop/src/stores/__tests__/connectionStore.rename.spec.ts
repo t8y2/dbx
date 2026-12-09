@@ -72,7 +72,7 @@ describe("connectionStore quick rename", () => {
 
     await expect(store.renameConnection(connection.id, "  Reporting EU  ")).resolves.toBe(true);
 
-    expect(saveConnections).toHaveBeenCalledExactlyOnceWith([{ ...connection, name: "Reporting EU" }], [], expect.objectContaining({ conditions: expect.objectContaining({ updates: { [connection.id]: null } }) }));
+    expect(saveConnections).toHaveBeenCalledWith([{ ...connection, name: "Reporting EU" }]);
     expect(store.getConfig(connection.id)).toEqual({ ...connection, name: "Reporting EU" });
     expect(store.connectedIds.has(connection.id)).toBe(true);
     expect(store.activeConnectionId).toBe(connection.id);

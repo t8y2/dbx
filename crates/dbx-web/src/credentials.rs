@@ -72,7 +72,7 @@ fn restore_value(
     value: &mut Value,
     path: &str,
     saved: &HashMap<String, ConnectionConfig>,
-    used: &mut HashMap<String, Vec<String>>,
+    used: &mut Vec<String>,
 ) -> Result<(), AppError> {
     match value {
         Value::Object(fields) => {
@@ -116,7 +116,9 @@ fn restore_value(
                 .pointer(&original_path)
                 .cloned()
                 .ok_or_else(invalid)?;
-            used.entry(id).or_default().push(path.to_string());
+            if !used.contains(&id) {
+                used.push(id);
+            }
         }
         _ => {}
     }
@@ -165,8 +167,6 @@ fn credential_target(config: &ConnectionConfig) -> Value {
         "redis_database_aliases",
         "redis_key_templates",
         "redis_key_grouping",
-        "redis_password_provided",
-        "redis_sentinel_password_provided",
         "one_time",
         "save_password",
         "read_only",
@@ -176,11 +176,6 @@ fn credential_target(config: &ConnectionConfig) -> Value {
         "database_info",
     ] {
         fields.remove(key);
-    }
-    if config.db_type == dbx_core::models::connection::DatabaseType::Redis
-        && matches!(config.driver_profile.as_deref(), None | Some("" | "redis"))
-    {
-        fields.remove("driver_profile");
     }
     // URLs and scripts can redirect or disclose credentials, so changes to these
     // fields require new credentials rather than silently reusing saved secrets.
@@ -203,96 +198,14 @@ pub fn restore(
     config: ConnectionConfig,
     saved: &HashMap<String, ConnectionConfig>,
 ) -> Result<ConnectionConfig, AppError> {
-    restore_with_save_intent(config, saved, None, false, false).map(|(config, _)| config)
-}
-
-pub(crate) struct OracleModeChange {
-    original: [u8; 32],
-    tested: [u8; 32],
-    pub(crate) expires_at: std::time::Instant,
-}
-
-impl OracleModeChange {
-    pub(crate) fn new(original: &ConnectionConfig, tested: &ConnectionConfig) -> Self {
-        Self {
-            original: oracle_credential_snapshot(original),
-            tested: oracle_credential_snapshot(tested),
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(10 * 60),
-        }
-    }
-
-    pub(crate) fn matches(&self, original: &ConnectionConfig, restored: &ConnectionConfig) -> bool {
-        self.expires_at > std::time::Instant::now()
-            && self.original == oracle_credential_snapshot(original)
-            && self.tested == oracle_credential_snapshot(restored)
-    }
-}
-
-fn oracle_credential_snapshot(config: &ConnectionConfig) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let target = (
-        credential_target(config),
-        config.effective_database().unwrap_or(""),
-        &config.password,
-        &config.transport_layers,
-    );
-    Sha256::digest(serde_json::to_vec(&target).unwrap()).into()
-}
-
-pub(crate) fn has_own_saved_password_reference(config: &ConnectionConfig, saved: &ConnectionConfig) -> bool {
-    config.id == saved.id && config.password.starts_with(REFERENCE_PREFIX) && config.password == redact(saved).password
-}
-
-/// Only an explicit Save can use a validated Oracle test result to change the
-/// mode associated with this password reference.
-pub(crate) fn restore_for_save(
-    config: ConnectionConfig,
-    saved: &HashMap<String, ConnectionConfig>,
-    oracle_mode_change: Option<&OracleModeChange>,
-    preserve_current_oracle_mode: bool,
-) -> Result<(ConnectionConfig, Option<ConnectionConfig>), AppError> {
-    restore_with_save_intent(config, saved, oracle_mode_change, true, preserve_current_oracle_mode)
-}
-
-fn same_redis_group_targets(restored: &ConnectionConfig, original: &ConnectionConfig, paths: &[String]) -> bool {
-    use dbx_core::models::connection::DatabaseType;
-    if restored.db_type != DatabaseType::Redis
-        || original.db_type != DatabaseType::Redis
-        || restored.id != original.id
-        || paths.iter().any(|path| {
-            path != "/password" && path != "/redis_sentinel_password" && !path.starts_with("/transport_layers/")
-        })
-    {
-        return false;
-    }
-    let mut comparable = restored.clone();
-    if !paths.iter().any(|path| path == "/password") {
-        comparable.username.clone_from(&original.username);
-        comparable.redis_auth_mode = original.redis_auth_mode;
-    }
-    if !paths.iter().any(|path| path == "/redis_sentinel_password") {
-        comparable.redis_sentinel_username.clone_from(&original.redis_sentinel_username);
-        comparable.redis_sentinel_auth_mode = original.redis_sentinel_auth_mode;
-    }
-    credential_target(&comparable) == credential_target(original)
-}
-
-fn restore_with_save_intent(
-    config: ConnectionConfig,
-    saved: &HashMap<String, ConnectionConfig>,
-    oracle_mode_change: Option<&OracleModeChange>,
-    allow_redis_group_edit: bool,
-    preserve_current_oracle_mode: bool,
-) -> Result<(ConnectionConfig, Option<ConnectionConfig>), AppError> {
     let mut value = serde_json::to_value(&config).map_err(|e| AppError::from(e.to_string()))?;
     if !contains_reference(&value) {
-        return Ok((config, None));
+        return Ok(config);
     }
-    let mut used = HashMap::new();
+    let mut used = Vec::new();
     restore_value(&mut value, "", saved, &mut used)?;
     let mut restored: ConnectionConfig = serde_json::from_value(value).map_err(|e| AppError::from(e.to_string()))?;
-    let mut oracle_original = None;
-    for (id, paths) in used {
+    for id in used {
         if id.starts_with(TUNNEL_PROFILE_PREFIX) {
             let expected = &saved[&id].transport_layers[0];
             let mut original_value = serde_json::to_value(&config).unwrap();
@@ -305,45 +218,8 @@ fn restore_with_save_intent(
                     ));
                 }
             }
-        } else {
-            let original = &saved[&id];
-            if credential_target(&restored) == credential_target(original)
-                || (allow_redis_group_edit && same_redis_group_targets(&restored, original, &paths))
-            {
-                continue;
-            }
-            let mut source_mode = restored.clone();
-            source_mode.oracle_connection_type.clone_from(&original.oracle_connection_type);
-            if preserve_current_oracle_mode
-                && !config.one_time
-                && original.id == restored.id
-                && original.effective_database() == restored.effective_database()
-                && dbx_core::models::connection::OracleConnectVariant::from_config(
-                    original,
-                    original.effective_database().unwrap_or(""),
-                )
-                .is_some()
-                && dbx_core::models::connection::OracleConnectVariant::from_config(
-                    &restored,
-                    restored.effective_database().unwrap_or(""),
-                )
-                .is_some()
-                && credential_target(&source_mode) == credential_target(original)
-            {
-                restored.oracle_connection_type.clone_from(&original.oracle_connection_type);
-                continue;
-            }
-            if config.db_type == dbx_core::models::connection::DatabaseType::Oracle
-                && !config.one_time
-                && config.save_password
-                && has_own_saved_password_reference(&config, original)
-                && credential_target(&source_mode) == credential_target(original)
-                && oracle_mode_change.is_some_and(|proof| proof.matches(original, &restored))
-            {
-                oracle_original = Some(original.clone());
-            } else {
-                return Err(AppError::forbidden("Saved credentials cannot be used with a different connection target. Enter replacement credentials to change the target."));
-            }
+        } else if credential_target(&restored) != credential_target(&saved[&id]) {
+            return Err(AppError::forbidden("Saved credentials cannot be used with a different connection target. Enter replacement credentials to change the target."));
         }
     }
     if !config.save_password {
@@ -368,7 +244,7 @@ fn restore_with_save_intent(
             }
         }
     }
-    Ok((restored, oracle_original))
+    Ok(restored)
 }
 
 fn contains_tunnel_reference(value: &Value, id: &str) -> bool {
@@ -426,13 +302,6 @@ pub(crate) fn restore_tunnel_from_profiles(
 }
 
 impl WebState {
-    pub(crate) fn protect_connection_response(&self, mut response: ConnectionResponse) -> ConnectionResponse {
-        if !self.password_viewer_enabled {
-            response.config = redact(&response.config);
-        }
-        response
-    }
-
     pub fn connection_response(&self, config: ConnectionConfig) -> ConnectionResponse {
         let jdbc_dialect = jdbc_dialect_hint(&config);
         let response_config = if self.password_viewer_enabled { config } else { redact(&config) };
@@ -505,7 +374,6 @@ mod tests {
         self, ConnectRequest, McpAddConnectionRequest, McpDuplicateConnectionRequest, SaveConnectionsRequest,
     };
     use axum::{extract::State, http::HeaderMap, Json};
-    use dbx_core::models::connection::ConnectionSaveOptions;
     use std::sync::Arc;
 
     fn config() -> ConnectionConfig {
@@ -642,7 +510,6 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.iter().map(|response| response.config.clone()).collect(),
                 removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -655,7 +522,6 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.iter().map(|response| response.config.clone()).collect(),
                 removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -675,7 +541,6 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.into_iter().map(|response| response.config).collect(),
                 removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -714,11 +579,7 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest {
-                configs: vec![rename],
-                removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
-            }),
+            Json(SaveConnectionsRequest { configs: vec![rename], removed_ids: Vec::new() }),
         )
         .await
         .unwrap();
@@ -756,11 +617,7 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest {
-                configs: vec![changed_url],
-                removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
-            }),
+            Json(SaveConnectionsRequest { configs: vec![changed_url], removed_ids: Vec::new() }),
         )
         .await
         .unwrap();
@@ -785,11 +642,7 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest {
-                configs: vec![cleared_url],
-                removed_ids: Vec::new(),
-                options: ConnectionSaveOptions::default(),
-            }),
+            Json(SaveConnectionsRequest { configs: vec![cleared_url], removed_ids: Vec::new() }),
         )
         .await
         .unwrap();
@@ -858,14 +711,14 @@ mod tests {
         let browser = redact(&original);
         let _ = connection::test_connection(
             State(state.clone()),
-            Json(ConnectRequest { config: browser.clone(), client_attempt: None, web_attempt: None }),
+            Json(ConnectRequest { config: browser.clone(), client_attempt: None }),
         )
         .await
         .unwrap();
         let _ = connection::connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: browser.clone(), client_attempt: None, web_attempt: None }),
+            Json(ConnectRequest { config: browser.clone(), client_attempt: None }),
         )
         .await
         .unwrap();
@@ -876,7 +729,7 @@ mod tests {
         let _ = connection::connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: draft, client_attempt: None, web_attempt: None }),
+            Json(ConnectRequest { config: draft, client_attempt: None }),
         )
         .await
         .unwrap();

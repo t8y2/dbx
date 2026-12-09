@@ -2217,34 +2217,6 @@ async fn do_execute_typed(
     options: QueryExecutionOptions,
     transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
 ) -> Result<db::QueryResult, QueryExecutionError> {
-    do_execute_typed_with_pool(
-        state,
-        pool_key,
-        mysql_dialect,
-        database,
-        sql,
-        schema,
-        cancel_token,
-        options,
-        transaction_outcome,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn do_execute_typed_with_pool(
-    state: &AppState,
-    pool_key: &str,
-    mysql_dialect: db::mysql::MySqlQueryDialect,
-    database: Option<&str>,
-    sql: &str,
-    schema: Option<&str>,
-    cancel_token: Option<CancellationToken>,
-    options: QueryExecutionOptions,
-    transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
-    pinned_pool: Option<PoolKind>,
-) -> Result<db::QueryResult, QueryExecutionError> {
     crate::sql_diagnostics::debug_sql("do_execute", sql);
     if let Some(execution_id) = options.execution_id.as_deref() {
         state.running_queries.set_pool_key(execution_id, pool_key.to_string());
@@ -2270,10 +2242,7 @@ async fn do_execute_typed_with_pool(
     check_read_only_for_connection(state, pool_key, sql).await?;
     let operation_budget = operation_budget_for_pool_key(state, pool_key, query_timeout).await;
     let mysql_catalog_dialect = connection_mysql_catalog_dialect_for_pool_key(state, pool_key).await;
-    let pool = match pinned_pool {
-        Some(pool) => pool,
-        None => state.pool_handle(pool_key).await.ok_or("Connection not found")?,
-    };
+    let pool = state.pool_handle(pool_key).await.ok_or("Connection not found")?;
     // Everything the driver dispatch does for this statement — pool checkout,
     // schema/search_path setup, the statement, and the post-statement cleanup —
     // is what the user actually waited for. Report that span instead of the
@@ -4442,53 +4411,6 @@ pub async fn execute_multi_core_with_options_for_client_and_progress(
     )
     .await
     .map_err(QueryExecutionError::into_legacy_string)
-}
-
-/// Executes a self-password change on its original, already published session.
-#[allow(clippy::too_many_arguments)]
-pub async fn execute_prepared_password_change(
-    state: &AppState,
-    connection_id: &str,
-    owner: &str,
-    desktop: bool,
-    receipt: uuid::Uuid,
-    sql: &str,
-    cancel_token: Option<CancellationToken>,
-    options: QueryExecutionOptions,
-) -> Result<Vec<ExecuteMultiResult>, QueryExecutionError> {
-    let durable_io = state.persisted_connection_io.lock().await;
-    let _mutation = state.lock_connection_mutation(connection_id).await;
-    if is_canceled(&cancel_token) {
-        return Err(pre_dispatch_canceled_query_execution_error());
-    }
-    let db_type = connection_statement_split_database_type(state, connection_id).await;
-    let plan = query_execution_plan_with_compatibility(sql, db_type, false, None);
-    let [statement] = plan.statements.as_slice() else {
-        return Err("A prepared password change must contain exactly one SQL statement".into());
-    };
-    let mut words = statement.split_whitespace();
-    if !words.next().is_some_and(|word| word.eq_ignore_ascii_case("alter"))
-        || !words.next().is_some_and(|word| word.eq_ignore_ascii_case("user") || word.eq_ignore_ascii_case("role"))
-    {
-        return Err("The prepared execution is for a password change".into());
-    }
-    let (key, pool) = state.admit_prepared_password_change(connection_id, owner, desktop, receipt).await?;
-    let dialect = connection_mysql_query_dialect(state, connection_id).await;
-    drop(durable_io);
-    let result = do_execute_typed_with_pool(
-        state,
-        &key,
-        dialect,
-        None,
-        statement,
-        None,
-        cancel_token,
-        options,
-        &mut None,
-        Some(pool),
-    )
-    .await;
-    single_statement_multi_result(result, false, None)
 }
 
 /// Executes a SQL batch without erasing structured query errors at transport boundaries.
@@ -10725,10 +10647,6 @@ for line in sys.stdin:
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -14274,10 +14192,6 @@ done
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -15215,6 +15129,7 @@ for line in sys.stdin:
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         }
     }

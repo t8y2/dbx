@@ -620,14 +620,9 @@ function parseJdbcSqlServerUrl(source: string): ParsedConnectionUrl | null {
 }
 
 function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
-  const prefix = source.match(/^jdbc:oracle:(thin|oci8):@(.*)$/i);
-  if (!prefix) return null;
-  const address = prefix[2];
-  const profile = SCHEME_PROFILES.oracle;
-  const oci = prefix[1].toLowerCase() === "oci8";
-  const driverProfile = oci ? "oci" : profile.profile;
-  const driverLabel = oci ? "Oracle (OCI)" : profile.label;
-  if (/^\s*\(.+\)\s*$/.test(address)) {
+  const descriptorMatch = source.match(/^jdbc:oracle:thin:@\s*\((.+)\)\s*$/i);
+  if (descriptorMatch) {
+    const profile = SCHEME_PROFILES.oracle;
     const host = oracleDescriptorValue(source, "HOST");
     const port = oracleDescriptorValue(source, "PORT");
     const serviceName = oracleDescriptorValue(source, "SERVICE_NAME");
@@ -635,8 +630,8 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     if (!host) return null;
     return {
       dbType: profile.type,
-      driverProfile,
-      driverLabel,
+      driverProfile: profile.profile,
+      driverLabel: profile.label,
       host,
       port: port ? Number(port) : profile.defaultPort,
       username: "",
@@ -649,31 +644,31 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     };
   }
 
-  const serviceMatch = address.match(/^(\/\/)?([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/);
+  const serviceMatch = source.match(/^jdbc:oracle:thin:@\/\/([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/i);
   if (serviceMatch) {
-    const [, standardService, host, port, database, query] = serviceMatch;
+    const profile = SCHEME_PROFILES.oracle;
     return {
       dbType: profile.type,
-      driverProfile,
-      driverLabel,
-      host,
-      port: port ? Number(port) : profile.defaultPort,
+      driverProfile: profile.profile,
+      driverLabel: profile.label,
+      host: serviceMatch[1],
+      port: serviceMatch[2] ? Number(serviceMatch[2]) : profile.defaultPort,
       username: "",
       password: "",
-      database: decodeUrlPart(database),
-      urlParams: query || "",
+      database: decodeUrlPart(serviceMatch[3]),
+      urlParams: serviceMatch[4] || "",
       ssl: false,
       oracleConnectionType: "service_name",
-      ...(standardService ? {} : { connectionString: source }),
     };
   }
 
-  const sidMatch = address.match(/^([^:/?#]+)(?::(\d+))?:([^/?]+)(?:\?(.*))?$/);
+  const sidMatch = source.match(/^jdbc:oracle:thin:@([^:/?#]+)(?::(\d+))?:([^?]+)(?:\?(.*))?$/i);
   if (sidMatch) {
+    const profile = SCHEME_PROFILES.oracle;
     return {
       dbType: profile.type,
-      driverProfile,
-      driverLabel,
+      driverProfile: profile.profile,
+      driverLabel: profile.label,
       host: sidMatch[1],
       port: sidMatch[2] ? Number(sidMatch[2]) : profile.defaultPort,
       username: "",

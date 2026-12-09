@@ -39,10 +39,6 @@ describe("connectionStore SQL Server legacy compatibility", () => {
     vi.unstubAllGlobals();
     installLocalStorage();
     setActivePinia(createPinia());
-    let attempt = 0;
-    vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: vi.fn(async (command: string) => (command === "reserve_connection_attempt" ? ++attempt : undefined)),
-    }));
   });
 
   it("migrates historical disabled-encryption configs and installs the legacy component", async () => {

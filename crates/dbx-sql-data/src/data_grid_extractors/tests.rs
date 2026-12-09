@@ -226,6 +226,49 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
 }
 
 #[test]
+fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
+    use crate::data_grid_sql::DataGridCopyInsertMode;
+
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::SqlDeletesInserts] {
+        for insert_mode in [DataGridCopyInsertMode::Merged, DataGridCopyInsertMode::RowByRow] {
+            for row_count in [1, 2] {
+                let mut request = request(extractor);
+                request.database_type = Some(DatabaseType::SapHana);
+                request.table_meta = Some(DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("APP".to_string()),
+                    table_name: "users".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: None,
+                });
+                request.rows = vec![vec![json!(1), json!("O'Reilly, 中文")], vec![json!(2), Value::Null]];
+                request.rows.truncate(row_count);
+                request.options.sql.insert_mode = insert_mode;
+
+                let expected = match (extractor, row_count) {
+                    (DataGridExtractorId::SqlInserts, 1) => {
+                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    (DataGridExtractorId::SqlInserts, _) => {
+                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                    (_, 1) => {
+                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    _ => {
+                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \"APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                };
+                let result = extract_data_grid_selection(request).expect("HANA SQL extraction");
+                assert_eq!(result.text, expected, "{extractor:?}, {insert_mode:?}, {row_count} rows");
+                assert_eq!(result.row_count, row_count);
+            }
+        }
+    }
+}
+
+#[test]
 fn sql_insert_portable_options_keep_insert_modes_and_type_fallbacks() {
     for insert_mode in
         [crate::data_grid_sql::DataGridCopyInsertMode::Merged, crate::data_grid_sql::DataGridCopyInsertMode::RowByRow]

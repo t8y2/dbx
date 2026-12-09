@@ -277,7 +277,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.blockDdlExecution",
     descriptionKey: "settings.blockDdlExecutionDescription",
     targetId: "editor-block-ddl-execution",
-    keywordKeys: ["settings.dangerousOperationProtection", "settings.blockDdlExecutionScopeHint"],
+    keywordKeys: ["settings.confirmDangerousSqlExecution", "settings.blockDdlExecutionScopeHint"],
     keywordTexts: ["DDL", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME"],
   },
   { id: "editor-continue-batch-on-error", category: "editor", titleKey: "settings.continueOnErrorOnBatch", descriptionKey: "settings.continueOnErrorOnBatchDescription", targetId: "editor" },

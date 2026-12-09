@@ -218,11 +218,23 @@ export function containsDdlStatement(sql: string, databaseType?: DatabaseType | 
 }
 
 /**
- * Evaluates both client-side dangerous-operation guardrails in one place so interactive
- * DDL blocking takes precedence over dangerous-operation confirmation when enabled.
+ * Interactive DDL blocking is a nested sub-option of the dangerous-operation guardrail,
+ * so it only takes effect while the parent dangerous-operation toggle is enabled.
+ */
+export function isInteractiveDdlBlockingEnabled(confirmDangerousSqlExecution: boolean, blockDdlExecution: boolean): boolean {
+  return confirmDangerousSqlExecution === true && blockDdlExecution === true;
+}
+
+/**
+ * Evaluates both client-side dangerous-operation guardrails in one place so disabling the
+ * parent dangerous-operation toggle turns off both confirmation and interactive DDL blocking,
+ * and interactive DDL blocking takes precedence over dangerous-operation confirmation when enabled.
  */
 export function evaluateSqlDangerGuard(sql: string, options: SqlDangerGuardOptions): SqlDangerGuardDecision {
-  if (options.blockDdlExecution) {
+  if (!options.confirmDangerousSqlExecution) {
+    return { action: "allow" };
+  }
+  if (isInteractiveDdlBlockingEnabled(options.confirmDangerousSqlExecution, options.blockDdlExecution)) {
     const ddlAssessment = detectBlockedDdl(sql, options.databaseType);
     if (ddlAssessment.blocked && ddlAssessment.firstOperation) {
       return {
@@ -232,7 +244,7 @@ export function evaluateSqlDangerGuard(sql: string, options: SqlDangerGuardOptio
       };
     }
   }
-  if (options.confirmDangerousSqlExecution && options.isDangerousSql(sql, options.databaseType)) {
+  if (options.isDangerousSql(sql, options.databaseType)) {
     return { action: "confirm" };
   }
   return { action: "allow" };

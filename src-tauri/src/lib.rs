@@ -21,6 +21,8 @@ mod startup_recovery;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
+mod webview2_location;
+#[cfg(target_os = "windows")]
 mod webview2_preflight;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;

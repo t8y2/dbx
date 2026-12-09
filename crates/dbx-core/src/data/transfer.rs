@@ -2,7 +2,7 @@ pub use dbx_sql::value_literals::quote_string_literal;
 pub use dbx_sql::value_literals::{
     format_ch_array_element, format_ch_array_sql_literal, format_pg_array_element, format_pg_array_sql_literal,
     format_postgres_vector_element, format_postgres_vector_sql_literal, is_postgres_vector_type,
-    quote_postgres_string_literal,
+    quote_postgres_string_literal, recover_string_literal,
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
@@ -24,6 +24,7 @@ mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mysql_local_copy;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -219,7 +220,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris => 1,
+            DatabaseType::Iris | DatabaseType::Oscar => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });
@@ -3172,6 +3173,7 @@ fn keeps_backslash_literal(target_db: &DatabaseType) -> bool {
         DatabaseType::Oracle
             | DatabaseType::OceanbaseOracle
             | DatabaseType::Dameng
+            | DatabaseType::Oscar
             | DatabaseType::Xugu
             | DatabaseType::Sqlite
             | DatabaseType::Rqlite
@@ -3257,8 +3259,10 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        return trimmed.to_string();
+    // Quoted metadata: keep complete literals, recover the closing quote of a
+    // truncated one so the rendered statement never leaves a literal open.
+    if trimmed.starts_with('\'') {
+        return recover_string_literal(trimmed);
     }
     if is_mysql_numeric_base_type(data_type) && looks_like_numeric_literal(trimmed) {
         return trimmed.to_string();
@@ -6366,7 +6370,7 @@ fn generate_upsert_typed_for_transfer(
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {
     match (db_type, mode) {
-        (DatabaseType::Iris, _) => 1,
+        (DatabaseType::Iris | DatabaseType::Oscar, _) => 1,
         (DatabaseType::SqlServer, TransferMode::Append | TransferMode::Overwrite) => MAX_SQLSERVER_INSERT_ROWS,
         (
             DatabaseType::Hive
@@ -7455,7 +7459,7 @@ pub(crate) fn generate_insert_typed_sql_batches_from_value_rows_with_options(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -7658,7 +7662,7 @@ fn generate_insert_sql_batches_from_value_rows(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -12777,18 +12781,12 @@ where
                 }
 
                 if request.mode == TransferMode::Overwrite {
-                    let full_table = qualified_table(
+                    let truncate_sql = transfer_clear_table_sql(
                         &target_table,
                         &request.target_schema,
                         target_db_type,
                         request.target_catalog.as_deref(),
                     );
-                    let truncate_sql = match target_db_type {
-                        DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb => {
-                            format!("DELETE FROM {full_table}")
-                        }
-                        _ => format!("TRUNCATE TABLE {full_table}"),
-                    };
                     execute_on_pool(state, target_pool_key, &truncate_sql)
                         .await
                         .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
@@ -14405,6 +14403,49 @@ where
             terminal: false,
         });
         return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+    }
+
+    if mysql_local_copy::is_candidate(
+        request,
+        *source_db_type,
+        *target_db_type,
+        target_table_preexisting,
+        table_filter.is_some(),
+        &col_names,
+    ) {
+        let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+            .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
+            .unwrap_or(false);
+        if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
+            state,
+            request,
+            source_pool_key,
+            target_pool_key,
+            table,
+            &target_table,
+            &col_names,
+            &primary_key_columns,
+            skip_foreign_key_checks,
+        ))
+        .await?
+        {
+            log::info!("[transfer] {table}: MySQL server-side copy moved {copied} rows");
+            progress_callback(TransferProgress {
+                oracle_package_approval: None,
+                oracle_package_preflight: None,
+                oracle_routine_operation: None,
+                transfer_id: request.transfer_id.clone(),
+                table: table.to_string(),
+                table_index,
+                total_tables,
+                rows_transferred: copied,
+                total_rows,
+                status: TransferStatus::Running,
+                error: None,
+                terminal: false,
+            });
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
     }
 
     // COPY fast path: PG-family append/overwrite transfers stream the whole
@@ -19395,6 +19436,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
         // A string column whose default merely looks like a bit literal is still a string.
         assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+        // #16581: a lone quote is an empty-string default that lost its terminator.
+        assert_eq!(format_mysql_default_literal("'", "varchar(8)"), "''");
+        assert_eq!(format_mysql_default_literal("'abc", "varchar(8)"), "'abc'");
 
         let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
         assert_eq!(
@@ -25393,6 +25437,41 @@ SELECT 1 FROM dual"#
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("tinyint(1)")), "1");
         assert_eq!(escape_value_typed(&serde_json::json!(false), &DatabaseType::Mysql, Some("tinyint(1)")), "0");
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("bit(1)")), "b'1'");
+    }
+
+    #[test]
+    fn oscar_keeps_literal_backslashes_and_single_row_insert_batches() {
+        assert_eq!(
+            escape_value_typed(&serde_json::json!(r"C:\tmp\o'clock"), &DatabaseType::Oscar, None),
+            r"'C:\tmp\o''clock'"
+        );
+        assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Oscar, Some("BOOLEAN")), "TRUE");
+        assert_eq!(SqlBatchLimits::for_database(&DatabaseType::Oscar, 500).max_rows, 1);
+        assert!(!supports_primary_key_upsert(&DatabaseType::Oscar));
+
+        let rows = ["(1, 'Ada')".to_string(), "(2, 'Grace')".to_string()];
+        let limits = SqlBatchLimits { max_rows: 500, target_sql_bytes: 64 * 1024, hard_sql_bytes: None };
+        let batches = generate_insert_sql_batches_from_value_rows(
+            &["ID".to_string(), "NAME".to_string()],
+            &rows,
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            None,
+            limits,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(), 1),
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(), 1),
+            ]
+        );
     }
 
     #[test]

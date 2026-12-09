@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -9,7 +8,6 @@ import { meilisearchManagementRu } from "./meilisearchManagement";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ru },
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",
@@ -45,11 +43,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "Результат выполнения не подтверждён. Дальнейшие операции недоступны.",
-    },
     compile: {
-      preparationUnavailable: "Не удалось подтвердить отладочную информацию. Проверьте объект и права чтения отладочных метаданных.",
       title: "Сведения об отладке",
       preview: "Предварительный просмотр компиляции для отладки",
       ready: "Доступно",
@@ -72,7 +66,6 @@ export default withEnglishFallback({
       noAutoStart: "Проверьте обновленные параметры и запустите отладку отдельно.",
       readbackIncomplete: "Результат DDL сохранен, но считывание выполнено не полностью. Не выполняйте компиляцию повторно для восстановления этого результата.",
       readOriginal: "Прочитать исходный результат",
-      onStart: "Начало отладки может сначала скомпилировать подпрограммы. Компиляция может выполнить неявную фиксацию и повлиять на других вызывающих.",
     },
     results: {
       open: "Просмотр результата",
@@ -162,9 +155,6 @@ export default withEnglishFallback({
       unsupported: "Этот сервер не поддерживает отладку PL/SQL.",
       invalidObject: "Объект недействителен. Проверьте ошибки компиляции или скомпилируйте его явно.",
       anonymousTitle: "Анонимный блок",
-      editorDeclaration: "Выберите имя в объявлении процедуры или функции. Для члена пакета выберите объявление уровня пакета.",
-      editorContextChanged: "Содержимое редактора не соответствует исходному объекту. Откройте исходный код объекта заново.",
-      finishCurrent: "Сначала завершите или восстановите текущий сеанс отладки.",
       anonymousInvalid: "Это не анонимный блок: текст должен начинаться с DECLARE, BEGIN или <<метка>>.",
       anonymousEmpty: "Нечего отлаживать: выберите анонимный блок или напишите его в редакторе.",
     },
@@ -192,13 +182,10 @@ export default withEnglishFallback({
       textValue: "Значение",
       defaultValue: "Использовать значение по умолчанию",
       metadataUnavailable: "Нет подтверждённой исполняемой сигнатуры. Обновите предварительный просмотр или проверьте объект и ошибки.",
-      executionHelp: "Программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксации, выполненные самой программой, или автономные транзакции; при потере управляющего соединения выполнение может продолжиться.",
       riskAcknowledgement: "Я понимаю, что программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксацию, выполненную самой программой, и автономные транзакции; при потере управляющего соединения программа может продолжить выполнение.",
       recover: "Восстановить исходный сеанс",
     },
     breakpoints: {
-      sourceChanged: "Исходный код изменился",
-      confirmOriginalLine: "Исходный код изменился. Восстановить точку останова на исходной строке {line}?",
       object: "Объект",
       line: "Строка",
       actions: "Действия",
@@ -957,7 +944,6 @@ export default withEnglishFallback({
     saveSql: "Сохранить в библиотеку SQL",
     saveRoutineToDatabase: "Сохранить в базу данных",
     saveSqlFile: "Сохранить в исходный файл",
-    saveRoutineToFile: "Сохранить в файл",
     openSql: "Открыть файл SQL",
     exPasteSqlInCondition: "ExPaste: вставить как условие IN",
     theme: "Тема",
@@ -2571,6 +2557,7 @@ export default withEnglishFallback({
       addSnippet: "Добавить сниппет",
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
       compareWithClipboard: "Сравнить с буфером обмена",
+      executeAllWithoutTimeout: "Выполнить все (на этот раз без клиентского тайм-аута)",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",
@@ -2658,6 +2645,7 @@ export default withEnglishFallback({
       copied: "Скопировано",
       clipboardEmpty: "Буфер обмена пуст.",
     },
+    scriptExecutionNoTimeout: "Выполнение скрипта началось, клиентский тайм-аут не задан; при необходимости нажмите «Стоп», чтобы отменить",
   },
   tabs: {
     sql: "SQL",
@@ -3460,6 +3448,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " ещё +{count}",
     columnVisibility: "Столбцы",
     autoFitColumnWidths: "Подогнать столбцы по содержимому",
+    applyWidthToMatchingColumns: "Применить к подходящим столбцам",
     autoFitColumnWidthsHint: "Подбирает ширину каждого видимого столбца по его содержимому. После этого границу столбца всё ещё можно перетаскивать.",
     clearRememberedColumnWidths: "Очистить сохраненную ширину столбцов",
     clearRememberedColumnWidthsHint: "Сбросить ручные изменения и вернуть автоматический расчет ширины столбцов.",
@@ -5220,6 +5209,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "Открыть группу в новом окне",
     moveTabGroupToAnotherWindow: "Переместить группу в другое окно",
     consolidateWorkspaceWindows: "Объединить все дополнительные окна",
+    renameWorkspaceWindow: "Переименовать окно: {name}",
+    workspaceWindowName: "Имя окна",
     mainWindow: "Главное окно",
     detachedWindow: "Окно {number}",
     setTabSuffix: "Задать суффикс вкладки",
@@ -5251,6 +5242,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Копировать расширенную информацию",
     name: "Имя",
     fullPath: "Полный путь",
+    copyConnectionId: "ID подключения",
     copyQualifiedName: "Копировать полное имя",
     copyQualifiedNameSameConnection: "Выберите объекты одного подключения, чтобы скопировать полные имена.",
     copyQualifiedNameUnavailable: "Не удалось определить полное имя для {name}.",
@@ -5666,6 +5658,9 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "Копировать DDL без начального значения AUTO_INCREMENT",
     closeTabsAbove: "Закрыть вкладки выше",
     closeTabsBelow: "Закрыть вкладки ниже",
+    dropDatabaseCloseConnections: "Удалить, принудительно закрыв существующие подключения",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
   },
   visibleDatabases: {
     title: "Видимые базы данных",
@@ -8872,6 +8867,7 @@ export default withEnglishFallback({
     copyOptions: "Параметры копирования",
     copyKeyName: "Копировать имя ключа",
     copyKeyPath: "Копировать путь ключа",
+    searchKeyPrefix: "Искать по этому префиксу ключа",
     deleteGroupKeys: "Удалить загруженные ключи",
     copied: "Скопировано",
     copyInsertStatement: "Копировать INSERT-инструкцию",
@@ -10252,6 +10248,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "Создать",
     newDatabaseCreated: "Создана база данных «{name}»",
     newDatabaseFailed: "Не удалось создать базу данных: {message}",
+    mysqlDisableAutocommit: "Отключить автокоммит",
+    mysqlDisableAutocommitHint: "Ускоряет массовую запись. После завершения выполнения DBX фиксирует незафиксированные изменения. DDL и COMMIT в файле по-прежнему могут выполнить фиксацию досрочно.",
   },
   sqlFileTree: {
     moveDockLeft: "Переместить панель SQL-файлов влево",
@@ -10894,6 +10892,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Стандартный",
     sqlFormatterIndentStyleTabularLeft: "Табличный слева",
     sqlFormatterIndentStyleTabularRight: "Табличный справа",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Табличный справа (первое ключевое слово)",
     sqlFormatterLayoutStyle: "Стиль разметки",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Классический",
@@ -12018,6 +12017,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Открыть выбор схемы",
     shortcutNavigateTabHistoryBack: "Назад по навигации",
     shortcutTabSwitcher: "Переключатель вкладок (удерживайте, чтобы показать, отпустите, чтобы переключиться)",
+    shortcutTabSwitcherReverseHint: "В обратном порядке: {shortcut}",
     shortcutNavigateTabHistoryForward: "Вперёд по навигации",
     shortcutSwitchToPreviousTab: "Переключиться на предыдущую вкладку",
     shortcutSwitchToNextTab: "Переключиться на следующую вкладку",
@@ -12899,6 +12899,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "Показывает users 1, users 2… Номер сохраняется за вкладкой до её закрытия, даже если другие повторяющиеся вкладки закрыли раньше.",
     duplicateTabTitleModeConnection: "Имя объекта + имя подключения",
     duplicateTabTitleModeConnectionDescription: "Показывает users prod-db, users staging-db… Возврат к номерам, если повторяющиеся вкладки относятся к одному подключению или заголовок уже содержит его имя.",
+    connectionTabTitleFormat: "Формат заголовка вкладки подключения",
+    connectionTabTitleFormatDescription: "Выберите формат отображения имени подключения во вкладках базы данных, чтобы различать подключения с одинаковым именем и разными пользователями.",
+    connectionTabTitleFormatConnection: "Имя подключения",
+    connectionTabTitleFormatConnectionDescription: "Отображает только имя подключения, например order-db (по умолчанию).",
+    connectionTabTitleFormatUserAtConnection: "Пользователь{'@'}Имя подключения",
+    connectionTabTitleFormatUserAtConnectionDescription: "Отображает пользователь{'@'}подключение, например dev{'@'}order-db. Подключения без имени пользователя (например, SQLite) автоматически возвращаются к имени подключения.",
     shortcutConvertSelectionToDelimited: "Преобразовать выделение в список с разделителями",
     shortcutSelectNextGridColumn: "Выбрать следующий столбец данных таблицы",
     shortcutSelectPreviousGridColumn: "Выбрать предыдущий столбец данных таблицы",
@@ -13100,6 +13106,7 @@ export default withEnglishFallback({
     includeStructure: "Структура таблиц (DDL)",
     includeCreateDatabase: "Включить создание базы данных (CREATE DATABASE / USE)",
     dropTableIfExists: "Добавлять DROP TABLE IF EXISTS перед DDL",
+    dropTableIfExistsWithoutObjects: "Если в целевой базе есть зависимое представление, не включённое в экспорт, восстановление остановится и сохранит существующие объекты.",
     omitAutoIncrement: "Пропускать AUTO_INCREMENT (для скриптов чистой установки)",
     omitDatabaseQualifier: "Опускать префикс БД в именах таблиц",
     preserveOriginalLanguage: "Сохранять исходный язык в SQL (декодировать escape-последовательности \\uXXXX)",

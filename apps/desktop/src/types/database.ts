@@ -2014,6 +2014,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];
@@ -2930,7 +2932,6 @@ export interface QueryTab {
     | "processlist"
     | "sqlserver-trace"
     | "pl-debug"
-    | "pl-routine"
     | "mysql-dashboard"
     | "postgres-dashboard"
     | "xugu-dashboard"
@@ -2939,7 +2940,6 @@ export interface QueryTab {
     | "plugin-workbench"
     | "plugin-filesystem"
     | "database-search";
-  routineExecutionTarget?: { connectionId: string; database: string; schema?: string | null; objectType: string; objectName: string; packageName?: string | null };
   pluginWorkbench?: {
     /** Host command that created this tab; distinct commands can share a workbench. */
     commandId?: string;
@@ -3055,11 +3055,9 @@ export interface QueryTab {
    * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
    * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
    */
-  objectSourceEditorRevision?: number;
   objectSourceCompileErrors?: {
     name: string;
     objectType: ObjectSourceKind;
-    editorRevision?: number;
     messages: { attribute: string; line: number; position: number; text: string }[];
   };
   /**

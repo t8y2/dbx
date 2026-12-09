@@ -287,6 +287,7 @@ import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -1770,6 +1771,12 @@ function selectTableRangeFromAnchor(row: ObjectBrowserRow) {
   setSelectedTableIds(new Set(objectBrowserTableSelectionRange(filteredRows.value, anchorId, row.id)));
 }
 
+function onObjectRowMousedown(event: MouseEvent) {
+  // macOS WebKit moves focus to the row / tab panel on a trigger press and the
+  // resulting focus-outside dismisses the picker the click just opened (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
+}
+
 function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
   const hadPendingArrow = pendingArrowTable.value !== null;
   clearArrowSyncTimer();
@@ -2939,31 +2946,8 @@ async function openNewQuery(row: ObjectBrowserRow, forceNew = false) {
   );
 }
 
-let routineOpen: object | undefined;
-async function openProcedureExecution(row: ObjectBrowserRow) {
-  const opening = {};
-  routineOpen = opening;
-  const connectionId = props.connection.id;
-  const database = props.database;
-  const schema = row.schema || selectedSchema.value;
-  const current = () => routineOpen === opening && props.connection.id === connectionId && props.database === database && (row.schema || selectedSchema.value) === schema;
-  if ((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci" && ["PROCEDURE", "FUNCTION"].includes(row.type)) {
-    try {
-      const supported = await api.plRoutineSupports(connectionId, database);
-      if (!current()) return;
-      if (supported) {
-        queryStore.openRoutineExecution({ connectionId, database, schema, objectType: row.type, objectName: row.name });
-        return;
-      }
-    } catch (error) {
-      if (current()) toast(String(error));
-      return;
-    }
-  }
-  if (row.type !== "PROCEDURE") {
-    toast(t("routineExecution.signatureUnavailable"));
-    return;
-  }
+function openProcedureExecution(row: ObjectBrowserRow) {
+  if (row.type !== "PROCEDURE") return;
   procedureExecutionTarget.value = row;
   showProcedureExecutionConfirm.value = true;
 }
@@ -7107,9 +7091,7 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           },
         ]
       : []),
-    ...(item.type === "PROCEDURE" || (["oracle", "oceanbase-oracle"].includes(effectiveDatabaseType.value) && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci")
-      ? [{ label: t(item.type === "FUNCTION" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }]
-      : []),
+    ...(item.type === "PROCEDURE" ? [{ label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
@@ -7823,7 +7805,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </div>
           <RecycleScroller
             ref="listScrollerRef"
-            class="object-browser-scroller min-h-0 flex-1"
+            class="object-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
             :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }"
             :items="filteredRows"
             :item-size="34"
@@ -7842,6 +7824,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     'hover:bg-accent/40': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                   }"
                   :style="{ gridTemplateColumns, boxShadow: (sidePanelRow?.id === item.id || selectedRowId === item.id) && !selectedTableIds.has(item.id) ? 'inset 3px 0 0 var(--primary)' : undefined }"
+                  @mousedown="onObjectRowMousedown"
                   @click="onRowClick(item, $event)"
                   @contextmenu="onContextMenu"
                 >
@@ -8003,7 +7986,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </RecycleScroller>
         </div>
         <div v-else ref="gridContainerRef" class="object-browser-grid-wrapper min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
-          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
+          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller dbx-workspace-scrollbar h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
             <template #default="{ item: row, active }">
               <div class="object-browser-grid-row" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP}px`, height: `${objectGridRowHeight - (isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP)}px` }">
                 <CustomContextMenu v-for="item in row.cards" :key="item.id" :items="() => getObjectBrowserMenuItems(item)" v-slot="{ onContextMenu, isOpen }">
@@ -8833,47 +8816,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 </template>
 
 <style scoped>
-.object-browser-table {
-  scrollbar-width: thin;
-}
-
 .object-browser-scroller {
   will-change: scroll-position;
   contain: content;
   overflow-x: auto;
-}
-
-/* Keep the horizontal track discoverable when the platform uses overlay
-   scrollbars, while leaving the native vertical scrollbar in place. */
-.object-browser-scroller::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.object-browser-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.object-browser-scroller::-webkit-scrollbar-thumb {
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: rgba(82, 82, 82, 0.28);
-  background: color-mix(in oklch, var(--foreground) 28%, transparent);
-  background-clip: padding-box;
-}
-
-.object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  border: 0;
-  background: rgba(82, 82, 82, 0.45);
-  background: color-mix(in oklch, var(--foreground) 45%, transparent);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.28);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.45);
 }
 
 /* The scroller itself stays viewport-width so its vertical scrollbar remains
@@ -8887,14 +8833,9 @@ html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-t
   contain: layout style paint;
 }
 
-.object-browser-grid-wrapper {
-  scrollbar-width: thin;
-}
-
 .object-browser-grid-scroller {
   will-change: scroll-position;
   contain: content;
-  scrollbar-width: thin;
 }
 
 .object-browser-grid-scroller :deep(.vue-recycle-scroller__item-view) {

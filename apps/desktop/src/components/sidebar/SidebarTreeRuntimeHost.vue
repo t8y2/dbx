@@ -109,6 +109,7 @@ import * as api from "@/lib/backend/api";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
 import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { canTreeNodeExpand, canTreeNodePin, canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
@@ -235,6 +236,7 @@ import {
   buildMysqlAutoIncrementSql,
   kingbaseDuplicateStructureTransaction,
   MYSQL_TABLE_MAINTENANCE_OPERATIONS,
+  supportsDropDatabaseCloseConnections,
   supportsDropTableCascade,
   supportsTruncateTableCascade,
   supportsMysqlAutoIncrement as connectionSupportsMysqlAutoIncrement,
@@ -392,6 +394,7 @@ import {
   batchTruncatePreviewSql,
   batchTruncateCascade,
   dropDatabasePreviewSql,
+  dropDatabaseCloseExistingConnections,
   dropSchemaPreviewSql,
   showDuplicateDialog,
   duplicateTableName,
@@ -607,6 +610,7 @@ const emit = defineEmits<{
   "search-toggle": [node: TreeNode];
   "context-menu": [event: MouseEvent, node: TreeNode, items: ContextMenuItem[]];
   "open-ddl": [node: TreeNode];
+  "open-database-ddl": [node: TreeNode];
   "peek-structure": [node: TreeNode];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
@@ -2961,6 +2965,16 @@ async function openDdl() {
   emit("open-ddl", targets[0]!);
 }
 
+const canViewDatabaseDdl = computed(() => {
+  const node = activeNode.value;
+  if (node.type !== "database" || !node.database || !node.connectionId) return false;
+  return supportsShowCreateDatabase(connectionStore.getConfig(node.connectionId));
+});
+
+function openDatabaseDdl() {
+  if (canViewDatabaseDdl.value) emit("open-database-ddl", activeNode.value);
+}
+
 async function openDdlForSelection(node: TreeNode, selectedNodeIds: readonly string[]): Promise<boolean> {
   if (node.type !== "table" && node.type !== "view" && node.type !== "materialized_view") return false;
   activateRuntimeNode(node);
@@ -3143,6 +3157,66 @@ function copyNameMenuItem(): ContextMenuItem {
     };
   }
   return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
+}
+
+function selectedConnectionCopyTargets(): TreeNode[] {
+  // Multi-select parity with delete/move/duplicate: all selected rows must be connections.
+  return selectedConnectionClipboardTargets(activeNode.value, selectedTreeNodesInVisibleOrder());
+}
+
+function connectionGroupNamePath(connectionId: string): string[] {
+  return connectionStore.connectionGroupPaths.get(connectionId) ?? [];
+}
+
+function connectionFullPathText(node: TreeNode): string {
+  // Sidebar path convention is " / " (AppSidebar group titles, connectionGroupOptions).
+  const connectionId = node.connectionId;
+  const name = (connectionId ? connectionStore.getConfig(connectionId)?.name?.trim() : "") || copyNameForTreeNode(node);
+  return connectionId ? [...connectionGroupNamePath(connectionId), name].join(" / ") : name;
+}
+
+async function copyConnectionFullPath() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  try {
+    await copyToClipboard(nodes.map(connectionFullPathText).join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+async function copyConnectionId() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  const ids = nodes.map((node) => node.connectionId).filter((id): id is string => !!id);
+  if (ids.length === 0) return;
+  try {
+    await copyToClipboard(ids.join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+/** Connection rows copy an unambiguous identifier: name, group path + name, or the MCP connection id. */
+function connectionCopyNameMenuItem(): ContextMenuItem {
+  const node = activeNode.value;
+  if (!node.connectionId) return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
+  const targets = selectedConnectionCopyTargets();
+  const candidates: TreeNode[] = targets.length > 0 ? targets : [node];
+  const grouped = candidates.some((target) => !!target.connectionId && connectionGroupNamePath(target.connectionId).length > 0);
+  return {
+    sidebarActionId: "contextMenu.copyName",
+    label: t("contextMenu.copyName"),
+    icon: Copy,
+    children: [
+      // The parent is a submenu trigger, so the Mod+C hint must live on the real copy entry.
+      { sidebarActionId: "contextMenu.name", label: t("contextMenu.name"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value },
+      ...(grouped ? [{ sidebarActionId: "contextMenu.fullPath", label: t("contextMenu.fullPath"), action: copyConnectionFullPath, icon: Copy }] : []),
+      { sidebarActionId: "contextMenu.copyConnectionId", label: t("contextMenu.copyConnectionId"), action: copyConnectionId, icon: Copy },
+    ],
+  };
 }
 
 const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionUrlCopyFormat, string> = {
@@ -3470,43 +3544,9 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
   emit("open-object-source", sourceNode, initialEditing, initialSection);
 }
 
-let routineOpen: object | undefined;
-async function openProcedureExecution() {
+function openProcedureExecution() {
   const node = activeNode.value;
-  if (!["procedure", "function"].includes(node.type) || !node.connectionId || !node.database) return;
-  const opening = {};
-  routineOpen = opening;
-  const current = () => routineOpen === opening && activeNode.value === node;
-  const target = {
-    connectionId: node.connectionId,
-    database: node.database,
-    schema: node.schema,
-    objectType: node.type === "procedure" ? "PROCEDURE" : "FUNCTION",
-    objectName: node.objectName || node.label,
-    packageName: node.parentType === "package" ? node.parentName : undefined,
-  };
-  if ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(target.connectionId)?.driver_profile ?? "").trim().toLowerCase() !== "oci") {
-    try {
-      const supported = await api.plRoutineSupports(target.connectionId, target.database);
-      if (!current()) return;
-      if (supported) {
-        queryStore.openRoutineExecution(target);
-        return;
-      }
-    } catch (error) {
-      if (current()) toast(String(error));
-      return;
-    }
-  }
-  if (node.parentType === "package") {
-    const qualifiedName = [target.schema, target.packageName, target.objectName].filter(Boolean).join(".");
-    toast(`${t("common.unsupported")} (${qualifiedName})`);
-    return;
-  }
-  if (node.type !== "procedure") {
-    toast(t("routineExecution.signatureUnavailable"));
-    return;
-  }
+  if (node.type !== "procedure" || !node.connectionId || !node.database) return;
   emit("open-procedure", node);
 }
 
@@ -5793,6 +5833,7 @@ async function refreshDropDatabasePreviewSql() {
     databaseType: currentDatabaseType(),
     name: node.label,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+    closeExistingConnections: dropDatabaseCloseExistingConnections.value,
   }).catch(() => "");
 }
 
@@ -6457,6 +6498,7 @@ function createDatabaseAuthorizationScopeLabel(scope: AuthorizationStepResult["s
 }
 
 function dropDatabase() {
+  dropDatabaseCloseExistingConnections.value = supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value));
   void refreshDropDatabasePreviewSql();
   dropDatabaseLoading.value = false;
   showDropDatabaseConfirm.value = true;
@@ -6478,14 +6520,19 @@ async function confirmDropDatabase() {
   dropDatabaseLoading.value = true;
   try {
     await connectionStore.ensureConnected(connectionId);
+    const closeExistingConnections = dropDatabaseCloseExistingConnections.value && supportsDropDatabaseCloseConnections(databaseTypeForNode(node));
     const sql =
       dropDatabasePreviewSql.value ||
       (await buildDropDatabaseSql({
         databaseType: databaseTypeForNode(node),
         name: node.label,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+        closeExistingConnections,
       }));
-    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: "" });
+    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
+      database: "",
+      beforeExecute: closeExistingConnections ? () => connectionStore.closeDatabaseConnection(connectionId, node.label) : undefined,
+    });
     if (!executed) return;
     connectionStore.updateDatabaseVGroupMember(node);
     toast(t("contextMenu.dropDatabaseSuccess", { name: node.label }), 3000);
@@ -7486,6 +7533,17 @@ routeDangerDialog(showDropDatabaseConfirm, () =>
     get sql() {
       return dropDatabasePreviewSql.value;
     },
+    option: supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value))
+      ? {
+          checked: dropDatabaseCloseExistingConnections.value,
+          label: t("contextMenu.dropDatabaseCloseConnections"),
+          hint: t("contextMenu.dropDatabaseCloseConnectionsHint"),
+          async onChange(checked) {
+            dropDatabaseCloseExistingConnections.value = checked;
+            await refreshDropDatabasePreviewSql();
+          },
+        }
+      : undefined,
     confirmLabel: t("contextMenu.dropDatabase"),
     get loading() {
       return dropDatabaseLoading.value;
@@ -8075,7 +8133,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
       items.push({ sidebarActionId: "plDebug.recovery", label: t("plDebug.recovery.title"), action: () => openPlDebugRecovery(node.connectionId!), icon: RefreshCw });
     }
     items.push({ label: "", separator: true });
-    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push(connectionCopyNameMenuItem());
     const connectionUrlCopyMenu = connectionUrlCopyMenuItem();
     if (connectionUrlCopyMenu) items.push(connectionUrlCopyMenu);
     items.push({ label: "", separator: true });
@@ -8404,6 +8462,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     const profileWorkspace = node.type === "database" && node.connectionId ? driverProfileDatabaseWorkspace(connectionStore.getConfig(node.connectionId)?.driver_profile) : undefined;
     if (profileWorkspace?.entryScopes.includes("database")) {
       items.push({ label: t(profileWorkspace.menuLabelKey), action: openProfileDatabaseWorkspace, icon: GitBranch });
+    }
+    if (canViewDatabaseDdl.value) {
+      items.push({ sidebarActionId: "contextMenu.viewDdl", label: t("contextMenu.viewDdl"), action: openDatabaseDdl, icon: FileCode });
     }
     if (node.type === "database" && currentDatabaseType() !== "cloudflare-d1") {
       if (!isNodeDefaultDatabase.value) {
@@ -9214,8 +9275,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         icon: Play,
       });
     }
-    if ((node.type === "procedure" && !isPackageMember) || ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(node.connectionId ?? "")?.driver_profile ?? "").trim().toLowerCase() !== "oci")) {
-      items.push({ label: t(node.type === "function" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
+    if (node.type === "procedure" && !isPackageMember) {
+      items.push({ label: t("contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
     }
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });

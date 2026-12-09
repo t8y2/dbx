@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { oraclePackageMemberEntries, type OraclePackageMemberEntry } from "@/lib/sql/oraclePackageMembers";
 
-const props = defineProps<{ source: string; canExecuteProcedure?: boolean; canExecuteFunction?: boolean }>();
+const props = defineProps<{ source: string; canExecuteProcedure?: boolean }>();
 const emit = defineEmits<{ navigate: [offset: number]; executeProcedure: [member: OraclePackageMemberEntry] }>();
 const { t } = useI18n();
 const listId = useId();
@@ -22,10 +22,10 @@ function navigate(offset: number) {
 }
 
 function procedureItems(member: OraclePackageMemberEntry): ContextMenuItem[] {
-  if (!(member.isFunction ? props.canExecuteFunction : props.canExecuteProcedure) || editorSource.value !== settledSource.value) return [];
+  if (!props.canExecuteProcedure || member.isFunction || editorSource.value !== settledSource.value) return [];
   return [
     {
-      label: t(member.isFunction ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"),
+      label: t("contextMenu.executeProcedure"),
       icon: Play,
       action: () => {
         if (editorSource.value === settledSource.value && members.value.includes(member)) emit("executeProcedure", member);

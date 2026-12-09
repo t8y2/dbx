@@ -93,17 +93,11 @@ vi.mock("@/components/common/ProductionContextBadge.vue", () => ({
 
 const clipboard = vi.hoisted(() => ({ copy: vi.fn() }));
 vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: clipboard.copy }));
-const savedSql = vi.hoisted(() => ({ exportFile: vi.fn() }));
-vi.mock("@/lib/savedSql/savedSqlExport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/savedSql/savedSqlExport")>()),
-  exportSavedSqlFileContent: savedSql.exportFile,
-}));
 
 import { useToast } from "@/composables/useToast";
 import EditorToolbar from "../EditorToolbar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { savedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { resolveExecutableSql, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import { EditorView } from "@codemirror/view";
@@ -120,7 +114,6 @@ describe("EditorToolbar mount contract", () => {
 
   beforeEach(() => {
     clipboard.copy.mockReset().mockResolvedValue(undefined);
-    savedSql.exportFile.mockReset().mockResolvedValue("saved");
     document.body.innerHTML = "";
     pinia = createPinia();
     setActivePinia(pinia);
@@ -206,78 +199,6 @@ describe("EditorToolbar mount contract", () => {
     expect(host.querySelector('[aria-label="toolbar.saveRoutineToDatabase"]')).toBeNull();
     app.unmount();
     host.remove();
-  });
-
-  it.each([
-    ["PROCEDURE", "demo.sql"],
-    ["FUNCTION", "demo.sql"],
-    ["PACKAGE", "demo.sql"],
-    ["PACKAGE_BODY", "demo.body.sql"],
-  ])("exports the current %s source draft without saving to the database", async (objectType, expectedName) => {
-    const sql = "-- unsaved draft\nBEGIN NULL; END;\n";
-    const tab = reactive({
-      id: "routine",
-      title: "demo",
-      connectionId: "oracle",
-      database: "DB",
-      sql: "original SQL",
-      mode: "query",
-      objectSource: { objectType, schema: "APP", name: "demo", sourceSql: "original SQL" },
-      sourceLoad: null as null | object,
-    });
-    const onSaveRoutineToDatabase = vi.fn();
-    const onSaveSql = vi.fn();
-    const host = createHost();
-    const app = createApp({
-      render: () =>
-        h(EditorToolbar, {
-          activeTab: tab as never,
-          activeConnection: { id: "oracle", name: "Test", db_type: "oracle" } as never,
-          hasExecutableSql: false,
-          executableSqlMayContainDml: false,
-          sqlKeywordCase: "preserve",
-          databaseRequiredSignal: 0,
-          autoCommit: true,
-          onSaveRoutineToDatabase,
-          onSaveSql,
-        }),
-    });
-    app.use(pinia).use(i18n).mount(host);
-    const button = () => host.querySelector<HTMLButtonElement>('[aria-label="toolbar.saveRoutineToFile"]');
-    try {
-      tab.sql = sql;
-      await nextTick();
-      expect(button()?.textContent?.trim()).toBe("");
-      button()!.click();
-      await vi.waitFor(() => expect(savedSql.exportFile).toHaveBeenCalledTimes(1));
-      const [content, name] = savedSql.exportFile.mock.calls[0]!;
-      expect(content).toBe(sql);
-      expect(savedSqlExportFileName(name)).toBe(expectedName);
-      expect(onSaveRoutineToDatabase).not.toHaveBeenCalled();
-      expect(onSaveSql).not.toHaveBeenCalled();
-      if (objectType === "PACKAGE_BODY") {
-        useToast().toast("previous notice");
-        savedSql.exportFile.mockResolvedValueOnce("cancelled");
-        button()!.click();
-        await nextTick();
-        expect(useToast().message.value).toBe("previous notice");
-
-        savedSql.exportFile.mockRejectedValueOnce(new Error("The selected path is unavailable"));
-        button()!.click();
-        await vi.waitFor(() => expect(useToast().message.value).toBe("sqlLibrary.exportFailed"));
-        expect(tab.sql).toBe(sql);
-      }
-      tab.sourceLoad = {};
-      await nextTick();
-      expect(button()?.disabled).toBe(true);
-      tab.sourceLoad = null;
-      tab.sql = "   ";
-      await nextTick();
-      expect(button()?.disabled).toBe(true);
-    } finally {
-      app.unmount();
-      host.remove();
-    }
   });
 
   it("emits toolbarExecute instead of execute when the run button is clicked", async () => {

@@ -8,14 +8,13 @@ package com.dbx.agent;
  * a routine inside a package (still {@code PROCEDURE}/{@code FUNCTION}, with
  * {@code packageName} on the start request) and an anonymous block
  * ({@code ANONYMOUS}), whose breakpoint is bound to the running debuggee
- * rather than to a stored object. {@code breakpointNumber} is supplied only
- * after native registration is confirmed. A deferred intent retains its
- * {@code registrationId} without inventing a native number.
+ * rather than to a stored object. {@code breakpointNumber} is assigned by
+ * {@code DBMS_DEBUG} when the breakpoint is created and is echoed back for
+ * later removal.
  */
 public class PlDebugBreakpoint {
     private String owner;
     private String name;
-    private String program;
     private Integer line;
     private Integer breakpointNumber;
     private String kind;
@@ -46,9 +45,6 @@ public class PlDebugBreakpoint {
     private String condition;
     private String message;
     private Long hits;
-    private String registrationState;
-    private Boolean pendingMutable;
-    private Integer nativeFailure;
 
     public PlDebugBreakpoint() {
     }
@@ -56,14 +52,6 @@ public class PlDebugBreakpoint {
     public Boolean getLocalActive() { return localActive; }
 
     public void setLocalActive(Boolean localActive) { this.localActive = localActive; }
-    public String getProgram() { return program; }
-    public void setProgram(String program) { this.program = program; }
-    public String getRegistrationState() { return registrationState; }
-    public void setRegistrationState(String state) { this.registrationState = state; }
-    public Boolean getPendingMutable() { return pendingMutable; }
-    public void setPendingMutable(Boolean mutable) { this.pendingMutable = mutable; }
-    public Integer getNativeFailure() { return nativeFailure; }
-    public void setNativeFailure(Integer failure) { this.nativeFailure = failure; }
 
     public String getOwner() {
         return owner;

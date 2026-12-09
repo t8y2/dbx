@@ -16,18 +16,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{auth, error::AppError, state::WebState};
-use dbx_core::query::pl_routine::{self, PlRoutineCancelScope, PlRoutineRequest, PlRoutineResultPage};
 
 pub fn router() -> Router<Arc<WebState>> {
     Router::new()
-        .route("/pl-routine/supports", post(routine_supports))
-        .route("/pl-routine/inspect", post(routine_inspect))
-        .route("/pl-routine/bootstrap", post(bootstrap))
-        .route("/pl-routine/execute", post(routine_execute))
-        .route("/pl-routine/status", post(routine_status))
-        .route("/pl-routine/cancel", post(routine_cancel))
-        .route("/pl-routine/result-page", post(routine_result_page))
-        .route("/pl-routine/release-results", post(routine_release))
         .route("/pl-debug/bootstrap", post(bootstrap))
         .route("/pl-debug/inspect", post(inspect))
         .route("/pl-debug/compile", post(compile))
@@ -39,119 +30,6 @@ pub fn router() -> Router<Arc<WebState>> {
         .route("/pl-debug/operation", post(operation))
         .route("/pl-debug/operate", post(operate))
         .route("/pl-debug/read", post(read))
-        .route("/pl-debug/discard-results", post(discard_results))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RoutineSupport {
-    connection_id: String,
-    database: String,
-}
-
-async fn routine_supports(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<RoutineSupport>,
-) -> Result<Json<bool>, AppError> {
-    access(&state, &headers).await?;
-    Ok(Json(pl_routine::supports(&state.app, &request.connection_id, &request.database).await?))
-}
-
-async fn routine_inspect(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<PlRoutineRequest>,
-) -> Result<Json<Value>, AppError> {
-    access(&state, &headers).await?;
-    ensure_web_routine_session(&request)?;
-    let result = pl_routine::inspect(&state.app, request).await;
-    let sessions = state.sessions.read().await;
-    validated_access(&sessions, &headers)?;
-    Ok(Json(result?))
-}
-
-async fn routine_execute(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<PlRoutineRequest>,
-) -> Result<Json<Value>, AppError> {
-    let sessions = state.sessions.read().await;
-    let owner = validated_access(&sessions, &headers).map_err(|mut error| {
-        error.error = Box::new(dbx_core::backend_error::BackendError::from_rejected_before_dispatch(&error.message));
-        error
-    })?;
-    ensure_web_routine_session(&request)?;
-    let submission = pl_routine::submit(state.app.clone(), &owner, request).map_err(|error| *error)?;
-    drop(sessions);
-    let result = submission.wait().await;
-    let sessions = state.sessions.read().await;
-    validated_access(&sessions, &headers)?;
-    Ok(Json(result?))
-}
-
-fn ensure_web_routine_session(request: &PlRoutineRequest) -> Result<(), AppError> {
-    if request.txn_session_id.is_some() || request.client_session_id.starts_with("manual-txn-") {
-        return Err(AppError::from(dbx_core::backend_error::BackendError::from_rejected_before_dispatch(
-            "Manual transactions for routine execution are only available in the desktop app",
-        )));
-    }
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RoutineRef {
-    connection_id: String,
-    execution_id: String,
-}
-
-async fn routine_status(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<RoutineRef>,
-) -> Result<Json<Value>, AppError> {
-    let owner = access(&state, &headers).await?;
-    Ok(Json(pl_routine::status(&state.app, &owner, &request.connection_id, &request.execution_id)?))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RoutineCancel {
-    connection_id: String,
-    execution_id: String,
-    scope: PlRoutineCancelScope,
-}
-
-async fn routine_cancel(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<RoutineCancel>,
-) -> Result<Json<bool>, AppError> {
-    let sessions = state.sessions.read().await;
-    let owner = validated_access(&sessions, &headers)?;
-    if request.scope.txn_session_id.is_some() || request.scope.client_session_id.starts_with("manual-txn-") {
-        return Ok(Json(false));
-    }
-    Ok(Json(pl_routine::cancel(&state.app, &owner, &request.connection_id, &request.execution_id, &request.scope)))
-}
-async fn routine_result_page(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<PlRoutineResultPage>,
-) -> Result<Json<Value>, AppError> {
-    let owner = access(&state, &headers).await?;
-    Ok(Json(pl_routine::result_page(&state.app, &owner, &request)?))
-}
-
-async fn routine_release(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<RoutineRef>,
-) -> Result<Json<()>, AppError> {
-    let owner = access(&state, &headers).await?;
-    pl_routine::release(&state.app, &owner, &request.connection_id, &request.execution_id)?;
-    Ok(Json(()))
 }
 
 async fn access(state: &WebState, headers: &HeaderMap) -> Result<PlDebugAccess, AppError> {
@@ -351,24 +229,6 @@ async fn read(
     Ok(Json(pl_debug::pl_debug_read_core(&state.app, &owner, request).await?))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DiscardResultsRequest {
-    reference: PlDebugSessionRef,
-    generation: u64,
-}
-
-async fn discard_results(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(request): Json<DiscardResultsRequest>,
-) -> Result<Json<()>, AppError> {
-    let sessions = state.sessions.read().await;
-    let owner = validated_access(&sessions, &headers)?;
-    pl_debug::pl_debug_discard_results_core(&state.app, &owner, &request.reference, request.generation)?;
-    Ok(Json(()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,149 +296,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordinary_http_cancel_accepts_the_same_scope_before_execute_arrives() {
-        let (_directory, _state, routes) = fixture(true).await;
-        let bootstrap = routes.post("/pl-routine/bootstrap", None, json!({})).await;
-        let cookie = bootstrap.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
-        let cancelled = routes.post("/pl-routine/cancel", Some(cookie),
-            json!({"connectionId":"missing","executionId":"early","scope":{"database":"APP","clientSessionId":"ordinary-tab"}})
-        ).await;
-        assert_eq!(cancelled.status(), StatusCode::OK);
-        assert_eq!(cancelled.json::<Value>().await.unwrap(), json!(true));
-        let executed = routes
-            .post(
-                "/pl-routine/execute",
-                Some(cookie),
-                json!({
-                    "connectionId":"missing","database":"APP","clientSessionId":"ordinary-tab","executionId":"early",
-                    "target":{"objectType":"PROCEDURE","objectName":"P"}
-                }),
-            )
-            .await;
-        assert_eq!(executed.status(), StatusCode::OK);
-        let snapshot: Value = executed.json().await.unwrap();
-        assert_eq!(snapshot["executionOutcome"], "not_started");
-        assert!(snapshot["executionError"].as_str().unwrap().to_lowercase().contains("cancel"));
-    }
-
-    #[tokio::test]
-    async fn ordinary_http_registration_allows_logout_to_revoke_a_call_before_dispatch() {
-        let (_directory, state, routes) = fixture(true).await;
-        configure_agent(&state, &routes).await;
-        state.sessions.write().await.extend(["first".to_owned(), "second".to_owned()]);
-        let body = json!({
-            "connectionId":"conn","database":"APP","clientSessionId":"ordinary-tab","executionId":"before-logout",
-            "target":{"objectType":"PROCEDURE","objectName":"P"}
-        });
-        let owner = PlDebugAccess::web("first".into()).unwrap();
-        let configs = state.app.configs.write().await;
-        let execution = routes.post("/pl-routine/execute", Some("dbx_session=first"), body.clone());
-        let revoke = async {
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                loop {
-                    if let Ok(snapshot) = pl_routine::status(&state.app, &owner, "conn", "before-logout") {
-                        assert_eq!(snapshot["state"], "running");
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            let logout = routes.post("/auth/logout", Some("dbx_session=first"), json!({}));
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(3), logout).await.unwrap().status(),
-                StatusCode::OK
-            );
-            drop(configs);
-        };
-        let (response, ()) = tokio::join!(execution, revoke);
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let snapshot = pl_routine::status(&state.app, &owner, "conn", "before-logout").unwrap();
-        assert_eq!(snapshot["executionOutcome"], "not_started");
-        assert!(snapshot["executionError"].as_str().unwrap().to_lowercase().contains("cancel"));
-        assert_eq!(events(&state, "pl_routine_execute"), 0);
-
-        let replay = routes.post("/pl-routine/execute", Some("dbx_session=first"), body.clone()).await;
-        assert_eq!(replay.status(), StatusCode::FORBIDDEN);
-        let neighbor = routes.post("/pl-routine/execute", Some("dbx_session=second"), body).await;
-        assert_eq!(neighbor.json::<Value>().await.unwrap()["executionOutcome"], "succeeded");
-        assert_eq!(events(&state, "pl_routine_execute"), 1);
-    }
-
-    #[tokio::test]
-    async fn ordinary_http_logout_rechecks_before_returning_held_signatures_or_diagnostics() {
-        for (operation, method) in [("inspect", "pl_routine_inspect"), ("execute", "pl_routine_execute")] {
-            let (_directory, state, routes) = fixture(true).await;
-            configure_agent(&state, &routes).await;
-            state.sessions.write().await.extend(["first".to_owned(), "second".to_owned()]);
-            let driver = state.app.agent_manager.driver_dir("oracle");
-            std::fs::write(driver.join(format!("delay-ordinary-{operation}")), "hold").unwrap();
-            let path = format!("/pl-routine/{operation}");
-            let request = json!({
-                "connectionId":"conn","database":"APP","clientSessionId":"ordinary-tab",
-                "executionId":"held-ordinary",
-                "target":{"objectType":"PROCEDURE","objectName":"P"}
-            });
-            let operation_request = routes.post(&path, Some("dbx_session=first"), request.clone());
-            let revoke = async {
-                wait_events(&state, method, 1).await;
-                let logout = routes.post("/auth/logout", Some("dbx_session=first"), json!({}));
-                assert_eq!(
-                    tokio::time::timeout(std::time::Duration::from_secs(3), logout).await.unwrap().status(),
-                    StatusCode::OK,
-                );
-                std::fs::write(driver.join(format!("ordinary-{operation}-gate")), "release").unwrap();
-            };
-            let (denied, ()) = tokio::join!(operation_request, revoke);
-            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-            let denied = denied.json::<Value>().await.unwrap();
-            assert!(!denied.to_string().contains("private ordinary"));
-            assert_ne!(denied["operationOutcome"], "not_started");
-            assert_eq!(events(&state, method), 1);
-
-            let allowed = routes.post(&path, Some("dbx_session=second"), request).await;
-            assert_eq!(allowed.status(), StatusCode::OK);
-            assert!(allowed.text().await.unwrap().contains("private ordinary"));
-            assert_eq!(events(&state, method), 2);
-        }
-    }
-
-    #[tokio::test]
-    async fn ordinary_admission_errors_keep_not_started_at_the_http_boundary() {
-        let (_directory, _state, routes) = fixture(true).await;
-        let bootstrap = routes.post("/pl-routine/bootstrap", None, json!({})).await;
-        let cookie = bootstrap.headers()["set-cookie"].to_str().unwrap().to_string();
-        let cookie = cookie.split(';').next().unwrap();
-        let body = json!({"connectionId":"missing","database":"APP","clientSessionId":"ordinary-tab","executionId":"unregistered","target":{"objectType":"ANONYMOUS","objectName":"P"}});
-        let response = routes.post("/pl-routine/execute", Some(cookie), body.clone()).await;
-        assert!(response.status().is_server_error());
-        let error: Value = response.json().await.unwrap();
-        assert_eq!(error["version"], 1);
-        assert_eq!(error["operationOutcome"], "not_started");
-        let status = routes
-            .post("/pl-routine/status", Some(cookie), json!({"connectionId":"missing","executionId":"unregistered"}))
-            .await;
-        assert!(status.status().is_server_error());
-        let response = routes.post("/pl-routine/execute", None, body).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(response.json::<Value>().await.unwrap()["operationOutcome"], "not_started");
-        let response = routes.post("/pl-routine/execute", Some(cookie), json!({"connectionId":"missing","database":"APP","clientSessionId":"ordinary-tab","executionId":"registered","target":{"objectType":"PROCEDURE","objectName":"P"}})).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let snapshot: Value = response.json().await.unwrap();
-        assert_eq!(snapshot["executionOutcome"], "not_started");
-        assert_eq!(snapshot["state"], "ended");
-        let released = routes
-            .post(
-                "/pl-routine/release-results",
-                Some(cookie),
-                json!({"connectionId":"missing","executionId":"registered"}),
-            )
-            .await;
-        assert_eq!(released.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
     async fn password_disabled_bootstrap_issues_and_reuses_a_server_browser_token() {
         let (_directory, state, routes) = fixture(true).await;
         let first = routes.post("/pl-debug/bootstrap", Some("dbx_session=untrusted"), serde_json::json!({})).await;
@@ -639,7 +356,7 @@ def event(method):
 print(json.dumps({'ready':True}),flush=True)
 for line in sys.stdin:
     req=json.loads(line); method=req['method']; event(method)
-    if method=='handshake': result={'protocolVersion':2,'agentProtocolVersion':2,'capabilities':['multi_session','structured_error_v1','pl_routine_inspect_v1','pl_routine_execute_v2'],'plDebug':{'contractVersion':1,'helperObjects':False}}
+    if method=='handshake': result={'protocolVersion':2,'agentProtocolVersion':2,'capabilities':['multi_session','structured_error_v1'],'plDebug':{'contractVersion':1,'helperObjects':False}}
     elif method=='open_session':
         scope={'anonymous-secret':'default','first-secret':'first','second-secret':'second'}.get(req['params'].get('password'),'wrong')
         event('credential_'+scope); result={'ok':True}
@@ -654,14 +371,6 @@ for line in sys.stdin:
         result=compile_receipt
     elif method=='pl_debug_compile_status': result=compile_receipt
     elif method=='close_session': result={'ok':True}
-    elif method=='pl_routine_inspect':
-        while (root/'delay-ordinary-inspect').exists() and not (root/'ordinary-inspect-gate').exists(): time.sleep(0.01)
-        result={'state':'available','candidates':[],'message':'private ordinary signature'}
-    elif method=='pl_routine_execute':
-        while (root/'delay-ordinary-execute').exists() and not (root/'ordinary-execute-gate').exists(): time.sleep(0.01)
-        result={'executionOutcome':'succeeded','executionStopped':True,'resourcesReleased':True}
-        if (root/'delay-ordinary-execute').exists(): result.update(executionOutcome='failed',executionError='private ordinary diagnostic')
-    elif method=='pl_routine_cancel': result={'routineExecutionId':req['params']['routineExecutionId'],'requested':True}
     elif method=='pl_debug_start': snapshot['debugId']=req['params']['operationId']; result=snapshot
     elif method=='pl_debug_close':
         while (root/'delay-close').exists() and not (root/'close-gate').exists(): time.sleep(0.01)
@@ -1739,7 +1448,6 @@ for line in sys.stdin:
                 ("status", serde_json::json!({"reference":reference,"refresh":true})),
                 ("heartbeat", reference.clone()),
                 ("operation", serde_json::json!({"reference":reference,"operationId":"start-first"})),
-                ("discard-results", serde_json::json!({"reference":reference,"generation":1})),
                 (
                     "read",
                     serde_json::json!({"serverEpoch":reference["serverEpoch"],"sessionId":reference["sessionId"],

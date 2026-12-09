@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -66,7 +65,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.fr },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -845,7 +843,6 @@ export default withEnglishFallback({
     hidePreviewSql: "Masquer l'aperçu SQL",
     saveSql: "Enregistrer dans la bibliothèque SQL",
     saveSqlFile: "Enregistrer dans le fichier d'origine",
-    saveRoutineToFile: "Enregistrer dans un fichier",
     openSql: "Ouvrir un fichier SQL",
     exPasteSqlInCondition: "ExPaste : coller comme condition IN",
     theme: "Thème",
@@ -2515,6 +2512,7 @@ export default withEnglishFallback({
       compareWithClipboard: "Comparer avec le presse-papiers",
       copyCurrentStatement: "Copier la commande actuelle",
       executeScriptFromHere: "Exécuter le script à partir d'ici",
+      executeAllWithoutTimeout: "Exécuter tout (aucune limite de temps côté client pour cette exécution)",
     },
     delimitedList: {
       title: "Convertir en liste délimitée",
@@ -2602,6 +2600,7 @@ export default withEnglishFallback({
       saved: 'Extrait "{label}" ajouté',
     },
     writeTimeoutDetached: "Toujours en cours après {seconds} s. La commande continue sur le serveur et son résultat est inconnu — vérifiez les données avant de réessayer. Rien n'a été annulé.",
+    scriptExecutionNoTimeout: "Le script a commencé à s'exécuter ; le client n'applique aucun délai d'expiration. Cliquez sur « Arrêter » pour annuler si nécessaire",
   },
   tabs: {
     sql: "SQL",
@@ -3281,6 +3280,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} de plus",
     columnVisibility: "Colonnes",
     autoFitColumnWidths: "Ajuster les colonnes au contenu",
+    applyWidthToMatchingColumns: "Appliquer aux colonnes correspondantes",
     autoFitColumnWidthsHint: "Dimensionne chaque colonne visible selon ce que ses cellules affichent. Vous pouvez ensuite encore faire glisser la bordure d'une colonne.",
     columnVisibilityHint: "Au moins une colonne reste visible.",
     columnReorderHint: "Faites glisser pour réorganiser les colonnes.",
@@ -5099,6 +5099,8 @@ export default withEnglishFallback({
     x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
+    renameWorkspaceWindow: "Renommer la fenêtre : {name}",
+    workspaceWindowName: "Nom de la fenêtre",
     customizeCellMenu: "Personnaliser le menu des cellules…",
     customizeCellMenuTitle: "Personnaliser le menu des cellules",
     customizeTabMenu: "Personnaliser le menu des onglets…",
@@ -5208,6 +5210,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Copier les infos avancées",
     name: "Nom",
     fullPath: "Chemin complet",
+    copyConnectionId: "ID de connexion",
     copyFinalProxyPort: "Copier le port final du proxy",
     finalProxyPortCopied: "Port final du proxy {port} copié",
     copyConnectionInfo: "Copier les infos de connexion",
@@ -5642,6 +5645,9 @@ export default withEnglishFallback({
     createCollectionNamePlaceholder: "Nom de la collection",
     createCollectionSuccess: 'Collection "{name}" créée',
     objectMutationRefreshFailed: "La modification a été appliquée, mais l'actualisation de la barre latérale a échoué : {message}",
+    dropDatabaseCloseConnections: "Supprimer après avoir fermé de force les connexions existantes",
+    dropDatabaseCloseConnectionsHint:
+      "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
   },
   visibleDatabases: {
     title: "Bases de données visibles",
@@ -7969,6 +7975,7 @@ export default withEnglishFallback({
     copyOptions: "Options de copie",
     copyKeyName: "Copier le nom de la clé",
     copyKeyPath: "Copier le chemin de la clé",
+    searchKeyPrefix: "Rechercher ce préfixe de clé",
     deleteGroupKeys: "Supprimer les clés chargées",
     copied: "Copié",
     copyInsertStatement: "Copier l'instruction INSERT",
@@ -9276,6 +9283,8 @@ export default withEnglishFallback({
     schema: "Schéma",
     schemaDefault: "Défaut de la connexion",
     schemaPlaceholder: "Sélectionner un schéma",
+    mysqlDisableAutocommit: "Désactiver la validation automatique",
+    mysqlDisableAutocommitHint: "Accélère les écritures massives. Une fois l'exécution terminée, DBX valide les modifications non encore validées. Les DDL et COMMIT présents dans le fichier peuvent encore être validés prématurément.",
   },
   sqlFileTree: {
     folderNameInvalid: "Saisissez un seul nom de dossier, pas un chemin.",
@@ -9937,6 +9946,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Standard",
     sqlFormatterIndentStyleTabularLeft: "Tabulaire à gauche",
     sqlFormatterIndentStyleTabularRight: "Tabulaire à droite",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabulaire à droite (premier mot-clé)",
     sqlFormatterLayoutStyle: "Style de mise en page",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classique",
@@ -10937,6 +10947,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Ouvrir le sélecteur de schéma",
     shortcutNavigateTabHistoryBack: "Naviguer en arrière",
     shortcutTabSwitcher: "Sélecteur d’onglets (maintenir pour afficher, relâcher pour basculer)",
+    shortcutTabSwitcherReverseHint: "Sens inverse : {shortcut}",
     shortcutNavigateTabHistoryForward: "Naviguer en avant",
     shortcutSwitchToPreviousTab: "Basculer vers l’onglet précédent",
     shortcutSwitchToNextTab: "Basculer vers l’onglet suivant",
@@ -11510,6 +11521,12 @@ export default withEnglishFallback({
     duplicateTabTitleMode: "Titres des onglets en double",
     duplicateTabTitleModeConnection: "Nom de l’objet + nom de la connexion",
     duplicateTabTitleModeConnectionDescription: "Affiche users prod-db, users staging-db ... Recours aux numéros lorsque les onglets en double appartiennent à la même connexion ou que le titre contient déjà le nom de la connexion.",
+    connectionTabTitleFormat: "Format du titre des onglets de connexion",
+    connectionTabTitleFormatDescription: "Choisissez comment afficher le nom de connexion dans les onglets de base de données pour distinguer les connexions portant le même nom avec des utilisateurs différents.",
+    connectionTabTitleFormatConnection: "Nom de la connexion",
+    connectionTabTitleFormatConnectionDescription: "Affiche uniquement le nom de la connexion, par exemple order-db (par défaut).",
+    connectionTabTitleFormatUserAtConnection: "Utilisateur{'@'}Nom de la connexion",
+    connectionTabTitleFormatUserAtConnectionDescription: "Affiche utilisateur{'@'}connexion, par exemple dev{'@'}order-db. Les connexions sans nom d’utilisateur (comme SQLite) reviennent au nom de la connexion.",
     duplicateTabTitleModeDescription: "Choisissez comment différencier les onglets portant le même nom. S’applique uniquement lorsque deux onglets ou plus afficheraient le même titre.",
     duplicateTabTitleModeOrdinal: "Nom de l’objet + numéro",
     duplicateTabTitleModeOrdinalDescription: "Affiche users 1, users 2 ... Le numéro reste associé à l’onglet jusqu’à sa fermeture, même si d’autres onglets en double sont fermés en premier.",
@@ -12247,6 +12264,7 @@ export default withEnglishFallback({
     includeStructure: "Structure des tables (DDL)",
     includeCreateDatabase: "Inclure la configuration de la base de données (CREATE DATABASE / USE)",
     dropTableIfExists: "Ajouter DROP TABLE IF EXISTS avant le DDL",
+    dropTableIfExistsWithoutObjects: "La restauration s’arrête et conserve les objets existants si une vue dépendante de la base cible ne figure pas dans l’export.",
     omitAutoIncrement: "Omettre AUTO_INCREMENT (pour les scripts de nouvelle installation)",
     preserveOriginalLanguage: "Conserver la langue d'origine dans le SQL (décoder les échappements \\uXXXX)",
     includeData: "Données des tables (INSERT)",
@@ -14772,12 +14790,7 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
-    operation: {
-      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
-    },
     breakpoints: {
-      sourceChanged: "Le code source a changé",
-      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",
@@ -14817,8 +14830,6 @@ export default withEnglishFallback({
       sourceUnavailable: "La source complète ou l'identité exacte de l'objet est indisponible. Relisez l'aperçu après avoir corrigé les permissions ou la source.",
       title: "Informations de débogage",
       unknown: "Non confirmé",
-      onStart: "Le démarrage du débogage peut d'abord compiler la routine. La compilation peut effectuer un commit implicite et affecter d'autres appelants.",
-      preparationUnavailable: "Impossible de confirmer les informations de débogage. Veuillez vérifier les droits de lecture de l'objet et des métadonnées de débogage.",
     },
     frameSource: {
       back: "Retour à la cible",
@@ -14833,9 +14844,6 @@ export default withEnglishFallback({
       invalidObject: "L'objet est invalide. Examinez ses erreurs de compilation ou compilez-le explicitement.",
       loading: "Chargement des paramètres de la routine…",
       unsupported: "Ce serveur ne prend pas en charge le débogage PL/SQL.",
-      editorDeclaration: "Veuillez sélectionner le nom de la déclaration de la procédure ou de la fonction ; les membres d'un package doivent sélectionner la déclaration au niveau du package.",
-      editorContextChanged: "Le contenu de l'éditeur ne correspond pas à l'objet d'origine. Veuillez rouvrir le code source de l'objet.",
-      finishCurrent: "Veuillez d'abord terminer ou reprendre la session de débogage actuelle.",
     },
     log: {
       empty: "Aucune activité de débogage pour l'instant",
@@ -14947,8 +14955,6 @@ export default withEnglishFallback({
       textValue: "Valeur",
       title: "Déboguer en PL/SQL",
       utcOffset: "Décalage UTC",
-      executionHelp:
-        "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
     },
     state: {
       finished: "terminé",

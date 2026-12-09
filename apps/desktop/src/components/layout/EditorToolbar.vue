@@ -62,7 +62,6 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { formatShortcutDisplay, formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
-import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -173,7 +172,7 @@ async function copyGeneratedMongoShell() {
   await copyToClipboard(shell);
   toast(t("toolbar.mongoShellCopied"));
 }
-const { databaseOptions, loadingDatabaseOptions, loadDatabaseOptions, catalogOptions, loadingCatalogOptions, loadCatalogOptions, catalogDatabaseOptions, loadingCatalogDatabaseOptions, loadCatalogDatabaseOptions } = useDatabaseOptions();
+const { databaseOptions, loadingDatabaseOptions, loadDatabaseOptions, catalogOptions, loadingCatalogOptions, loadCatalogOptions, catalogDatabaseOptions, loadingCatalogDatabaseOptions, loadCatalogDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { loadSchemaOptions, getSchemaOptionsForDb, isLoadingSchemas, isSchemaAware } = useSchemaOptions();
 
 const toolbarRootRef = ref<HTMLElement | null>(null);
@@ -396,26 +395,6 @@ const explainAnalyzeTooltip = computed(() => {
   return t("toolbar.autotrace");
 });
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
-const routineSourceForExport = computed(() => {
-  const source = props.activeTab.objectSource;
-  return source && ["PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE_BODY"].includes(source.objectType) ? source : undefined;
-});
-watch(
-  () => !!routineSourceForExport.value,
-  () => void nextTick(scheduleToolbarMeasurement),
-);
-
-async function exportRoutineSource() {
-  const tab = props.activeTab;
-  const source = routineSourceForExport.value;
-  if (!source || tab.sourceLoad || !tab.sql.trim() || isObjectDependencySection(tab)) return;
-  const name = source.objectType === "PACKAGE_BODY" ? `${source.name}.body` : source.name;
-  try {
-    if ((await exportSavedSqlFileContent(tab.sql, name)) === "saved") toast(t("sqlLibrary.exported"), 2000);
-  } catch (error) {
-    toast(t("sqlLibrary.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
-  }
-}
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
 watch(showSaveRoutineToDatabase, () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
@@ -923,14 +902,6 @@ defineExpose({
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
-      </Tooltip>
-      <Tooltip v-if="routineSourceForExport">
-        <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!!activeTab.sourceLoad || !activeTab.sql.trim()" :aria-label="t('toolbar.saveRoutineToFile')" @click="exportRoutineSource">
-            <Download class="h-3.5 w-3.5" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{{ t("toolbar.saveRoutineToFile") }}</TooltipContent>
       </Tooltip>
       <Tooltip v-if="isObjectSourceTab">
         <TooltipTrigger as-child>

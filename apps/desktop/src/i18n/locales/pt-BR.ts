@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePtBR as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuPtBR as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogPtBR as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -69,7 +68,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ptBR },
   oracleTrigger: {
     errorPositionUnavailable: "Código-fonte aberto. Não foi possível verificar a posição do erro; confira a linha e a coluna indicadas.",
     reconcileStructure: "Reconciliar alterações aplicadas",
@@ -105,11 +103,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "O resultado da execução não foi confirmado. Outras operações estão indisponíveis.",
-    },
     compile: {
-      preparationUnavailable: "Não foi possível confirmar as informações de depuração. Verifique o objeto e o acesso aos metadados.",
       title: "Informações de depuração",
       preview: "Pré-visualizar compilação de depuração",
       ready: "Disponível",
@@ -132,7 +126,6 @@ export default withEnglishFallback({
       noAutoStart: "Confira os parâmetros atualizados e inicie a depuração separadamente.",
       readbackIncomplete: "O resultado do DDL foi mantido, mas a leitura de retorno está incompleta. Não compile novamente para recuperar este resultado.",
       readOriginal: "Ler resultado original",
-      onStart: "Iniciar a depuração pode compilar rotinas primeiro. A compilação pode fazer commit implícito e afetar outros chamadores.",
     },
     results: {
       open: "Ver resultado",
@@ -222,9 +215,6 @@ export default withEnglishFallback({
       unsupported: "Este servidor não oferece suporte à depuração PL/SQL.",
       invalidObject: "O objeto é inválido. Inspecione os erros de compilação ou compile-o explicitamente.",
       anonymousTitle: "Bloco anônimo",
-      editorDeclaration: "Selecione o nome da declaração do procedimento ou função. Para um membro de pacote, selecione a declaração no nível do pacote.",
-      editorContextChanged: "O editor não corresponde mais ao objeto original. Reabra o código-fonte do objeto.",
-      finishCurrent: "Encerre ou restaure a sessão de depuração atual primeiro.",
       anonymousInvalid: "Não é um bloco anônimo: o texto deve começar com DECLARE, BEGIN ou <<rótulo>>.",
       anonymousEmpty: "Nada para depurar: selecione um bloco anônimo ou escreva um no editor.",
     },
@@ -252,13 +242,10 @@ export default withEnglishFallback({
       textValue: "Valor",
       defaultValue: "Usar valor padrão",
       metadataUnavailable: "Nenhuma assinatura executável confirmada está disponível. Atualize a prévia ou inspecione o objeto e seus erros.",
-      executionHelp: "Este programa pode gravar dados, confirmar transações ou executar DDL. Fechar o depurador não desfaz commits feitos pelo próprio programa nem transações autônomas; se a conexão de controle for perdida, o programa poderá continuar em execução.",
       riskAcknowledgement: "Entendo que este programa pode gravar dados, confirmar transações ou executar DDL. Fechar o depurador não desfaz commits feitos pelo próprio programa nem transações autônomas; se a conexão de controle for perdida, o programa poderá continuar em execução.",
       recover: "Restaurar sessão original",
     },
     breakpoints: {
-      sourceChanged: "O código-fonte mudou",
-      confirmOriginalLine: "O código-fonte mudou. Restaurar o ponto de interrupção na linha original {line}?",
       object: "Objeto",
       line: "Linha",
       actions: "Ações",
@@ -984,7 +971,6 @@ export default withEnglishFallback({
     saveSql: "Salvar na Biblioteca SQL",
     saveRoutineToDatabase: "Salvar no banco de dados",
     saveSqlFile: "Salvar no arquivo original",
-    saveRoutineToFile: "Salvar em arquivo",
     openSql: "Abrir arquivo SQL",
     exPasteSqlInCondition: "ExPaste: colar como condição IN",
     theme: "Tema",
@@ -2652,6 +2638,7 @@ export default withEnglishFallback({
       addSnippet: "Adicionar snippet",
       executeScriptFromHere: "Executar script SQL a partir daqui",
       compareWithClipboard: "Comparar com a área de transferência",
+      executeAllWithoutTimeout: "Executar tudo (sem limite de tempo do cliente desta vez)",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",
@@ -2746,6 +2733,7 @@ export default withEnglishFallback({
       copied: "Copiado",
       clipboardEmpty: "A área de transferência está vazia.",
     },
+    scriptExecutionNoTimeout: "A execução do script foi iniciada; o cliente não define tempo limite. Clique em “Parar” quando precisar cancelar.",
   },
   tabs: {
     sql: "SQL",
@@ -3330,6 +3318,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} mais",
     columnVisibility: "Colunas",
     autoFitColumnWidths: "Ajustar ao conteúdo",
+    applyWidthToMatchingColumns: "Aplicar às colunas correspondentes",
     autoFitColumnWidthsHint: "Ajusta cada coluna visível ao conteúdo das células. Você ainda pode arrastar a borda da coluna.",
     clearRememberedColumnWidths: "Limpar larguras de coluna memorizadas",
     clearRememberedColumnWidthsHint: "Limpa os ajustes manuais e restaura o cálculo automático de largura de coluna.",
@@ -5279,6 +5268,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "Abrir grupo em uma nova janela",
     moveTabGroupToAnotherWindow: "Mover grupo para outra janela",
     consolidateWorkspaceWindows: "Mesclar todas as janelas secundárias",
+    renameWorkspaceWindow: "Renomear janela: {name}",
+    workspaceWindowName: "Nome da janela",
     mainWindow: "Janela principal",
     detachedWindow: "Janela {number}",
     splitRight: "Dividir à direita",
@@ -5308,6 +5299,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "Copiar informações avançadas",
     name: "Nome",
     fullPath: "Caminho completo",
+    copyConnectionId: "ID da conexão",
     copyQualifiedName: "Copiar nome totalmente qualificado",
     copyQualifiedNameSameConnection: "Selecione objetos de uma única conexão para copiar nomes totalmente qualificados.",
     copyQualifiedNameUnavailable: "Não foi possível resolver o nome totalmente qualificado de {name}.",
@@ -5737,6 +5729,9 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "Copiar DDL e omitir o valor inicial de AUTO_INCREMENT",
     closeTabsAbove: "Fechar abas acima",
     closeTabsBelow: "Fechar abas abaixo",
+    dropDatabaseCloseConnections: "Excluir após forçar o fechamento das conexões existentes",
+    dropDatabaseCloseConnectionsHint:
+      "O SQL Server não permite excluir um banco de dados que ainda esteja em uso por outras sessões. Antes da exclusão, essas sessões serão desconectadas à força (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); as consultas em execução e as transações não confirmadas nelas serão revertidas.",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",
@@ -7883,6 +7878,7 @@ export default withEnglishFallback({
     copyOptions: "Opções de cópia",
     copyKeyName: "Copiar nome da chave",
     copyKeyPath: "Copiar caminho da chave",
+    searchKeyPrefix: "Buscar este prefixo de chave",
     deleteGroupKeys: "Excluir chaves carregadas",
     copied: "Copiado",
     copyInsertStatement: "Copiar instrução de inserção",
@@ -9098,6 +9094,8 @@ export default withEnglishFallback({
       reading: "Lendo o arquivo SQL",
       executing: "Executando SQL",
     },
+    mysqlDisableAutocommit: "Desativar autocommit",
+    mysqlDisableAutocommitHint: "Acelera gravações em massa. Após a execução, o DBX confirma as alterações ainda não confirmadas. DDL e COMMIT no arquivo ainda podem ser confirmados antecipadamente.",
   },
   marketplace: {
     viewGrid: "Ver em grade",
@@ -9672,6 +9670,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "Padrão",
     sqlFormatterIndentStyleTabularLeft: "Tabular esquerda",
     sqlFormatterIndentStyleTabularRight: "Tabular direita",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular direita (primeira palavra-chave)",
     sqlFormatterLayoutStyle: "Estilo de layout",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Clássico",
@@ -10234,6 +10233,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "Exibe users 1, users 2… O número permanece na aba até ela ser fechada, mesmo que outras abas duplicadas sejam fechadas antes.",
     duplicateTabTitleModeConnection: "Nome do objeto + nome da conexão",
     duplicateTabTitleModeConnectionDescription: "Exibe users prod-db, users staging-db… Volta aos números quando as abas duplicadas pertencem à mesma conexão ou o título já contém o nome da conexão.",
+    connectionTabTitleFormat: "Formato do título da aba de conexão",
+    connectionTabTitleFormatDescription: "Escolha como o nome da conexão é exibido nas abas de banco de dados para diferenciar conexões com o mesmo nome e usuários diferentes.",
+    connectionTabTitleFormatConnection: "Nome da conexão",
+    connectionTabTitleFormatConnectionDescription: "Exibe apenas o nome da conexão, como order-db (padrão).",
+    connectionTabTitleFormatUserAtConnection: "Usuário{'@'}Nome da conexão",
+    connectionTabTitleFormatUserAtConnectionDescription: "Exibe usuário{'@'}conexão, como dev{'@'}order-db. Conexões sem nome de usuário (como SQLite) voltam automaticamente ao nome da conexão.",
     rememberedConnectionDatabaseCount: "Entradas lembradas: {count}",
     clearRememberedConnectionDatabases: "Limpar entradas lembradas",
     reuseDataTab: "Reutilizar aba de dados",
@@ -10742,6 +10747,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "Abrir seletor de esquema",
     shortcutNavigateTabHistoryBack: "Navegar para trás",
     shortcutTabSwitcher: "Alternador de abas (segure para mostrar, solte para alternar)",
+    shortcutTabSwitcherReverseHint: "Reverso: {shortcut}",
     shortcutNavigateTabHistoryForward: "Navegar para frente",
     shortcutSwitchToPreviousTab: "Alternar para a aba anterior",
     shortcutSwitchToNextTab: "Alternar para a próxima aba",
@@ -11898,6 +11904,7 @@ export default withEnglishFallback({
     includeStructure: "Estrutura da tabela (DDL)",
     includeCreateDatabase: "Incluir criação do banco (CREATE DATABASE / USE)",
     dropTableIfExists: "Adicionar DROP TABLE IF EXISTS antes do DDL",
+    dropTableIfExistsWithoutObjects: "A restauração é interrompida e preserva os objetos existentes se o destino tiver uma visão dependente ausente na exportação.",
     omitAutoIncrement: "Omitir AUTO_INCREMENT (para scripts de instalação do zero)",
     omitDatabaseQualifier: "Omitir o prefixo do BD nos nomes de tabela",
     preserveOriginalLanguage: "Preservar o idioma original no SQL (decodificar escapes \\uXXXX)",

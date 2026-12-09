@@ -25,6 +25,12 @@ public interface DatabaseAgent {
     /** Opt in only when dictionary-derived owner/name values are preserved without fallback. */
     default boolean supportsExactMetadataIdentity() { return false; }
 
+    /**
+     * Opt in when the dialect keeps temporary tables under a reserved SESSION schema that dies
+     * with its physical connection (DB2), so references must stay connection-pinned.
+     */
+    default boolean usesSessionSchemaTemporaryTables() { return false; }
+
     default QueryResult executeBlobBoundStatements(List<String> previews, List<BlobBoundStatement> statements,
         String schema, int timeoutSecs, boolean transaction) {
         throw new UnsupportedOperationException("BLOB statement binding is not supported by this agent");
@@ -392,20 +398,8 @@ public interface DatabaseAgent {
         throw new UnsupportedOperationException("PL/SQL debugging is not supported");
     }
 
-    default Map<String, Object> plRoutineInspect(PlDebugStartRequest target) {
-        throw new UnsupportedOperationException("Typed routine calls are not supported");
-    }
-
-    default Map<String, Object> plRoutineExecute(PlDebugStartRequest target) {
-        throw new UnsupportedOperationException("Typed routine calls are not supported");
-    }
-
     default Map<String, Object> plDebugInspect(PlDebugStartRequest target) {
         throw new UnsupportedOperationException("PL/SQL debug inspection is not supported");
-    }
-
-    default Map<String, Object> plDebugInspect(PlDebugStartRequest target, long parameterDefaultsDeadlineUnixMs) {
-        return plDebugInspect(target);
     }
 
     /** Read-only metadata for selecting an exact named-target signature. */

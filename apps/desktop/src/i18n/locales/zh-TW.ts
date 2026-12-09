@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -71,7 +70,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.zhTW },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -108,11 +106,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "執行結果尚未確認，暫時不能繼續操作。",
-    },
     compile: {
-      preparationUnavailable: "無法確認偵錯資訊。請檢查物件及偵錯中繼資料的讀取權限。",
       title: "偵錯資訊",
       preview: "預覽偵錯編譯",
       ready: "已就緒",
@@ -135,7 +129,6 @@ export default withEnglishFallback({
       noAutoStart: "請檢查更新後的參數，再另外啟動偵錯。",
       readbackIncomplete: "DDL 結果已保留，但讀回不完整。請勿重新編譯以還原此結果。",
       readOriginal: "讀取原始結果",
-      onStart: "開始偵錯時可能會先編譯常式。編譯可能會隱含提交，並影響其他呼叫者。",
     },
     results: {
       open: "檢視結果",
@@ -204,9 +197,6 @@ export default withEnglishFallback({
       unsupported: "此伺服器不支援 PL/SQL 偵錯。",
       invalidObject: "物件無效。請檢查編譯錯誤，或明確編譯物件。",
       anonymousTitle: "匿名區塊",
-      editorDeclaration: "請選取程序或函式的宣告名稱；套件成員須選取套件層級宣告。",
-      editorContextChanged: "編輯器內容與原物件不一致，請重新開啟物件原始碼。",
-      finishCurrent: "請先結束或還原目前的偵錯工作階段。",
       anonymousInvalid: "不是匿名區塊：文字必須以 DECLARE、BEGIN 或 <<標籤>> 開頭。",
       anonymousEmpty: "沒有可偵錯的內容：請選取匿名區塊，或在編輯器中撰寫。",
     },
@@ -234,13 +224,10 @@ export default withEnglishFallback({
       textValue: "值",
       defaultValue: "使用預設值",
       metadataUnavailable: "目前沒有已確認可執行的簽章。請重新整理預覽，或檢查物件及其錯誤。",
-      executionHelp: "程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       riskAcknowledgement: "我了解此程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       recover: "還原原始工作階段",
     },
     breakpoints: {
-      sourceChanged: "原始碼已變更",
-      confirmOriginalLine: "原始碼已變更。要將這個中斷點重新設在原本的第 {line} 行嗎？",
       object: "物件",
       line: "行",
       actions: "動作",
@@ -965,7 +952,6 @@ export default withEnglishFallback({
     saveSql: "儲存到 SQL 庫",
     saveRoutineToDatabase: "儲存至資料庫",
     saveSqlFile: "儲存到原始檔案",
-    saveRoutineToFile: "儲存至檔案",
     openSql: "開啟 SQL 檔案",
     exPasteSqlInCondition: "ExPaste：貼上為 IN 條件",
     theme: "主題",
@@ -2545,6 +2531,7 @@ export default withEnglishFallback({
       convertNamingStyle: "切換命名風格",
       addSnippet: "新增片段",
       compareWithClipboard: "與剪貼簿比較",
+      executeAllWithoutTimeout: "執行全部（本次不設用戶端時限）",
     },
     bookmarks: {
       workspaceTitle: "書籤",
@@ -2639,6 +2626,7 @@ export default withEnglishFallback({
       copied: "已複製",
       clipboardEmpty: "剪貼簿為空。",
     },
+    scriptExecutionNoTimeout: "腳本已開始執行，用戶端不設逾時；需要時點「停止」取消",
   },
   tabs: {
     sql: "SQL",
@@ -3219,6 +3207,7 @@ export default withEnglishFallback({
     localFilterMoreValues: "，還有 {count} 個",
     columnVisibility: "欄位篩選",
     autoFitColumnWidths: "自動適配欄寬",
+    applyWidthToMatchingColumns: "套用至符合的欄位",
     autoFitColumnWidthsHint: "依儲存格內容調整所有可見欄的寬度；之後仍可拖曳欄邊界手動微調。",
     clearRememberedColumnWidths: "清除記憶欄寬",
     clearRememberedColumnWidthsHint: "清除手動調整並恢復欄寬自動計算。",
@@ -5080,6 +5069,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "在新視窗中開啟群組",
     moveTabGroupToAnotherWindow: "將群組移至另一視窗",
     consolidateWorkspaceWindows: "合併所有副視窗",
+    renameWorkspaceWindow: "重新命名視窗：{name}",
+    workspaceWindowName: "視窗名稱",
     mainWindow: "主視窗",
     detachedWindow: "視窗 {number}",
     splitRight: "拆分並右移",
@@ -5107,6 +5098,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "複製進階資訊",
     name: "名稱",
     fullPath: "完整路徑",
+    copyConnectionId: "連線 ID",
     copyQualifiedName: "複製限定名稱",
     copyQualifiedNameSameConnection: "請選取來自同一連線的物件以複製限定名稱。",
     copyQualifiedNameUnavailable: "無法解析 {name} 的限定名稱。",
@@ -5521,6 +5513,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "在索引標籤標題中顯示預存程序參數",
     ddlCopyOptions: "DDL 複製選項",
     copyDdlWithoutAutoIncrement: "複製 DDL 並省略 AUTO_INCREMENT 初始值",
+    dropDatabaseCloseConnections: "強制關閉現有連線後刪除",
+    dropDatabaseCloseConnectionsHint: "SQL Server 不允許刪除仍被其他工作階段佔用的資料庫。刪除前會強制中斷這些工作階段（SET SINGLE_USER WITH ROLLBACK IMMEDIATE），它們正在執行的查詢和未提交的交易將會復原。",
   },
   visibleDatabases: {
     title: "顯示資料庫",
@@ -6692,6 +6686,7 @@ export default withEnglishFallback({
     copyOptions: "複製選項",
     copyKeyName: "複製鍵名",
     copyKeyPath: "複製路徑",
+    searchKeyPrefix: "搜尋此目錄下的鍵",
     deleteGroupKeys: "批量刪除 key",
     copied: "已複製",
     copyInsertStatement: "複製為 INSERT 語句",
@@ -7800,6 +7795,8 @@ export default withEnglishFallback({
     resolveIncludesHint: "支援 -- {'@'}include \"路徑.sql\"；引用僅限入口指令碼目錄內的 .sql 檔案。",
     encodingHint: "套用至本次選取的所有檔案；檔案含位元組順序標記（BOM）時，優先採用 BOM 指定的編碼。",
     manualTransactionHint: "修改等待手動提交或回復，出錯時回復。檔案中的 DDL 和 COMMIT 仍可能提交修改。",
+    mysqlDisableAutocommit: "關閉自動提交",
+    mysqlDisableAutocommitHint: "加快大量寫入。執行結束後，DBX 提交尚未提交的修改。檔案中的 DDL 和 COMMIT 仍可能提前提交。",
     manualCancelHint: "取消會等待目前陳述式結束，再回復未提交的修改。",
     pendingTransaction: "等待提交或回復",
     rollbackBeforeClose: "尚有未提交的修改。回復並關閉？",
@@ -8408,6 +8405,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "標準",
     sqlFormatterIndentStyleTabularLeft: "表格式靠左",
     sqlFormatterIndentStyleTabularRight: "表格式靠右",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "表格式靠右（首關鍵字）",
     sqlFormatterLayoutStyle: "排版風格",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "經典",
@@ -8965,6 +8963,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "顯示為 users 1、users 2……序號分配後會保留到標籤頁關閉，中途關閉其他同名標籤頁也不會重新編號。",
     duplicateTabTitleModeConnection: "物件名稱 + 連線名稱",
     duplicateTabTitleModeConnectionDescription: "顯示為 users prod-db、users staging-db……若同名標籤頁屬於同一連線，或標題本身已包含連線名稱，則整組改用序號區分。",
+    connectionTabTitleFormat: "連線標籤頁標題格式",
+    connectionTabTitleFormatDescription: "選擇資料庫連線標籤頁中連線名稱的顯示格式，方便區分同名但不同使用者的連線。",
+    connectionTabTitleFormatConnection: "連線名稱",
+    connectionTabTitleFormatConnectionDescription: "僅顯示連線名稱，例如 order-db（預設）。",
+    connectionTabTitleFormatUserAtConnection: "使用者名稱{'@'}連線名稱",
+    connectionTabTitleFormatUserAtConnectionDescription: "顯示為 使用者名稱{'@'}連線名稱，例如 dev{'@'}order-db；無使用者名稱的連線（如 SQLite）會自動退回連線名稱。",
     rememberedConnectionDatabaseCount: "已記住 {count} 筆記錄",
     clearRememberedConnectionDatabases: "清除已記住的記錄",
     reuseDataTab: "重複使用資料分頁",
@@ -9437,6 +9441,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "開啟 Schema 選擇器",
     shortcutNavigateTabHistoryBack: "全域後退",
     shortcutTabSwitcher: "分頁切換器（按住顯示，放開切換）",
+    shortcutTabSwitcherReverseHint: "反向切換：{shortcut}",
     shortcutNavigateTabHistoryForward: "全域前進",
     shortcutSwitchToPreviousTab: "切換到左側分頁",
     shortcutSwitchToNextTab: "切換到右側分頁",
@@ -10599,6 +10604,7 @@ export default withEnglishFallback({
     includeStructure: "資料表結構 (DDL)",
     includeCreateDatabase: "匯出建庫語句（CREATE DATABASE / USE）",
     dropTableIfExists: "匯出前新增 DROP TABLE IF EXISTS",
+    dropTableIfExistsWithoutObjects: "如果目標資料庫有未包含在匯出中的相依檢視，還原會停止並保留現有物件。",
     omitAutoIncrement: "省略 AUTO_INCREMENT（用於全新安裝的初始化腳本）",
     omitDatabaseQualifier: "表名省略庫名前綴",
     preserveOriginalLanguage: "在 SQL 中保留原始語言（解碼 \\uXXXX 轉義）",

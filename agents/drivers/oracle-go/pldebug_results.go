@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -17,7 +16,6 @@ type plDebugRetainedResult struct {
 	manifest map[string]interface{}
 	text     []uint16
 	binary   []byte
-	rows     []json.RawMessage
 }
 
 type plDebugResultCache struct {
@@ -134,88 +132,6 @@ func (cache *plDebugResultCache) retainWithState(data []byte, binary bool, path 
 	return plDebugCopyResultMap(entry.manifest), nil
 }
 
-func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path string, readError error, released bool) (map[string]interface{}, error) {
-	const reserve = 4096
-	available := plDebugTypedResultBytes - cache.used - reserve
-	if available < 0 {
-		return nil, errors.New("debugger result cache budget exhausted")
-	}
-	// Publish the cursor and its nested values together. A row which does not
-	// fit must not leave readable orphan values in the existing result cache.
-	staged := *cache
-	staged.entries = staged.entries[:len(staged.entries):len(staged.entries)]
-	if staged.generation == "" {
-		var err error
-		staged.generation, err = plDebugResultToken()
-		if err != nil {
-			return nil, err
-		}
-	}
-	id, err := plDebugResultToken()
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]json.RawMessage, 0, len(captured.rows))
-rowLoop:
-	for rowIndex, capturedCells := range captured.rows {
-		used, count := staged.used, len(staged.entries)
-		cells := append([]plDebugCursorCell(nil), capturedCells...)
-		for column, cell := range cells {
-			if cell.payload == nil {
-				continue
-			}
-			ref, err := staged.retain(cell.payload, cell.binary, fmt.Sprintf("%s[%d][%d]", path, rowIndex, column))
-			if err != nil || ref["complete"] != true {
-				staged.used, staged.entries = used, staged.entries[:count]
-				break rowLoop
-			}
-			cells[column].ResultRef = ref
-		}
-		row, err := json.Marshal(cells)
-		if err != nil {
-			return nil, err
-		}
-		if staged.used-cache.used+len(row)+1 > available || len(row)+2 > plDebugCursorPageBytes {
-			staged.used, staged.entries = used, staged.entries[:count]
-			break
-		}
-		staged.used += len(row) + 1
-		rows = append(rows, row)
-	}
-	length := len(rows)
-	truncated := captured.truncated || length < len(captured.rows)
-	complete := captured.reachedEOF && !captured.hasCellError && !truncated && readError == nil && released
-	state := "available"
-	if !complete {
-		state = "partial"
-	}
-	manifest := map[string]interface{}{
-		"generation": staged.generation, "resultId": id, "kind": "rows", "columns": captured.columns,
-		"length": length, "lengthUnit": "rows", "complete": complete, "truncated": truncated, "state": state, "errorPath": path,
-	}
-	if captured.hasCellError {
-		manifest["error"] = "One or more cursor cells could not be represented accurately"
-	}
-	if readError != nil {
-		manifest["error"] = "Cursor result transfer failed"
-	}
-	if !released {
-		manifest["cursorReleaseState"] = "unknown"
-		manifest["error"] = "Cursor release could not be confirmed"
-	}
-	metadata, err := json.Marshal(manifest)
-	if err != nil {
-		return nil, err
-	}
-	if len(metadata) > reserve || len(metadata) > plDebugTypedResultBytes-staged.used {
-		return nil, errors.New("debugger cursor result metadata exceeds cache budget")
-	}
-	staged.used += len(metadata)
-	staged.entries = append(staged.entries, plDebugRetainedResult{manifest: manifest, rows: rows})
-	*cache = staged
-	return plDebugCopyResultMap(manifest), nil
-}
-
 func (cache *plDebugResultCache) manifests() []map[string]interface{} {
 	result := []map[string]interface{}{}
 	for _, entry := range cache.entries {
@@ -233,22 +149,6 @@ func (cache *plDebugResultCache) page(generation, id string, offset, limit int) 
 			continue
 		}
 		length := entry.manifest["length"].(int)
-		if entry.manifest["kind"] == "rows" {
-			if offset < 0 || offset > length || limit < 1 || limit > plDebugCursorPageRows {
-				return nil, errors.New("invalid debugger cursor page bounds")
-			}
-			end, bytes := offset, 1
-			for end < length && end-offset < limit && bytes+len(entry.rows[end])+1 <= plDebugCursorPageBytes {
-				bytes += len(entry.rows[end]) + 1
-				end++
-			}
-			if end == offset && offset < length {
-				return nil, errors.New("debugger cursor row exceeds its page budget")
-			}
-			result := plDebugCopyResultMap(entry.manifest)
-			result["offset"], result["nextOffset"], result["eof"], result["rows"] = offset, end, end == length, append([]json.RawMessage{}, entry.rows[offset:end]...)
-			return result, nil
-		}
 		if offset < 0 || offset > length || limit < 1 || limit > 64*1024 {
 			return nil, errors.New("invalid debugger result page bounds")
 		}

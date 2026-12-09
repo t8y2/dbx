@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -67,7 +66,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ko },
   oracleTrigger: {
     errorPositionUnavailable: "소스를 열었습니다. 오류 위치를 확인할 수 없으므로 표시된 행과 열을 확인하세요.",
     reconcileStructure: "적용된 변경 사항 대조",
@@ -103,11 +101,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "실행 결과가 확인되지 않아 추가 작업을 할 수 없습니다.",
-    },
     compile: {
-      preparationUnavailable: "디버그 정보를 확인할 수 없습니다. 객체와 디버그 메타데이터 읽기 권한을 확인하세요.",
       title: "디버그 정보",
       preview: "디버그 컴파일 미리 보기",
       ready: "사용 가능",
@@ -130,7 +124,6 @@ export default withEnglishFallback({
       noAutoStart: "새로 고친 매개변수를 확인한 다음 디버깅을 별도로 시작하세요.",
       readbackIncomplete: "DDL 결과는 보존되었지만 읽어오기가 불완전합니다. 이 결과를 복구하려고 다시 컴파일하지 마세요.",
       readOriginal: "원래 결과 읽기",
-      onStart: "디버깅을 시작하면 루틴이 먼저 컴파일될 수 있습니다. 컴파일은 암시적으로 커밋되어 다른 호출자에게 영향을 미칠 수 있습니다.",
     },
     results: {
       open: "결과 보기",
@@ -220,9 +213,6 @@ export default withEnglishFallback({
       unsupported: "이 서버는 PL/SQL 디버깅을 지원하지 않습니다.",
       invalidObject: "객체가 유효하지 않습니다. 컴파일 오류를 확인하거나 명시적으로 컴파일하세요.",
       anonymousTitle: "익명 블록",
-      editorDeclaration: "프로시저 또는 함수의 선언 이름을 선택하세요. 패키지 멤버는 패키지 수준 선언을 선택하세요.",
-      editorContextChanged: "편집기 내용이 원래 객체와 일치하지 않습니다. 객체 소스를 다시 여세요.",
-      finishCurrent: "현재 디버그 세션을 먼저 종료하거나 복원하세요.",
       anonymousInvalid: "익명 블록이 아닙니다. 텍스트는 DECLARE, BEGIN 또는 <<레이블>>로 시작해야 합니다.",
       anonymousEmpty: "디버깅할 내용이 없습니다. 익명 블록을 선택하거나 편집기에 작성하세요.",
     },
@@ -250,13 +240,10 @@ export default withEnglishFallback({
       textValue: "값",
       defaultValue: "기본값 사용",
       metadataUnavailable: "확인된 실행 가능 시그니처가 없습니다. 미리보기를 새로 고치거나 객체와 오류를 확인하세요.",
-      executionHelp: "프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있습니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       riskAcknowledgement: "이 프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있음을 이해합니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       recover: "원래 세션 복구",
     },
     breakpoints: {
-      sourceChanged: "소스가 변경되었습니다",
-      confirmOriginalLine: "소스가 변경되었습니다. 원래 줄 {line}에 중단점을 복원할까요?",
       object: "객체",
       line: "줄",
       actions: "작업",
@@ -1006,7 +993,6 @@ export default withEnglishFallback({
     mongoShellCopied: "Mongo 셸 명령이 복사되었습니다",
     saveRoutineToDatabase: "데이터베이스에 저장",
     saveSqlFile: "원본 파일에 저장",
-    saveRoutineToFile: "파일에 저장",
     pluginCenter: "플러그인 센터",
     executeAllSql: "모든 SQL 실행",
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",
@@ -2493,6 +2479,7 @@ export default withEnglishFallback({
       addSnippet: "스니펫 추가",
       executeScriptFromHere: "여기서 SQL 스크립트 실행",
       compareWithClipboard: "클립보드와 비교",
+      executeAllWithoutTimeout: "모두 실행(이번에는 클라이언트 시간 제한 없음)",
     },
     delimitedList: {
       title: "구분자 목록으로 변환",
@@ -2581,6 +2568,7 @@ export default withEnglishFallback({
       copied: "복사됨",
       clipboardEmpty: "클립보드가 비어 있습니다.",
     },
+    scriptExecutionNoTimeout: "스크립트 실행이 시작되었으며 클라이언트 시간 제한이 없습니다. 필요할 때 「중지」를 눌러 취소하세요.",
   },
   tabs: {
     sql: "SQL",
@@ -3336,6 +3324,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " 외 {count}개",
     columnVisibility: "컬럼",
     autoFitColumnWidths: "내용에 맞게 맞춤",
+    applyWidthToMatchingColumns: "일치하는 열에 너비 적용",
     autoFitColumnWidthsHint: "표시된 모든 열을 셀 내용에 맞게 조정합니다. 이후에도 열 경계를 드래그할 수 있습니다.",
     clearRememberedColumnWidths: "기억된 열 너비 지우기",
     clearRememberedColumnWidthsHint: "수동 조정을 지우고 열 너비 자동 계산으로 복원합니다.",
@@ -5065,6 +5054,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "새 창에서 그룹 열기",
     moveTabGroupToAnotherWindow: "그룹을 다른 창으로 이동",
     consolidateWorkspaceWindows: "모든 보조 창 병합",
+    renameWorkspaceWindow: "창 이름 변경: {name}",
+    workspaceWindowName: "창 이름",
     mainWindow: "기본 창",
     detachedWindow: "창 {number}",
     splitRight: "오른쪽으로 분할",
@@ -5094,6 +5085,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "고급 정보 복사",
     name: "이름",
     fullPath: "전체 경로",
+    copyConnectionId: "연결 ID",
     copyQualifiedName: "정규화된 이름 복사",
     copyQualifiedNameSameConnection: "정규화된 이름을 복사하려면 같은 연결의 객체를 선택하세요.",
     copyQualifiedNameUnavailable: "{name}의 정규화된 이름을 확인할 수 없습니다.",
@@ -5479,6 +5471,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "DDL 복사 및 AUTO_INCREMENT 초기값 생략",
     closeTabsAbove: "위쪽 탭 닫기",
     closeTabsBelow: "아래쪽 탭 닫기",
+    dropDatabaseCloseConnections: "기존 연결을 강제로 닫은 후 삭제",
+    dropDatabaseCloseConnectionsHint: "SQL Server는 다른 세션에서 아직 사용 중인 데이터베이스를 삭제하는 것을 허용하지 않습니다. 삭제 전에 이러한 세션을 강제로 연결 해제하며(SET SINGLE_USER WITH ROLLBACK IMMEDIATE), 해당 세션에서 실행 중인 쿼리와 커밋되지 않은 트랜잭션은 롤백됩니다.",
   },
   visibleDatabases: {
     title: "표시할 데이터베이스",
@@ -7540,6 +7534,7 @@ export default withEnglishFallback({
     copyOptions: "복사 옵션",
     copyKeyName: "키 이름 복사",
     copyKeyPath: "키 경로 복사",
+    searchKeyPrefix: "이 키 접두사 검색",
     deleteGroupKeys: "키 일괄 삭제",
     copied: "복사했습니다",
     copyInsertStatement: "INSERT 구문 복사",
@@ -8797,6 +8792,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "만들기",
     newDatabaseCreated: "데이터베이스 '{name}'이(가) 생성되었습니다",
     newDatabaseFailed: "데이터베이스를 생성할 수 없습니다: {message}",
+    mysqlDisableAutocommit: "자동 커밋 비활성화",
+    mysqlDisableAutocommitHint: "대량 쓰기 속도를 높입니다. 실행이 끝나면 DBX가 아직 커밋되지 않은 변경 사항을 커밋합니다. 파일의 DDL 및 COMMIT은 여전히 조기에 커밋될 수 있습니다.",
   },
   sqlFileTree: {
     moveDockLeft: "SQL 파일 패널을 왼쪽으로 이동",
@@ -9440,6 +9437,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "표준",
     sqlFormatterIndentStyleTabularLeft: "표 왼쪽 정렬",
     sqlFormatterIndentStyleTabularRight: "표 오른쪽 정렬",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "표 오른쪽 정렬(첫 키워드)",
     sqlFormatterLayoutStyle: "레이아웃 스타일",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "클래식",
@@ -9996,6 +9994,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "users 1, users 2 … 로 표시합니다. 번호는 탭을 닫을 때까지 유지되며 다른 중복 탭을 먼저 닫아도 다시 매기지 않습니다.",
     duplicateTabTitleModeConnection: "개체 이름 + 연결 이름",
     duplicateTabTitleModeConnectionDescription: "users prod-db, users staging-db … 로 표시합니다. 중복 탭이 같은 연결에 속하거나 제목에 이미 연결 이름이 있으면 번호로 돌아갑니다.",
+    connectionTabTitleFormat: "연결 탭 제목 형식",
+    connectionTabTitleFormatDescription: "데이터베이스 연결 탭에서 연결 이름을 표시하는 형식을 선택하여 이름은 같고 사용자가 다른 연결을 쉽게 구분합니다.",
+    connectionTabTitleFormatConnection: "연결 이름",
+    connectionTabTitleFormatConnectionDescription: "order-db처럼 연결 이름만 표시합니다(기본값).",
+    connectionTabTitleFormatUserAtConnection: "사용자 이름{'@'}연결 이름",
+    connectionTabTitleFormatUserAtConnectionDescription: "dev{'@'}order-db처럼 사용자 이름{'@'}연결 이름으로 표시합니다. 사용자 이름이 없는 연결(예: SQLite)은 연결 이름으로 자동 대체됩니다.",
     rememberedConnectionDatabaseCount: "기억된 항목: {count}",
     clearRememberedConnectionDatabases: "기억된 항목 지우기",
     reuseDataTab: "데이터 탭 재사용",
@@ -10536,6 +10540,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "스키마 선택기 열기",
     shortcutNavigateTabHistoryBack: "전체 뒤로",
     shortcutTabSwitcher: "탭 전환기 (길게 눌러 표시, 놓으면 전환)",
+    shortcutTabSwitcherReverseHint: "역방향: {shortcut}",
     shortcutNavigateTabHistoryForward: "전체 앞으로",
     shortcutSwitchToPreviousTab: "이전 탭으로 전환",
     shortcutSwitchToNextTab: "다음 탭으로 전환",
@@ -11599,6 +11604,7 @@ export default withEnglishFallback({
     includeStructure: "테이블 구조 (DDL)",
     includeCreateDatabase: "데이터베이스 설정 포함 (CREATE DATABASE / USE)",
     dropTableIfExists: "DDL 앞에 DROP TABLE IF EXISTS 추가",
+    dropTableIfExistsWithoutObjects: "대상에 내보내기에 포함되지 않은 종속 뷰가 있으면 복원을 중지하고 기존 객체를 보존합니다.",
     omitAutoIncrement: "AUTO_INCREMENT 생략 (초기 설치 스크립트용)",
     omitDatabaseQualifier: "테이블 이름에서 DB 접두사 생략",
     preserveOriginalLanguage: "SQL에 원본 언어 유지 (\\uXXXX 이스케이프 디코딩)",

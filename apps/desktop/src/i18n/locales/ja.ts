@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -243,7 +242,6 @@ const consul = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.ja },
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -279,11 +277,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "実行結果を確認できていないため、続けて操作できません。",
-    },
     compile: {
-      preparationUnavailable: "デバッグ情報を確認できません。オブジェクトとデバッグメタデータの読み取り権限を確認してください。",
       title: "デバッグ情報",
       preview: "デバッグコンパイルをプレビュー",
       ready: "利用可能",
@@ -306,7 +300,6 @@ export default withEnglishFallback({
       noAutoStart: "更新されたパラメーターを確認してから、別途デバッグを開始してください。",
       readbackIncomplete: "DDL の結果は保持されていますが、読み戻しは不完全です。この結果を復旧するために再コンパイルしないでください。",
       readOriginal: "元の結果を読み込む",
-      onStart: "デバッグを開始すると、先にルーチンがコンパイルされる場合があります。コンパイルは暗黙的にコミットされ、他の呼び出し元に影響する可能性があります。",
     },
     results: {
       open: "結果を表示",
@@ -396,9 +389,6 @@ export default withEnglishFallback({
       unsupported: "このサーバーは PL/SQL デバッグに対応していません。",
       invalidObject: "オブジェクトが無効です。コンパイルエラーを確認するか、明示的にコンパイルしてください。",
       anonymousTitle: "匿名ブロック",
-      editorDeclaration: "プロシージャまたは関数の宣言名を選択してください。パッケージメンバーはパッケージ直下の宣言を選択してください。",
-      editorContextChanged: "エディターの内容が元のオブジェクトと一致しません。オブジェクトのソースを開き直してください。",
-      finishCurrent: "現在のデバッグセッションを終了または復元してください。",
       anonymousInvalid: "匿名ブロックではありません。テキストは DECLARE、BEGIN、または <<ラベル>> で始める必要があります。",
       anonymousEmpty: "デバッグ対象がありません。匿名ブロックを選択するか、エディターに記述してください。",
     },
@@ -426,13 +416,10 @@ export default withEnglishFallback({
       textValue: "値",
       defaultValue: "既定値を使用",
       metadataUnavailable: "実行可能と確認されたシグネチャがありません。プレビューを更新するか、オブジェクトとエラーを確認してください。",
-      executionHelp: "プログラムはデータの書き込み、コミット、DDL を実行する場合があります。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける場合があります。",
       riskAcknowledgement: "このプログラムがデータを書き込み、コミット、または DDL を実行する可能性を理解しました。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける可能性があります。",
       recover: "元のセッションを復元",
     },
     breakpoints: {
-      sourceChanged: "ソースが変更されました",
-      confirmOriginalLine: "ソースが変更されました。元の {line} 行目にブレークポイントを復元しますか？",
       object: "オブジェクト",
       line: "行",
       actions: "操作",
@@ -1157,7 +1144,6 @@ export default withEnglishFallback({
     saveSql: "SQLライブラリに保存",
     saveRoutineToDatabase: "データベースに保存",
     saveSqlFile: "元のファイルに保存",
-    saveRoutineToFile: "ファイルに保存",
     openSql: "SQLファイルを開く",
     exPasteSqlInCondition: "ExPaste: IN条件として貼り付け",
     theme: "テーマ",
@@ -2824,6 +2810,7 @@ export default withEnglishFallback({
       addSnippet: "スニペットを追加",
       executeScriptFromHere: "ここから SQL スクリプトを実行",
       compareWithClipboard: "クリップボードと比較",
+      executeAllWithoutTimeout: "すべて実行（今回はクライアント側の時間制限なし）",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",
@@ -2920,6 +2907,7 @@ export default withEnglishFallback({
       copied: "コピーしました",
       clipboardEmpty: "クリップボードは空です。",
     },
+    scriptExecutionNoTimeout: "スクリプトの実行が開始されました。クライアント側ではタイムアウトを設定しません。必要な場合は「停止」をクリックしてキャンセルしてください。",
   },
   tabs: {
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
@@ -3489,6 +3477,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count}件以上",
     columnVisibility: "列",
     autoFitColumnWidths: "内容に合わせて調整",
+    applyWidthToMatchingColumns: "一致する列に幅を適用",
     autoFitColumnWidthsHint: "表示中のすべての列をセルの内容に合わせて調整します。その後も列の境界をドラッグできます。",
     clearRememberedColumnWidths: "記憶した列幅をクリア",
     clearRememberedColumnWidthsHint: "手動で調整した幅をクリアし、自動計算に戻します。",
@@ -5446,6 +5435,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "新しいウィンドウでグループを開く",
     moveTabGroupToAnotherWindow: "グループを別のウィンドウに移動",
     consolidateWorkspaceWindows: "すべての副ウィンドウを統合",
+    renameWorkspaceWindow: "ウィンドウ名を変更：{name}",
+    workspaceWindowName: "ウィンドウ名",
     mainWindow: "メインウィンドウ",
     detachedWindow: "ウィンドウ {number}",
     splitRight: "右に分割",
@@ -5473,6 +5464,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "詳細情報をコピー",
     name: "名前",
     fullPath: "フルパス",
+    copyConnectionId: "接続 ID",
     copyQualifiedName: "完全修飾名をコピー",
     copyQualifiedNameSameConnection: "完全修飾名をコピーするには、同じ接続のオブジェクトを選択してください。",
     copyQualifiedNameUnavailable: "{name} の完全修飾名を解決できません。",
@@ -5906,6 +5898,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "DDL をコピーし、AUTO_INCREMENT の初期値を省略",
     closeTabsAbove: "上のタブを閉じる",
     closeTabsBelow: "下のタブを閉じる",
+    dropDatabaseCloseConnections: "既存の接続を強制終了してから削除",
+    dropDatabaseCloseConnectionsHint: "SQL Server では、他のセッションが使用中のデータベースを削除できません。削除する前にこれらのセッションを強制的に切断します（SET SINGLE_USER WITH ROLLBACK IMMEDIATE）。実行中のクエリと未コミットのトランザクションはロールバックされます。",
   },
   visibleDatabases: {
     title: "表示するデータベース",
@@ -7948,6 +7942,7 @@ export default withEnglishFallback({
     copyOptions: "コピーオプション",
     copyKeyName: "キー名をコピー",
     copyKeyPath: "キーパスをコピー",
+    searchKeyPrefix: "このキープレフィックスを検索",
     deleteGroupKeys: "キーを一括削除",
     copied: "コピーしました",
     copyInsertStatement: "INSERT文をコピー",
@@ -9156,6 +9151,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "作成",
     newDatabaseCreated: "データベース「{name}」を作成しました",
     newDatabaseFailed: "データベースを作成できません: {message}",
+    mysqlDisableAutocommit: "自動コミットを無効にする",
+    mysqlDisableAutocommitHint: "大量の書き込みを高速化します。実行終了後、DBX は未コミットの変更をコミットします。ファイル内の DDL および COMMIT は依然として早期にコミットされる可能性があります。",
   },
   diff: {
     additionalSchemas: "これらのスキーマも比較",
@@ -9701,6 +9698,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "標準",
     sqlFormatterIndentStyleTabularLeft: "表形式左寄せ",
     sqlFormatterIndentStyleTabularRight: "表形式右寄せ",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "表形式右寄せ（先頭キーワード）",
     sqlFormatterLayoutStyle: "レイアウトスタイル",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "クラシック",
@@ -10241,6 +10239,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "users 1、users 2 … と表示します。連番はタブを閉じるまで保持され、途中で他の同名タブを閉じても振り直されません。",
     duplicateTabTitleModeConnection: "オブジェクト名 + 接続名",
     duplicateTabTitleModeConnectionDescription: "users prod-db、users staging-db … と表示します。同名タブが同じ接続に属する場合やタイトルに接続名が含まれる場合は、連番に戻ります。",
+    connectionTabTitleFormat: "接続タブのタイトル形式",
+    connectionTabTitleFormatDescription: "データベース接続タブでの接続名の表示形式を選択します。同名でユーザーが異なる接続を見分けやすくします。",
+    connectionTabTitleFormatConnection: "接続名",
+    connectionTabTitleFormatConnectionDescription: "order-db のように接続名のみを表示します（既定）。",
+    connectionTabTitleFormatUserAtConnection: "ユーザー名{'@'}接続名",
+    connectionTabTitleFormatUserAtConnectionDescription: "dev{'@'}order-db のように ユーザー名{'@'}接続名 で表示します。ユーザー名がない接続（SQLite など）は接続名にフォールバックします。",
     rememberedConnectionDatabaseCount: "記憶済みの項目: {count}",
     clearRememberedConnectionDatabases: "記憶した項目を消去",
     reuseDataTab: "データタブを再利用",
@@ -10719,6 +10723,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "スキーマピッカーを開く",
     shortcutNavigateTabHistoryBack: "グローバルに戻る",
     shortcutTabSwitcher: "タブスイッチャー（押し続けて表示、離して切り替え）",
+    shortcutTabSwitcherReverseHint: "逆方向：{shortcut}",
     shortcutNavigateTabHistoryForward: "グローバルに進む",
     shortcutSwitchToPreviousTab: "前のタブに切り替え",
     shortcutSwitchToNextTab: "次のタブに切り替え",
@@ -11923,6 +11928,7 @@ export default withEnglishFallback({
     includeStructure: "テーブル構造 (DDL)",
     includeCreateDatabase: "データベース作成文を含める（CREATE DATABASE / USE）",
     dropTableIfExists: "DDLの前にDROP TABLE IF EXISTSを追加",
+    dropTableIfExistsWithoutObjects: "エクスポートに含まれない依存ビューが復元先にある場合、復元を中止して既存のオブジェクトを保持します。",
     omitAutoIncrement: "AUTO_INCREMENT を省略（新規インストール用スクリプト向け）",
     omitDatabaseQualifier: "テーブル名からDB名の接頭辞を省略",
     preserveOriginalLanguage: "元の言語を SQL に保持する（\\uXXXX エスケープをデコード）",

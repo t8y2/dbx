@@ -1,4 +1,3 @@
-import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -51,7 +50,6 @@ const damengDump = {
 };
 
 export default withEnglishFallback({
-  routineExecution: { ...routineExecutionMessages.th },
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",
@@ -91,11 +89,7 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
-    operation: {
-      unconfirmed: "ยังยืนยันผลการทำงานไม่ได้ จึงยังดำเนินการต่อไม่ได้",
-    },
     compile: {
-      preparationUnavailable: "ยืนยันข้อมูลการดีบักไม่ได้ โปรดตรวจสอบออบเจ็กต์และสิทธิ์อ่านเมทาดาทาการดีบัก",
       title: "ข้อมูลการดีบัก",
       preview: "ดูตัวอย่างการคอมไพล์เพื่อดีบัก",
       ready: "พร้อมใช้งาน",
@@ -118,7 +112,6 @@ export default withEnglishFallback({
       noAutoStart: "ตรวจสอบพารามิเตอร์ที่อัปเดตแล้วเริ่มดีบักแยกต่างหาก",
       readbackIncomplete: "เก็บผลลัพธ์ DDL ไว้แล้ว แต่การอ่านกลับยังไม่สมบูรณ์ อย่าคอมไพล์ซ้ำเพื่อกู้คืนผลลัพธ์นี้",
       readOriginal: "อ่านผลลัพธ์เดิม",
-      onStart: "การเริ่มดีบักอาจคอมไพล์รูทีนก่อน การคอมไพล์อาจคอมมิตโดยปริยายและส่งผลกระทบต่อผู้เรียกใช้งานรายอื่น",
     },
     results: {
       open: "ดูผลลัพธ์",
@@ -198,9 +191,6 @@ export default withEnglishFallback({
       unsupported: "เซิร์ฟเวอร์นี้ไม่รองรับการดีบัก PL/SQL",
       invalidObject: "ออบเจ็กต์ไม่ถูกต้อง ตรวจสอบข้อผิดพลาดในการคอมไพล์หรือคอมไพล์อย่างชัดเจน",
       anonymousTitle: "บล็อกนิรนาม",
-      editorDeclaration: "เลือกชื่อในการประกาศโพรซีเยอร์หรือฟังก์ชัน สำหรับสมาชิกแพ็กเกจ ให้เลือกการประกาศระดับแพ็กเกจ",
-      editorContextChanged: "เนื้อหาในตัวแก้ไขไม่ตรงกับออบเจ็กต์เดิม โปรดเปิดซอร์สของออบเจ็กต์อีกครั้ง",
-      finishCurrent: "โปรดจบหรือกู้คืนเซสชันดีบักปัจจุบันก่อน",
       anonymousInvalid: "ไม่ใช่บล็อกนิรนาม: ข้อความต้องขึ้นต้นด้วย DECLARE, BEGIN หรือ <<label>>",
       anonymousEmpty: "ไม่มีสิ่งให้ดีบัก: เลือกบล็อกนิรนามหรือเขียนในตัวแก้ไข",
     },
@@ -228,13 +218,10 @@ export default withEnglishFallback({
       textValue: "ค่า",
       defaultValue: "ใช้ค่าเริ่มต้น",
       metadataUnavailable: "ไม่มีซิกเนเจอร์ที่ยืนยันแล้วว่าสามารถเรียกใช้ได้ โปรดรีเฟรชตัวอย่างหรือตรวจสอบออบเจ็กต์และข้อผิดพลาด",
-      executionHelp: "โปรแกรมอาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       riskAcknowledgement: "ฉันเข้าใจว่าโปรแกรมนี้อาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       recover: "คืนค่าเซสชันเดิม",
     },
     breakpoints: {
-      sourceChanged: "ซอร์สโค้ดเปลี่ยนไป",
-      confirmOriginalLine: "ซอร์สโค้ดเปลี่ยนไป ต้องการคืนค่าจุดพักที่บรรทัดเดิม {line} หรือไม่",
       object: "ออบเจ็กต์",
       line: "บรรทัด",
       actions: "การดำเนินการ",
@@ -1061,7 +1048,6 @@ export default withEnglishFallback({
     saveSql: "บันทึกไปยังไลบรารี SQL",
     saveRoutineToDatabase: "บันทึกลงฐานข้อมูล",
     saveSqlFile: "บันทึกไปยังไฟล์ต้นฉบับ",
-    saveRoutineToFile: "บันทึกเป็นไฟล์",
     openSql: "เปิดไฟล์ SQL",
     exPasteSqlInCondition: "ExPaste: วางเป็นเงื่อนไข IN",
     theme: "ธีม",
@@ -2723,6 +2709,7 @@ export default withEnglishFallback({
       addSnippet: "เพิ่มสแนปเป็ต",
       executeScriptFromHere: "เรียกใช้สคริปต์ SQL จากที่นี่",
       compareWithClipboard: "เปรียบเทียบกับคลิปบอร์ด",
+      executeAllWithoutTimeout: "เรียกใช้ทั้งหมด (ครั้งนี้ไม่กำหนดเวลาจำกัดฝั่งไคลเอนต์)",
     },
     delimitedList: {
       title: "แปลงเป็นรายการคั่น",
@@ -2809,6 +2796,7 @@ export default withEnglishFallback({
       copied: "คัดลอกแล้ว",
       clipboardEmpty: "คลิปบอร์ดว่างเปล่า",
     },
+    scriptExecutionNoTimeout: "สคริปต์เริ่มทำงานแล้ว ไคลเอนต์จะไม่กำหนดเวลาหมดเวลา; หากต้องการให้คลิก “หยุด” เพื่อยกเลิก",
   },
   tabs: {
     sql: "SQL",
@@ -3611,6 +3599,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " + อีก {count} รายการ",
     columnVisibility: "คอลัมน์",
     autoFitColumnWidths: "ปรับคอลัมน์ให้พอดีกับเนื้อหา",
+    applyWidthToMatchingColumns: "ใช้ความกว้างกับคอลัมน์ที่ตรงกัน",
     autoFitColumnWidthsHint: "ปรับทุกคอลัมน์ที่มองเห็นให้พอดีกับสิ่งที่เซลล์แสดง คุณยังลากขอบคอลัมน์ได้ภายหลัง",
     clearRememberedColumnWidths: "ล้างความกว้างคอลัมน์ที่จำไว้",
     clearRememberedColumnWidthsHint: "ล้างการปรับด้วยตนเองและคืนค่าการคำนวณความกว้างคอลัมน์อัตโนมัติ",
@@ -5387,6 +5376,8 @@ export default withEnglishFallback({
     openTabGroupInNewWindow: "เปิดกลุ่มในหน้าต่างใหม่",
     moveTabGroupToAnotherWindow: "ย้ายกลุ่มไปยังหน้าต่างอื่น",
     consolidateWorkspaceWindows: "รวมหน้าต่างรองทั้งหมด",
+    renameWorkspaceWindow: "เปลี่ยนชื่อหน้าต่าง: {name}",
+    workspaceWindowName: "ชื่อหน้าต่าง",
     mainWindow: "หน้าต่างหลัก",
     detachedWindow: "หน้าต่าง {number}",
     setTabSuffix: "ตั้งค่า Suffix ของแท็บ",
@@ -5417,6 +5408,7 @@ export default withEnglishFallback({
     copyAdvancedInfo: "คัดลอกข้อมูลขั้นสูง",
     name: "ชื่อ",
     fullPath: "Path เต็ม",
+    copyConnectionId: "ID การเชื่อมต่อ",
     copyQualifiedName: "คัดลอกชื่อแบบระบุครบถ้วน",
     copyQualifiedNameSameConnection: "เลือกออบเจ็กต์จากการเชื่อมต่อเดียวกันเพื่อคัดลอกชื่อแบบระบุครบถ้วน",
     copyQualifiedNameUnavailable: "ไม่สามารถระบุชื่อแบบครบถ้วนของ {name} ได้",
@@ -5843,6 +5835,8 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "คัดลอก DDL และละเว้นค่าเริ่มต้น AUTO_INCREMENT",
     closeTabsAbove: "ปิดแท็บด้านบน",
     closeTabsBelow: "ปิดแท็บด้านล่าง",
+    dropDatabaseCloseConnections: "ลบหลังจากบังคับปิดการเชื่อมต่อที่มีอยู่",
+    dropDatabaseCloseConnectionsHint: "SQL Server ไม่อนุญาตให้ลบฐานข้อมูลที่ยังถูกใช้งานโดยเซสชันอื่น ก่อนลบ ระบบจะบังคับตัดการเชื่อมต่อเซสชันเหล่านั้น (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) และคิวรีที่กำลังดำเนินการอยู่กับธุรกรรมที่ยังไม่ได้คอมมิตจะถูกย้อนกลับ",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",
@@ -9135,6 +9129,7 @@ export default withEnglishFallback({
     copyOptions: "คัดลอก Options",
     copyKeyName: "คัดลอกชื่อ Key",
     copyKeyPath: "คัดลอก Path ของ Key",
+    searchKeyPrefix: "ค้นหาคีย์ด้วยคำนำหน้านี้",
     deleteGroupKeys: "ลบ Keys ที่โหลดแล้ว",
     copied: "คัดลอกแล้ว",
     copyInsertStatement: "คัดลอก Statement Insert",
@@ -10592,6 +10587,8 @@ export default withEnglishFallback({
     newDatabaseCreate: "สร้าง",
     newDatabaseCreated: "สร้างฐานข้อมูล «{name}» แล้ว",
     newDatabaseFailed: "ไม่สามารถสร้างฐานข้อมูล: {message}",
+    mysqlDisableAutocommit: "ปิดการคอมมิทอัตโนมัติ",
+    mysqlDisableAutocommitHint: "ช่วยให้การเขียนข้อมูลจำนวนมากเร็วขึ้น หลังจากดำเนินการเสร็จสิ้น DBX จะคอมมิทการเปลี่ยนแปลงที่ยังไม่ได้คอมมิท DDL และ COMMIT ในไฟล์ยังอาจถูกคอมมิทล่วงหน้าได้",
   },
   sqlFileTree: {
     moveDockLeft: "ย้ายแผงไฟล์ SQL ไปด้านซ้าย",
@@ -11272,6 +11269,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleStandard: "มาตรฐาน",
     sqlFormatterIndentStyleTabularLeft: "จัดตารางชิดซ้าย",
     sqlFormatterIndentStyleTabularRight: "จัดตารางชิดขวา",
+    sqlFormatterIndentStyleTabularRightFirstKeyword: "จัดตารางชิดขวา (คีย์เวิร์ดแรก)",
     sqlFormatterLayoutStyle: "รูปแบบ Layout",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "คลาสสิก",
@@ -12387,6 +12385,7 @@ export default withEnglishFallback({
     shortcutOpenSchemaPicker: "เปิดตัวเลือกสキーマ",
     shortcutNavigateTabHistoryBack: "ย้อนกลับ",
     shortcutTabSwitcher: "ตัวสลับแท็บ (กดค้างเพื่อแสดง ปล่อยเพื่อสลับ)",
+    shortcutTabSwitcherReverseHint: "ย้อนกลับ: {shortcut}",
     shortcutNavigateTabHistoryForward: "ไปข้างหน้า",
     shortcutSwitchToPreviousTab: "สลับไปแท็บก่อนหน้า",
     shortcutSwitchToNextTab: "สลับไปแท็บถัดไป",
@@ -13260,6 +13259,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "แสดงเป็น users 1, users 2 … หมายเลขจะคงอยู่กับแท็บจนกว่าจะปิด แม้จะปิดแท็บชื่อซ้ำอื่นก่อนหน้านั้น",
     duplicateTabTitleModeConnection: "ชื่อวัตถุ + ชื่อการเชื่อมต่อ",
     duplicateTabTitleModeConnectionDescription: "แสดงเป็น users prod-db, users staging-db … กลับไปใช้หมายเลขเมื่อแท็บชื่อซ้ำอยู่ในการเชื่อมต่อเดียวกัน หรือชื่อเรื่องมีชื่อการเชื่อมต่ออยู่แล้ว",
+    connectionTabTitleFormat: "รูปแบบชื่อแท็บการเชื่อมต่อ",
+    connectionTabTitleFormatDescription: "เลือกรูปแบบการแสดงชื่อการเชื่อมต่อบนแท็บฐานข้อมูล เพื่อแยกความแตกต่างระหว่างการเชื่อมต่อที่ชื่อเหมือนกันแต่ใช้ผู้ใช้ต่างกัน",
+    connectionTabTitleFormatConnection: "ชื่อการเชื่อมต่อ",
+    connectionTabTitleFormatConnectionDescription: "แสดงเฉพาะชื่อการเชื่อมต่อ เช่น order-db (ค่าเริ่มต้น)",
+    connectionTabTitleFormatUserAtConnection: "ชื่อผู้ใช้{'@'}ชื่อการเชื่อมต่อ",
+    connectionTabTitleFormatUserAtConnectionDescription: "แสดงเป็น ชื่อผู้ใช้{'@'}ชื่อการเชื่อมต่อ เช่น dev{'@'}order-db การเชื่อมต่อที่ไม่มีชื่อผู้ใช้ (เช่น SQLite) จะกลับไปแสดงชื่อการเชื่อมต่อโดยอัตโนมัติ",
     shortcutConvertSelectionToDelimited: "แปลงเนื้อหาที่เลือกเป็นรายการที่คั่นด้วยตัวคั่น",
     shortcutSelectNextGridColumn: "เลือกคอลัมน์ถัดไปของข้อมูลตาราง",
     shortcutSelectPreviousGridColumn: "เลือกคอลัมน์ก่อนหน้าของข้อมูลตาราง",
@@ -13460,6 +13465,7 @@ export default withEnglishFallback({
     includeStructure: "โครงสร้างตาราง (DDL)",
     includeCreateDatabase: "รวมการตั้งค่าฐานข้อมูล (CREATE DATABASE / USE)",
     dropTableIfExists: "เพิ่ม DROP TABLE IF EXISTS ก่อน DDL",
+    dropTableIfExistsWithoutObjects: "หากฐานข้อมูลปลายทางมีวิวที่พึ่งพาตารางและไม่ได้รวมอยู่ในการส่งออก การกู้คืนจะหยุดและเก็บอ็อบเจ็กต์เดิมไว้",
     omitAutoIncrement: "ละเว้น AUTO_INCREMENT (สำหรับ Script ติดตั้งใหม่)",
     omitDatabaseQualifier: "ละเว้นคำนำหน้า DB ในชื่อตาราง",
     preserveOriginalLanguage: "คงภาษาเดิมใน SQL (ถอดรหัส Escape \\uXXXX)",

@@ -105,6 +105,9 @@ test("app release workflows preserve beta tags and stable package URLs", () => {
   assert.match(publish, /imagetools create -t "\$\{image\}:\$\{STABLE_VERSION\}" -t "\$\{image\}:latest" "\$\{image\}:\$\{source_version\}"/);
   assert.doesNotMatch(publish, /Stable publication requires a non-prerelease/);
   assert.doesNotMatch(publish, /no promotion needed/);
+  assert.match(release, /prepare-macos-plist-config\.mjs "\$\{RELEASE_TAG\}" src-tauri\/tauri\.macos-version\.conf\.json src-tauri\/Info\.release-version\.plist/);
+  assert.match(release, /--config src-tauri\/tauri\.macos-version\.conf\.json/);
+  assert.match(release, /prepare-macos-plist-config\.mjs --verify "\$\{RELEASE_TAG\}" "target\/\$\{\{ matrix\.target \}\}\/release\/bundle\/macos\/DBX\.app\/Contents\/Info\.plist" src-tauri\/Info\.plist/);
   assert.match(release, /prepare-msi-config\.mjs "\$\{env:RELEASE_TAG\}" src-tauri\/tauri\.msi-version\.conf\.json/);
   assert.match(release, /--config src-tauri\/tauri\.msi-version\.conf\.json/);
   assert.doesNotMatch(release, /--bundles nsis' \|\| ''/);

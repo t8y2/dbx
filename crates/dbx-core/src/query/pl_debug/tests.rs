@@ -134,54 +134,6 @@ async fn retained_results_survive_process_exit_restart_and_enforce_original_acce
 }
 
 #[tokio::test]
-async fn retained_cursor_pages_survive_runtime_release_and_discard_is_bound_to_the_workspace() {
-    let fixture = Fixture::new("results_cursor").await;
-    let owner = PlDebugAccess::web("cursor-owner".into()).unwrap();
-    let foreign = PlDebugAccess::web("other-owner".into()).unwrap();
-    let start = pl_debug_start_core(&fixture.state, &owner, fixture.start_request("cursor-start")).unwrap();
-    let reference = fixture.reference(&start);
-    fixture.receipt(&owner, &reference, "cursor-start").await;
-    assert!(pl_debug_discard_results_core(&fixture.state, &owner, &reference, 1).is_err());
-    fixture.close(&owner, &reference).await;
-
-    let pages_after_release = fixture.count("pl_debug_get_result_page");
-    let manifest =
-        pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 1, false, 0, 0)).await.unwrap();
-    assert_eq!(manifest["results"][0]["kind"], "rows");
-    assert_eq!(manifest["results"][0]["length"], 205);
-    assert_eq!(manifest["retentionState"], "complete");
-    let tail = pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 1, true, 200, 100)).await.unwrap();
-    assert_eq!(tail["rows"].as_array().unwrap().len(), 5);
-    assert_eq!(tail["rows"][4][0]["value"], "205");
-    assert_eq!(tail["rows"][4][1]["state"], "null");
-    assert_eq!(tail["eof"], true);
-    assert_eq!(fixture.count("pl_debug_get_result_page"), pages_after_release);
-    assert!(pl_debug_read_core(&fixture.state, &foreign, result_request(&reference, 1, true, 0, 100)).await.is_err());
-    assert!(pl_debug_discard_results_core(&fixture.state, &foreign, &reference, 1).is_err());
-
-    let restart = fixture.operation(&owner, &reference, "cursor-restart", PlDebugAction::Restart).await;
-    pl_debug_operate_core(&fixture.state, &owner, restart).await.unwrap();
-    fixture.receipt(&owner, &reference, "cursor-restart").await;
-    let close = fixture.operation(&owner, &reference, "cursor-close-restart", PlDebugAction::Close).await;
-    pl_debug_operate_core(&fixture.state, &owner, close).await.unwrap();
-    fixture.receipt(&owner, &reference, "cursor-close-restart").await;
-    assert!(pl_debug_discard_results_core(&fixture.state, &owner, &reference, 1).is_err());
-    assert!(pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 2, true, 0, 100)).await.is_ok());
-
-    pl_debug_discard_results_core(&fixture.state, &owner, &reference, 2).unwrap();
-    pl_debug_discard_results_core(&fixture.state, &owner, &reference, 2).unwrap();
-    for generation in [1, 2] {
-        assert!(pl_debug_read_core(&fixture.state, &owner, result_request(&reference, generation, true, 0, 100))
-            .await
-            .is_err());
-    }
-    assert!(pl_debug_operation_core(&fixture.state, &owner, &reference, "cursor-close-restart")
-        .unwrap()
-        .result
-        .is_none());
-}
-
-#[tokio::test]
 async fn retained_results_keep_confirmed_pages_when_manifest_page_or_process_fails() {
     for mode in ["results_page_fail", "results_manifest_fail", "results_early_exit"] {
         let fixture = Fixture::new(mode).await;
@@ -414,45 +366,6 @@ async fn admission_duplicate_accepted_during_write_guard_wait_wins_over_the_late
     assert_eq!(duplicate.operation_id, accepted.operation_id);
     assert_eq!(duplicate.session_id, accepted.session_id);
     fixture.receipt(&access, &reference, "admission-race").await;
-    assert_eq!(fixture.count("pl_debug_step_over"), 1);
-    fixture.close(&access, &reference).await;
-}
-
-#[tokio::test]
-async fn production_owner_requires_confirmation_for_start_and_control_from_another_database() {
-    let fixture = Fixture::new("normal").await;
-    fixture.state.configs.write().await.get_mut("conn").unwrap().production_databases = vec!["PROD".into()];
-    let access = PlDebugAccess::desktop();
-    let mut unconfirmed = fixture.start_request("unconfirmed-production-start");
-    unconfirmed.database = "DEV".into();
-    unconfirmed.target["schema"] = json!("PROD");
-    unconfirmed.client_session_id = "unconfirmed-editor".into();
-    let started = pl_debug_start_core(&fixture.state, &access, unconfirmed).unwrap();
-    let mut reference = fixture.reference(&started);
-    reference.client_session_id = "unconfirmed-editor".into();
-    let denied = fixture.receipt(&access, &reference, "unconfirmed-production-start").await;
-    assert!(matches!(denied.state, OperationState::Failed));
-    assert!(!denied.dispatched);
-    assert_eq!(denied.error.unwrap()["code"], "write_protected");
-    assert_eq!(fixture.count("pl_debug_start"), 0);
-
-    let mut confirmed = fixture.start_request("confirmed-production-start");
-    confirmed.database = "DEV".into();
-    confirmed.target["schema"] = json!("PROD");
-    confirmed.production_confirmed = true;
-    let started = pl_debug_start_core(&fixture.state, &access, confirmed).unwrap();
-    let reference = fixture.reference(&started);
-    let started = fixture.receipt(&access, &reference, "confirmed-production-start").await;
-    assert!(matches!(started.state, OperationState::Succeeded));
-    let mut step = fixture.operation(&access, &reference, "production-step", PlDebugAction::StepOver).await;
-    assert!(matches!(
-        pl_debug_operate_submission_core(&fixture.state, &access, step.clone()).await,
-        Err(PlDebugSubmissionError::RejectedBeforeRegistration(message)) if message.contains("Production execution")
-    ));
-    assert_eq!(fixture.count("pl_debug_step_over"), 0);
-    step.production_confirmed = true;
-    pl_debug_operate_submission_core(&fixture.state, &access, step).await.unwrap();
-    assert!(matches!(fixture.receipt(&access, &reference, "production-step").await.state, OperationState::Succeeded));
     assert_eq!(fixture.count("pl_debug_step_over"), 1);
     fixture.close(&access, &reference).await;
 }
@@ -1029,7 +942,7 @@ def handle(req):
             with output_lock: print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-1,'message':'original response lost'}}),flush=True)
             return
     elif method in ('pl_debug_set_breakpoints','pl_debug_delete_breakpoints','pl_debug_set_breakpoint_enabled'):
-        event('breakpoint_binding',operationId=params.get('operationId'),debugId=params.get('debugId'),stopRevision=params.get('stopRevision'),logicalSource=params.get('logicalSource'))
+        event('breakpoint_binding',operationId=params.get('operationId'),debugId=params.get('debugId'),stopRevision=params.get('stopRevision'))
         code=77 if mode=='breakpoint_rejected' else 0
         result={'ok':code==0,'result':code,'operationId':params['operationId'],'stopRevision':snapshot['stopRevision'],'snapshot':dict(snapshot)}
         if mode=='breakpoint_invalid': result['ok']=False
@@ -1074,18 +987,6 @@ def handle(req):
     elif method=='pl_debug_get_log':
         result={**snapshot,'output':'one\n\n中😀*|\\\n','outputComplete':True,'outputTruncated':False,'outputError':None}
     elif method in ('pl_debug_get_results','pl_debug_get_result_page'):
-        if mode=='results_cursor':
-            length=205
-            manifest={'generation':'fixture-generation','resultId':'fixture-result','kind':'rows','columns':[{'name':'N','typeName':'NUMBER'},{'name':'LABEL','typeName':'VARCHAR2'}],'length':length,'lengthUnit':'rows','complete':True,'truncated':False,'state':'available'}
-            if method=='pl_debug_get_results':
-                result={'collectionState':'available','results':[manifest]}
-            else:
-                offset=params['offset']; end=min(length,offset+params['limit'])
-                assert 0<params['limit']<=100
-                rows=[[{'state':'value','value':str(n+1)},{'state':'null'}] for n in range(offset,end)]
-                result={**manifest,'offset':offset,'nextOffset':end,'eof':end==length,'rows':rows}
-            reply(req,result)
-            return
         if mode=='results_early_exit': event('process_exit'); os._exit(0)
         if mode=='results_manifest_fail' or mode=='results_page_fail' and method=='pl_debug_get_result_page' and params['offset']>0:
             error={'contractVersion':1,'category':'protocol','retryable':False,'sessionDisposition':'keep','stage':'execute','operationOutcome':'unknown','agentSessionId':params.get('agentSessionId')}
@@ -3105,29 +3006,6 @@ async fn breakpoint_legacy_requests_freeze_the_admitted_stop_without_changing_re
         assert_eq!(fixture.count(action.method()), 1);
         fixture.close(&access, &reference).await;
     }
-}
-
-#[tokio::test]
-async fn breakpoint_logical_source_keeps_current_stop_and_exact_rpc_payload() {
-    let fixture = Fixture::new("breakpoint_success").await;
-    let access = PlDebugAccess::desktop();
-    let started = pl_debug_start_core(&fixture.state, &access, fixture.start_request("logical-start")).unwrap();
-    let reference = fixture.reference(&started);
-    fixture.receipt(&access, &reference, "logical-start").await;
-    let mut request = fixture.operation(&access, &reference, "logical-command", PlDebugAction::SetBreakpoints).await;
-    let source = json!({"owner":" Other ","name":"CALLEE","objectId":"100","objectType":"PROCEDURE","namespace":1,"program":"CALLEE","source":"exact body"});
-    request.params = json!({"line":2,"logicalSource":source});
-    assert!(pl_debug_operate_core(&fixture.state, &access, request.clone()).await.is_err());
-    assert_eq!(fixture.count(PlDebugAction::SetBreakpoints.method()), 0);
-    request.params["stopRevision"] = json!(1);
-    pl_debug_operate_core(&fixture.state, &access, request.clone()).await.unwrap();
-    assert!(fixture.receipt(&access, &reference, "logical-command").await.state == OperationState::Succeeded);
-    pl_debug_operate_core(&fixture.state, &access, request).await.unwrap();
-    assert_eq!(fixture.count(PlDebugAction::SetBreakpoints.method()), 1);
-    let event = fixture.events().into_iter().find(|event| event["method"] == "breakpoint_binding").unwrap();
-    assert_eq!(event["logicalSource"], source);
-    assert_eq!(event["stopRevision"], 1);
-    fixture.close(&access, &reference).await;
 }
 
 #[tokio::test]

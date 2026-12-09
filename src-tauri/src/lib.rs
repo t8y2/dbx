@@ -22,6 +22,8 @@ mod tab_window_transfer;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
+mod webview2_location;
+#[cfg(target_os = "windows")]
 mod webview2_preflight;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;
@@ -3425,6 +3427,8 @@ pub fn run() {
             commands::mq_cmd::mq_update_partitions,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_topic_message_counts,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_internal_stats,
             #[cfg(feature = "mq-admin")]

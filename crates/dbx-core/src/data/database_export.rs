@@ -1032,9 +1032,23 @@ pub fn format_export_sql_literal(value: &Value) -> String {
     format_export_sql_literal_for_database(value, None)
 }
 
-fn format_standard_sql_literal(value: &Value, database_type: Option<DatabaseType>) -> String {
+/// Scalar literal for the "Standard SQL" INSERT dialect.
+///
+/// Like [`standard_export_identifier`], it only leaves ANSI spelling where the
+/// MySQL family cannot replay it (#16578). Those sources already get backtick
+/// identifiers, so the script is MySQL-only anyway: a quoted `'1'` overflows a
+/// `BIT(1)` column, and an unescaped `\` is read as an escape and silently
+/// changes the stored text.
+fn format_standard_sql_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> String {
     if value.is_null() {
         return "NULL".to_string();
+    }
+    if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
+        return format_mysql_bit_literal(value);
     }
     if let Some(number) = value.as_number() {
         return number.to_string();
@@ -1052,6 +1066,9 @@ fn format_standard_sql_literal(value: &Value, database_type: Option<DatabaseType
     }
 
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    if is_mysql_compatible_export_literal_target(database_type) {
+        return quote_mysql_compatible_export_sql_string(&text);
+    }
     quote_standard_export_sql_string(&text)
 }
 
@@ -2262,7 +2279,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
                 // does not depend on the extension's schema/search_path.
                 quote_standard_export_sql_string(hex)
             } else if insert_dialect == SqlInsertDialect::Standard {
-                format_standard_sql_literal(value, options.database_type)
+                format_standard_sql_literal(value, options.database_type, column_type)
             } else if let Some(literal) =
                 crate::data_grid_sql::format_oracle_lob_export_literal(value, options.database_type, column_type)?
             {
@@ -11178,6 +11195,58 @@ mod tests {
 
         let plain_sql = build_export_sql_insert(plain).expect("build Standard SQL INSERT");
         assert_eq!(plain_sql, "INSERT INTO \"app\".\"order items\" (\"id\", \"select\") VALUES (1, 'x');");
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_writes_bit_literals_and_escapes_backslashes() {
+        // #16578: MySQL replays Standard SQL INSERT output (it already gets
+        // backtick identifiers), so BIT values need `b'...'` and backslashes
+        // must be escaped. The driver reads BIT(1) as "0"/"1" and wider BIT
+        // columns as a bit string.
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "mysql",
+            "insertDialect": "standard",
+            "tableName": "flags",
+            "columns": ["id", "b1", "b8", "s"],
+            "columnTypes": ["int", "bit(1)", "bit(8)", "varchar(200)"],
+            "rows": [
+                [1, "1", "00000101", "C:\\path\\to\\file"],
+                [2, "0", "11111111", "it's a \\n literal"],
+                [3, null, "10000000", "line1\nline2 \\ end"]
+            ],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+        assert_eq!(
+            sql,
+            r"INSERT INTO `flags` (`id`, `b1`, `b8`, `s`) VALUES
+(1, b'1', b'00000101', 'C:\\path\\to\\file'),
+(2, b'0', b'11111111', 'it''s a \\n literal'),
+(3, NULL, b'10000000', 'line1\nline2 \\ end');"
+        );
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_compatible_targets_escape_backslashes() {
+        for database_type in ["doris", "starrocks", "goldendb"] {
+            let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+                "databaseType": database_type,
+                "insertDialect": "standard",
+                "tableName": "t",
+                "columns": ["s"],
+                "columnTypes": ["varchar(32)"],
+                "rows": [["C:\\tmp"]],
+                "batchSize": 10
+            }))
+            .expect("deserialize Standard SQL INSERT payload");
+
+            let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+            assert!(sql.ends_with(r"VALUES ('C:\\tmp');"), "{database_type}: {sql}");
+        }
     }
 
     #[test]

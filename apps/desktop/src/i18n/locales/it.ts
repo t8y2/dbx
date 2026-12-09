@@ -8123,6 +8123,7 @@ export default withEnglishFallback({
     searchObjects: "Cerca nome oggetto...",
     noObjects: "Nessun oggetto",
     bulkSelectObjects: "Inserimento massivo",
+    selectedObjectsOnly: "Solo selezionati",
     bulkSelectTitle: "Selezione massiva oggetti",
     bulkSelectHint: "Incolla i nomi degli oggetti (uno per riga, oppure separati da virgole, punti e virgola o tabulazioni) per selezionare automaticamente le corrispondenze: maiuscole/minuscole e virgolette vengono ignorate, sono supportati i prefissi schema.table.",
     bulkSelectPlaceholder: "es.: orders, users, public.payments",

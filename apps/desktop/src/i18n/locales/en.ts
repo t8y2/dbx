@@ -9393,6 +9393,7 @@ export default {
     searchObjects: "Search object names...",
     noObjects: "No objects",
     bulkSelectObjects: "Bulk input",
+    selectedObjectsOnly: "Selected only",
     bulkSelectTitle: "Bulk select objects",
     bulkSelectHint: "Paste object names (one per line, or separated by commas, semicolons or tabs) to select the matching items automatically: case and quotes are ignored, schema.table prefixes are supported.",
     bulkSelectPlaceholder: "e.g. orders, users, public.payments",

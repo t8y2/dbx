@@ -9912,6 +9912,7 @@ export default withEnglishFallback({
     searchObjects: "ค้นหาชื่อ Object...",
     noObjects: "ไม่มี Object",
     bulkSelectObjects: "Input จำนวนมาก",
+    selectedObjectsOnly: "เฉพาะที่เลือก",
     bulkSelectTitle: "เลือก Objects จำนวนมาก",
     bulkSelectHint: "วางชื่อ Object (หนึ่งรายการต่อบรรทัด หรือคั่นด้วยจุลภาค Semicolon หรือ Tab) เพื่อเลือก Items ที่ตรงกันอัตโนมัติ ไม่แยกตัวพิมพ์เล็กใหญ่และเครื่องหมาย Quote รองรับ Prefix schema.table",
     bulkSelectPlaceholder: "เช่น orders, users, public.payments",

@@ -6732,6 +6732,7 @@ export default withEnglishFallback({
     searchObjects: "Obyekt adlarını axtar...",
     noObjects: "Obyekt yoxdur",
     bulkSelectObjects: "Toplu giriş",
+    selectedObjectsOnly: "Yalnız seçilənlər",
     bulkSelectTitle: "Obyektlərin toplu seçimi",
     bulkSelectHint: "Obyekt adlarını yapışdırın (hər sətirdə bir ad və ya vergül, nöqtəli vergül, tab ilə ayırın); uyğun elementlər avtomatik seçilir: hərf registri və dırnaqlar nəzərə alınmır, schema.table prefiksləri dəstəklənir.",
     bulkSelectPlaceholder: "məs.: orders, users, public.payments",

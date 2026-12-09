@@ -6629,6 +6629,7 @@ export default withEnglishFallback({
     searchObjects: "Nesne adlarında ara...",
     noObjects: "Nesne yok",
     bulkSelectObjects: "Toplu giriş",
+    selectedObjectsOnly: "Yalnızca seçilenler",
     bulkSelectTitle: "Toplu nesne seçimi",
     bulkSelectHint: "Nesne adlarını yapıştırın (her satıra bir tane veya virgül, noktalı virgül, sekme ile ayırın); eşleşen öğeler otomatik seçilir: büyük/küçük harf ve tırnaklar yok sayılır, schema.table önekleri desteklenir.",
     bulkSelectPlaceholder: "örn.: orders, users, public.payments",

@@ -7424,6 +7424,7 @@ export default withEnglishFallback({
     searchObjects: "Szukaj nazw obiektów…",
     noObjects: "Brak obiektów",
     bulkSelectObjects: "Wprowadzanie zbiorcze",
+    selectedObjectsOnly: "Tylko wybrane",
     bulkSelectTitle: "Zbiorczy wybór obiektów",
     bulkSelectHint: "Wklej nazwy obiektów (po jednej na wiersz lub rozdzielone przecinkami, średnikami czy tabulatorami), aby automatycznie zaznaczyć pasujące: wielkość liter i cudzysłowy są ignorowane, prefiksy schema.table są obsługiwane.",
     bulkSelectPlaceholder: "np. orders, users, public.payments",

@@ -8595,6 +8595,7 @@ export default withEnglishFallback({
     searchObjects: "Rechercher des noms d'objets...",
     noObjects: "Aucun objet",
     bulkSelectObjects: "Saisie en masse",
+    selectedObjectsOnly: "Sélection uniquement",
     bulkSelectTitle: "Sélection d'objets en masse",
     bulkSelectHint: "Collez des noms d'objets (un par ligne, ou séparés par des virgules, des points-virgules ou des tabulations) pour sélectionner automatiquement les éléments correspondants : la casse et les guillemets sont ignorés, les préfixes schema.table sont pris en charge.",
     bulkSelectPlaceholder: "p. ex. orders, users, public.payments",

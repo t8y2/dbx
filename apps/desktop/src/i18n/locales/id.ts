@@ -7404,6 +7404,7 @@ export default withEnglishFallback({
     searchObjects: "Cari nama objek...",
     noObjects: "Tidak ada objek",
     bulkSelectObjects: "Input massal",
+    selectedObjectsOnly: "Hanya yang dipilih",
     bulkSelectTitle: "Pilih objek secara massal",
     bulkSelectHint: "Tempel nama objek (satu per baris, atau dipisahkan koma, titik koma, atau tab) untuk memilih item yang cocok secara otomatis: huruf besar/kecil dan tanda kutip diabaikan, prefix schema.table didukung.",
     bulkSelectPlaceholder: "mis. orders, users, public.payments",

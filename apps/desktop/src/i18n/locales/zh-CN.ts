@@ -9351,6 +9351,7 @@ export default withEnglishFallback({
     searchObjects: "搜索对象名...",
     noObjects: "暂无对象",
     bulkSelectObjects: "批量录入",
+    selectedObjectsOnly: "仅看已选",
     bulkSelectTitle: "批量录入对象",
     bulkSelectHint: "粘贴多个对象名称（每行一个，也可用逗号、分号或制表符分隔），自动勾选匹配项：忽略大小写与引号，支持 schema.table 前缀。",
     bulkSelectPlaceholder: "例如：orders、users、public.payments",

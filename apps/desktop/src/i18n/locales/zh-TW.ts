@@ -7214,6 +7214,7 @@ export default withEnglishFallback({
     searchObjects: "搜尋物件名稱...",
     noObjects: "暫無物件",
     bulkSelectObjects: "批次錄入",
+    selectedObjectsOnly: "僅顯示已選",
     bulkSelectTitle: "批次錄入物件",
     bulkSelectHint: "貼上多個物件名稱（每行一個，也可用逗號、分號或定位字元分隔），自動勾選符合的項目：忽略大小寫與引號，支援 schema.table 前綴。",
     bulkSelectPlaceholder: "例如：orders、users、public.payments",

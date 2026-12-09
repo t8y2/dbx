@@ -8475,6 +8475,7 @@ export default withEnglishFallback({
     searchObjects: "オブジェクト名で検索...",
     noObjects: "オブジェクトなし",
     bulkSelectObjects: "一括入力",
+    selectedObjectsOnly: "選択済みのみ",
     bulkSelectTitle: "オブジェクトの一括入力",
     bulkSelectHint: "オブジェクト名を貼り付けてください（1行に1つ、カンマ・セミコロン・タブ区切りも可）。一致する項目を自動で選択します。大文字小文字と引用符は無視し、schema.table プレフィックスにも対応します。",
     bulkSelectPlaceholder: "例: orders、users、public.payments",

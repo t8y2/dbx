@@ -8152,6 +8152,7 @@ export default withEnglishFallback({
     searchObjects: "개체 이름 검색...",
     noObjects: "개체 없음",
     bulkSelectObjects: "일괄 입력",
+    selectedObjectsOnly: "선택된 항목만",
     bulkSelectTitle: "개체 일괄 입력",
     bulkSelectHint: "개체 이름을 붙여넣으세요(한 줄에 하나, 쉼표·세미콜론·탭으로 구분 가능). 일치하는 항목을 자동으로 선택합니다. 대소문자와 따옴표는 무시하며 schema.table 접두사를 지원합니다.",
     bulkSelectPlaceholder: "예: orders, users, public.payments",

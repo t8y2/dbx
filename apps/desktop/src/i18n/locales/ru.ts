@@ -9590,6 +9590,7 @@ export default withEnglishFallback({
     searchObjects: "Поиск имён объектов...",
     noObjects: "Нет объектов",
     bulkSelectObjects: "Массовый ввод",
+    selectedObjectsOnly: "Только выбранные",
     bulkSelectTitle: "Массовый выбор объектов",
     bulkSelectHint: "Вставьте имена объектов (по одному в строке или через запятую, точку с запятой либо табуляцию), чтобы автоматически выбрать совпадающие элементы: регистр и кавычки игнорируются, поддерживаются префиксы schema.table.",
     bulkSelectPlaceholder: "например, orders, users, public.payments",

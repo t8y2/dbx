@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import * as Vue from "vue";
-import { createApp, defineComponent, h, nextTick, ref, shallowRef, watch, type App, type RenderFunction } from "vue";
+import { createApp, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch, type App, type RenderFunction } from "vue";
 import { compileTemplate } from "vue/compiler-sfc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
@@ -187,13 +187,14 @@ function navigationHarness(initialCategory = "appearance") {
     ${dialogSource.slice(start, end)}
     watchSettingsSearchNavigation();
     watch(activeSettingsTab, async () => { ${dialogSource.slice(watcherStart, watcherEnd)} });
-    return { selectSettingsSearchResult };
+    return { selectSettingsSearchResult, clearSettingsSearchHighlight };
   `,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
   const factory = new Function(...Object.keys(state), "nextTick", "watch", "findSettingsSearchHighlightTarget", code);
   let api!: {
     selectSettingsSearchResult: (entry: SettingsSearchEntry) => Promise<void>;
+    clearSettingsSearchHighlight: () => void;
   };
   const root = document.createElement("div");
   document.body.append(root);
@@ -202,6 +203,7 @@ function navigationHarness(initialCategory = "appearance") {
       // Register the production watchers in the app scope so unmount cleans up
       // pending navigation and DOM observers as it does in the settings dialog.
       api = factory(...Object.values(state), nextTick, watch, findSettingsSearchHighlightTarget);
+      onBeforeUnmount(api.clearSettingsSearchHighlight);
       return () =>
         state.settingsVisible.value
           ? h("div", { ref: state.settingsContentScrollRef }, [

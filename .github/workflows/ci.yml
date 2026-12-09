@@ -690,6 +690,8 @@ jobs:
           # Keep LLVM code generation within the hosted runner's memory budget.
           CARGO_BUILD_JOBS: "1"
         run: |
+          # Limit memory within the rustc process as well as across Cargo jobs.
+          $env:RUSTFLAGS += " -C debuginfo=0 -Z unstable-options --jobs-backend=1"
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `
             --config .github/fixtures/win7-host-repro-config.toml `

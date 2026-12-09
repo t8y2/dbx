@@ -14,6 +14,7 @@ import {
   hasTransferSqlPreview,
   rebuildUnavailableReason,
   resolveTransferStrategy,
+  supportsTransferStripNotNull,
   supportsTransferUpsert,
   transferPlanReviewText,
   transferPreviewSql,
@@ -444,7 +445,10 @@ function isMongoConnection(id: string): boolean {
 }
 
 const showTargetColumnQuoteOption = computed(() => ["gaussdb", "opengauss"].includes(connectionType(targetConnectionId.value) ?? ""));
-const showStripNotNullOption = computed(() => transferContent.value !== "dataOnly" && !isMongoConnection(targetConnectionId.value));
+const stripNotNullPairSupported = computed(() =>
+  supportsTransferStripNotNull({ dbType: sourceTransferType.value, driverProfile: store.getConfig(sourceConnectionId.value)?.driver_profile }, { dbType: targetTransferType.value, driverProfile: store.getConfig(targetConnectionId.value)?.driver_profile }),
+);
+const showStripNotNullOption = computed(() => transferContent.value !== "dataOnly" && stripNotNullPairSupported.value);
 
 const rebuildDisabledReason = computed(() => rebuildUnavailableReason(transferContent.value, targetStrategyType.value));
 const upsertSupported = computed(() => supportsTransferUpsert(targetStrategyType.value));
@@ -1263,7 +1267,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
-    stripNotNull: stripNotNull.value,
+    stripNotNull: stripNotNullPairSupported.value && stripNotNull.value,
     batchSize: batchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),

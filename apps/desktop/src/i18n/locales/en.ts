@@ -9434,6 +9434,7 @@ export default {
     tableNameCaseLower: "Lowercase",
     tableNameCaseUpper: "Uppercase",
     batchSize: "Batch size",
+    batchSizeAuto: "Automatic",
     operationTimeout: "Operation timeout (seconds)",
     operationTimeoutInherit: "Inherit connections",
     operationTimeoutCustom: "Custom",

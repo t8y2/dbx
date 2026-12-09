@@ -4071,8 +4071,10 @@ test("boosts non-aggregated SELECT columns in GROUP BY context", () => {
     tables,
     columnsByTable,
   });
-  const nonAggItem = items.find((item) => item.label === "name" && item.detail?.includes("non-aggregated"));
+  const nonAggItem = items.find((item) => item.label === "u.name" && item.detail?.includes("non-aggregated"));
   assert.ok(nonAggItem, "non-aggregated column should appear with GROUP BY hint");
+  assert.equal(nonAggItem.filterText, "name");
+  assert.equal(nonAggItem.apply, "u.name");
 });
 
 test("does not boost aggregated columns in GROUP BY context", () => {

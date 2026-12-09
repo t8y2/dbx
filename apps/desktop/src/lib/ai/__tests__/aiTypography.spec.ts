@@ -46,4 +46,20 @@ describe("AI conversation typography", () => {
       "--dbx-ai-inline-code-font-size": "17px",
     });
   });
+
+  it("preserves custom monospace stacks with CJK fallback fonts and omits font family when unset", () => {
+    const customStack = "'Iosevka', 'LXGW WenKai Mono', monospace";
+    expect(normalizeAiConversationFontFamilyInput(customStack)).toBe(customStack);
+    expect(aiConversationTypographyCssVariables({ fontFamily: customStack, fontSize: 15 })).toEqual({
+      "--dbx-ai-content-font-family": customStack,
+      "--dbx-ai-content-font-size": "15px",
+      "--dbx-ai-code-font-size": "15px",
+      "--dbx-ai-inline-code-font-size": "14px",
+    });
+    expect(aiConversationTypographyCssVariables({ fontFamily: "   ", fontSize: 15 })).toEqual({
+      "--dbx-ai-content-font-size": "15px",
+      "--dbx-ai-code-font-size": "15px",
+      "--dbx-ai-inline-code-font-size": "14px",
+    });
+  });
 });

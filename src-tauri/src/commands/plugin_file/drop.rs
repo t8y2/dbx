@@ -12,7 +12,7 @@ use super::{
 
 /// One regular file collected from a drop: absolute path, '/'-separated path
 /// relative to the dropped root, size in bytes, and platform file identity.
-type CollectedDropFile = (std::path::PathBuf, String, u64, Option<super::FileIdentity>);
+type CollectedDropFile = (std::path::PathBuf, String, u64, Option<(u64, u64)>);
 
 /// The command-level gate for `plugin_file_open_dropped`: after the dialog flows moved
 /// to Rust, the only renderer path into this registry is the OS drop flow, so
@@ -124,27 +124,16 @@ pub(super) fn open_dropped_plugin_files(
 }
 
 /// Registers one drop-granted file as a lazily-opened metadata entry and
-/// returns its wire handle. Windows briefly opens a metadata handle to capture
-/// the file identity. No handle is retained by this entry.
+/// returns its wire handle. No fd is taken here; the size comes from the
+/// expansion walk (or the single-path stat), so no second stat is needed.
 pub(super) fn register_dropped_file(
     state: &PluginFileState,
     plugin_id: &str,
     path: &Path,
     relative_path: &str,
     size: u64,
-    identity: Option<super::FileIdentity>,
+    identity: Option<(u64, u64)>,
 ) -> Result<PluginFileHandle, String> {
-    #[cfg(windows)]
-    let identity = {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        debug_assert!(identity.is_none());
-        let file = std::fs::OpenOptions::new()
-            .access_mode(0)
-            .open(path)
-            .map_err(|error| format!("cannot open file metadata: {error}"))?;
-        Some(super::windows_file_identity(&file).map_err(|error| format!("cannot identify file: {error}"))?)
-    };
     let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("download.bin").to_string();
     let handle_id = Uuid::new_v4().to_string();
     let content_type = guess_content_type(path);

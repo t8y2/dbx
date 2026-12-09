@@ -12,6 +12,7 @@ const props = defineProps<{
   tabs: QueryTab[];
   selectedIndex: number;
   shortcutHint: string;
+  reverseShortcutHint?: string;
 }>();
 
 const emit = defineEmits<{
@@ -77,12 +78,16 @@ watch(
             <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ tabModeLabel(tab, t) }}</span>
           </div>
         </div>
-        <div class="flex items-center justify-between border-t px-3 py-1.5 text-xs text-muted-foreground">
-          <span>
-            <kbd class="rounded bg-muted px-1.5 py-0.5">{{ shortcutHint }}</kbd>
-            {{ t("tabs.switcherHint") }}
-          </span>
-          <span><kbd class="rounded bg-muted px-1.5 py-0.5">Esc</kbd> {{ t("quickOpen.close") }}</span>
+        <div class="flex items-end justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+          <div class="flex min-w-0 flex-wrap items-center gap-1">
+            <kbd data-tab-switcher-shortcut-hint class="rounded bg-muted px-1.5 py-0.5">{{ shortcutHint }}</kbd>
+            <template v-if="reverseShortcutHint">
+              <span aria-hidden="true">/</span>
+              <kbd data-tab-switcher-reverse-shortcut-hint class="rounded bg-muted px-1.5 py-0.5">{{ reverseShortcutHint }}</kbd>
+            </template>
+            <span>{{ t("tabs.switcherHint") }}</span>
+          </div>
+          <span class="shrink-0"><kbd class="rounded bg-muted px-1.5 py-0.5">Esc</kbd> {{ t("quickOpen.close") }}</span>
         </div>
       </div>
     </div>

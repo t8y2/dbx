@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.77"
+version = "0.6.78"
 dependencies = [
  "anyhow",
  "axum",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.149"
+version = "0.4.150"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.149"
+version = "0.4.150"
 dependencies = [
  "async-trait",
  "axum",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.77"
+version = "0.6.78"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -5969,7 +5969,7 @@ dependencies = [
 [[package]]
 name = "mysql_async"
 version = "0.37.0"
-source = "git+https://github.com/t8y2/mysql_async.git?rev=4cd84d86bb86b060320ce3459561e8093e4422fa#4cd84d86bb86b060320ce3459561e8093e4422fa"
+source = "git+https://github.com/Ezreal-byte/mysql_async.git?rev=926f6cd94b71e541a863c343915ed804372f4e54#926f6cd94b71e541a863c343915ed804372f4e54"
 dependencies = [
  "bytes",
  "crossbeam-queue",

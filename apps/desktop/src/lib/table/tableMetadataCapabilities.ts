@@ -7,6 +7,8 @@ export interface TableMetadataCapabilities {
   constraints: boolean;
   triggers: boolean;
   partitions: boolean;
+  /** Doris (and later StarRocks) partition/bucket layout tab. */
+  layout: boolean;
   ddl: boolean;
 }
 
@@ -23,6 +25,7 @@ const defaultCapabilities: TableMetadataCapabilities = {
   // Declarative partitioning metadata (pg_partitioned_table / pg_get_partkeydef)
   // is PostgreSQL-only for now; other dialects leave the tab hidden.
   partitions: false,
+  layout: false,
   ddl: true,
 };
 
@@ -37,6 +40,9 @@ const capabilityByType: Partial<Record<DatabaseType, Partial<TableMetadataCapabi
   kingbase: {
     constraints: true,
     partitions: true,
+  },
+  doris: {
+    layout: true,
   },
   vastbase: {
     constraints: true,
@@ -179,7 +185,7 @@ export function getTableMetadataCapabilities(dbType?: DatabaseType, context?: { 
   // Exact JDBC currently implements columns, indexes and DDL only. Do not offer
   // metadata tabs whose requests cannot preserve the selected raw identity.
   if (context?.exactIdentity && context.connectionType === "jdbc") {
-    return { ...capabilities, foreignKeys: false, constraints: false, triggers: false, partitions: false };
+    return { ...capabilities, foreignKeys: false, constraints: false, triggers: false, partitions: false, layout: false };
   }
   return capabilities;
 }
@@ -204,6 +210,7 @@ export function isStructureMetadataTabSupported(tab: TableInfoTab, capabilities:
     (tab === "constraints" && capabilities.constraints) ||
     (tab === "triggers" && capabilities.triggers) ||
     (tab === "partitions" && capabilities.partitions) ||
+    (tab === "layout" && capabilities.layout && !isCreateMode) ||
     (tab === "ddl" && capabilities.ddl && !isCreateMode)
   );
 }

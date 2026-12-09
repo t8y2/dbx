@@ -7534,14 +7534,11 @@ fn list_objects_sql_with_timestamps(
     }
     if include_routines {
         let mut routine = list_object_routines_sql(timestamps.routines, has_proc_prokind, has_proc_prosp).to_string();
-        // openGauss stores package members in pg_proc (propackage/propackageid).
-        // They are listed under their PACKAGE nodes by list_opengauss_packages, so
-        // exclude them from the top-level routine list to avoid duplicate entries.
-        // The column only exists on openGauss kernels; plain PostgreSQL never
-        // passes exclude_package_members=true.
+        // An openGauss standalone overload may have the PACKAGE attribute.
+        // Only routines owned by a package belong under its tree node.
         if exclude_package_members {
             routine = routine
-                .replace("WHERE n.nspname = $1", "WHERE n.nspname = $1 AND COALESCE(p.propackage, false) = false");
+                .replace("WHERE n.nspname = $1", "WHERE n.nspname = $1 AND COALESCE(p.propackageid, 0::oid) = 0::oid");
         }
         parts.push(routine);
     }
@@ -7837,7 +7834,7 @@ pub async fn list_objects(
 }
 
 /// openGauss variant of [`list_objects`]: top-level routines exclude package
-/// members (`propackage = true`), which are surfaced under their PACKAGE nodes
+/// members with a package ID, which are surfaced under their PACKAGE nodes
 /// by [`list_opengauss_packages`] instead.
 pub async fn list_opengauss_objects(
     pool: &Pool,
@@ -9992,9 +9989,9 @@ fn postgres_query_body_dml(body: &SetExpr) -> Option<&Statement> {
 /// retrieval path. DML without `RETURNING` needs `execute` for its command
 /// tag/affected-row count, while DML with `RETURNING` produces a result set.
 pub fn postgres_statement_returns_rows(sql: &str) -> bool {
-    // FETCH returns a cursor result set (including column metadata when empty),
-    // unlike MOVE, which only reports the number of cursor rows skipped.
-    if starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "EXPLAIN", "TABLE", "FETCH"]) {
+    // FETCH returns a cursor result set, unlike MOVE, which only reports the
+    // number of cursor rows skipped. CALL can return OUT/INOUT values as a row.
+    if starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "EXPLAIN", "TABLE", "FETCH", "CALL"]) {
         return true;
     }
 
@@ -13833,6 +13830,12 @@ mod tests {
         ] {
             assert!(!postgres_statement_returns_rows(sql), "expected command result for: {sql}");
         }
+    }
+
+    #[test]
+    fn postgres_statement_returns_rows_for_procedure_calls() {
+        assert!(postgres_statement_returns_rows("/* output */ CALL app.run(CAST('{17,29}' AS integer[]), NULL)"));
+        assert!(!postgres_statement_returns_rows("CALLING app.run()"));
     }
 
     #[test]

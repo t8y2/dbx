@@ -17,6 +17,7 @@ export interface RoutineParameter {
   mode: RoutineParameterMode;
   ordinal: number;
   hasDefault?: boolean;
+  isUnnamed?: boolean;
   defaultValue?: string | null;
   nullable?: boolean | null;
 }
@@ -48,8 +49,11 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   if (options.databaseType === "mysql") {
     return buildMySqlProcedureExecutionSql(routine, sortedParameters);
   }
-  if (options.databaseType === "xugu" || options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
-    return buildCallWithOutputArguments(options.databaseType, routine, sortedParameters);
+  if (options.databaseType === "xugu") {
+    return buildXuguProcedureExecutionSql(routine, sortedParameters);
+  }
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return buildGaussProcedureExecutionSql(options.databaseType, routine, sortedParameters);
   }
   if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle") {
     return buildOracleProcedureExecutionSql(options.databaseType, routine, sortedParameters);
@@ -65,19 +69,46 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   return `CALL ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
 }
 
-function buildCallWithOutputArguments(databaseType: "xugu" | "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
+function buildGaussProcedureExecutionSql(databaseType: "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
+  const args: string[] = [];
+  let omittedDefault = false;
+  for (const parameter of sortedParameters) {
+    if (parameter.mode === "RETURN") continue;
+    if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) {
+      omittedDefault = true;
+      continue;
+    }
+    // Once a positional default is omitted, every subsequent argument must
+    // have a real name. A display name such as arg1 cannot be used in CALL.
+    if (omittedDefault && parameter.isUnnamed) return "";
+    const value = gaussProcedureArgument(parameter);
+    args.push(omittedDefault ? `${quoteTableIdentifier(databaseType, parameter.name)} => ${value}` : value);
+  }
+  return `CALL ${routine}(${args.join(", ")});`;
+}
+
+function gaussProcedureArgument(parameter: RoutineParameterValue): string {
+  if (parameter.mode === "OUT") return "NULL";
+  const raw = parameter.value;
+  const value = parameter.useNull || !raw.trim() ? "NULL" : `E${quoteSqlString(raw.replaceAll("\\", "\\\\"))}`;
+  // The server supplies the type via format_type. Casting both values and
+  // NULL pins overload resolution and lets the server parse array literals.
+  return `CAST(${value} AS ${parameter.dataType})`;
+}
+
+function buildXuguProcedureExecutionSql(routine: string, sortedParameters: RoutineParameterValue[]): string {
   const callableParameters = sortedParameters.filter((parameter) => parameter.mode !== "RETURN");
-  const useNamedArguments = shouldUseNamedArgumentsWithOutputs(callableParameters);
+  const useNamedArguments = shouldUseXuguNamedArguments(callableParameters);
   const args = callableParameters.flatMap((parameter) => {
     if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) return [];
-    const value = parameter.mode === "OUT" ? "NULL" : routineParameterSqlValue(databaseType, parameter);
+    const value = parameter.mode === "OUT" ? "NULL" : routineParameterSqlValue("xugu", parameter);
     if (!useNamedArguments) return [value];
-    return [`${quoteTableIdentifier(databaseType, parameter.name)} => ${value}`];
+    return [`${quoteTableIdentifier("xugu", parameter.name)} => ${value}`];
   });
   return `CALL ${routine}(${args.join(", ")});`;
 }
 
-function shouldUseNamedArgumentsWithOutputs(parameters: RoutineParameterValue[]): boolean {
+function shouldUseXuguNamedArguments(parameters: RoutineParameterValue[]): boolean {
   let omittedDefault = false;
   for (const parameter of parameters) {
     if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) {

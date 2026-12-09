@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { loadOraclePackageProcedureParameters, loadRoutineParameters, type OraclePackageProcedureTarget } from "@/lib/table/routineParameters";
-import { acceptsRoutineInput, buildProcedureExecutionSqlFromValues, type RoutineParameterValue } from "@/lib/table/routineExecutionSql";
+import { acceptsRoutineInput, buildProcedureExecutionSqlFromValues, type RoutineParameter, type RoutineParameterValue } from "@/lib/table/routineExecutionSql";
 import type { DatabaseType } from "@/types/database";
 
 const { t } = useI18n();
@@ -38,19 +38,23 @@ const sqlDraft = ref("");
 const manualSqlDirty = ref(false);
 let loadToken = 0;
 
-const packageReady = computed(() => !props.packageProcedure || (!loading.value && !loadError.value && !packageError.value));
+const isGaussFamily = computed(() => props.databaseType === "gaussdb" || props.databaseType === "opengauss");
+const canEditSql = computed(() => {
+  if (props.packageProcedure) return !loading.value && !loadError.value && !packageError.value;
+  return !isGaussFamily.value || !loading.value;
+});
 const generatedSql = computed(() => {
-  if (!packageReady.value) return "";
+  if (!canEditSql.value || (isGaussFamily.value && loadError.value)) return "";
   return buildProcedureExecutionSqlFromValues({
     databaseType: props.databaseType,
-    schema: props.schema,
+    schema: props.schema || (isGaussFamily.value ? "public" : undefined),
     packageName: props.packageProcedure?.packageName,
     routineName: props.routineName,
     parameters: parameters.value,
   });
 });
 const qualifiedName = computed(() => [props.schema, props.packageProcedure?.packageName, props.routineName].filter(Boolean).join("."));
-const canSubmit = computed(() => packageReady.value && !!sqlDraft.value.trim());
+const canSubmit = computed(() => canEditSql.value && !!sqlDraft.value.trim());
 
 const loadErrorMessage = computed(() => {
   if (packageError.value === "overloaded") return t("objects.packageProcedureOverloaded");
@@ -59,7 +63,7 @@ const loadErrorMessage = computed(() => {
 });
 
 const inputParameterCount = computed(() => parameters.value.filter(acceptsRoutineInput).length);
-const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu") && parameter.mode === "INOUT")).length);
+const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isGaussFamily.value) && parameter.mode === "INOUT")).length);
 const isXugu = computed(() => props.databaseType === "xugu");
 
 watch(
@@ -109,7 +113,7 @@ async function refreshParameters() {
       ...parameter,
       value: "",
       useNull: false,
-      useDefault: !!parameter.hasDefault,
+      useDefault: canOmitDefault(parameter, result.parameters),
     }));
   } catch {
     if (token !== loadToken) return;
@@ -152,6 +156,10 @@ function execute() {
 
 function canEditParameter(parameter: RoutineParameterValue): boolean {
   return acceptsRoutineInput(parameter);
+}
+
+function canOmitDefault(parameter: RoutineParameter, allParameters: readonly RoutineParameter[] = parameters.value): boolean {
+  return !!parameter.hasDefault && (!isGaussFamily.value || !allParameters.some((later) => later.ordinal > parameter.ordinal && later.isUnnamed));
 }
 
 function displayParameterDefault(parameter: RoutineParameterValue): string {
@@ -221,13 +229,24 @@ function displayParameterDefault(parameter: RoutineParameterValue): string {
               <div class="min-w-0 truncate font-medium">{{ parameter.name }}</div>
               <div class="min-w-0 truncate text-muted-foreground">{{ parameter.dataType || "-" }}</div>
               <div class="text-xs text-muted-foreground">{{ parameter.mode }}</div>
-              <Input v-model="parameter.value" class="h-8 bg-background font-mono text-xs" :disabled="!canEditParameter(parameter) || parameter.useNull || parameter.useDefault" :placeholder="canEditParameter(parameter) ? t('contextMenu.parameterValuePlaceholder') : t('contextMenu.outputOnly')" />
+              <Input
+                v-model="parameter.value"
+                class="h-8 bg-background font-mono text-xs"
+                :disabled="!canEditParameter(parameter) || parameter.useNull || parameter.useDefault"
+                :placeholder="canEditParameter(parameter) ? (isGaussFamily && parameter.dataType.endsWith('[]') ? '{…}' : t('contextMenu.parameterValuePlaceholder')) : t('contextMenu.outputOnly')"
+              />
               <input type="checkbox" class="h-4 w-4 accent-primary" :checked="!!parameter.useNull" :disabled="!canEditParameter(parameter) || parameter.useDefault" @change="(event: Event) => (parameter.useNull = (event.target as HTMLInputElement).checked)" />
               <label v-if="isXugu" class="flex min-w-0 items-center gap-2" :title="displayParameterDefault(parameter)">
-                <input type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :checked="!!parameter.useDefault" :disabled="!canEditParameter(parameter) || !parameter.hasDefault || parameter.useNull" @change="(event: Event) => (parameter.useDefault = (event.target as HTMLInputElement).checked)" />
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 shrink-0 accent-primary"
+                  :checked="!!parameter.useDefault"
+                  :disabled="!canEditParameter(parameter) || !canOmitDefault(parameter) || parameter.useNull"
+                  @change="(event: Event) => (parameter.useDefault = (event.target as HTMLInputElement).checked)"
+                />
                 <span class="truncate font-mono text-xs text-muted-foreground">{{ displayParameterDefault(parameter) }}</span>
               </label>
-              <input v-else type="checkbox" class="h-4 w-4 accent-primary" :checked="!!parameter.useDefault" :disabled="!canEditParameter(parameter) || !parameter.hasDefault || parameter.useNull" @change="(event: Event) => (parameter.useDefault = (event.target as HTMLInputElement).checked)" />
+              <input v-else type="checkbox" class="h-4 w-4 accent-primary" :checked="!!parameter.useDefault" :disabled="!canEditParameter(parameter) || !canOmitDefault(parameter) || parameter.useNull" @change="(event: Event) => (parameter.useDefault = (event.target as HTMLInputElement).checked)" />
             </div>
           </div>
         </div>
@@ -240,7 +259,7 @@ function displayParameterDefault(parameter: RoutineParameterValue): string {
           {{ t("contextMenu.noProcedureParameters") }}
         </p>
 
-        <div v-if="packageReady" class="grid gap-2">
+        <div v-if="canEditSql" class="grid gap-2">
           <div class="flex items-center justify-between gap-2">
             <div class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.sqlPreview") }}</div>
             <Button v-if="manualSqlDirty" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="resetSqlPreview">

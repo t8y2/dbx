@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -65,6 +66,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.fr },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -785,6 +787,8 @@ export default withEnglishFallback({
     captchaRefresh: "Cliquez sur l'image pour actualiser",
   },
   toolbar: {
+    transactionChoiceTitle: "Traiter la transaction en cours",
+    transactionChoiceMessage: "Une transaction est ouverte dans « {target} ». Validez ou annulez la transaction, ou renoncez à l’action en cours.",
     fileEncoding: "Encodage du fichier",
     encodingAuto: "Auto",
     immediateSync: "Synchroniser maintenant",
@@ -843,6 +847,7 @@ export default withEnglishFallback({
     hidePreviewSql: "Masquer l'aperçu SQL",
     saveSql: "Enregistrer dans la bibliothèque SQL",
     saveSqlFile: "Enregistrer dans le fichier d'origine",
+    saveRoutineToFile: "Enregistrer dans un fichier",
     openSql: "Ouvrir un fichier SQL",
     exPasteSqlInCondition: "ExPaste : coller comme condition IN",
     theme: "Thème",
@@ -1235,6 +1240,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "Cible modifiée pour {count} fichier(s) SQL",
     changeTargetPartial: "{count} fichier(s) SQL modifié(s) ; {failed} en échec : {message}",
     changeTargetFailed: "Échec du changement de cible SQL : {message}",
+    changeTargetTabSyncFailed: "La cible du fichier a été enregistrée, mais un onglet ouvert utilise encore une autre cible.",
     clearSelection: "Effacer la sélection",
     sortByDate: "Trier par date de modification",
     sortByFolder: "Trier par structure de dossiers",
@@ -1993,6 +1999,10 @@ export default withEnglishFallback({
     connectedSelected: "{count} connexions établies",
     connectSelectedPartial: "{succeeded} connexions établies ; {failed} en échec",
     disconnected: "Déconnecté",
+    disconnectFailed: "Impossible de fermer la connexion. {message}",
+    disconnectUnconfirmed: "DBX n’a pas confirmé la fermeture. Vérifiez l’état de la connexion et réessayez si elle est toujours ouverte.",
+    disconnectBlockedByTransaction: "Terminez la transaction active dans la fenêtre où elle a démarré, puis réessayez de fermer la connexion.",
+    disconnectInProgress: "La fermeture de cette connexion ou de cette base de données est en cours. Réessayez une fois la fermeture terminée.",
     disconnectedSelected: "{count} connexions fermées",
     disconnectSelectedPartial: "{succeeded} connexions fermées ; {failed} en échec",
     databaseConnectionClosed: "Connexion à la base de données fermée : {name}",
@@ -2591,6 +2601,8 @@ export default withEnglishFallback({
       title: "Comparer avec le presse-papiers",
     },
     executeScriptBoundaryMismatch: "Cette position dépend d'un délimiteur SQL ou d'une limite de lot. Commencez à la ligne du délimiteur, ou sélectionnez le script complet à exécuter.",
+    confirmFullScriptExecution: "Exécuter tout le script SQL ? Aucun texte n’est sélectionné.",
+    scriptExecutionTargetChanged: "Le SQL ou sa cible a changé. Relancez la commande de script.",
     exitFullscreenResultsPane: "Quitter les résultats plein écran",
     fullscreenResultsPane: "Résultats plein écran",
     resultSessionRequiredForPaging: "Cette requête ne peut être paginée qu'à travers un curseur de résultats, qu'une transaction manuelle ne peut pas ouvrir. Validez la transaction, ou désactivez le mode de transaction manuelle et relancez-la.",
@@ -2722,8 +2734,7 @@ export default withEnglishFallback({
     recentTableOpen: "Ouvrir",
     recentTablesSearch: "Rechercher parmi les tables récentes",
     recentTablesTitle: "Tables récentes",
-    sqlTruncatedNoPath: "(fichier de récupération indisponible — la partie tronquée n'a pas été enregistrée)",
-    sqlTruncatedOnRestore: "{count} onglet(s) contenaient un SQL plus grand que la limite de restauration de session, seule la première partie a été conservée. Le texte complet a été enregistré dans :\n{detail}",
+    sqlTruncatedOnRestore: "DBX n’a pu restaurer qu’un aperçu de {count} brouillon(s) SQL, car le texte intégral correspondant était indisponible.\n{detail}",
     ungroupedTabs: "Non groupés",
   },
   databaseBrowser: {
@@ -3740,6 +3751,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "La vue précédente a été restaurée, mais sa sélection était trop grande pour être conservée.",
     cachedResultUnavailable: "Le résultat en cache est manquant ou incompatible.",
     reexecuteQuery: "Réexécuter la requête",
+    originalQueryUnavailable: "Le texte SQL complet de la requête exécutée est indisponible. Exécutez la requête voulue depuis l’éditeur.",
     dataUnavailableHintPrefix: "Appuyez sur ",
     dataUnavailableHintSuffix: " ou cliquez sur Actualiser ci-dessous pour recharger.",
     dataUnavailableAutoReloadHint: "Activez « {setting} » dans Paramètres › {section} pour recharger automatiquement à l'ouverture de l'onglet.",
@@ -10749,6 +10761,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "Afficher automatiquement les candidats selon la position courante dans la syntaxe SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostics sémantiques SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
+    confirmFullScriptExecution: "Confirmer avant l’exécution de tout le script SQL",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
     continueOnErrorOnBatch: "Continuer en cas d’erreur",
@@ -14790,7 +14803,12 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
+    operation: {
+      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
+    },
     breakpoints: {
+      sourceChanged: "Le code source a changé",
+      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",
@@ -14830,6 +14848,8 @@ export default withEnglishFallback({
       sourceUnavailable: "La source complète ou l'identité exacte de l'objet est indisponible. Relisez l'aperçu après avoir corrigé les permissions ou la source.",
       title: "Informations de débogage",
       unknown: "Non confirmé",
+      onStart: "Le démarrage du débogage peut d'abord compiler la routine. La compilation peut effectuer un commit implicite et affecter d'autres appelants.",
+      preparationUnavailable: "Impossible de confirmer les informations de débogage. Veuillez vérifier les droits de lecture de l'objet et des métadonnées de débogage.",
     },
     frameSource: {
       back: "Retour à la cible",
@@ -14844,6 +14864,9 @@ export default withEnglishFallback({
       invalidObject: "L'objet est invalide. Examinez ses erreurs de compilation ou compilez-le explicitement.",
       loading: "Chargement des paramètres de la routine…",
       unsupported: "Ce serveur ne prend pas en charge le débogage PL/SQL.",
+      editorDeclaration: "Veuillez sélectionner le nom de la déclaration de la procédure ou de la fonction ; les membres d'un package doivent sélectionner la déclaration au niveau du package.",
+      editorContextChanged: "Le contenu de l'éditeur ne correspond pas à l'objet d'origine. Veuillez rouvrir le code source de l'objet.",
+      finishCurrent: "Veuillez d'abord terminer ou reprendre la session de débogage actuelle.",
     },
     log: {
       empty: "Aucune activité de débogage pour l'instant",
@@ -14955,6 +14978,8 @@ export default withEnglishFallback({
       textValue: "Valeur",
       title: "Déboguer en PL/SQL",
       utcOffset: "Décalage UTC",
+      executionHelp:
+        "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
     },
     state: {
       finished: "terminé",

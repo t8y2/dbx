@@ -1,10 +1,13 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
+import { createApp } from "vue";
 import type { PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
   return { ...actual, saveOpenTabsState: vi.fn(async () => undefined), closeClientConnectionSession: vi.fn(async () => undefined) };
@@ -13,6 +16,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
 import { useQueryStore } from "../queryStore";
 import { usePlDebugStore } from "../plDebugStore";
 import * as api from "@/lib/backend/api";
+import appI18n, { currentLocale, previewLocale } from "@/i18n";
 import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -37,6 +41,7 @@ beforeEach(() => {
   requests.length = 0;
   receipts.clear();
   vi.mocked(api.closeClientConnectionSession).mockClear();
+  toast.mockClear();
   snapshot = {
     serverEpoch: "epoch",
     sessionId: "original",
@@ -67,6 +72,7 @@ beforeEach(() => {
       let result: unknown;
       if (path === "status") result = snapshot;
       else if (path === "operation") result = receipts.get(body.operationId);
+      else if (path === "discard-results") result = null;
       else if (path === "operate") {
         if (holdClose)
           await new Promise<void>((done) => {
@@ -125,6 +131,35 @@ describe("one PL/SQL workspace in the existing query store", () => {
     expect(api.closeClientConnectionSession).not.toHaveBeenCalled();
   });
 
+  it.each(["compilation", "execution"])("explains why the debugger tab cannot close while %s is unconfirmed", async (phase) => {
+    const originalLocale = currentLocale();
+    const app = createApp({
+      setup() {
+        useQueryStore();
+        return () => null;
+      },
+    });
+    try {
+      await previewLocale("zh-CN");
+      app.use(pinia).use(appI18n).mount(document.createElement("div"));
+      const store = useQueryStore();
+      const debug = bindOriginal();
+      if (phase === "compilation") {
+        debug.compilationRef = { serverEpoch: "epoch", connectionId: "conn", clientSessionId: "client", operationId: "compile" };
+      } else {
+        debug.publicSnapshot = { ...snapshot, state: "ended", releaseState: "released", runtimeExited: true, executionStopped: true, executionOutcome: "unknown" };
+      }
+      const id = store.openPlDebugTab(options);
+      store.closeTab(id);
+      expect(toast).toHaveBeenCalledExactlyOnceWith("执行结果尚未确认，暂不能继续操作。", 5000);
+      expect(store.tabs.map((tab) => tab.id)).toEqual([id]);
+      expect(requests).toEqual([]);
+    } finally {
+      app.unmount();
+      await previewLocale(originalLocale);
+    }
+  });
+
   it("keeps the tab and original close ID after a lost reply, then queries without another close", async () => {
     const store = useQueryStore();
     const debug = bindOriginal();
@@ -153,6 +188,52 @@ describe("one PL/SQL workspace in the existing query store", () => {
     releaseClose!();
     await vi.waitFor(() => expect(store.tabs).toHaveLength(0));
     expect(vi.mocked(api.closeClientConnectionSession).mock.calls.every((call) => call[2] !== id)).toBe(true);
+  });
+
+  it.each(["single", "batch", "forced database close"])("declining a modified anonymous workspace preserves the running session in %s", async (closeMode) => {
+    const store = useQueryStore();
+    const debug = bindOriginal();
+    debug.workspaceTarget = { connectionId: "conn", database: "APP", objectType: "ANONYMOUS", objectName: "", source: "BEGIN changed; END;" };
+    expect(debug.workspaceSourceDirty).toBe(true);
+    const id = store.openPlDebugTab(options);
+    const other = store.createTab("conn", "APP", "Query", "query");
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const complete = vi.fn();
+    if (closeMode === "single") store.closeTab(id);
+    else if (closeMode === "batch") store.closeTabsByIds([id, other], null, complete);
+    else store.closeConnectionTabs("conn", { force: true });
+    await Promise.resolve();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([]);
+    expect(complete).not.toHaveBeenCalled();
+    expect(store.tabs.map((tab) => tab.id)).toEqual([id, other]);
+    expect(debug.publicSnapshot?.state).toBe("paused");
+    expect(debug.workspaceTarget?.source).toBe("BEGIN changed; END;");
+  });
+
+  it("binds an accepted batch discard to one draft while waiting for release", async () => {
+    const store = useQueryStore();
+    const target = { schema: "APP", objectType: "ANONYMOUS", objectName: "", packageName: null, source: "BEGIN approved; END;" };
+    snapshot = { ...snapshot, target };
+    const debug = bindOriginal();
+    debug.target = target;
+    debug.workspaceTarget = { ...target, packageName: undefined, connectionId: "conn", database: "APP" };
+    const id = store.openPlDebugTab(options);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const complete = vi.fn();
+    holdClose = true;
+    store.closeTabsByIds([id], null, complete);
+    await vi.waitFor(() => expect(releaseClose).toBeTypeOf("function"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    releaseClose!();
+    await vi.waitFor(() => expect(debug.closeBusy).toBe(false));
+    expect(debug.error).toBeNull();
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(store.tabs).toHaveLength(0);
   });
 
   it("protects forced connection-tab cleanup with the same release gate", async () => {

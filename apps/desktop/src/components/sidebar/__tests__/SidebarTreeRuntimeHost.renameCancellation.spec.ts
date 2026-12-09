@@ -38,7 +38,7 @@ import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.
 import { prepareOracleRoutineRename } from "@/lib/table/oracleRoutineRename";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { assertSourceIdentity, captureSourceIdentity } from "@/lib/table/objectSourceIdentity";
-import { renameObjectName, showRenameObjectDialog } from "../sidebarTreeDialogState";
+import { renameObjectError, renameObjectName, showRenameObjectDialog } from "../sidebarTreeDialogState";
 
 describe("sidebar rename production cancellation", () => {
   it("updates Oracle rename capabilities when switching tree object types", async () => {
@@ -195,6 +195,62 @@ describe("sidebar rename production cancellation", () => {
       app.unmount();
       container.remove();
       showRenameObjectDialog.value = false;
+    }
+  });
+
+  it("keeps the old database and sends no rename script when closing its connection is declined", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useConnectionStore();
+    store.connections = [{ id: "rename-db-c", name: "PostgreSQL", db_type: "postgres", host: "localhost", port: 5432, username: "owner", database: "primary" } as any];
+    vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+    const close = vi.spyOn(store, "closeDatabaseConnection").mockResolvedValue(false);
+    const preflight = vi.spyOn(api, "buildRenameDatabasePreflightSql").mockResolvedValue("preflight");
+    const executeQuery = vi.spyOn(api, "executeQuery").mockResolvedValue({ columns: [], rows: [[0, 0, true]], affected_rows: 0, execution_time_ms: 1 });
+    const buildRenameSql = vi.spyOn(api, "buildRenameDatabaseSql").mockResolvedValue('ALTER DATABASE "primary" RENAME TO "renamed";');
+    const executeScript = vi.spyOn(api, "executeScript").mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 });
+    const host = ref<any>();
+    let controller: any;
+    const node: TreeNode = { id: "rename-db", type: "database", label: "primary", connectionId: "rename-db-c", database: "primary" };
+    const root = defineComponent({
+      setup: () => () =>
+        h(SidebarTreeRuntimeHost, {
+          ref: host,
+          node,
+          depth: 0,
+          onOpenDialogController: (value: unknown) => {
+            controller = value;
+          },
+        }),
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp(root).use(pinia).use(i18n);
+    try {
+      app.mount(container);
+      await nextTick();
+      const items: ContextMenuItem[] = host.value.buildContextMenu(node);
+      items.find((item) => item.label === i18n.global.t("contextMenu.renameDatabase"))!.action!();
+      renameObjectName.value = "renamed";
+      await nextTick();
+      guard.mockImplementationOnce(async ({ execute }) => execute());
+
+      await controller.confirmRenameObject();
+
+      expect(executeQuery).toHaveBeenCalledWith("rename-db-c", "postgres", "preflight");
+      expect(close).toHaveBeenCalledExactlyOnceWith("rename-db-c", "primary");
+      expect(executeScript).not.toHaveBeenCalled();
+      expect(node.label).toBe("primary");
+      expect(showRenameObjectDialog.value).toBe(true);
+      expect(renameObjectError.value).toContain(i18n.global.t("common.cancel"));
+    } finally {
+      app.unmount();
+      container.remove();
+      showRenameObjectDialog.value = false;
+      preflight.mockRestore();
+      executeQuery.mockRestore();
+      buildRenameSql.mockRestore();
+      executeScript.mockRestore();
     }
   });
 

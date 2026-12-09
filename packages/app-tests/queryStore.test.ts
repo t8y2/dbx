@@ -5095,11 +5095,302 @@ test("reloading an evicted data tab preserves its saved pagination", async () =>
   try {
     await store.reloadEvictedTab(tabId);
 
+    assert.equal(executeBody.sql, 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;');
     assert.equal(executeBody.maxRows, 50);
     assert.equal(executeBody.fetchSize, 50);
     assert.equal(tab.resultPageLimit, 50);
     assert.equal(tab.resultPageOffset, 50);
     assert.equal(tab.resultEvicted, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+// `build_rownum_table_select_sql` emits aliasless outer views for these pages.
+const oracleReportUsersPageSql = 'SELECT * FROM (SELECT dbx_inner.*, ROWNUM AS "__dbx_row_num" FROM (SELECT * FROM "REPORT"."USERS") dbx_inner WHERE ROWNUM <= 100) WHERE "__dbx_row_num" > 50';
+
+test.each([
+  { snapshot: "a missing snapshot with a cache key", cacheKey: "missing-table-page", replacedEndpoint: false },
+  { snapshot: "a failed snapshot write", cacheKey: undefined, replacedEndpoint: false },
+  { snapshot: "a saved page from a replaced connection", cacheKey: undefined, replacedEndpoint: true },
+  { snapshot: "an Oracle page loses its snapshot", cacheKey: "missing-oracle-table-page", replacedEndpoint: false, oracleSql: oracleReportUsersPageSql },
+  { snapshot: "the first Oracle page loses its snapshot", cacheKey: "missing-oracle-first-page", replacedEndpoint: false, oracleSql: 'SELECT * FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', offset: 0 },
+  {
+    snapshot: "an Oracle page with quoted columns and LOB projections loses its snapshot",
+    cacheKey: "missing-oracle-projection-page",
+    replacedEndpoint: false,
+    oracleSql: `SELECT "__DBX_ROWID", "ID, CODE", "Has""Quote", "NOTES", "__DBX_LARGE_VALUE_BYTES_T_3" FROM (SELECT dbx_inner.*, ROWNUM AS "__dbx_row_num" FROM (SELECT ROWIDTOCHAR(t.ROWID) AS "__DBX_ROWID", "ID, CODE", "Has""Quote", DBMS_LOB.SUBSTR("NOTES", 50, 1) AS "NOTES", 'T:49:' || DBMS_LOB.GETLENGTH("NOTES") AS "__DBX_LARGE_VALUE_BYTES_T_3" FROM "REPORT"."USERS" t) dbx_inner WHERE ROWNUM <= 100) WHERE "__dbx_row_num" > 50`,
+  },
+])("refreshing an evicted table after $snapshot", async ({ cacheKey, replacedEndpoint, oracleSql, offset = 50 }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const executions: { database: string; maxRows: number; fetchSize: number; sql: string }[] = [];
+
+  const originalConfig = oracleSql ? { ...oracleConn("conn-1"), username: "APP" } : conn("conn-1");
+  const database = oracleSql ? "REPORT" : "db";
+  const schema = oracleSql ? "REPORT" : "public";
+  const tableName = oracleSql ? "USERS" : "users";
+  connectionStore.addEphemeralConnection(originalConfig);
+  const tabId = store.createTab(originalConfig.id, database, tableName, "data", schema);
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    if (String(input) === "/api/query/execute-multi") {
+      executions.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[offset + 1]], affected_rows: 0, execution_time_ms: 1 }]), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    const sql = oracleSql ?? 'SELECT * FROM "public"."users" LIMIT 50 OFFSET 50;';
+    await store.executeTabSql(tabId, sql, { pagination: { limit: 50, offset } });
+    assert.equal(executions.length, 1);
+    assert.ok(tab.resultReplayPlan?.targetProof);
+    executions.length = 0;
+    tab.result = undefined;
+    tab.results = undefined;
+    tab.resultEvicted = true;
+    tab.resultCacheKey = cacheKey;
+    tab.resultCacheState = cacheKey ? "disk" : replacedEndpoint ? undefined : "missing";
+    if (replacedEndpoint) {
+      const configured = connectionStore.getConfig(originalConfig.id);
+      assert.ok(configured);
+      configured.host = "another-db.example";
+      configured.username = "another-user";
+    }
+
+    await store.reloadEvictedTab(tabId);
+    assert.equal(tab.resultCacheState, "missing");
+    assert.equal(executions.length, 0);
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      executions.map(({ database, maxRows, fetchSize, sql }) => ({ database, maxRows, fetchSize, sql })),
+      replacedEndpoint ? [] : [{ database, maxRows: 50, fetchSize: 50, sql }],
+    );
+    assert.deepEqual(store.tabs.find((candidate) => candidate.id === tabId)?.result?.rows, replacedEndpoint ? undefined : [[offset + 1]]);
+    assert.equal(tab.resultPageOffset, offset);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test.each([
+  { connection: { ...conn("conn-1"), default_schema: "public" }, database: "db", schema: "private", tableName: "users", bareSql: "SELECT * FROM users LIMIT 50 OFFSET 50;", qualifiedSql: 'SELECT * FROM "private"."users" LIMIT 50 OFFSET 50;' },
+  {
+    connection: { ...oracleConn("conn-1"), username: "APP", default_schema: "APP" },
+    database: "REPORT",
+    schema: "REPORT",
+    tableName: "USERS",
+    bareSql: "SELECT * FROM USERS OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;",
+    qualifiedSql: oracleReportUsersPageSql,
+  },
+  {
+    connection: { ...oracleConn("conn-1"), db_type: "dameng" as const, port: 5236, username: "APP", default_schema: "APP" },
+    database: "REPORT",
+    schema: "REPORT",
+    tableName: "USERS",
+    bareSql: "SELECT * FROM USERS LIMIT 50 OFFSET 50;",
+    qualifiedSql: oracleReportUsersPageSql,
+  },
+  {
+    connection: { ...oracleConn("conn-1"), username: "APP", default_schema: "APP" },
+    database: "REPORT",
+    schema: "REPORT",
+    tableName: "USERS",
+    bareSql: "SELECT * FROM USERS OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;",
+    qualifiedSql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT "APP".READ_USER("ID")'),
+    rejectedBuilderSql: true,
+  },
+])("only explicit $connection.db_type table refresh rebuilds a bare saved name in the original schema", async ({ connection, database, schema, tableName, bareSql, qualifiedSql, rejectedBuilderSql }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const requests: { url: string; body: any }[] = [];
+  connectionStore.addEphemeralConnection(connection);
+  const tabId = store.createTab(connection.id, database, tableName, "data", schema);
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  store.setTableMeta(tabId, { tableName, schema, columns: [], primaryKeys: [] });
+  tab.lastExecutedSql = bareSql;
+  tab.resultPageLimit = 50;
+  tab.resultPageOffset = 50;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    requests.push({ url, body });
+    if (url === "/api/query/build-table-select-sql") {
+      return new Response(JSON.stringify(qualifiedSql), { headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/execute-multi") {
+      const rows = body.sql === qualifiedSql ? [[51]] : [[1]];
+      return new Response(JSON.stringify([{ columns: ["id"], rows, affected_rows: 0, execution_time_ms: 1 }]), { headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    assert.deepEqual(requests, []);
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      requests.map(({ url }) => url),
+      rejectedBuilderSql ? ["/api/query/build-table-select-sql"] : ["/api/query/build-table-select-sql", "/api/query/execute-multi"],
+    );
+    const build = requests[0]?.body.options;
+    assert.deepEqual({ database: build.database, schema: build.schema, tableName: build.tableName, limit: build.limit, offset: build.offset }, { database, schema, tableName, limit: 50, offset: 50 });
+    if (rejectedBuilderSql) {
+      assert.equal(tab.resultEvicted, true);
+      assert.equal(tab.isExecuting, false);
+      assert.equal(tab.resultSqlUnavailable, true);
+      return;
+    }
+    assert.equal(requests[1]?.body.sql, qualifiedSql);
+    assert.equal(requests[1]?.body.schema, undefined);
+    assert.equal(requests[1]?.body.maxRows, 50);
+    assert.deepEqual(tab.result?.rows, [[51]]);
+    assert.equal(tab.resultPageOffset, 50);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test.each([
+  { name: "MySQL uses the original database and page", connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 }, schema: undefined, sql: "SELECT * FROM `users` LIMIT 50 OFFSET 50;", probeSql: "SELECT * FROM `users` LIMIT 51 OFFSET 50;" },
+  {
+    name: "MySQL keeps an explicitly qualified table from another database",
+    connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 },
+    schema: "archive",
+    sql: "SELECT * FROM `archive`.`users` LIMIT 50 OFFSET 50;",
+    probeSql: "SELECT * FROM `archive`.`users` LIMIT 51 OFFSET 50;",
+  },
+  { name: "SQL Server uses the original database and page", connection: sqlServerConn("sqlserver-1"), schema: "private", sql: "SELECT * FROM [db].[private].[users] ORDER BY (SELECT NULL) OFFSET 50 ROWS FETCH NEXT 50 ROWS ONLY;" },
+  {
+    name: "MySQL skips dispatch when the target changes during pagination planning",
+    connection: { ...conn("mysql-1"), db_type: "mysql" as const, port: 3306 },
+    schema: undefined,
+    sql: "SELECT * FROM `users` LIMIT 50 OFFSET 50;",
+    probeSql: "SELECT * FROM `users` LIMIT 51 OFFSET 50;",
+    replaceDuringPlanning: true,
+  },
+])("table page restore: $name", async ({ connection, schema, sql, probeSql, replaceDuringPlanning }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const executions: { database: string; sql: string; fetchSize: number }[] = [];
+
+  connectionStore.addEphemeralConnection(connection);
+  const tabId = store.createTab(connection.id, "db", "users", "data", schema);
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  tab.lastExecutedSql = sql;
+  tab.resultPageLimit = 50;
+  tab.resultPageOffset = 50;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    if (probeSql && String(input) === "/api/query/prepare-pagination-plan") {
+      const { options } = JSON.parse(String(init?.body ?? "{}"));
+      assert.equal(options.queryBaseSql, sql);
+      assert.deepEqual(options.pagination, { limit: 50, offset: 50 });
+      if (replaceDuringPlanning) {
+        const config = connectionStore.getConfig(connection.id);
+        assert.ok(config);
+        config.host = "replacement.example";
+      }
+      return new Response(JSON.stringify({ sqlToExecute: sql, pageSql: sql, pageProbeSql: probeSql, useAgentResultSession: false }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (String(input) === "/api/query/execute-multi") {
+      executions.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[51]], affected_rows: 0, execution_time_ms: 1 }]), { headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    if (replaceDuringPlanning) await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(
+      executions.map(({ database, sql, fetchSize }) => ({ database, sql, fetchSize })),
+      replaceDuringPlanning ? [] : [{ database: "db", sql: probeSql ?? sql, fetchSize: probeSql ? 51 : 50 }],
+    );
+    assert.equal(tab.resultEvicted, replaceDuringPlanning ? true : undefined);
+    assert.equal(tab.resultPageOffset, 50);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test.each([
+  { name: "an empty table page" },
+  { name: "a table page with incomplete saved SQL", sql: 'SELECT * FROM "public"."users"', missingSql: true },
+  { name: "a table page for another schema", sql: 'SELECT * FROM "other"."users";' },
+  { name: "a table page for another database", sql: 'SELECT * FROM "public"."users";', database: "other" },
+  { name: "a table page containing a write", sql: 'SELECT * INTO "public"."copy" FROM "public"."users";' },
+  { name: "an Oracle table page with no known owner", sql: "SELECT * FROM USERS;", unknownOracleOwner: true },
+  { name: "an Oracle table page whose SQL guesses its owner from the database", sql: 'SELECT * FROM "ORCLPDB1"."USERS";', unknownOracleOwner: true },
+  { name: "a subquery in the first Oracle page projection", sql: 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N" FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', oracle: true },
+  { name: "a subquery in the outer Oracle offset projection", sql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N"'), oracle: true },
+  { name: "an extra source in the numbered Oracle projection", sql: oracleReportUsersPageSql.replace('ROWNUM AS "__dbx_row_num"', 'ROWNUM AS "__dbx_row_num", (SELECT COUNT(*) FROM "APP"."USERS") AS "N"'), oracle: true },
+  { name: "a function in the outer Oracle page projection", sql: 'SELECT UPPER("NAME") FROM (SELECT * FROM "REPORT"."USERS") WHERE ROWNUM <= 50', oracle: true },
+  { name: "a function in the outer Oracle offset projection", sql: oracleReportUsersPageSql.replace("SELECT *", 'SELECT UPPER("NAME")'), oracle: true },
+  { name: "a subquery in an unwrapped Oracle table projection", sql: 'SELECT (SELECT COUNT(*) FROM "APP"."USERS") AS "N" FROM "REPORT"."USERS"', oracle: true },
+  { name: "a subquery in the innermost Oracle table predicate", sql: oracleReportUsersPageSql.replace('FROM "REPORT"."USERS")', 'FROM "REPORT"."USERS" WHERE EXISTS (SELECT 1 FROM "APP"."USERS"))'), oracle: true },
+  { name: "a routine in an unwrapped Oracle table query", sql: 'SELECT APP.READ_USER("ID") FROM "REPORT"."USERS"', oracle: true },
+  { name: "a bare routine in an unwrapped Oracle table query", sql: 'SELECT READ_USER("ID") FROM "REPORT"."USERS"', oracle: true },
+  { name: "an Oracle table query using a database link", sql: 'SELECT * FROM "REPORT"."USERS"@REMOTE', oracle: true },
+  { name: "a PostgreSQL join outside the table", sql: 'SELECT * FROM "public"."users" JOIN "public"."orders" ON TRUE;' },
+  { name: "a PostgreSQL union outside the table", sql: 'SELECT * FROM "public"."users" UNION ALL SELECT * FROM "public"."orders";' },
+  { name: "a bare MySQL name for a table in another database", sql: "SELECT * FROM `users`;", mysqlSchema: "archive" },
+  { name: "an executable MySQL comment that adds a source", sql: "SELECT /*!50000 (SELECT COUNT(*) FROM `archive`.`users`), */ * FROM `users`;", mysqlSchema: "db" },
+  { name: "a MySQL executable comment after the saved statement", sql: "SELECT * FROM `users`; /*!50000 SELECT * FROM `archive`.`users` */", mysqlSchema: "db" },
+])("an explicit refresh does not execute $name", async ({ sql, database, missingSql, unknownOracleOwner, oracle, mysqlSchema }) => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+
+  const config = oracle || unknownOracleOwner ? { ...oracleConn("conn-1"), username: "APP" } : mysqlSchema ? { ...conn("conn-1"), db_type: "mysql" as const, port: 3306 } : conn("conn-1");
+  connectionStore.addEphemeralConnection(config);
+  const tabId = unknownOracleOwner ? store.createTab("conn-1", "ORCLPDB1", "USERS", "data") : oracle ? store.createTab("conn-1", "REPORT", "USERS", "data", "REPORT") : store.createTab("conn-1", "db", "users", "data", mysqlSchema ?? "public");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  tab.lastExecutedSql = sql;
+  tab.resultSqlRecovery = missingSql ? { lastExecutedSql: null } : undefined;
+  tab.resultExecutionTarget = database ? { connectionId: "conn-1", database } : undefined;
+  tab.resultEvicted = true;
+
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    requests.push(String(input));
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    await store.reloadEvictedTab(tabId);
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    assert.deepEqual(requests, []);
+    assert.equal(tab.resultEvicted, true);
+    assert.equal(tab.resultSqlUnavailable, true);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();
@@ -7681,7 +7972,7 @@ test("query execution is scoped to the tab client session", async () => {
     await store.executeTabSql(tabId, "select 1");
 
     assert.equal(executeBody.clientSessionId, tabId);
-    assert.equal(executeBody.timeoutSecs, 60);
+    assert.equal(executeBody.timeoutSecs, 0);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();
@@ -7904,7 +8195,7 @@ test("data tab execution uses a tab-scoped client session", async () => {
     await store.executeTabSql(tabId, "select * from users");
 
     assert.equal(executeBody.clientSessionId, tabId);
-    assert.equal(executeBody.timeoutSecs, 60);
+    assert.equal(executeBody.timeoutSecs, 0);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

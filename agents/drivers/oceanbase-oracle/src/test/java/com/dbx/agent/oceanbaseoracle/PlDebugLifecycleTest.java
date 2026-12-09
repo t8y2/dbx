@@ -636,7 +636,7 @@ class PlDebugLifecycleTest {
         String version = "4.2.5.7";
         SQLException versionFailure;
         String output = "before-cancel\n\n";
-        final PlDebugBreakpointRegistryTest.Server nativeBreakpoints = new PlDebugBreakpointRegistryTest.Server();
+        final PlDebugBreakpointTestJdbc.Server nativeBreakpoints = new PlDebugBreakpointTestJdbc.Server();
 
         PlDebugSession start() throws Exception {
             return start(connection(true));

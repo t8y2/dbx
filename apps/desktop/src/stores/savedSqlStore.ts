@@ -10,6 +10,7 @@ import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { normalizeSqlExecutionTarget, sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useSettingsStore } from "@/stores/settingsStore";
+import i18n from "@/i18n";
 import type { SavedSqlFile, SavedSqlFolder, SavedSqlLibrary } from "@/types/database";
 
 const LEGACY_STORAGE_KEY = "dbx-saved-sql-library";
@@ -496,14 +497,30 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     return new Set([...files.value.filter((file) => savedSqlNameScopeKey(file) === scopeKey).map((file) => file.name), ...pendingFileNames(scopeKey)]);
   }
 
-  async function ensureFileContent(id: string) {
+  async function ensureFileContent(id: string, useReadyFile?: (file: SavedSqlFile) => void) {
+    // Let a pending write confirm or restore the target before opening the file.
+    for (;;) {
+      const saving = pendingFileTargetSaves.get(id);
+      if (saving) await saving.catch(() => undefined);
+      else await loadFileContent(id);
+      if (!pendingFileTargetSaves.has(id) && !saving) {
+        const file = getFile(id);
+        if (file) useReadyFile?.(file);
+        return file;
+      }
+    }
+  }
+
+  async function loadFileContent(id: string) {
     const existing = getFile(id);
     if (!existing) return undefined;
     if (existing.sqlLoaded !== false) return existing;
 
     const loaded = await api.loadSavedSqlFile(id);
-    if (!loaded) return existing;
-    const hydrated = { ...normalizeSavedSqlFile(loaded), sqlLoaded: true };
+    const current = getFile(id);
+    if (!loaded || !current || current.sqlLoaded !== false) return current;
+    // A content read can finish after a metadata write changed this file's target.
+    const hydrated = current === existing && !pendingFileTargetSaves.has(id) ? { ...normalizeSavedSqlFile(loaded), sqlLoaded: true } : { ...current, sql: loaded.sql, sqlLoaded: true };
     files.value = files.value.map((file) => (file.id === id ? hydrated : file));
     bumpVersion();
     return hydrated;
@@ -684,7 +701,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
 
         let releaseName: (() => void) | undefined;
         try {
-          const currentFile = options.metadataOnly ? getFile(id) : await ensureFileContent(id);
+          const currentFile = options.metadataOnly ? getFile(id) : await loadFileContent(id);
           if (!currentFile || fileTargetRevisions.get(id) !== revision) return currentFile;
 
           const candidate: SavedSqlFile = {
@@ -754,6 +771,8 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     const selectedFiles = uniqueFileIds.map((id) => getFile(id)).filter((file): file is SavedSqlFile => Boolean(file));
     if (selectedFiles.length === 0) return { succeeded: [], updated: [], failures: [] };
 
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const queryStore = useQueryStore();
     let nextUnfiledOrder = maxOrderIndex(files.value.filter((file) => !file.folderId)) + 1;
     const succeeded: SavedSqlFile[] = [];
     const updated: SavedSqlFile[] = [];
@@ -773,25 +792,33 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
         file.orderIndex !== orderIndex;
 
       try {
-        const saved = await updateFileExecutionTarget(file.id, reassignment.target, {
-          folderId: reassignment.folderId,
-          metadataOnly: true,
-          orderIndex,
-          updateFolder: true,
-          syncLocalDirectory: false,
-        });
-        if (!saved) continue;
-        succeeded.push(saved);
+        const save = async () => {
+          const request = updateFileExecutionTarget(file.id, reassignment.target, {
+            folderId: reassignment.folderId,
+            metadataOnly: true,
+            orderIndex,
+            updateFolder: true,
+            syncLocalDirectory: false,
+          });
+          const revision = fileTargetRevisions.get(file.id);
+          const saved = await (pendingFileTargetSaves.get(file.id) ?? request);
+          if (fileTargetRevisions.get(file.id) !== revision) throw new Error(i18n.global.t("multiDbExecute.notExecuted"));
+          return saved;
+        };
+        // A default query that changes database scope is copied under a new ID.
+        const createsCopy = file.isDefaultQuery && savedSqlDatabaseScopeKey(file) !== savedSqlDatabaseScopeKey(reassignment.target);
+        const isFileCurrent = () => getFile(file.id) === file;
+        if (!isFileCurrent()) throw new Error(i18n.global.t("multiDbExecute.notExecuted"));
+        const { saved, syncError } = createsCopy ? { saved: await updateFileExecutionTarget(file.id, reassignment.target), syncError: undefined } : await queryStore.saveAndSyncSavedSqlExecutionTarget(file.id, reassignment.target, isFileCurrent, save);
+        if (!saved) throw new Error(i18n.global.t("multiDbExecute.notExecuted"));
         if (targetChanged) updated.push(saved);
+        if (syncError) failures.push({ fileId: file.id, fileName: file.name, error: syncError });
+        else succeeded.push(saved);
       } catch (error) {
         failures.push({ fileId: file.id, fileName: file.name, error });
       }
     }
 
-    if (succeeded.length > 0) {
-      const { useQueryStore } = await import("@/stores/queryStore");
-      useQueryStore().syncSavedSqlExecutionTargets(succeeded);
-    }
     if (updated.length > 0) {
       try {
         await syncToLocalDirectory();
@@ -946,7 +973,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
       bumpVersion();
     } catch {
       const unloaded = files.value.filter((file) => file.sqlLoaded === false);
-      await Promise.allSettled(unloaded.map((file) => ensureFileContent(file.id)));
+      await Promise.allSettled(unloaded.map((file) => loadFileContent(file.id)));
     }
   }
 

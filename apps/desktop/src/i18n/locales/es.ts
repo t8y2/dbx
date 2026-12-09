@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuEs as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogEs as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -67,6 +68,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.es },
   oracleTrigger: {
     errorPositionUnavailable: "Código fuente abierto. No se pudo verificar la ubicación del error; consulte la línea y la columna indicadas.",
     reconcileStructure: "Reconciliar cambios aplicados",
@@ -102,7 +104,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "El resultado de la ejecución no está confirmado. No se pueden realizar más operaciones.",
+    },
     compile: {
+      preparationUnavailable: "No se puede confirmar la información de depuración. Compruebe el objeto y el acceso a sus metadatos.",
       title: "Información de depuración",
       preview: "Vista previa de la compilación de depuración",
       ready: "Disponible",
@@ -125,6 +131,7 @@ export default withEnglishFallback({
       noAutoStart: "Revise los parámetros actualizados e inicie la depuración por separado.",
       readbackIncomplete: "Se conserva el resultado del DDL, pero su lectura posterior está incompleta. No vuelva a compilar para recuperar este resultado.",
       readOriginal: "Leer resultado original",
+      onStart: "Iniciar la depuración puede compilar las rutinas antes. La compilación puede confirmar de forma implícita y afectar a otros llamadores.",
     },
     results: {
       open: "Ver resultado",
@@ -214,6 +221,9 @@ export default withEnglishFallback({
       unsupported: "Este servidor no admite la depuración PL/SQL.",
       invalidObject: "El objeto no es válido. Revise sus errores de compilación o compílelo explícitamente.",
       anonymousTitle: "Bloque anónimo",
+      editorDeclaration: "Seleccione el nombre de la declaración del procedimiento o función. Para un miembro de paquete, seleccione su declaración a nivel de paquete.",
+      editorContextChanged: "El editor ya no coincide con el objeto original. Vuelva a abrir su código fuente.",
+      finishCurrent: "Finalice o restaure primero la sesión de depuración actual.",
       anonymousInvalid: "No es un bloque anónimo: el texto debe comenzar con DECLARE, BEGIN o <<etiqueta>>.",
       anonymousEmpty: "No hay nada que depurar: seleccione un bloque anónimo o escríbalo en el editor.",
     },
@@ -241,11 +251,14 @@ export default withEnglishFallback({
       textValue: "Valor",
       defaultValue: "Usar valor predeterminado",
       metadataUnavailable: "No hay una firma ejecutable confirmada. Actualice la vista previa o revise el objeto y sus errores.",
+      executionHelp: "Este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       riskAcknowledgement:
         "Entiendo que este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       recover: "Restaurar sesión original",
     },
     breakpoints: {
+      sourceChanged: "El código fuente ha cambiado",
+      confirmOriginalLine: "El código fuente ha cambiado. ¿Restaurar el punto de interrupción en la línea original {line}?",
       object: "Objeto",
       line: "Línea",
       actions: "Acciones",
@@ -914,6 +927,8 @@ export default withEnglishFallback({
     logoutConfirm: "¿Seguro que deseas cerrar sesión?",
   },
   toolbar: {
+    transactionChoiceTitle: "Resolver la transacción abierta",
+    transactionChoiceMessage: "«{target}» tiene una transacción abierta. Confirma, revierte o cancela esta acción.",
     independentWindow: "Ventana independiente",
     fileEncoding: "Codificación del archivo",
     encodingAuto: "Automática",
@@ -974,6 +989,7 @@ export default withEnglishFallback({
     saveSql: "Guardar en biblioteca SQL",
     saveRoutineToDatabase: "Guardar en la base de datos",
     saveSqlFile: "Guardar en el archivo original",
+    saveRoutineToFile: "Guardar en un archivo",
     openSql: "Abrir archivo SQL",
     exPasteSqlInCondition: "ExPaste: pegar como condición IN",
     theme: "Tema",
@@ -1364,6 +1380,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "Se cambió el destino de {count} archivos SQL",
     changeTargetPartial: "Se cambiaron {count} archivos SQL; {failed} fallaron: {message}",
     changeTargetFailed: "No se pudo cambiar el destino SQL: {message}",
+    changeTargetTabSyncFailed: "Se guardó el destino del archivo, pero una pestaña abierta sigue usando un destino distinto.",
     clearSelection: "Limpiar selección",
     sortByDate: "Ordenar por fecha de modificación",
     sortByFolder: "Ordenar por estructura de carpetas",
@@ -1915,6 +1932,10 @@ export default withEnglishFallback({
     connectedSelected: "{count} conexiones conectadas",
     connectSelectedPartial: "Se conectaron {succeeded} conexiones; {failed} fallaron",
     disconnected: "Desconectado",
+    disconnectFailed: "No se pudo cerrar la conexión. {message}",
+    disconnectUnconfirmed: "DBX no pudo confirmar la desconexión. Comprueba el estado de la conexión y vuelve a intentarlo si sigue abierta.",
+    disconnectBlockedByTransaction: "Finaliza la transacción activa en la ventana donde la iniciaste y vuelve a intentar cerrar la conexión.",
+    disconnectInProgress: "Esta conexión o base de datos se está cerrando. Vuelve a intentarlo cuando termine.",
     disconnectedSelected: "{count} conexiones desconectadas",
     disconnectSelectedPartial: "Se desconectaron {succeeded} conexiones; {failed} fallaron",
     databaseConnectionClosed: "Conexión de base de datos cerrada: {name}",
@@ -2724,6 +2745,8 @@ export default withEnglishFallback({
     fullscreenResultsPane: "Mostrar resultados en pantalla completa",
     exitFullscreenResultsPane: "Salir de resultados en pantalla completa",
     executeScriptBoundaryMismatch: "Esta ubicación depende del delimitador SQL anterior o del límite de lote. Ejecute desde la línea donde se encuentra el delimitador, o seleccione el script completo para ejecutarlo.",
+    confirmFullScriptExecution: "¿Ejecutar todo el script SQL? No hay texto seleccionado.",
+    scriptExecutionTargetChanged: "El SQL o su destino ha cambiado. Vuelve a usar el comando del script.",
     clipboardCompare: {
       title: "Comparar con el portapapeles",
       editor: "Editor",
@@ -2738,6 +2761,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "El script ha comenzado a ejecutarse; el cliente no establece un tiempo de espera; pulse «Detener» para cancelar si es necesario",
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX solo pudo restaurar una vista previa de {count} borradores SQL porque el texto completo correspondiente no estaba disponible.\n{detail}",
     sql: "SQL",
     emptyGroup: "No hay pestañas abiertas",
     table: "Tabla",
@@ -3953,6 +3977,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "Resultado en caché faltante o incompatible.",
     reexecuteQuery: "Volver a ejecutar consulta",
+    originalQueryUnavailable: "El SQL completo que se ejecutó no está disponible. Ejecuta la consulta deseada desde el editor.",
     rowNumberMode: "Visualización del número de fila",
     rowNumberModeHint: "Elige si la columna de números de fila muestra la posición actual en la vista o el número de fila original antes de filtrar. Los números de fila originales no cambian al filtrar filas.",
     rowNumberModeView: "Posición en la vista",
@@ -10441,6 +10466,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "Muestra sugerencias automáticamente según la posición sintáctica SQL actual.",
     sqlSemanticDiagnosticsEnabled: "Diagnóstico semántico de SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Al activarse, el editor informa de problemas semánticos como tablas y columnas desconocidas. Desactívalo para reducir el análisis y las comprobaciones de metadatos en SQL grandes.",
+    confirmFullScriptExecution: "Confirmar antes de ejecutar todo el script SQL",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",
     continueOnErrorOnBatch: "Continuar en error",

@@ -670,7 +670,7 @@ pub fn default_connect_timeout_secs() -> u64 {
 pub const SPANNER_MIN_QUERY_TIMEOUT_SECS: u64 = 120;
 
 pub fn default_query_timeout_secs() -> u64 {
-    60
+    0
 }
 
 /// Writes are unlimited by default: aborting a write transaction is not a
@@ -3428,8 +3428,8 @@ mod tests {
     }
 
     #[test]
-    fn default_query_timeout_is_sixty_seconds() {
-        assert_eq!(default_query_timeout_secs(), 60);
+    fn default_query_timeout_is_unlimited() {
+        assert_eq!(default_query_timeout_secs(), 0);
     }
 
     #[test]

@@ -25,6 +25,31 @@ import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent,
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
 
+import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
+
+export function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
+  return invoke("pl_routine_supports", { connectionId, database });
+}
+
+export function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
+  return invoke("pl_routine_inspect", { request });
+}
+export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
+  return invokeBackend("pl_routine_execute", { request });
+}
+export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
+  return invoke("pl_routine_status", { connectionId, executionId });
+}
+export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
+  return invoke("pl_routine_cancel", { connectionId, executionId, scope });
+}
+export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
+  return invoke("pl_routine_result_page", { connectionId, executionId, generation, resultId, offset, limit });
+}
+export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
+  return invoke("pl_routine_release_results", { connectionId, executionId });
+}
+
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return invoke("pl_debug_bootstrap");
 }
@@ -69,6 +94,10 @@ export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string,
   return invoke("pl_debug_read", { request });
 }
 
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return invoke("pl_debug_discard_results", { reference, generation });
+}
+
 export function databaseBackupCommand<T = unknown>(command: DatabaseBackupCommand): Promise<T> {
   return invoke("database_backup_command", { command });
 }
@@ -104,7 +133,7 @@ export const migrationStatus = (retry = false): Promise<MigrationPreflight> => i
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");
 export const migrationRetry = (): Promise<MigrationReport> => invoke("migration_retry");
 export const migrationCleanupBackups = (): Promise<void> => invoke("migration_cleanup_backups");
-import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
+import type { DetachedTabHandoff, DetachedTabHandoffVersion } from "@/lib/app/detachedTabHandoff";
 import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
@@ -1241,8 +1270,12 @@ export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
   return invoke("list_detached_tab_handoffs");
 }
 
-export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
-  return invoke("delete_detached_tab_handoff", { tabId });
+export async function deleteDetachedTabHandoff(tabId: string, expected?: DetachedTabHandoffVersion, orphan = false): Promise<boolean> {
+  return invoke("delete_detached_tab_handoff", { tabId, expected, orphan });
+}
+
+export async function clearDetachedHandoffTransaction(expected: DetachedTabHandoff): Promise<boolean> {
+  return invoke("clear_detached_handoff_transaction", { expected });
 }
 
 export async function approveDetachedWindowClose(): Promise<void> {
@@ -1943,8 +1976,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
-  return invokeBackend("disconnect_db", { connectionId, clientAttempt });
+export async function disconnectDb(connectionId: string, clientAttempt?: number, options?: { protectTransactions?: boolean; forgetSessionPassword?: boolean; checkTransactionsOnly?: boolean }): Promise<void> {
+  return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...options });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -1986,8 +2019,8 @@ export async function connectionIdentifierQuote(connectionId: string, database?:
   return quote ?? undefined;
 }
 
-export async function closeDatabaseConnection(connectionId: string, database: string): Promise<boolean> {
-  return invoke("close_database_connection", { connectionId, database });
+export async function closeDatabaseConnection(connectionId: string, database: string, options?: { checkTransactionsOnly: boolean }): Promise<boolean> {
+  return invokeBackend("close_database_connection", { connectionId, database, ...options });
 }
 
 export async function listDatabases(connectionId: string): Promise<DatabaseInfo[]> {
@@ -2530,8 +2563,8 @@ export async function executeBatch(connectionId: string, database: string, state
   });
 }
 
-export async function executeScript(connectionId: string, database: string, sql: string, schema?: string): Promise<QueryResult> {
-  return invoke("execute_script", { connectionId, database, sql, schema });
+export async function executeScript(connectionId: string, database: string, sql: string, schema?: string, timeoutSecs?: number): Promise<QueryResult> {
+  return invoke("execute_script", { connectionId, database, sql, schema, timeoutSecs });
 }
 
 export async function executeScriptWith2pc(connectionId: string, database: string, statements: string[], schema?: string, destructiveConfirmed = false): Promise<TransactionLog> {
@@ -2544,7 +2577,7 @@ export async function executeScriptWith2pc(connectionId: string, database: strin
   });
 }
 
-export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[]): Promise<QueryResult> {
+export async function executeInTransaction(connectionId: string, database: string, statements: string[], schema?: string, catalog?: string, boundStatements?: BlobBoundStatement[], timeoutSecs?: number): Promise<QueryResult> {
   return invoke("execute_in_transaction", {
     connectionId,
     database,
@@ -2552,11 +2585,12 @@ export async function executeInTransaction(connectionId: string, database: strin
     schema,
     catalog,
     boundStatements,
+    timeoutSecs,
   });
 }
 
-export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string): Promise<string> {
-  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog });
+export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string, workspaceClientSessionId?: string): Promise<string> {
+  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog, ...(workspaceClientSessionId === undefined ? {} : { workspaceClientSessionId }) });
 }
 
 export async function executeInManualTransaction(

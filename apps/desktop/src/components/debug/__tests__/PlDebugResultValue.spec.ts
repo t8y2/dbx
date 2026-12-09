@@ -30,9 +30,9 @@ function render(result: PlDebugResultReference = source) {
 function page(offset: number, nextOffset: number, data: string, result = source) {
   return { ...result, offset, nextOffset, eof: nextOffset === result.length, data };
 }
-function button(root: HTMLElement, text: string) {
-  const found = [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === text);
-  expect(found, text).toBeDefined();
+function button(root: HTMLElement, name: string) {
+  const found = [...root.querySelectorAll("button")].find((candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent?.trim()) === name);
+  expect(found, name).toBeDefined();
   return found!;
 }
 async function click(view: ReturnType<typeof render>, text: string) {
@@ -173,10 +173,9 @@ describe("retained debugger result viewer", () => {
     const app = createApp(PlDebugOutcomePanel);
     app.use(i18n()).mount(root);
     apps.push(app);
-    const rows = root.querySelectorAll("tbody tr");
-    expect(rows[0]!.textContent).toContain("SQL NULL");
-    expect(rows[1]!.textContent).toContain(en.plDebug.variables.emptyString);
-    expect(rows[2]!.textContent).toContain(en.plDebug.variables.unread);
-    expect(rows[2]!.textContent).not.toContain("SQL NULL");
+    const outputCells = [...root.querySelectorAll("tbody tr td:nth-child(4)")];
+    expect(outputCells.map((cell) => cell.textContent)).toEqual(["NULL", en.plDebug.variables.emptyString, en.plDebug.variables.unread]);
+    button(root, en.plDebug.outcome.copyAll).click();
+    expect(mocks.copy).toHaveBeenCalledWith(["N OUT NUMBER = SQL NULL", `E OUT VARCHAR2 = ${en.plDebug.variables.emptyString}`, `U OUT NUMBER = ${en.plDebug.variables.unread}`].join("\n"));
   });
 });

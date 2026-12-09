@@ -3,6 +3,7 @@ import { computed, ref, watch, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import TransactionChoiceDialog from "@/components/editor/TransactionChoiceDialog.vue";
 const ConnectionDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionDialog.vue"));
 const DangerConfirmDialog = defineAsyncComponent(() => import("@/components/editor/DangerConfirmDialog.vue"));
 const MultiDbDangerConfirmDialog = defineAsyncComponent(() => import("@/components/layout/MultiDbDangerConfirmDialog.vue"));
@@ -28,9 +29,8 @@ const SshHostKeyPromptDialog = defineAsyncComponent(() => import("@/components/s
 const ConnectionPasswordPromptDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionPasswordPromptDialog.vue"));
 const DatabaseExportDialog = defineAsyncComponent(() => import("@/components/export/DatabaseExportDialog.vue"));
 const DataGenerateDialog = defineAsyncComponent(() => import("@/components/generate/DataGenerateDialog.vue"));
-const PlDebugLaunchDialog = defineAsyncComponent(() => import("@/components/debug/PlDebugLaunchDialog.vue"));
 const PlDebugRecoveryDialog = defineAsyncComponent(() => import("@/components/debug/PlDebugRecoveryDialog.vue"));
-import { plDebugLaunchTarget, plDebugRecoveryConnectionId } from "@/components/debug/plDebugLaunch";
+import { plDebugRecoveryConnectionId } from "@/components/debug/plDebugLaunch";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -170,7 +170,6 @@ watch(
 </script>
 
 <template>
-  <PlDebugLaunchDialog v-if="plDebugLaunchTarget" />
   <PlDebugRecoveryDialog v-if="plDebugRecoveryConnectionId" />
   <ConnectionDialog
     v-if="shouldShowConnectionDialog"
@@ -236,6 +235,7 @@ watch(
     </template>
   </DangerConfirmDialog>
   <MultiDbDangerConfirmDialog v-if="sqlExecutionDangerStore.pending" :request="sqlExecutionDangerStore.pending" @confirm="sqlExecutionDangerStore.confirm()" @cancel="sqlExecutionDangerStore.cancel()" />
+  <TransactionChoiceDialog />
   <SqlParameterDialog
     v-if="showSqlParameterDialog"
     :open="showSqlParameterDialog"

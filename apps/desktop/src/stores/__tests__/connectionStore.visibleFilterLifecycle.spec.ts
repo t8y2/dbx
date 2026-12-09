@@ -109,7 +109,7 @@ describe("connectionStore visible filter lifecycle", () => {
 
     await store.disconnect(connection.id);
 
-    expect(disconnectDb).toHaveBeenCalledWith(connection.id, expect.any(Number));
+    expect(disconnectDb).toHaveBeenCalledWith(connection.id, expect.any(Number), { protectTransactions: true, forgetSessionPassword: false });
     expect(store.connectedIds.has(connection.id)).toBe(false);
     expect(store.getSidebarVisibleFilterSummary(connection.id)).toEqual({ mode: "database", isActive: false, selected: null, total: null });
   });

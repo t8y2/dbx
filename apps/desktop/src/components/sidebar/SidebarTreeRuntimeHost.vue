@@ -2187,12 +2187,12 @@ function openMongoTreeData(node: TreeNode) {
 async function openSavedSqlFile() {
   const node = activeNode.value;
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
-  const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
-  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  const tabId = queryStore.openSavedSql(file);
-  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-  void savedSqlStore.recordFileUsage(file.id);
+  await savedSqlStore.ensureFileContent(node.savedSqlId, (file) => {
+    const tabId = queryStore.openSavedSql(file);
+    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+    void savedSqlStore.recordFileUsage(file.id);
+  });
 }
 
 async function copySavedSqlFiles() {
@@ -3544,9 +3544,43 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
   emit("open-object-source", sourceNode, initialEditing, initialSection);
 }
 
-function openProcedureExecution() {
+let routineOpen: object | undefined;
+async function openProcedureExecution() {
   const node = activeNode.value;
-  if (node.type !== "procedure" || !node.connectionId || !node.database) return;
+  if (!["procedure", "function"].includes(node.type) || !node.connectionId || !node.database) return;
+  const opening = {};
+  routineOpen = opening;
+  const current = () => routineOpen === opening && activeNode.value === node;
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: node.schema,
+    objectType: node.type === "procedure" ? "PROCEDURE" : "FUNCTION",
+    objectName: node.objectName || node.label,
+    packageName: node.parentType === "package" ? node.parentName : undefined,
+  };
+  if ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(target.connectionId)?.driver_profile ?? "").trim().toLowerCase() !== "oci") {
+    try {
+      const supported = await api.plRoutineSupports(target.connectionId, target.database);
+      if (!current()) return;
+      if (supported) {
+        queryStore.openRoutineExecution(target);
+        return;
+      }
+    } catch (error) {
+      if (current()) toast(String(error));
+      return;
+    }
+  }
+  if (node.parentType === "package") {
+    const qualifiedName = [target.schema, target.packageName, target.objectName].filter(Boolean).join(".");
+    toast(`${t("common.unsupported")} (${qualifiedName})`);
+    return;
+  }
+  if (node.type !== "procedure") {
+    toast(t("routineExecution.signatureUnavailable"));
+    return;
+  }
   emit("open-procedure", node);
 }
 
@@ -4564,8 +4598,10 @@ async function executeTreeNodeSqlWithProductionGuard(
       await options.beforeExecute?.();
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
-      if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, options.schema ?? node.schema) : api.executeQuery(node.connectionId!, database, sql, options.schema ?? node.schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
+      const readTimeout = options.timeoutSecs ?? timeoutSecs;
+      if (options.execute) return options.execute(readTimeout);
+      const schema = options.schema ?? node.schema;
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema, readTimeout) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: readTimeout });
     },
   });
 }
@@ -5022,7 +5058,9 @@ async function confirmRenameObject() {
         renameObjectPreviewSql.value = plan.previewSql;
         const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.previewSql, {
           database: "",
-          beforeExecute: () => connectionStore.closeDatabaseConnection(connectionId, node.label),
+          beforeExecute: async () => {
+            if ((await connectionStore.closeDatabaseConnection(connectionId, node.label)) === false) throw new Error(t("common.cancel"));
+          },
           execute: async () => {
             moveStarted = true;
             await executeMysqlDatabaseRename(plan);
@@ -5076,7 +5114,9 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
         database: maintenanceDatabase,
         executeAsScript: true,
-        beforeExecute: () => connectionStore.closeDatabaseConnection(node.connectionId!, node.label),
+        beforeExecute: async () => {
+          if ((await connectionStore.closeDatabaseConnection(node.connectionId!, node.label)) === false) throw new Error(t("common.cancel"));
+        },
       });
       if (executed === undefined) return;
       renameApplied = true;
@@ -5226,7 +5266,7 @@ async function confirmRenameObject() {
       // remove the old pin instead of allowing it to revive later.
       connectionStore.removePinnedTreeNodes([node]);
     }
-    renameObjectError.value = e?.message || String(e);
+    renameObjectError.value = translateBackendError(t, e);
   } finally {
     tableRenameFreeze?.cancel();
     tableRenameFreeze?.finish();
@@ -6531,7 +6571,11 @@ async function confirmDropDatabase() {
       }));
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
       database: "",
-      beforeExecute: closeExistingConnections ? () => connectionStore.closeDatabaseConnection(connectionId, node.label) : undefined,
+      beforeExecute: closeExistingConnections
+        ? async () => {
+            if ((await connectionStore.closeDatabaseConnection(connectionId, node.label)) === false) throw new Error(t("common.cancel"));
+          }
+        : undefined,
     });
     if (!executed) return;
     connectionStore.updateDatabaseVGroupMember(node);
@@ -8041,12 +8085,12 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 }
 
 async function openSavedSqlHistoryFile(fileId: string) {
-  const file = await savedSqlStore.ensureFileContent(fileId);
-  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  const tabId = queryStore.openSavedSql(file);
-  connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-  void savedSqlStore.recordFileUsage(file.id);
+  await savedSqlStore.ensureFileContent(fileId, (file) => {
+    const tabId = queryStore.openSavedSql(file);
+    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+    void savedSqlStore.recordFileUsage(file.id);
+  });
 }
 
 function savedSqlHistorySubmenu(): ContextMenuItem | null {
@@ -9275,8 +9319,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         icon: Play,
       });
     }
-    if (node.type === "procedure" && !isPackageMember) {
-      items.push({ label: t("contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
+    if ((node.type === "procedure" && !isPackageMember) || ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(node.connectionId ?? "")?.driver_profile ?? "").trim().toLowerCase() !== "oci")) {
+      items.push({ label: t(node.type === "function" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
     }
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });

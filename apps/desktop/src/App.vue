@@ -28,7 +28,7 @@ import DetachedTabHeader from "@/components/layout/DetachedTabHeader.vue";
 import WelcomeScreen from "@/components/layout/WelcomeScreen.vue";
 import type { ConfigTab } from "@/components/connection/ConnectionDialog.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type WorkspaceDraftDiscard } from "@/stores/queryStore";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { dispatchPlDebugStepShortcut } from "@/lib/editor/plDebugStepShortcut";
@@ -235,7 +235,9 @@ import { subscribeSavedSqlLibraryChanges } from "@/lib/savedSql/savedSqlLibraryE
 import { savedSqlDefaultTargetForWrite } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { countActiveUpdateBlockingTasks } from "@/lib/app/appUpdateTaskGuard";
 import { initSavedSqlEditorPositions, refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
-import { consumeDetachedTabTransfer, markTabWindowTransferAccepted, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
+import { consumeDetachedTabTransfer, currentTabWindowLabel, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
+import { beginTabWindowOwnershipTransfer, claimTabWindowOwnership, finishTabWindowOwnershipTransfer, resolveTabWindowOwnershipTransfer } from "@/lib/tabs/tabWindowOwnership";
+import { detachedTabHandoffVersion, type DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
 import { TAB_WINDOW_TRANSFER, useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { restoreWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { useWindowSettingsSync } from "@/composables/useWindowSettingsSync";
@@ -264,7 +266,7 @@ import type { HistoryEntry } from "@/lib/backend/tauri";
 import { resolveDefaultAiSchema, type AiAction } from "@/lib/ai/ai";
 import { useBackgroundImage } from "@/composables/useBackgroundImage";
 import ExternalSqlFileChangeDialog from "@/components/editor/ExternalSqlFileChangeDialog.vue";
-import { resolveWindowContext } from "@/lib/app/windowContext";
+import { detachedWindowLabel, resolveWindowContext } from "@/lib/app/windowContext";
 import { openDetachedTabWindow } from "@/lib/app/detachedTabWindow";
 import { DETACH_TAB_REQUEST_EVENT, type DetachTabRequestDetail } from "@/lib/tabs/detachedTableOpen";
 import { FLOATING_OPEN_FILESYSTEM_EVENT, FLOATING_OPEN_WORKBENCH_EVENT, type FloatingOpenFilesystemPayload, type FloatingOpenWorkbenchPayload } from "@/lib/plugins/pluginFloatingWindow";
@@ -755,6 +757,9 @@ const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
 const pendingAppCloseAction = ref<AppCloseAction | null>(null);
+let pendingWorkspaceDraftDiscards: WorkspaceDraftDiscard[] = [];
+let restoreDraftsIfQuitCancelled: (() => void) | undefined;
+let pendingRoutineClosePlan: ReturnType<typeof queryStore.captureRoutineWorkspaceClose> | undefined;
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -789,6 +794,77 @@ let floatingEventUnlisteners: Array<() => void> = [];
 let detachedCloseInProgress = false;
 const detachedDropTargetTabId = ref<string | null>(null);
 const showDetachedClosePrompt = ref(false);
+
+interface PendingDetachedTabTransfer {
+  handoff?: DetachedTabHandoff;
+  release: () => void;
+  id: string;
+  registration?: Promise<boolean>;
+  completion?: Promise<boolean>;
+  revision?: number;
+  removeCancelledHandoff: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const pendingDetachedTabTransfers = new Map<string, PendingDetachedTabTransfer>();
+
+function reserveDetachedTabTransfer(tabId: string, removeCancelledHandoff = false): PendingDetachedTabTransfer {
+  const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
+  const release = tab && queryStore.reserveTabWindowTransfer([tab]);
+  if (!release) throw new Error(tab?.txnNotice ?? t("backendErrors.transaction.busy"));
+  const transfer: PendingDetachedTabTransfer = { release, id: uuid(), removeCancelledHandoff };
+  pendingDetachedTabTransfers.set(tabId, transfer);
+  return transfer;
+}
+
+async function completeDetachedTabTransfer(tabId: string, transfer: PendingDetachedTabTransfer): Promise<boolean> {
+  if (transfer.completion) return transfer.completion;
+  if (pendingDetachedTabTransfers.get(tabId) !== transfer) return false;
+  transfer.completion = (async () => {
+    let claimed = false;
+    if (transfer.registration) {
+      await transfer.registration.catch(() => false);
+      claimed = await resolveTabWindowOwnershipTransfer(transfer.id);
+    }
+    if (claimed) {
+      if (!transfer.handoff) throw new Error("The claimed draft snapshot is unavailable");
+      queryStore.detachTabPreservingNewerDraft(tabId, { tab: transfer.handoff.tab });
+      if (isDetachedWindowContext && queryStore.activeTabId) await queryStore.flushDetachedTabPersistence(queryStore.activeTabId, { activeOutputView: activeOutputView.value });
+      if (!isDetachedWindowContext) await queryStore.flushPendingPersist();
+    } else if (transfer.removeCancelledHandoff) {
+      try {
+        const handoff = await api.loadDetachedTabHandoff(tabId);
+        if (handoff?.ownershipTransferId === transfer.id) await api.deleteDetachedTabHandoff(tabId, detachedTabHandoffVersion(handoff));
+      } catch (error) {
+        console.warn("[DBX][detached-tab:cancel-cleanup-error]", error);
+      }
+    }
+    if (transfer.timer !== undefined) clearTimeout(transfer.timer);
+    pendingDetachedTabTransfers.delete(tabId);
+    transfer.release();
+    if (claimed) {
+      await finishTabWindowOwnershipTransfer(transfer.id);
+      if (isDetachedWindowContext) await finishDetachedWindowClose();
+    } else if (isDetachedWindowContext) {
+      detachedCloseInProgress = false;
+    }
+    return claimed;
+  })().catch((error) => {
+    transfer.completion = undefined;
+    throw error;
+  });
+  return transfer.completion;
+}
+
+function waitForDetachedTabTransfer(tabId: string, transfer: PendingDetachedTabTransfer, onTimeout?: () => void) {
+  transfer.timer = setTimeout(() => {
+    void completeDetachedTabTransfer(tabId, transfer)
+      .then((claimed) => {
+        if (!claimed) onTimeout?.();
+      })
+      .catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
+  }, 10_000);
+}
 
 function isDetachableTab(tab: QueryTab | undefined): tab is QueryTab {
   return !!tab && (tab.mode === "query" || tab.mode === "data");
@@ -833,23 +909,28 @@ async function handleDetachedTabDragging(payload: unknown) {
 
 async function handleDetachedTabDropped(payload: unknown) {
   if (isDetachedWindowContext) return;
-  const data = payload as { tabId?: unknown; x?: unknown; y?: unknown } | null;
+  const data = payload as { tabId?: unknown; revision?: unknown; transferId?: unknown; x?: unknown; y?: unknown } | null;
   const pointerIsOverTabBar = typeof data?.x === "number" && typeof data.y === "number" ? await isPointOverMainTabBar({ x: data.x, y: data.y }) : false;
   const shouldReturn = typeof data?.tabId === "string" && (detachedDropTargetTabId.value === data.tabId || pointerIsOverTabBar);
   detachedDropTargetTabId.value = null;
-  if (!shouldReturn) return;
+  if (!shouldReturn) {
+    if (typeof data?.tabId === "string") await emitDetachedEvent("dbx:detached-tab-return-complete", { tabId: data.tabId, revision: data.revision, transferId: data.transferId });
+    return;
+  }
   await handleDetachedReturnRequested(payload);
 }
 
-async function finishDetachedWindowClose() {
+async function finishDetachedWindowClose(requireConfirmation = false) {
   if (!isDetachedWindowContext) return;
   detachedCloseInProgress = true;
   await aiAssistantRef.value?.prepareForWindowClose();
-  await api.approveDetachedWindowClose().catch(() => {});
+  const approval = api.approveDetachedWindowClose();
+  if (requireConfirmation) await approval;
+  else await approval.catch(() => {});
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow()
-    .close()
-    .catch(() => {});
+  const close = getCurrentWindow().close();
+  if (requireConfirmation) await close;
+  else await close.catch(() => {});
 }
 
 async function requestDetachedReturn(reason: "return" | "close" = "return") {
@@ -867,33 +948,57 @@ async function requestDetachedReturn(reason: "return" | "close" = "return") {
     await closeDetachedTabAndWindow();
     return;
   }
-  await persistDetachedReturnRequest(reason);
+  await sendDetachedTabReturn("dbx:detached-tab-return-requested", { reason });
 }
 
 async function closeDetachedTabAndWindow() {
   if (!detachedContextTabId) return;
+  if (!queryStore.canReleaseWorkspaceSessions()) return;
   try {
+    const closingTab = activeTab.value;
+    if (!(await queryStore.settleWorkspaceTransactions(() => !detachedCloseInProgress && activeTab.value === closingTab))) return;
     // X means explicitly discard this detached tab. Delete the durable
     // handoff before closing so a subsequent startup/lost-window recovery
     // cannot resurrect a tab the user chose to remove.
-    await api.deleteDetachedTabHandoff(detachedContextTabId);
-    showDetachedClosePrompt.value = false;
-    await finishDetachedWindowClose();
+    await queryStore.finishWorkspaceClose(
+      async () => {
+        const handoff = await api.loadDetachedTabHandoff(detachedContextTabId);
+        await api.deleteDetachedTabHandoff(detachedContextTabId);
+        try {
+          await finishDetachedWindowClose(true);
+          showDetachedClosePrompt.value = false;
+        } catch (error) {
+          if (handoff) {
+            await api.saveDetachedTabHandoff(detachedContextTabId, handoff).catch((restoreError) => console.warn("[DBX][app-close:restore-handoff]", restoreError));
+          }
+          throw error;
+        }
+      },
+      { releaseSessions: true },
+    );
   } catch (error: any) {
     detachedCloseInProgress = false;
     toast(error?.message || String(error), 5000);
   }
 }
 
-async function persistDetachedReturnRequest(reason: "return" | "close") {
+async function sendDetachedTabReturn(event: "dbx:detached-tab-return-requested" | "dbx:detached-tab-dropped", detail: { reason: "return" | "close" } | { x: number; y: number }) {
   if (!detachedContextTabId) return;
+  let transfer: PendingDetachedTabTransfer | undefined;
   try {
-    const handoff = await queryStore.prepareDetachedTab(detachedContextTabId, { activeOutputView: activeOutputView.value });
+    transfer = reserveDetachedTabTransfer(detachedContextTabId);
+    const handoff = { ...(await queryStore.prepareDetachedTab(detachedContextTabId, { activeOutputView: activeOutputView.value }, transfer.release)), ownershipTransferId: transfer.id };
+    transfer.registration = queryStore.waitForTabWindowTransactionReports([handoff.tabId]).then(() => beginTabWindowOwnershipTransfer(handoff.ownershipTransferId, [{ id: handoff.tabId, ...handoff.runtime }], "main"));
+    if (!(await transfer.registration)) throw new Error(t("backendErrors.transaction.busy"));
     await api.saveDetachedTabHandoff(detachedContextTabId, handoff);
+    if (pendingDetachedTabTransfers.get(detachedContextTabId) !== transfer) return;
+    transfer.revision = handoff.revision;
+    transfer.handoff = handoff;
     detachedCloseInProgress = true;
-    await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });
+    waitForDetachedTabTransfer(detachedContextTabId, transfer);
+    await emitDetachedEvent(event, { tabId: detachedContextTabId, revision: handoff.revision, transferId: transfer.id, ...detail });
   } catch (error: any) {
-    detachedCloseInProgress = false;
+    if (transfer) await completeDetachedTabTransfer(detachedContextTabId, transfer).catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
     toast(error?.message || String(error), 5000);
   }
 }
@@ -910,7 +1015,6 @@ async function saveDetachedTabBeforeClose() {
 
 async function discardDetachedTabBeforeClose() {
   if (!detachedContextTabId) return;
-  queryStore.discardTabChanges(detachedContextTabId);
   showDetachedClosePrompt.value = false;
   await closeDetachedTabAndWindow();
 }
@@ -930,14 +1034,7 @@ async function handleDetachedHeaderDragging(position: { x: number; y: number }) 
 }
 
 async function handleDetachedHeaderDragEnd(position: { x: number; y: number }) {
-  if (!detachedContextTabId) return;
-  try {
-    const handoff = await queryStore.prepareDetachedTab(detachedContextTabId, { activeOutputView: activeOutputView.value });
-    await api.saveDetachedTabHandoff(detachedContextTabId, handoff);
-    await emitDetachedEvent("dbx:detached-tab-dropped", { tabId: detachedContextTabId, revision: handoff.revision, x: position.x, y: position.y });
-  } catch (error: any) {
-    toast(error?.message || String(error), 5000);
-  }
+  await sendDetachedTabReturn("dbx:detached-tab-dropped", position);
 }
 
 async function handleDetachedCloseRequested(payload: unknown) {
@@ -947,53 +1044,66 @@ async function handleDetachedCloseRequested(payload: unknown) {
 }
 
 async function handleDetachedReturnComplete(payload: unknown) {
-  const tabId = (payload as { tabId?: unknown } | null)?.tabId;
-  if (!isDetachedWindowContext || tabId !== detachedContextTabId) return;
-  await finishDetachedWindowClose();
+  const data = payload as { tabId?: unknown; revision?: unknown; transferId?: unknown } | null;
+  const tabId = data?.tabId;
+  if (!isDetachedWindowContext || typeof tabId !== "string" || tabId !== detachedContextTabId) return;
+  const transfer = pendingDetachedTabTransfers.get(tabId);
+  if (!transfer || transfer.id !== data?.transferId || transfer.revision === undefined || transfer.revision !== data.revision) return;
+  await completeDetachedTabTransfer(tabId, transfer).catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
 }
 
 async function handleDetachedTabReady(payload: unknown) {
   if (isDetachedWindowContext) return;
-  const data = payload as { tabId?: unknown; revision?: unknown } | null;
+  const data = payload as { tabId?: unknown; revision?: unknown; transferId?: unknown } | null;
   if (typeof data?.tabId !== "string") return;
-  const handoff = await api.loadDetachedTabHandoff(data.tabId).catch(() => null);
-  if (!handoff || handoff.tabId !== data.tabId) return;
-  if (typeof data.revision === "number" && handoff.revision !== data.revision) return;
-  queryStore.removeTabAfterDetachedReady(data.tabId);
-  await queryStore.flushPendingPersist();
+  const transfer = pendingDetachedTabTransfers.get(data.tabId);
+  if (!transfer || transfer.id !== data.transferId || transfer.revision === undefined || transfer.revision !== data.revision) return;
+  await completeDetachedTabTransfer(data.tabId, transfer).catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
 }
 
 async function handleDetachedTabLost(payload: unknown) {
   if (isDetachedWindowContext) return;
   const tabId = (payload as { tabId?: unknown } | null)?.tabId;
   if (typeof tabId !== "string") return;
-  const handoff = await api.loadDetachedTabHandoff(tabId).catch(() => null);
-  if (!handoff || handoff.tabId !== tabId) return;
+  const pending = pendingDetachedTabTransfers.get(tabId);
+  if (pending) {
+    if (pending.revision === undefined) return;
+    try {
+      if (!(await completeDetachedTabTransfer(tabId, pending))) return;
+    } catch (error) {
+      console.warn("[DBX][detached-tab:source-finish-error]", error);
+      return;
+    }
+  }
   try {
-    await queryStore.adoptDetachedTab(handoff);
-    // Persist the adopted tab before dropping the durable handoff so an
-    // interrupted shutdown cannot lose it from both stores.
-    await queryStore.flushPendingPersist();
-    await api.deleteDetachedTabHandoff(tabId);
+    await queryStore.recoverLostDetachedTab(tabId);
   } catch (error) {
     console.warn("[DBX][detached-tab:lost-restore:error]", error);
   }
 }
 
 async function handleDetachedReturnRequested(payload: unknown) {
-  if (isDetachedWindowContext) return;
-  const data = payload as { tabId?: unknown; revision?: unknown } | null;
-  if (typeof data?.tabId !== "string") return;
+  if (isDetachedWindowContext || (await currentTabWindowLabel()) !== "main") return;
+  const data = payload as { tabId?: unknown; revision?: unknown; transferId?: unknown } | null;
+  if (typeof data?.tabId !== "string" || typeof data.transferId !== "string") return;
+  const transferId = data.transferId;
   const handoff = await api.loadDetachedTabHandoff(data.tabId).catch(() => null);
-  if (!handoff || handoff.tabId !== data.tabId) return;
-  if (typeof data.revision === "number" && handoff.revision !== data.revision) return;
+  if (!handoff || handoff.tabId !== data.tabId || handoff.revision !== data.revision || handoff.ownershipTransferId !== transferId) return;
   try {
-    await queryStore.adoptDetachedTab(handoff);
-    // Persist before deleting the handoff so the returned tab exists in at
-    // least one durable store at every point of the flow.
-    await queryStore.flushPendingPersist();
-    await api.deleteDetachedTabHandoff(data.tabId);
-    await emitDetachedEvent("dbx:detached-tab-return-complete", { tabId: data.tabId });
+    const accepted = await queryStore.receiveTabWindowTransfer(
+      [handoff.tabId],
+      async () => {
+        await queryStore.adoptDetachedTab(handoff);
+        return !queryStore.tabs.find((tab) => tab.id === handoff.tabId)?.sqlTruncated;
+      },
+      undefined,
+      async () => {
+        if (!(await claimTabWindowOwnership(transferId, [handoff.tabId]))) return false;
+        await api.deleteDetachedTabHandoff(handoff.tabId, detachedTabHandoffVersion(handoff)).catch((error) => console.warn("[DBX][detached-tab:return-cleanup-error]", error));
+        return true;
+      },
+    );
+    if (accepted) await emitDetachedEvent("dbx:detached-tab-return-complete", { tabId: data.tabId, revision: handoff.revision, transferId }).catch(() => undefined);
   } catch (error: any) {
     toast(error?.message || String(error), 5000);
   }
@@ -1009,11 +1119,15 @@ async function initDetachedWindow() {
     await finishDetachedWindowClose();
     return;
   }
-  await queryStore.adoptDetachedTab(handoff);
-  await queryStore.hydrateSavedSqlTabs();
+  const transferId = handoff.sourceWindowLabel === detachedWindowLabel(detachedContextTabId) ? undefined : handoff.ownershipTransferId;
+  const accepted = await queryStore.receiveDetachedTabHandoff(handoff, transferId ? () => claimTabWindowOwnership(transferId, [handoff.tabId]) : undefined);
+  if (!accepted) {
+    await finishDetachedWindowClose();
+    return;
+  }
   if (handoff.runtime.activeOutputView) activeOutputView.value = handoff.runtime.activeOutputView;
   const { emit } = await import("@tauri-apps/api/event");
-  await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision });
+  if (transferId) await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision, transferId });
 }
 
 async function setupDetachedWindowEvents() {
@@ -1098,16 +1212,25 @@ async function setupFloatingWindowEvents() {
 
 async function detachTab(tab: QueryTab, position?: { x: number; y: number }) {
   if (isDetachedWindowContext || !isDetachableTab(tab)) return;
+  let transfer: PendingDetachedTabTransfer | undefined;
   try {
-    const handoff = await queryStore.prepareDetachedTab(tab.id, { activeOutputView: tab.id === queryStore.activeTabId ? activeOutputView.value : (tab.uiState?.activeOutputView ?? "result") });
+    transfer = reserveDetachedTabTransfer(tab.id, true);
+    const handoff = { ...(await queryStore.prepareDetachedTab(tab.id, { activeOutputView: tab.id === queryStore.activeTabId ? activeOutputView.value : (tab.uiState?.activeOutputView ?? "result") }, transfer.release)), ownershipTransferId: transfer.id };
+    transfer.registration = queryStore.waitForTabWindowTransactionReports([handoff.tabId]).then(() => beginTabWindowOwnershipTransfer(handoff.ownershipTransferId, [{ id: handoff.tabId, ...handoff.runtime }], detachedWindowLabel(tab.id)));
+    if (!(await transfer.registration)) throw new Error(t("backendErrors.transaction.busy"));
     await api.saveDetachedTabHandoff(tab.id, handoff);
+    if (pendingDetachedTabTransfers.get(tab.id) !== transfer) return;
+    transfer.revision = handoff.revision;
+    transfer.handoff = handoff;
+    waitForDetachedTabTransfer(tab.id, transfer, () => {
+      toast(t("tabs.openInNewWindowFailed"), 7000);
+    });
     const result = await openDetachedTabWindow(tab.id, tab.title, position);
-    if (!result.opened) {
-      await api.deleteDetachedTabHandoff(tab.id);
+    if (!result.opened && !(await completeDetachedTabTransfer(tab.id, transfer))) {
       toast(result.error ? `${t("tabs.openInNewWindowFailed")} ${result.error}` : t("tabs.openInNewWindowFailed"), 7000);
     }
   } catch (error: any) {
-    await api.deleteDetachedTabHandoff(tab.id).catch(() => {});
+    if (transfer) await completeDetachedTabTransfer(tab.id, transfer).catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
     toast(error?.message || String(error), 5000);
   }
 }
@@ -1131,12 +1254,6 @@ watch(
 function supportsZenMode(mode: QueryTab["mode"] | undefined) {
   return mode === "data" || mode === "nacos";
 }
-
-watch(activeOutputView, (view) => {
-  if (isDetachedWindowContext && detachedContextTabId) {
-    void queryStore.flushDetachedTabPersistence(detachedContextTabId, { activeOutputView: view }).catch(() => {});
-  }
-});
 
 function toggleZenMode() {
   if (!supportsZenMode(activeTab.value?.mode)) return;
@@ -1331,9 +1448,7 @@ function requestActiveEditorExecute(source?: "pointer" | "keyboard", tabId?: str
 function requestActiveEditorExecuteAll(_source?: "pointer" | "keyboard", tabId?: string) {
   pendingToolbarExecutionSnapshot.value = undefined;
   const targetTabId = tabId ?? activeTab.value?.id;
-  if (contentAreaRef.value?.requestQueryEditorExecuteAll?.(targetTabId)) return;
-  const tab = targetTabId ? queryStore.tabs.find((t) => t.id === targetTabId) : activeTab.value;
-  void tryExecute(tab?.sql ?? undefined, targetTabId ? { tabId: targetTabId } : undefined);
+  contentAreaRef.value?.requestQueryEditorExecuteAll?.(targetTabId);
 }
 
 /**
@@ -1555,6 +1670,11 @@ const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
 const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, chooseMinimize, cancelCloseActionPrompt, performCloseAction, setupCloseActionPromptListener, cleanupCloseActionPromptListener } = useCloseActionPrompt({
   requestClose: requestAppClose,
   onQuitCancelled: () => {
+    if (restoreDraftsIfQuitCancelled) {
+      restoreDraftsIfQuitCancelled();
+      restoreDraftsIfQuitCancelled = undefined;
+      void queryStore.flushPendingPersist().catch((error) => console.warn("[DBX][app-close:restore-drafts]", error));
+    }
     if (pendingAppCloseAction.value === "quit") {
       queryStore.cancelClosePendingTab();
       resetPendingAppClose();
@@ -2690,6 +2810,8 @@ function cancelPendingAppClose() {
 
 function resetPendingAppClose() {
   pendingAppCloseAction.value = null;
+  pendingWorkspaceDraftDiscards = [];
+  pendingRoutineClosePlan = undefined;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2719,36 +2841,85 @@ async function finishPendingAppClose(action: AppCloseAction) {
     showCloseActionPrompt.value = true;
     return;
   }
-  pendingAppCloseAction.value = null;
+  const settlesRoutines = isDesktop && action !== "hide";
+  const routinePlan = settlesRoutines ? (pendingRoutineClosePlan ??= queryStore.captureRoutineWorkspaceClose()) : undefined;
+  const isCurrentRoutineClose = () => pendingAppCloseAction.value === action && pendingRoutineClosePlan === routinePlan;
+  pendingAppCloseAction.value = settlesRoutines ? action : null;
   pendingSaveShouldCloseTab.value = true;
-  if (action === "quit") isQuitPrepared.value = true;
-  const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
-  if (isDesktop || queryStore.requiresAppCloseDraftPersist) {
-    await finishAppCloseWithRequiredPersist({
-      persist: () => queryStore.flushPendingPersist(),
-      beforeClose: disposeRuntimeBeforeClose,
-      close: async () => {
-        try {
-          await performCloseAction(action);
-        } catch (error) {
-          toast(String(error), 8000);
-        }
-      },
-      onPersistError: (error) => {
-        if (action === "quit") cancelAppQuit();
-        toast(
-          t("settings.appCloseDraftPersistFailed", {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-          8000,
-        );
-      },
-    });
+  if (action === "window" && !queryStore.canReleaseWorkspaceSessions()) {
+    pendingWorkspaceDraftDiscards = [];
     return;
   }
-  await disposeRuntimeBeforeClose();
-  await queryStore.flushPendingPersist().catch(() => undefined);
-  await performCloseAction(action);
+  if (action !== "hide") {
+    pendingAppCloseAction.value = action;
+    if (routinePlan && !(await queryStore.settleRoutineWorkspaceClose(isCurrentRoutineClose, routinePlan))) {
+      if (isCurrentRoutineClose()) cancelPendingAppClose();
+      return;
+    }
+    const ownsClose = () => pendingAppCloseAction.value === action && (!settlesRoutines || isCurrentRoutineClose());
+    if (!ownsClose() || !(await queryStore.settleWorkspaceTransactions(ownsClose))) {
+      if (ownsClose()) cancelPendingAppClose();
+      return;
+    }
+    pendingAppCloseAction.value = null;
+    pendingRoutineClosePlan = undefined;
+  }
+  if (action === "quit") isQuitPrepared.value = true;
+  const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
+  const draftDiscards = pendingWorkspaceDraftDiscards;
+  pendingWorkspaceDraftDiscards = [];
+  const close = async () => {
+    if (action === "quit" && !isQuitPrepared.value) return;
+    const appliedDiscards: (() => void)[] = [];
+    const restoreDrafts =
+      action !== "hide" && draftDiscards.length
+        ? () => {
+            for (const restore of appliedDiscards.splice(0).reverse()) restore();
+          }
+        : undefined;
+    if (action === "quit") restoreDraftsIfQuitCancelled = restoreDrafts;
+    let closed = false;
+    try {
+      if (restoreDrafts) {
+        for (const discard of draftDiscards) appliedDiscards.push(discard.apply());
+      }
+      if (isDesktop || queryStore.requiresAppCloseDraftPersist || restoreDrafts) {
+        closed = await finishAppCloseWithRequiredPersist({
+          persist: () => queryStore.flushPendingPersist(),
+          beforeClose: disposeRuntimeBeforeClose,
+          close: async () => {
+            if (settlesRoutines && queryStore.hasRoutineWorkspaces()) {
+              toast(t("routineExecution.transactionBusy"), 5000);
+              throw new Error(t("routineExecution.transactionBusy"));
+            }
+            if (action !== "quit" || isQuitPrepared.value) await performCloseAction(action);
+          },
+          onPersistError: (error) => {
+            toast(t("settings.appCloseDraftPersistFailed", { message: error instanceof Error ? error.message : String(error) }), 8000);
+          },
+        });
+      } else {
+        await disposeRuntimeBeforeClose();
+        await queryStore.flushPendingPersist().catch(() => undefined);
+        await performCloseAction(action);
+        closed = true;
+      }
+    } finally {
+      if (!closed && restoreDrafts && (action !== "quit" || restoreDraftsIfQuitCancelled === restoreDrafts)) {
+        restoreDrafts();
+        restoreDraftsIfQuitCancelled = undefined;
+        void queryStore.flushPendingPersist().catch((error) => console.warn("[DBX][app-close:restore-drafts]", error));
+      }
+    }
+    if (!closed && action === "quit") cancelAppQuit();
+  };
+  try {
+    if (action === "hide") await close();
+    else if (!(await queryStore.finishWorkspaceClose(close, { releaseSessions: action === "window" })) && action === "quit") cancelAppQuit();
+  } catch (error) {
+    if (action === "quit") cancelAppQuit();
+    toast(String(error), 8000);
+  }
 }
 
 function confirmQuitWithActiveAiRuns() {
@@ -2779,7 +2950,8 @@ function handleWebBeforeUnload(event: BeforeUnloadEvent) {
 }
 
 function requestUnsavedTabsCloseConfirmation(action: AppCloseAction): boolean {
-  return action === "quit" ? queryStore.requestAppCloseConfirmation() : queryStore.requestWindowCloseConfirmation();
+  const stagedTabIds = new Set(pendingWorkspaceDraftDiscards.flatMap((discard) => discard.tabIds));
+  return action === "quit" ? queryStore.requestAppCloseConfirmation(stagedTabIds) : queryStore.requestWindowCloseConfirmation(stagedTabIds);
 }
 
 function continuePendingAppCloseAfterSave() {
@@ -2798,6 +2970,7 @@ function requestAppClose(action: AppCloseAction, options: AppCloseRequestOptions
     if (action === "quit") cancelAppQuit();
     return;
   }
+  pendingRoutineClosePlan = isDesktop && action !== "hide" ? queryStore.captureRoutineWorkspaceClose() : undefined;
   pendingCloseActionChoice.value = !!options.requireCloseActionChoice;
   if (action !== "hide" && queryStore.hasUnsavedWindowTabs) {
     pendingAppCloseAction.value = action;
@@ -2815,13 +2988,10 @@ function completePendingTabSave(tabId: string) {
   queryStore.closeTab(tabId, { force: true });
 }
 
-function handleDiscardPendingTabClose() {
-  if (!pendingAppCloseAction.value) return;
-  continuePendingAppCloseAfterSave();
-}
-
-function handleDiscardAllPendingTabClose() {
-  if (!pendingAppCloseAction.value) return;
+function handleDiscardForAppClose(discard?: WorkspaceDraftDiscard) {
+  const action = pendingAppCloseAction.value;
+  if (!action) return;
+  if (discard) pendingWorkspaceDraftDiscards.push(discard);
   continuePendingAppCloseAfterSave();
 }
 
@@ -3690,9 +3860,9 @@ async function newQuery(options: NewQueryOptions = {}) {
       const options = await getDatabaseOptions(target.connectionId);
       const nextDb = resolveDefaultDatabase(conn, options);
       if (nextDb !== target.database) {
-        queryStore.updateDatabase(tabId, nextDb);
+        if (!(await queryStore.updateDatabase(tabId, nextDb))) return;
         if (target.schema) {
-          queryStore.updateSchema(tabId, target.schema);
+          if (!(await queryStore.updateSchema(tabId, target.schema))) return;
         }
       }
       if (!target.schema && (conn.db_type === "oracle" || conn.db_type === "oceanbase-oracle")) {
@@ -3701,7 +3871,7 @@ async function newQuery(options: NewQueryOptions = {}) {
           const schema = schemaAfterConnectionSwitch(conn.db_type, orderedSchemas, conn.default_schema);
           const latestTab = queryStore.tabs.find((candidate) => candidate.id === tabId);
           if (schema && latestTab && latestTab.connectionId === target.connectionId) {
-            queryStore.updateSchema(tabId, schema);
+            await queryStore.updateSchema(tabId, schema);
           }
         } catch {
           // Schema metadata failure must not turn a successful connection into an error.
@@ -3776,14 +3946,14 @@ async function openConnectionQuery(connectionId: string) {
     const options = await getDatabaseOptions(connectionId);
     const target = quickConnectionOpenTarget(connection, options);
     if (target.kind === "query") {
-      queryStore.updateDatabase(tabId, target.database);
+      if (!(await queryStore.updateDatabase(tabId, target.database))) return;
       if (connection.default_schema || connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle") {
         try {
           const orderedSchemas = connection.default_schema ? [] : await api.listSchemas(connectionId, target.database);
           const schema = schemaAfterConnectionSwitch(connection.db_type, orderedSchemas, connection.default_schema);
           const latestTab = queryStore.tabs.find((candidate) => candidate.id === tabId);
           if (schema && latestTab && latestTab.connectionId === connectionId) {
-            queryStore.updateSchema(tabId, schema);
+            await queryStore.updateSchema(tabId, schema);
           }
         } catch {
           // Schema metadata failure must not turn a successful connection into an error.
@@ -3801,14 +3971,14 @@ async function openConnectionQuery(connectionId: string) {
 }
 
 async function openSavedSqlFromWelcome(fileId: string) {
-  const file = await savedSqlStore.ensureFileContent(fileId);
-  if (!file) return;
   await refreshSavedSqlEditorPositions();
-  const tabId = queryStore.openSavedSql(file);
-  const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-  if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
-  void savedSqlStore.recordFileUsage(file.id);
-  toast(t("welcome.fileOpened", { name: file.name }), 2000);
+  await savedSqlStore.ensureFileContent(fileId, (file) => {
+    const tabId = queryStore.openSavedSql(file);
+    const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+    if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
+    void savedSqlStore.recordFileUsage(file.id);
+    toast(t("welcome.fileOpened", { name: file.name }), 2000);
+  });
 }
 
 function tableTargetFromActiveTab(table: string | SqlObjectNavigationTarget, context?: SqlObjectNavigationContext) {
@@ -3992,11 +4162,13 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   if (!tab) return;
   const connection = connectionStore.getConfig(connectionId);
   if (!connection) return;
+  const initialDatabase = resolveDefaultDatabase(connection, []);
+  const switched = queryStore.updateConnection(tab.id, connectionId, initialDatabase);
+  if (typeof switched === "boolean" ? !switched : !(await switched)) return;
+  if (!queryStore.tabs.includes(tab) || tab.connectionId !== connectionId) return;
   if (connectionRequiredTabId.value === tab.id) {
     connectionRequiredTabId.value = null;
   }
-  const initialDatabase = resolveDefaultDatabase(connection, []);
-  queryStore.updateConnection(tab.id, connectionId, initialDatabase);
   let isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
@@ -4005,7 +4177,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
     if (!isCurrentTarget()) return;
     const database = connection.database?.trim() ? initialDatabase : resolveDefaultDatabase(connection, await getDatabaseOptions(connectionId));
     if (!isCurrentTarget()) return;
-    queryStore.updateDatabase(tab.id, database);
+    if (!(await queryStore.updateDatabase(tab.id, database))) return;
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });
     if (connection.default_schema || connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle") {
@@ -4016,7 +4188,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
         const schema = schemaAfterConnectionSwitch(connection.db_type, orderedSchemas, connection.default_schema);
         const latestTab = queryStore.tabs.find((candidate) => candidate.id === tab.id);
         if (schema && latestTab && latestTab.connectionId === connectionId) {
-          queryStore.updateSchema(tab.id, schema);
+          if (!(await queryStore.updateSchema(tab.id, schema))) return;
           if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema });
         }
       } catch {
@@ -4034,10 +4206,10 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   }
 }
 
-function changeActiveDatabase(tabId: string, database: string) {
+async function changeActiveDatabase(tabId: string, database: string) {
   const tab = resolveToolbarTab(tabId);
   if (tab) {
-    queryStore.updateDatabase(tab.id, database);
+    if (!(await queryStore.updateDatabase(tab.id, database))) return;
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database, catalog: tab.catalog, schema: tab.schema });
     if (databaseRequiredTabId.value === tab.id && database) {
       databaseRequiredTabId.value = null;
@@ -4045,10 +4217,10 @@ function changeActiveDatabase(tabId: string, database: string) {
   }
 }
 
-function changeActiveCatalog(tabId: string, catalog: string | undefined, database: string) {
+async function changeActiveCatalog(tabId: string, catalog: string | undefined, database: string) {
   const tab = resolveToolbarTab(tabId);
   if (tab) {
-    queryStore.updateCatalog(tab.id, catalog, database);
+    if (!(await queryStore.updateCatalog(tab.id, catalog, database))) return;
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database, catalog, schema: tab.schema });
   }
 }
@@ -4065,11 +4237,11 @@ async function clearActiveDefaultDatabase(tabId?: string) {
   await connectionStore.clearDefaultDatabase(tab.connectionId);
 }
 
-function changeActiveSchema(tabId: string, schema: string | undefined) {
+async function changeActiveSchema(tabId: string, schema: string | undefined) {
   const tab = resolveToolbarTab(tabId);
   if (!tab) return;
   // 工具栏选择是显式执行作用域：SQL Server 未限定表名会按它改写（#8951）。
-  queryStore.updateSchema(tab.id, schema, { schemaQualifiesSql: true });
+  if (!(await queryStore.updateSchema(tab.id, schema, { schemaQualifiesSql: true }))) return;
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema });
 }
 
@@ -4478,12 +4650,12 @@ async function handleQuickOpenSelect(item: any) {
   }
 
   if (item.type === "sql_library_file" && item.sqlFileId) {
-    const file = await savedSqlStore.ensureFileContent(item.sqlFileId);
-    if (!file) return;
     await refreshSavedSqlEditorPositions();
-    const tabId = queryStore.openSavedSql(file);
-    connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
-    void savedSqlStore.recordFileUsage(file.id);
+    await savedSqlStore.ensureFileContent(item.sqlFileId, (file) => {
+      const tabId = queryStore.openSavedSql(file);
+      connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
+      void savedSqlStore.recordFileUsage(file.id);
+    });
     return;
   }
 
@@ -5553,9 +5725,16 @@ async function initApp() {
     markStartupPhase("connections-ready");
     console.log(`[STARTUP]   connectionStore.initFromDisk: ${(performance.now() - t0).toFixed(0)}ms`);
     await queryStore.initOpenTabs({ validConnectionIds: connectionStore.connections.map((connection) => connection.id), skipRestore: !!detachedTransfer });
-    if (detachedTransfer && queryStore.importTransferredTabs(tabWindowTransferEntries(detachedTransfer), detachedTransfer.activeTabId)) {
-      await queryStore.flushPendingPersist();
-      await markTabWindowTransferAccepted(detachedTransfer.transferId);
+    if (detachedTransfer) {
+      const entries = tabWindowTransferEntries(detachedTransfer);
+      const tabIds = entries.map(({ tab }) => tab.id);
+      await queryStore.receiveTabWindowTransfer(
+        tabIds,
+        () => queryStore.importTransferredTabs(entries, detachedTransfer.activeTabId),
+        undefined,
+        () => claimTabWindowOwnership(detachedTransfer.transferId, tabIds),
+        entries,
+      );
     }
     if (isDesktop) {
       await queryStore.flushPendingPersist();
@@ -5851,6 +6030,7 @@ onUnmounted(() => {
   connectionLivenessUnlisten = null;
   detachedEventUnlisteners.forEach((unlisten) => unlisten());
   detachedEventUnlisteners = [];
+  for (const [tabId, transfer] of pendingDetachedTabTransfers) void completeDetachedTabTransfer(tabId, transfer).catch((error) => console.warn("[DBX][detached-tab:source-finish-error]", error));
   floatingEventUnlisteners.forEach((unlisten) => unlisten());
   floatingEventUnlisteners = [];
   cleanupTauriListeners();
@@ -6035,9 +6215,9 @@ onUnmounted(() => {
                 @close-plugin-center="closePluginCenterPage"
                 @close-settings-page="closeSettingsPage"
                 @save-tab="handleSaveTab"
-                @discard-tab-close="handleDiscardPendingTabClose"
+                @discard-tab-close="handleDiscardForAppClose"
                 @save-all-tab-close="handleSaveAllPendingTabClose"
-                @discard-all-tab-close="handleDiscardAllPendingTabClose"
+                @discard-all-tab-close="handleDiscardForAppClose"
                 @cancel-tab-close="cancelPendingAppClose"
                 @detach-tab="detachTab"
               >

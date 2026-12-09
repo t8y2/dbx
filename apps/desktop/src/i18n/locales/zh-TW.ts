@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -70,6 +71,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.zhTW },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -106,7 +108,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "執行結果尚未確認，暫時不能繼續操作。",
+    },
     compile: {
+      preparationUnavailable: "無法確認偵錯資訊。請檢查物件及偵錯中繼資料的讀取權限。",
       title: "偵錯資訊",
       preview: "預覽偵錯編譯",
       ready: "已就緒",
@@ -129,6 +135,7 @@ export default withEnglishFallback({
       noAutoStart: "請檢查更新後的參數，再另外啟動偵錯。",
       readbackIncomplete: "DDL 結果已保留，但讀回不完整。請勿重新編譯以還原此結果。",
       readOriginal: "讀取原始結果",
+      onStart: "開始偵錯時可能會先編譯常式。編譯可能會隱含提交，並影響其他呼叫者。",
     },
     results: {
       open: "檢視結果",
@@ -197,6 +204,9 @@ export default withEnglishFallback({
       unsupported: "此伺服器不支援 PL/SQL 偵錯。",
       invalidObject: "物件無效。請檢查編譯錯誤，或明確編譯物件。",
       anonymousTitle: "匿名區塊",
+      editorDeclaration: "請選取程序或函式的宣告名稱；套件成員須選取套件層級宣告。",
+      editorContextChanged: "編輯器內容與原物件不一致，請重新開啟物件原始碼。",
+      finishCurrent: "請先結束或還原目前的偵錯工作階段。",
       anonymousInvalid: "不是匿名區塊：文字必須以 DECLARE、BEGIN 或 <<標籤>> 開頭。",
       anonymousEmpty: "沒有可偵錯的內容：請選取匿名區塊，或在編輯器中撰寫。",
     },
@@ -224,10 +234,13 @@ export default withEnglishFallback({
       textValue: "值",
       defaultValue: "使用預設值",
       metadataUnavailable: "目前沒有已確認可執行的簽章。請重新整理預覽，或檢查物件及其錯誤。",
+      executionHelp: "程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       riskAcknowledgement: "我了解此程式可能寫入資料、提交交易或執行 DDL。關閉偵錯工具無法復原程式自行提交的交易或自治交易；若控制連線中斷，程式可能會繼續執行。",
       recover: "還原原始工作階段",
     },
     breakpoints: {
+      sourceChanged: "原始碼已變更",
+      confirmOriginalLine: "原始碼已變更。要將這個中斷點重新設在原本的第 {line} 行嗎？",
       object: "物件",
       line: "行",
       actions: "動作",
@@ -896,6 +909,8 @@ export default withEnglishFallback({
     logoutConfirm: "確定要登出嗎？",
   },
   toolbar: {
+    transactionChoiceTitle: "處理尚未結束的交易",
+    transactionChoiceMessage: "「{target}」中存在尚未結束的交易。請選擇提交、回滾或取消本次操作。",
     independentWindow: "獨立視窗",
     fileEncoding: "檔案編碼",
     encodingAuto: "自動",
@@ -952,6 +967,7 @@ export default withEnglishFallback({
     saveSql: "儲存到 SQL 庫",
     saveRoutineToDatabase: "儲存至資料庫",
     saveSqlFile: "儲存到原始檔案",
+    saveRoutineToFile: "儲存至檔案",
     openSql: "開啟 SQL 檔案",
     exPasteSqlInCondition: "ExPaste：貼上為 IN 條件",
     theme: "主題",
@@ -1341,6 +1357,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "已修改 {count} 個 SQL 檔案的目標",
     changeTargetPartial: "已修改 {count} 個 SQL 檔案，{failed} 個失敗：{message}",
     changeTargetFailed: "修改 SQL 目標失敗：{message}",
+    changeTargetTabSyncFailed: "檔案目標已儲存，但開啟的分頁仍在使用其他目標。",
     clearSelection: "清除選取",
     sortByDate: "依修改日期排序",
     sortByFolder: "依資料夾結構排序",
@@ -1828,6 +1845,10 @@ export default withEnglishFallback({
     connectedSelected: "已連線 {count} 個連線",
     connectSelectedPartial: "已連線 {succeeded} 個連線，{failed} 個失敗",
     disconnected: "已斷開連線",
+    disconnectFailed: "無法關閉連線。{message}",
+    disconnectUnconfirmed: "DBX 未能確認連線已關閉。請查看連線狀態，如果仍然開著，請再試一次。",
+    disconnectBlockedByTransaction: "請回到開始交易的視窗結束交易，再試一次。",
+    disconnectInProgress: "正在關閉此連線或資料庫。請等關閉完成後再試。",
     disconnectedSelected: "已斷開 {count} 個連線",
     disconnectSelectedPartial: "已斷開 {succeeded} 個連線，{failed} 個失敗",
     databaseConnectionClosed: "已關閉資料庫連線：{name}",
@@ -2570,6 +2591,8 @@ export default withEnglishFallback({
     },
     noExecutableStatementAtCursor: "游標所在位置沒有可執行語句",
     executeScriptBoundaryMismatch: "此處依賴前方的 SQL 分隔符號或批次邊界。請從分隔符號所在列開始執行，或選取完整指令碼執行。",
+    confirmFullScriptExecution: "目前未選取文字。要執行整份 SQL 指令碼嗎？",
+    scriptExecutionTargetChanged: "SQL 或執行目標已變更，請再次執行指令碼命令。",
     executionPicker: {
       title: "執行目標",
       currentStatement: "當前 SQL",
@@ -2629,6 +2652,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "腳本已開始執行，用戶端不設逾時；需要時點「停止」取消",
   },
   tabs: {
+    sqlTruncatedOnRestore: "找不到相符的 SQL 全文，以下 {count} 份草稿只還原了預覽。\n{detail}",
     sql: "SQL",
     emptyGroup: "暫無開啟的頁籤",
     table: "資料表",
@@ -3825,6 +3849,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "快取結果缺失或不相容。",
     reexecuteQuery: "重新執行查詢",
+    originalQueryUnavailable: "找不到上次執行的完整 SQL。請在編輯器中確認並執行所需的查詢。",
     rowNumberMode: "行號顯示方式",
     rowNumberModeHint: "選擇行號欄顯示目前檢視序號，或篩選前的原始行號；原始行號在篩選、搜尋後保持不變，便於定位資料在完整結果中的位置。",
     rowNumberModeView: "檢視序號",
@@ -9271,6 +9296,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "根據目前 SQL 語法位置自動顯示候選。",
     sqlSemanticDiagnosticsEnabled: "SQL 語意診斷",
     sqlSemanticDiagnosticsEnabledDescription: "開啟後，編輯器會提示未知資料表、欄位等語意問題；關閉可減少 SQL 解析和中繼資料檢查的效能負擔。",
+    confirmFullScriptExecution: "執行整頁 SQL 指令碼前確認",
     confirmDangerousSqlExecution: "執行危險操作前彈出確認",
     confirmDangerousSqlExecutionDescription: "關閉後，危險 SQL 以及表格列或文件刪除將不再彈出確認。",
     continueOnErrorOnBatch: "批次執行遇錯繼續",

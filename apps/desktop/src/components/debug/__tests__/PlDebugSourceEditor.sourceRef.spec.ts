@@ -9,7 +9,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [], getConfig: () => ({ db_type: "oracle" }) }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [], getConfig: () => ({ db_type: "oracle" }), connectionStateRevision: () => 1 }) }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: [] }) }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionContextGuard: (options: { execute: () => Promise<unknown> }) => options.execute() }));
 vi.mock("@/stores/settingsStore", async () => {
   const { reactive } = await import("vue");
@@ -118,6 +119,21 @@ it("clears a stale source reference without a dictionary fallback", async () => 
   await nextTick();
   expect(root.textContent).toContain("plDebug.source.unavailable");
   expect(root.querySelector(".cm-content")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps an edited anonymous draft in the workspace without remounting CodeMirror or starting", async () => {
+  store.target = null;
+  store.status = null;
+  store.publicSnapshot = null;
+  store.workspaceTarget = { connectionId: "conn", database: "APP", objectType: "ANONYMOUS", objectName: "", source: "BEGIN NULL; END;" };
+  await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toBe("BEGIN NULL; END;"));
+  const element = root.querySelector<HTMLElement>(".cm-editor")!;
+  const editor = EditorView.findFromDOM(element)!;
+  editor.dispatch({ changes: { from: 6, to: 10, insert: "p_fixture" } });
+  await nextTick();
+  expect(store.workspaceTarget.source).toBe("BEGIN p_fixture; END;");
+  expect(EditorView.findFromDOM(root.querySelector<HTMLElement>(".cm-editor")!)).toBe(editor);
   expect(fetch).not.toHaveBeenCalled();
 });
 

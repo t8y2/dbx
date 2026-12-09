@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -242,6 +243,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.ja },
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -277,7 +279,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "実行結果を確認できていないため、続けて操作できません。",
+    },
     compile: {
+      preparationUnavailable: "デバッグ情報を確認できません。オブジェクトとデバッグメタデータの読み取り権限を確認してください。",
       title: "デバッグ情報",
       preview: "デバッグコンパイルをプレビュー",
       ready: "利用可能",
@@ -300,6 +306,7 @@ export default withEnglishFallback({
       noAutoStart: "更新されたパラメーターを確認してから、別途デバッグを開始してください。",
       readbackIncomplete: "DDL の結果は保持されていますが、読み戻しは不完全です。この結果を復旧するために再コンパイルしないでください。",
       readOriginal: "元の結果を読み込む",
+      onStart: "デバッグを開始すると、先にルーチンがコンパイルされる場合があります。コンパイルは暗黙的にコミットされ、他の呼び出し元に影響する可能性があります。",
     },
     results: {
       open: "結果を表示",
@@ -389,6 +396,9 @@ export default withEnglishFallback({
       unsupported: "このサーバーは PL/SQL デバッグに対応していません。",
       invalidObject: "オブジェクトが無効です。コンパイルエラーを確認するか、明示的にコンパイルしてください。",
       anonymousTitle: "匿名ブロック",
+      editorDeclaration: "プロシージャまたは関数の宣言名を選択してください。パッケージメンバーはパッケージ直下の宣言を選択してください。",
+      editorContextChanged: "エディターの内容が元のオブジェクトと一致しません。オブジェクトのソースを開き直してください。",
+      finishCurrent: "現在のデバッグセッションを終了または復元してください。",
       anonymousInvalid: "匿名ブロックではありません。テキストは DECLARE、BEGIN、または <<ラベル>> で始める必要があります。",
       anonymousEmpty: "デバッグ対象がありません。匿名ブロックを選択するか、エディターに記述してください。",
     },
@@ -416,10 +426,13 @@ export default withEnglishFallback({
       textValue: "値",
       defaultValue: "既定値を使用",
       metadataUnavailable: "実行可能と確認されたシグネチャがありません。プレビューを更新するか、オブジェクトとエラーを確認してください。",
+      executionHelp: "プログラムはデータの書き込み、コミット、DDL を実行する場合があります。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける場合があります。",
       riskAcknowledgement: "このプログラムがデータを書き込み、コミット、または DDL を実行する可能性を理解しました。デバッガーを閉じても、プログラム自身のコミットや自律型トランザクションはロールバックされません。制御接続が失われると、プログラムが実行を続ける可能性があります。",
       recover: "元のセッションを復元",
     },
     breakpoints: {
+      sourceChanged: "ソースが変更されました",
+      confirmOriginalLine: "ソースが変更されました。元の {line} 行目にブレークポイントを復元しますか？",
       object: "オブジェクト",
       line: "行",
       actions: "操作",
@@ -1088,6 +1101,8 @@ export default withEnglishFallback({
     logoutConfirm: "ログアウトしてもよろしいですか？",
   },
   toolbar: {
+    transactionChoiceTitle: "未完了のトランザクション",
+    transactionChoiceMessage: "「{target}」に未完了のトランザクションがあります。コミット、ロールバック、またはこの操作のキャンセルを選択してください。",
     independentWindow: "独立ウィンドウ",
     fileEncoding: "ファイルの文字コード",
     encodingAuto: "自動",
@@ -1144,6 +1159,7 @@ export default withEnglishFallback({
     saveSql: "SQLライブラリに保存",
     saveRoutineToDatabase: "データベースに保存",
     saveSqlFile: "元のファイルに保存",
+    saveRoutineToFile: "ファイルに保存",
     openSql: "SQLファイルを開く",
     exPasteSqlInCondition: "ExPaste: IN条件として貼り付け",
     theme: "テーマ",
@@ -1537,6 +1553,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "{count} 個の SQL ファイルの実行先を変更しました",
     changeTargetPartial: "{count} 個の SQL ファイルを変更しました。{failed} 個失敗しました: {message}",
     changeTargetFailed: "SQL の実行先を変更できませんでした: {message}",
+    changeTargetTabSyncFailed: "ファイルの実行先は保存されましたが、開いているタブは別の実行先を使用しています。",
     clearSelection: "選択を解除",
     sortByDate: "更新日時で並べ替え",
     sortByFolder: "フォルダー構造で並べ替え",
@@ -1989,6 +2006,10 @@ export default withEnglishFallback({
     connectedSelected: "{count}件の接続に成功しました",
     connectSelectedPartial: "{succeeded}件の接続に成功し、{failed}件失敗しました",
     disconnected: "切断しました",
+    disconnectFailed: "接続を閉じられませんでした。{message}",
+    disconnectUnconfirmed: "DBX で切断を確認できませんでした。接続状態を確認し、まだ開いている場合は再試行してください。",
+    disconnectBlockedByTransaction: "トランザクションを開始したウィンドウで完了してから、接続を閉じ直してください。",
+    disconnectInProgress: "接続またはデータベースを閉じています。完了してから再試行してください。",
     disconnectedSelected: "{count}件の接続を切断しました",
     disconnectSelectedPartial: "{succeeded}件の接続を切断し、{failed}件失敗しました",
     databaseConnectionClosed: "データベース接続を閉じました: {name}",
@@ -2896,6 +2917,8 @@ export default withEnglishFallback({
     fullscreenResultsPane: "結果を全画面表示",
     exitFullscreenResultsPane: "結果の全画面表示を終了",
     executeScriptBoundaryMismatch: "この位置は前の SQL 区切り文字またはバッチ境界に依存しています。区切り文字のある行から実行するか、スクリプト全体を選択して実行してください。",
+    confirmFullScriptExecution: "テキストが選択されていません。SQL スクリプト全体を実行しますか？",
+    scriptExecutionTargetChanged: "SQL または実行先が変更されました。スクリプトの実行をやり直してください。",
     clipboardCompare: {
       title: "クリップボードと比較",
       editor: "エディター",
@@ -2910,8 +2933,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "スクリプトの実行が開始されました。クライアント側ではタイムアウトを設定しません。必要な場合は「停止」をクリックしてキャンセルしてください。",
   },
   tabs: {
-    sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
-    sqlTruncatedNoPath: "（復元ファイルを利用できないため、切り捨てられた部分は保存されませんでした）",
+    sqlTruncatedOnRestore: "一致する全文を取得できなかったため、{count} 件の SQL 下書きはプレビューのみ復元されました。\n{detail}",
     sql: "SQL",
     emptyGroup: "開いているタブはありません",
     table: "テーブル",
@@ -4088,6 +4110,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "キャッシュ結果が不足しているか互換性がありません。",
     reexecuteQuery: "クエリを再実行",
+    originalQueryUnavailable: "実行した SQL の全文を取得できません。実行するクエリを確認し、エディターから実行してください。",
     colorizeDataTypes: "データ型の色分け",
     numericColumnAlign: "数値列の配置",
     numericColumnAlignLeft: "左揃え",
@@ -10530,6 +10553,7 @@ export default withEnglishFallback({
     autoCloseBracketsDescription: "左括弧や左引用符を入力すると、対応する右括弧や右引用符を自動的に挿入します",
     sqlSemanticDiagnosticsEnabled: "SQLセマンティック診断",
     sqlSemanticDiagnosticsEnabledDescription: "有効時、エディターは不明なテーブルや列などの意味的な問題を表示します。大きなSQLの解析とメタデータ確認の負荷を減らすには無効にします。",
+    confirmFullScriptExecution: "SQL スクリプト全体を実行する前に確認する",
     confirmDangerousSqlExecution: "危険な操作の前に確認",
     confirmDangerousSqlExecutionDescription: "無効時、危険なSQLおよびテーブル行やドキュメントの削除が警告ダイアログなしで実行されます。",
     continueOnErrorOnBatch: "エラー時も継続",

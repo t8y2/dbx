@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.ko },
   oracleTrigger: {
     errorPositionUnavailable: "소스를 열었습니다. 오류 위치를 확인할 수 없으므로 표시된 행과 열을 확인하세요.",
     reconcileStructure: "적용된 변경 사항 대조",
@@ -101,7 +103,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "실행 결과가 확인되지 않아 추가 작업을 할 수 없습니다.",
+    },
     compile: {
+      preparationUnavailable: "디버그 정보를 확인할 수 없습니다. 객체와 디버그 메타데이터 읽기 권한을 확인하세요.",
       title: "디버그 정보",
       preview: "디버그 컴파일 미리 보기",
       ready: "사용 가능",
@@ -124,6 +130,7 @@ export default withEnglishFallback({
       noAutoStart: "새로 고친 매개변수를 확인한 다음 디버깅을 별도로 시작하세요.",
       readbackIncomplete: "DDL 결과는 보존되었지만 읽어오기가 불완전합니다. 이 결과를 복구하려고 다시 컴파일하지 마세요.",
       readOriginal: "원래 결과 읽기",
+      onStart: "디버깅을 시작하면 루틴이 먼저 컴파일될 수 있습니다. 컴파일은 암시적으로 커밋되어 다른 호출자에게 영향을 미칠 수 있습니다.",
     },
     results: {
       open: "결과 보기",
@@ -213,6 +220,9 @@ export default withEnglishFallback({
       unsupported: "이 서버는 PL/SQL 디버깅을 지원하지 않습니다.",
       invalidObject: "객체가 유효하지 않습니다. 컴파일 오류를 확인하거나 명시적으로 컴파일하세요.",
       anonymousTitle: "익명 블록",
+      editorDeclaration: "프로시저 또는 함수의 선언 이름을 선택하세요. 패키지 멤버는 패키지 수준 선언을 선택하세요.",
+      editorContextChanged: "편집기 내용이 원래 객체와 일치하지 않습니다. 객체 소스를 다시 여세요.",
+      finishCurrent: "현재 디버그 세션을 먼저 종료하거나 복원하세요.",
       anonymousInvalid: "익명 블록이 아닙니다. 텍스트는 DECLARE, BEGIN 또는 <<레이블>>로 시작해야 합니다.",
       anonymousEmpty: "디버깅할 내용이 없습니다. 익명 블록을 선택하거나 편집기에 작성하세요.",
     },
@@ -240,10 +250,13 @@ export default withEnglishFallback({
       textValue: "값",
       defaultValue: "기본값 사용",
       metadataUnavailable: "확인된 실행 가능 시그니처가 없습니다. 미리보기를 새로 고치거나 객체와 오류를 확인하세요.",
+      executionHelp: "프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있습니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       riskAcknowledgement: "이 프로그램이 데이터를 쓰거나 커밋 또는 DDL을 실행할 수 있음을 이해합니다. 디버거를 닫아도 프로그램 자체의 커밋과 자율 트랜잭션은 롤백되지 않습니다. 제어 연결이 끊기면 프로그램이 계속 실행될 수 있습니다.",
       recover: "원래 세션 복구",
     },
     breakpoints: {
+      sourceChanged: "소스가 변경되었습니다",
+      confirmOriginalLine: "소스가 변경되었습니다. 원래 줄 {line}에 중단점을 복원할까요?",
       object: "객체",
       line: "줄",
       actions: "작업",
@@ -918,6 +931,8 @@ export default withEnglishFallback({
     logoutConfirm: "로그아웃하시겠습니까?",
   },
   toolbar: {
+    transactionChoiceTitle: "열린 트랜잭션 처리",
+    transactionChoiceMessage: "“{target}”에 열린 트랜잭션이 있습니다. 커밋, 롤백 또는 이 작업 취소를 선택하세요.",
     independentWindow: "별도 창",
     fileEncoding: "파일 인코딩",
     encodingAuto: "자동",
@@ -993,6 +1008,7 @@ export default withEnglishFallback({
     mongoShellCopied: "Mongo 셸 명령이 복사되었습니다",
     saveRoutineToDatabase: "데이터베이스에 저장",
     saveSqlFile: "원본 파일에 저장",
+    saveRoutineToFile: "파일에 저장",
     pluginCenter: "플러그인 센터",
     executeAllSql: "모든 SQL 실행",
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",
@@ -1362,6 +1378,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "SQL 파일 {count}개의 대상을 변경했습니다",
     changeTargetPartial: "SQL 파일 {count}개를 변경했고 {failed}개는 실패했습니다: {message}",
     changeTargetFailed: "SQL 대상 변경 실패: {message}",
+    changeTargetTabSyncFailed: "파일의 실행 대상은 저장되었지만, 열린 탭은 아직 다른 대상을 사용 중입니다.",
     clearSelection: "선택 해제",
     sortByDate: "수정 날짜순 정렬",
     sortByFolder: "폴더 구조순 정렬",
@@ -1965,6 +1982,10 @@ export default withEnglishFallback({
     connectedSelected: "연결 {count}개를 연결했습니다",
     connectSelectedPartial: "연결 {succeeded}개를 연결했고 {failed}개는 실패했습니다",
     disconnected: "연결이 끊겼습니다",
+    disconnectFailed: "연결을 닫을 수 없습니다. {message}",
+    disconnectUnconfirmed: "DBX에서 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하고 아직 열려 있으면 다시 시도하세요.",
+    disconnectBlockedByTransaction: "트랜잭션을 시작한 창에서 완료한 후 연결을 다시 닫아 보세요.",
+    disconnectInProgress: "이 연결 또는 데이터베이스를 닫는 중입니다. 완료되면 다시 시도하세요.",
     disconnectedSelected: "연결 {count}개를 끊었습니다",
     disconnectSelectedPartial: "연결 {succeeded}개를 끊었고 {failed}개는 실패했습니다",
     databaseConnectionClosed: "데이터베이스 연결 닫음: {name}",
@@ -2557,6 +2578,8 @@ export default withEnglishFallback({
     fullscreenResultsPane: "결과 전체 화면 표시",
     exitFullscreenResultsPane: "결과 전체 화면 종료",
     executeScriptBoundaryMismatch: "이 위치는 앞의 SQL 구분 기호 또는 배치 경계에 의존합니다. 구분 기호가 있는 줄부터 실행하거나 전체 스크립트를 선택하여 실행하세요.",
+    confirmFullScriptExecution: "선택한 텍스트가 없습니다. 전체 SQL 스크립트를 실행할까요?",
+    scriptExecutionTargetChanged: "SQL 또는 실행 대상이 변경되었습니다. 스크립트 실행 명령을 다시 사용하세요.",
     clipboardCompare: {
       title: "클립보드와 비교",
       editor: "편집기",
@@ -2571,6 +2594,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "스크립트 실행이 시작되었으며 클라이언트 시간 제한이 없습니다. 필요할 때 「중지」를 눌러 취소하세요.",
   },
   tabs: {
+    sqlTruncatedOnRestore: "일치하는 전체 내용을 찾을 수 없어 SQL 초안 {count}개의 미리보기만 복원했습니다.\n{detail}",
     sql: "SQL",
     emptyGroup: "열려 있는 탭 없음",
     table: "테이블",
@@ -3784,6 +3808,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "이전 보기 위치는 복원했지만 선택 범위가 너무 커서 복원하지 못했습니다.",
     cachedResultUnavailable: "캐시된 결과가 없거나 호환되지 않습니다.",
     reexecuteQuery: "쿼리 다시 실행",
+    originalQueryUnavailable: "실행한 SQL 전체를 가져올 수 없습니다. 편집기에서 원하는 쿼리를 실행하세요.",
     dataUnavailableHintPrefix: "",
     dataUnavailableHintSuffix: "을(를) 누르거나 아래 새로고침을 클릭하여 다시 불러오세요.",
     dataUnavailableAutoReloadHint: "탭을 열 때 자동으로 다시 불러오려면 설정 › {section}에서 “{setting}”을(를) 활성화하세요.",
@@ -10351,6 +10376,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "현재 SQL 구문 위치에 따라 후보를 자동으로 표시합니다.",
     sqlSemanticDiagnosticsEnabled: "SQL 의미 진단",
     sqlSemanticDiagnosticsEnabledDescription: "활성화하면 편집기가 알 수 없는 테이블과 컬럼 같은 의미 문제를 보고합니다. 대규모 SQL의 파싱과 메타데이터 검사를 줄이려면 비활성화하세요.",
+    confirmFullScriptExecution: "전체 SQL 스크립트를 실행하기 전에 확인",
     confirmDangerousSqlExecution: "위험한 작업 전에 확인",
     confirmDangerousSqlExecutionDescription: "비활성화하면 위험한 SQL과 테이블 행 또는 문서 삭제가 경고 대화상자 없이 실행됩니다.",
     continueOnErrorOnBatch: "오류 시 계속",

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createPinia, setActivePinia } from "pinia";
 import ts from "typescript";
 import { beforeEach, test, vi } from "vitest";
+import { parse } from "vue/compiler-sfc";
 import { resolveDefaultDatabase } from "../../apps/desktop/src/lib/database/defaultDatabase.ts";
 import { schemaAfterConnectionSwitch } from "../../apps/desktop/src/lib/schema/connectionSchemaInitialization.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
@@ -28,9 +29,12 @@ vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: toastMock }) }));
 
 const appSource = readFileSync(new URL("../../apps/desktop/src/App.vue", import.meta.url), "utf8");
-const functionSource = appSource.match(/async function changeActiveConnection\(tabId: string, connectionId: string\) \{[\s\S]*?\n\}\n\nfunction changeActiveDatabase/)?.[0].replace(/\n\nfunction changeActiveDatabase$/, "");
-assert.ok(functionSource);
-const switchSource = ts.transpileModule(functionSource, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+const setupScript = parse(appSource).descriptor.scriptSetup;
+assert.ok(setupScript);
+const setupSource = ts.createSourceFile("App.vue.ts", setupScript.content, ts.ScriptTarget.ESNext, true);
+const switchDeclaration = setupSource.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "changeActiveConnection");
+assert.ok(switchDeclaration);
+const switchSource = ts.transpileModule(switchDeclaration.getText(setupSource), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;

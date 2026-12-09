@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -8,6 +9,7 @@ import { meilisearchManagementRu } from "./meilisearchManagement";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.ru },
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",
@@ -43,7 +45,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "Результат выполнения не подтверждён. Дальнейшие операции недоступны.",
+    },
     compile: {
+      preparationUnavailable: "Не удалось подтвердить отладочную информацию. Проверьте объект и права чтения отладочных метаданных.",
       title: "Сведения об отладке",
       preview: "Предварительный просмотр компиляции для отладки",
       ready: "Доступно",
@@ -66,6 +72,7 @@ export default withEnglishFallback({
       noAutoStart: "Проверьте обновленные параметры и запустите отладку отдельно.",
       readbackIncomplete: "Результат DDL сохранен, но считывание выполнено не полностью. Не выполняйте компиляцию повторно для восстановления этого результата.",
       readOriginal: "Прочитать исходный результат",
+      onStart: "Начало отладки может сначала скомпилировать подпрограммы. Компиляция может выполнить неявную фиксацию и повлиять на других вызывающих.",
     },
     results: {
       open: "Просмотр результата",
@@ -155,6 +162,9 @@ export default withEnglishFallback({
       unsupported: "Этот сервер не поддерживает отладку PL/SQL.",
       invalidObject: "Объект недействителен. Проверьте ошибки компиляции или скомпилируйте его явно.",
       anonymousTitle: "Анонимный блок",
+      editorDeclaration: "Выберите имя в объявлении процедуры или функции. Для члена пакета выберите объявление уровня пакета.",
+      editorContextChanged: "Содержимое редактора не соответствует исходному объекту. Откройте исходный код объекта заново.",
+      finishCurrent: "Сначала завершите или восстановите текущий сеанс отладки.",
       anonymousInvalid: "Это не анонимный блок: текст должен начинаться с DECLARE, BEGIN или <<метка>>.",
       anonymousEmpty: "Нечего отлаживать: выберите анонимный блок или напишите его в редакторе.",
     },
@@ -182,10 +192,13 @@ export default withEnglishFallback({
       textValue: "Значение",
       defaultValue: "Использовать значение по умолчанию",
       metadataUnavailable: "Нет подтверждённой исполняемой сигнатуры. Обновите предварительный просмотр или проверьте объект и ошибки.",
+      executionHelp: "Программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксации, выполненные самой программой, или автономные транзакции; при потере управляющего соединения выполнение может продолжиться.",
       riskAcknowledgement: "Я понимаю, что программа может записывать данные, фиксировать транзакции или выполнять DDL. Закрытие отладчика не отменяет фиксацию, выполненную самой программой, и автономные транзакции; при потере управляющего соединения программа может продолжить выполнение.",
       recover: "Восстановить исходный сеанс",
     },
     breakpoints: {
+      sourceChanged: "Исходный код изменился",
+      confirmOriginalLine: "Исходный код изменился. Восстановить точку останова на исходной строке {line}?",
       object: "Объект",
       line: "Строка",
       actions: "Действия",
@@ -889,6 +902,8 @@ export default withEnglishFallback({
     logoutConfirm: "Вы действительно хотите выйти?",
   },
   toolbar: {
+    transactionChoiceTitle: "Завершение открытой транзакции",
+    transactionChoiceMessage: "В «{target}» есть открытая транзакция. Подтвердите изменения, выполните откат или отмените это действие.",
     fileEncoding: "Кодировка файла",
     encodingAuto: "Автоматически",
     immediateSync: "Синхронизировать сейчас",
@@ -944,6 +959,7 @@ export default withEnglishFallback({
     saveSql: "Сохранить в библиотеку SQL",
     saveRoutineToDatabase: "Сохранить в базу данных",
     saveSqlFile: "Сохранить в исходный файл",
+    saveRoutineToFile: "Сохранить в файл",
     openSql: "Открыть файл SQL",
     exPasteSqlInCondition: "ExPaste: вставить как условие IN",
     theme: "Тема",
@@ -1334,6 +1350,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "Изменена цель для файлов SQL: {count}",
     changeTargetPartial: "Изменено файлов SQL: {count}; ошибок: {failed}: {message}",
     changeTargetFailed: "Не удалось изменить цель SQL: {message}",
+    changeTargetTabSyncFailed: "Цель выполнения для файла сохранена, но открытая вкладка всё ещё использует другую цель.",
     clearSelection: "Снять выделение",
     sortByDate: "Сортировать по дате изменения",
     sortByFolder: "Сортировать по структуре папок",
@@ -2059,6 +2076,10 @@ export default withEnglishFallback({
     connectedSelected: "Подключено подключений: {count}",
     connectSelectedPartial: "Подключено подключений: {succeeded}; не удалось: {failed}",
     disconnected: "Отключено",
+    disconnectFailed: "Не удалось закрыть подключение. {message}",
+    disconnectUnconfirmed: "DBX не удалось подтвердить отключение. Проверьте состояние подключения и повторите попытку, если оно ещё открыто.",
+    disconnectBlockedByTransaction: "Завершите активную транзакцию в окне, где она была начата, и попробуйте закрыть подключение снова.",
+    disconnectInProgress: "Подключение или база данных закрывается. Повторите попытку после завершения.",
     disconnectedSelected: "Отключено подключений: {count}",
     disconnectSelectedPartial: "Отключено подключений: {succeeded}; не удалось: {failed}",
     databaseConnectionClosed: "Закрыто подключение к базе данных: {name}",
@@ -2634,6 +2655,8 @@ export default withEnglishFallback({
     fullscreenResultsPane: "Показать результаты на весь экран",
     exitFullscreenResultsPane: "Выйти из полноэкранного режима результатов",
     executeScriptBoundaryMismatch: "Этот фрагмент зависит от предыдущего SQL-разделителя или границы пакета. Начните выполнение со строки с разделителем или выделите весь скрипт для выполнения.",
+    confirmFullScriptExecution: "Выполнить весь скрипт SQL? Текст не выделен.",
+    scriptExecutionTargetChanged: "SQL или цель выполнения изменились. Повторите команду запуска скрипта.",
     clipboardCompare: {
       title: "Сравнить с буфером обмена",
       editor: "Редактор",
@@ -2648,6 +2671,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "Выполнение скрипта началось, клиентский тайм-аут не задан; при необходимости нажмите «Стоп», чтобы отменить",
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX восстановил только предварительный просмотр черновиков SQL ({count}), поскольку соответствующий полный текст недоступен.\n{detail}",
     sql: "SQL",
     emptyGroup: "Нет открытых вкладок",
     table: "Таблица",
@@ -3924,6 +3948,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Предыдущий вид восстановлен, но его выделение было слишком большим, чтобы его сохранить.",
     cachedResultUnavailable: "Кэшированный результат отсутствует или несовместим.",
     reexecuteQuery: "Выполнить запрос снова",
+    originalQueryUnavailable: "Полный текст выполненного SQL-запроса недоступен. Выполните нужный запрос из редактора.",
     dataUnavailableHintPrefix: "Нажмите ",
     dataUnavailableHintSuffix: " или нажмите «Обновить» ниже, чтобы перезагрузить.",
     dataUnavailableAutoReloadHint: "Включите «{setting}» в Настройки › {section}, чтобы вкладка перезагружалась автоматически при её открытии.",
@@ -11803,6 +11828,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "Показывать кандидатов автоматически в зависимости от текущей синтаксической позиции SQL.",
     sqlSemanticDiagnosticsEnabled: "Семантическая диагностика SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Если включено, редактор сообщает о семантических проблемах, таких как неизвестные таблицы и столбцы. Отключите, чтобы уменьшить разбор и проверки метаданных для больших SQL.",
+    confirmFullScriptExecution: "Подтверждать запуск всего SQL-скрипта",
     confirmDangerousSqlExecution: "Подтверждать перед опасными операциями",
     confirmDangerousSqlExecutionDescription: "Если отключено, опасный SQL и удаление строк таблиц или документов выполняются без предупреждающего диалога.",
     continueOnErrorOnBatch: "Продолжать при ошибке",

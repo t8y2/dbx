@@ -7,20 +7,27 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(async () => {}),
   connect: vi.fn(),
   disconnect: vi.fn(async () => {}),
+  closeDatabase: vi.fn(),
+  closeDatabaseTabs: vi.fn(),
   closeTabs: vi.fn(),
+  settleTransactions: vi.fn(),
+  hasTrace: vi.fn(),
+  disposeTrace: vi.fn(),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/connection/connectionStateEvents", () => ({ notifyConnectionStateChanged: mocks.notify }));
+vi.mock("@/lib/sqlserver/sqlServerActivityTraceRuntime", () => ({ hasSqlServerActivityTraceForConnection: mocks.hasTrace, disposeSqlServerActivityTracesForConnection: mocks.disposeTrace }));
 vi.mock("@/lib/backend/api", () => ({
   connectionIsOpen: mocks.open,
   connectDb: mocks.connect,
   disconnectDb: mocks.disconnect,
+  closeDatabaseConnection: mocks.closeDatabase,
   loadSchemaCache: async () => null,
   saveSchemaCache: async () => {},
   saveSidebarLayout: async () => {},
 }));
 vi.mock("@/stores/queryStore", () => ({
-  useQueryStore: () => ({ closeConnectionTabs: mocks.closeTabs, flushPendingPersist: async () => {} }),
+  useQueryStore: () => ({ closeConnectionTabs: mocks.closeTabs, closeDatabaseTabs: mocks.closeDatabaseTabs, flushPendingPersist: async () => {}, settleConnectionTransactions: mocks.settleTransactions, hasUnsettledConnectionTransactions: () => false }),
 }));
 
 beforeEach(() => {
@@ -29,6 +36,9 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   setActivePinia(createPinia());
   mocks.open.mockResolvedValue(true);
+  mocks.closeDatabase.mockReset().mockResolvedValue(true);
+  mocks.settleTransactions.mockReset().mockReturnValue(true);
+  mocks.hasTrace.mockReset().mockReturnValue(false);
 });
 
 async function loadStore() {
@@ -82,6 +92,145 @@ describe("connection state shared by desktop windows", () => {
     mocks.disconnect.mockRejectedValueOnce(new Error("disconnect failed"));
     await expect(store.disconnect("pg")).rejects.toThrow("disconnect failed");
     expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("keeps the connection and tabs open when the shared backend refuses to disconnect", async () => {
+    const store = await loadStore();
+    store.connectedIds.add("pg");
+    store.treeNodes[0].isExpanded = true;
+    mocks.disconnect.mockRejectedValueOnce(new Error("An active transaction prevents this disconnect"));
+    await expect(store.disconnect("pg")).rejects.toThrow("An active transaction prevents this disconnect");
+    expect(store.connectedIds.has("pg")).toBe(true);
+    expect(store.isConnectionClosedByUser("pg")).toBe(false);
+    expect(store.treeNodes[0].isExpanded).toBe(true);
+    expect(mocks.closeTabs).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("keeps database tab state when the shared backend refuses to close its pool", async () => {
+    const store = await loadStore();
+    store.connectedIds.add("pg");
+    mocks.closeDatabase.mockRejectedValueOnce(new Error("An active transaction prevents this disconnect"));
+    await expect(store.closeDatabaseConnection("pg", "app")).rejects.toThrow("An active transaction prevents this disconnect");
+    expect(store.connectedIds.has("pg")).toBe(true);
+    expect(mocks.closeDatabase).toHaveBeenCalledExactlyOnceWith("pg", "app");
+    expect(mocks.closeTabs).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("leaves schema comparison and SQL Server trace running when another window owns a transaction", async () => {
+    const store = await loadStore();
+    const { registerSchemaDiffTask } = await import("@/lib/schema/schemaDiffCancellation");
+    let finishComparison!: () => void;
+    const comparison = new AbortController();
+    registerSchemaDiffTask(
+      ["pg"],
+      comparison,
+      new Promise<void>((resolve) => {
+        finishComparison = resolve;
+      }),
+    );
+    mocks.hasTrace.mockReturnValue(true);
+    mocks.disconnect.mockRejectedValueOnce(new Error("An active transaction prevents this disconnect"));
+    try {
+      await expect(store.disconnect("pg")).rejects.toThrow("An active transaction prevents this disconnect");
+      expect(mocks.disconnect).toHaveBeenCalledExactlyOnceWith("pg", undefined, { checkTransactionsOnly: true });
+      expect(comparison.signal.aborted).toBe(false);
+      expect(mocks.disposeTrace).not.toHaveBeenCalled();
+    } finally {
+      finishComparison();
+    }
+  });
+
+  it("leaves a database trace running when the backend rejects its close", async () => {
+    const store = await loadStore();
+    mocks.hasTrace.mockReturnValue(true);
+    mocks.closeDatabase.mockRejectedValueOnce(new Error("An active transaction prevents this disconnect"));
+    await expect(store.closeDatabaseConnection("pg", "app")).rejects.toThrow("An active transaction prevents this disconnect");
+    expect(mocks.closeDatabase).toHaveBeenCalledExactlyOnceWith("pg", "app", { checkTransactionsOnly: true });
+    expect(mocks.disposeTrace).not.toHaveBeenCalled();
+  });
+
+  it("does not report a disconnect without a backend receipt", async () => {
+    const store = await loadStore();
+    store.connectedIds.add("pg");
+    vi.useFakeTimers();
+    try {
+      mocks.disconnect.mockImplementationOnce(() => new Promise<void>(() => {}));
+      const closing = store.disconnect("pg");
+      const failed = expect(closing).rejects.toThrow("did not confirm the disconnect");
+      await vi.advanceTimersByTimeAsync(6_000);
+      await failed;
+      expect(store.connectedIds.has("pg")).toBe(true);
+      expect(mocks.closeTabs).not.toHaveBeenCalled();
+      expect(mocks.notify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a newer backend connection open after a stale close and can retry it", async () => {
+    const store = await loadStore();
+    mocks.connect.mockResolvedValueOnce("pg");
+    await store.connect(store.connections[0]);
+    const firstAttempt = mocks.connect.mock.calls[0][1];
+    mocks.notify.mockClear();
+    mocks.disconnect.mockRejectedValueOnce(new Error("Connection attempt was superseded by a newer attempt"));
+
+    await expect(store.disconnect("pg")).rejects.toThrow("superseded by a newer attempt");
+    expect(mocks.disconnect).toHaveBeenLastCalledWith("pg", firstAttempt, { protectTransactions: true, forgetSessionPassword: false });
+    expect(store.connectedIds.has("pg")).toBe(true);
+    expect(mocks.notify).not.toHaveBeenCalled();
+
+    await store.disconnect("pg");
+    expect(mocks.disconnect).toHaveBeenLastCalledWith("pg", undefined, { protectTransactions: true, forgetSessionPassword: false });
+    expect(store.connectedIds.has("pg")).toBe(false);
+  });
+
+  it("leaves the database tabs open when the pool close receipt times out", async () => {
+    const store = await loadStore();
+    store.connectedIds.add("pg");
+    vi.useFakeTimers();
+    try {
+      mocks.closeDatabase.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+      const closing = store.closeDatabaseConnection("pg", "app");
+      const refused = expect(closing).rejects.toThrow("did not confirm the disconnect");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await refused;
+      expect(store.connectedIds.has("pg")).toBe(true);
+      expect(mocks.closeDatabaseTabs).not.toHaveBeenCalled();
+      expect(mocks.notify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["connection", "database"] as const)("checks %s transactions again after asynchronous trace disposal", async (scope) => {
+    const store = await loadStore();
+    store.connectedIds.add("pg");
+    let finishTrace!: () => void;
+    mocks.hasTrace.mockReturnValue(true);
+    mocks.disposeTrace.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishTrace = resolve;
+      }),
+    );
+    const closing = scope === "connection" ? store.disconnect("pg") : store.closeDatabaseConnection("pg", "app");
+    await vi.waitFor(() => expect(mocks.disposeTrace).toHaveBeenCalledOnce());
+    expect(mocks.settleTransactions).toHaveBeenCalledOnce();
+    mocks.settleTransactions.mockReturnValue(false);
+    finishTrace();
+    await expect(closing).resolves.toBe(false);
+    expect(mocks.settleTransactions).toHaveBeenCalledTimes(2);
+    if (scope === "connection") {
+      expect(mocks.disconnect).toHaveBeenCalledExactlyOnceWith("pg", undefined, { checkTransactionsOnly: true });
+      expect(mocks.closeDatabase).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.disconnect).not.toHaveBeenCalled();
+      expect(mocks.closeDatabase).toHaveBeenCalledExactlyOnceWith("pg", "app", { checkTransactionsOnly: true });
+    }
+    expect(store.connectedIds.has("pg")).toBe(true);
+    expect(store.isConnectionClosedByUser("pg")).toBe(false);
   });
 
   it("confirms remote closes without disconnecting the backend again or closing local tabs", async () => {

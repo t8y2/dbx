@@ -9,6 +9,8 @@ import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversa
 import type { AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { buildDeduplicatedAppendedEditorSql } from "@/lib/ai/aiSqlAppend";
 import { resolveAiSqlTargetTabId } from "@/lib/ai/aiSqlTargetTab";
+import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
+import { detachedWindowLabel } from "@/lib/app/windowContext";
 import { RIGHT_SIDEBAR_PANEL_IDS, transitionRightSidebarPanels } from "@/stores/settingsStore";
 
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -88,8 +90,9 @@ afterEach(() => {
 });
 
 function mountShell(detached = true) {
-  const tab = { id: "detached-query", mode: "query", title: "query.sql", connectionId: "doris", database: "analytics", schema: "public", sql: "SELECT 1;" };
-  const ready = ref(false);
+  const tab = { id: "detached-query", mode: "query" as const, title: "query.sql", connectionId: "doris", database: "analytics", schema: "public", sql: "SELECT 1;" };
+  const handoff: DetachedTabHandoff = { schemaVersion: 1, tabId: tab.id, sourceWindowLabel: "main", revision: 1, ownershipTransferId: "fixture-ownership", tab: { ...tab }, runtime: {}, updatedAt: 1 };
+  const claimTabWindowOwnership = vi.fn(async () => true);
   const requests: AiExternalContextRequest[] = [];
   const savePanelPreference = vi.fn();
   const settingsStore = {
@@ -108,8 +111,7 @@ function mountShell(detached = true) {
       if (id === tab.id) tab.sql = sql;
     }),
     activeResultExecutionTarget: () => tab,
-    adoptDetachedTab: vi.fn(async () => {}),
-    hydrateSavedSqlTabs: vi.fn(async () => {}),
+    receiveDetachedTabHandoff: vi.fn(async (_handoff: DetachedTabHandoff, claimOwnership?: () => Promise<boolean>) => (claimOwnership ? claimOwnership() : true)),
   };
   let finishLoading!: () => void;
   const apply = (sql: string) => state.onAiAppendSql(sql, { connectionId: tab.connectionId, database: tab.database, schema: tab.schema });
@@ -150,7 +152,9 @@ function mountShell(detached = true) {
     routeAiRedisCommand: () => false,
     settleAiSqlAction: vi.fn(),
     queryErrorSelection: () => ({ source: "query-error", content: tab.sql }),
-    api: { loadDetachedTabHandoff: vi.fn(async () => ({ revision: 1, runtime: {} })) },
+    api: { loadDetachedTabHandoff: vi.fn(async () => handoff) },
+    detachedWindowLabel,
+    claimTabWindowOwnership,
     savedSqlStore: { initFromStorage: vi.fn(async () => {}) },
     initSavedSqlEditorPositions: vi.fn(async () => {}),
     importModule: async () => ({ emit: vi.fn() }),
@@ -185,7 +189,6 @@ function mountShell(detached = true) {
           updateWindowReady: false,
           window: { addEventListener: vi.fn() },
         });
-        ready.value = true;
       });
       return {
         ...state,
@@ -221,13 +224,13 @@ function mountShell(detached = true) {
   });
   return {
     ...state,
-    ready,
     root,
     requests,
     settingsStore,
     queryStore,
     tab,
     savePanelPreference,
+    claimTabWindowOwnership,
     apply,
     loadPanel: async () => {
       await vi.waitFor(() => expect(finishLoading).toBeTypeOf("function"));
@@ -240,8 +243,9 @@ function mountShell(detached = true) {
 describe("AI in a detached editor", () => {
   it("loads settings and forwards the first selection after the lazy panel mounts", async () => {
     const shell = mountShell();
-    await vi.waitFor(() => expect(shell.ready.value).toBe(true));
+    await vi.waitFor(() => expect(shell.aiPanelReady.value).toBe(true));
     expect(shell.settingsStore.initAiConfigs).toHaveBeenCalledOnce();
+    expect(shell.claimTabWindowOwnership).toHaveBeenCalledExactlyOnceWith("fixture-ownership", [shell.tab.id]);
     expect(shell.showAiPanel.value).toBe(false);
     shell.sendSelectionToAi(shell.tab.id, "SELECT * FROM orders;");
     await nextTick();
@@ -252,7 +256,7 @@ describe("AI in a detached editor", () => {
 
   it("opens from the header, supports error repair, and leaves main-window panel preferences alone", async () => {
     const shell = mountShell();
-    await vi.waitFor(() => expect(shell.ready.value).toBe(true));
+    await vi.waitFor(() => expect(shell.aiPanelReady.value).toBe(true));
     const button = shell.root.querySelector<HTMLButtonElement>('[aria-label="AI"]')!;
     button.click();
     await shell.loadPanel();

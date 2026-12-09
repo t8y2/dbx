@@ -18,6 +18,7 @@ mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+mod tab_window_transfer;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
@@ -2334,6 +2335,7 @@ pub fn run() {
         .manage(CloseBehaviorState::new())
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
+        .manage(tab_window_transfer::TabWindowTransferState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
@@ -2658,6 +2660,7 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::Destroyed = event {
+                window.state::<tab_window_transfer::TabWindowTransferState>().window_destroyed(window.label());
                 window
                     .app_handle()
                     .state::<workspace_session::WorkspaceSessionState>()
@@ -2829,10 +2832,14 @@ pub fn run() {
             commands::app_settings::save_open_tabs_state,
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
+            tab_window_transfer::advance_tab_window_transfer,
+            tab_window_transfer::restore_tab_window_ownership,
+            tab_window_transfer::report_tab_window_transaction_state,
             commands::app_settings::list_detached_tab_handoffs,
             commands::app_settings::list_workspace_window_names,
             commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
+            commands::app_settings::clear_detached_handoff_transaction,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
             commands::app_settings::load_sql_document_bookmarks,
@@ -2990,6 +2997,13 @@ pub fn run() {
             commands::tab_runtime_cache::delete_tab_runtime_cache,
             commands::query::execute_query,
             commands::pl_debug::pl_debug_bootstrap,
+            commands::pl_debug::pl_routine_supports,
+            commands::pl_debug::pl_routine_inspect,
+            commands::pl_debug::pl_routine_execute,
+            commands::pl_debug::pl_routine_status,
+            commands::pl_debug::pl_routine_cancel,
+            commands::pl_debug::pl_routine_result_page,
+            commands::pl_debug::pl_routine_release_results,
             commands::pl_debug::pl_debug_inspect,
             commands::pl_debug::pl_debug_compile,
             commands::pl_debug::pl_debug_compile_status,
@@ -3000,6 +3014,7 @@ pub fn run() {
             commands::pl_debug::pl_debug_operation,
             commands::pl_debug::pl_debug_operate,
             commands::pl_debug::pl_debug_read,
+            commands::pl_debug::pl_debug_discard_results,
             commands::query::execute_conditional_update,
             commands::query::execute_multi,
             commands::query::cancel_query,

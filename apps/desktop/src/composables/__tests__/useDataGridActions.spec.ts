@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   buildTableSelectSql: vi.fn(),
   buildSortedQuerySql: vi.fn(),
   executeTabSql: vi.fn(),
+  needsManualCursorRefresh: vi.fn(),
   sortTabResultLocally: vi.fn(),
   getConfig: vi.fn(),
   setExecuting: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/queryStore", () => ({
   useQueryStore: () => ({
     executeTabSql: mocks.executeTabSql,
+    needsManualCursorRefresh: mocks.needsManualCursorRefresh,
     sortTabResultLocally: mocks.sortTabResultLocally,
     activeResultExecutionTarget: mocks.activeResultExecutionTarget,
     setExecuting: mocks.setExecuting,
@@ -143,6 +145,7 @@ describe("useDataGridActions", () => {
     resetRowIdLocatorStateForTests();
     vi.clearAllMocks();
     mocks.executeTabSql.mockReset();
+    mocks.needsManualCursorRefresh.mockReset().mockReturnValue(false);
     mocks.deleteSchemaCachePrefix.mockReset().mockResolvedValue(undefined);
     mocks.tabs.length = 0;
     mocks.tableOpenPageSize = 100;
@@ -158,6 +161,29 @@ describe("useDataGridActions", () => {
     mocks.lookupLocalCompletionTables.mockReturnValue([]);
     mocks.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }]);
     mocks.listIndexes.mockResolvedValue([]);
+  });
+
+  it("requires a deliberate refresh before more database reads from a discarded manual cursor page", async () => {
+    const tab = tableDataTab({
+      mode: "query",
+      autoCommit: false,
+      txnSessionId: "manual-txn",
+      resultPageLimit: 2,
+      resultPageOffset: 0,
+      result: { columns: ["id"], rows: [[1], [2]], affected_rows: 0, execution_time_ms: 1, session_id: "manual-cursor", has_more: true, manual_transaction_session_id: "manual-txn" },
+    });
+    mocks.needsManualCursorRefresh.mockReturnValue(true);
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 2, 2, undefined, undefined, true);
+    await actions.onPaginate(tab.id, 0, 2);
+    await actions.onSort(tab.id, "id", 0, "asc");
+    await actions.onReloadData(tab.id, tab.sql, undefined, undefined, undefined, undefined, undefined, "auto-refresh");
+    expect(mocks.executeTabSql).not.toHaveBeenCalled();
+
+    await actions.onReloadData(tab.id, tab.sql, undefined, undefined, undefined, undefined, undefined, "refresh");
+    expect(mocks.executeTabSql).toHaveBeenCalledExactlyOnceWith(tab.id, tab.sql, expect.objectContaining({ publicationOrigin: "refresh" }));
   });
 
   it("manual refresh starts cache deletion without waiting and builds SQL from fresh columns", async () => {

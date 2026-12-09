@@ -3,12 +3,14 @@ import { createApp, defineComponent, h, nextTick, ref, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import * as api from "@/lib/backend/api";
+import type { SidebarDangerDialogRequest } from "@/lib/sidebar/sidebarDangerDialog";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { TreeNode } from "@/types/database";
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
-  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]) };
+  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]), buildDropDatabaseSql: vi.fn().mockResolvedValue("DROP DATABASE [sales]"), executeQuery: vi.fn() };
 });
 
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
@@ -25,18 +27,19 @@ const connections = [
   { id: "jdbc-hive2", name: "JDBC Hive", db_type: "jdbc", connection_string: "jdbc:hive2://localhost:10000/default", host: "", port: 0, username: "root", password: "" },
   { id: "jdbc-kyuubi", name: "JDBC Kyuubi", db_type: "jdbc", connection_string: "jdbc:kyuubi://localhost:10009/default", host: "", port: 0, username: "root", password: "" },
   { id: "manticore", name: "Manticore", db_type: "mysql", driver_profile: "manticoresearch", host: "localhost", port: 9306, username: "", password: "" },
+  { id: "sqlserver", name: "SQL Server", db_type: "sqlserver", host: "localhost", port: 1433, username: "owner", password: "" },
   { id: "postgres", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "postgres", password: "" },
 ];
 const databaseNode = (connectionId: string, database: string): TreeNode => ({ id: `${connectionId}:${database}`, type: "database", label: database, connectionId, database });
 const mountedApps: App<Element>[] = [];
 const tr = (key: string) => i18n.global.t(key);
 
-async function mountHost(onOpenDatabaseDdl = vi.fn()) {
+async function mountHost(onOpenDatabaseDdl = vi.fn(), onOpenDangerDialog?: (request: SidebarDangerDialogRequest) => void) {
   const pinia = createPinia();
   setActivePinia(pinia);
   useConnectionStore().connections = connections as never;
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
-  const root = defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: databaseNode("mysql", "shop"), depth: 0, onOpenDatabaseDdl }) });
+  const root = defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: databaseNode("mysql", "shop"), depth: 0, onOpenDatabaseDdl, onOpenDangerDialog }) });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const app = createApp(root);
@@ -52,10 +55,31 @@ async function mountHost(onOpenDatabaseDdl = vi.fn()) {
 
 const viewDdl = (items: ContextMenuItem[]) => items.find((entry) => entry.label === tr("contextMenu.viewDdl"));
 
-describe("database node View DDL", () => {
+describe("database node DDL actions", () => {
   afterEach(() => {
     for (const app of mountedApps.splice(0)) app.unmount();
     document.body.innerHTML = "";
+  });
+
+  it("keeps the database when closing existing connections is cancelled during transaction settlement", async () => {
+    const openDialog = vi.fn<(request: SidebarDangerDialogRequest) => void>();
+    const host = await mountHost(undefined, openDialog);
+    const store = useConnectionStore();
+    vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+    const close = vi.spyOn(store, "closeDatabaseConnection").mockResolvedValue(false);
+    const updateTree = vi.spyOn(store, "updateDatabaseVGroupMember");
+    const node = databaseNode("sqlserver", "sales");
+    const drop = host.buildContextMenu(node).flatMap((item) => item.children ?? []).find((item) => item.sidebarActionId === "contextMenu.dropDatabase");
+    await drop!.action!();
+    await nextTick();
+    const [request] = openDialog.mock.calls[0]!;
+    expect(request.option?.checked).toBe(true);
+
+    await request.confirm();
+
+    expect(close).toHaveBeenCalledExactlyOnceWith("sqlserver", "sales");
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(updateTree).not.toHaveBeenCalled();
   });
 
   it.each(["mysql", "mysql-profile"])("offers View DDL on a %s database and asks the parent to open the dialog", async (connectionId) => {

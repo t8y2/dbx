@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -14,6 +15,7 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.zhCN },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",
@@ -50,6 +52,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "执行结果尚未确认，暂不能继续操作。",
+    },
     compile: {
       currentObservation: "当前字典读回",
       title: "调试信息",
@@ -58,6 +63,8 @@ export default withEnglishFallback({
       requires_compile: "需要编译",
       unknown: "待确认",
       ddlImpact: "此 DDL 可能隐式提交，并使依赖对象失效、影响其他调用者。",
+      onStart: "开始调试可能会先编译例程。编译可能隐式提交，并影响其他调用者。",
+      preparationUnavailable: "无法确认调试信息。请检查对象及调试元数据读取权限。",
       packageImpact: "将编译整个 PACKAGE BODY，包括所有成员和初始化代码，现有包状态可能失效。",
       settingsImpact: "编译设置可能重新取自编译会话。",
       sourceUnavailable: "无法取得完整源码或精确对象身份。请修正权限或源码后重新读取预览。",
@@ -199,6 +206,9 @@ export default withEnglishFallback({
       unsupported: "该服务器不支持 PL/SQL 调试。",
       invalidObject: "对象无效，请查看编译错误或显式编译。",
       anonymousTitle: "匿名块",
+      editorDeclaration: "请选择过程或函数的声明名称；包成员须选择包级声明。",
+      editorContextChanged: "编辑器内容与原对象不一致，请重新打开对象源码。",
+      finishCurrent: "请先结束或恢复当前调试会话。",
       anonymousInvalid: "不是匿名块：文本必须以 DECLARE、BEGIN 或 <<标签>> 开头。",
       anonymousEmpty: "没有可调试的内容：请先选中匿名块，或在编辑器中写入匿名块。",
     },
@@ -226,10 +236,13 @@ export default withEnglishFallback({
       textValue: "输入值",
       defaultValue: "使用默认值",
       metadataUnavailable: "尚无已确认的可执行签名。请刷新预览，或检查对象及其编译错误。",
+      executionHelp: "程序可能写入数据、提交事务或执行 DDL。关闭调试器无法回滚程序自行提交或自治事务的结果；控制连接丢失后，程序可能继续执行。",
       riskAcknowledgement: "我已了解：程序可能写入数据、提交事务或执行 DDL。关闭调试器无法回滚程序自行提交或自治事务的结果；控制连接丢失后，程序可能继续执行。",
       recover: "恢复原会话",
     },
     breakpoints: {
+      sourceChanged: "源码已变化",
+      confirmOriginalLine: "源码已变化。要把这个断点重新设在原来的第 {line} 行吗？",
       object: "对象名",
       line: "行号",
       actions: "操作",
@@ -1056,6 +1069,8 @@ export default withEnglishFallback({
     logoutConfirm: "确定要退出登录吗？",
   },
   toolbar: {
+    transactionChoiceTitle: "处理未结束的事务",
+    transactionChoiceMessage: "“{target}”中存在未结束的事务。请选择提交、回滚或取消本次操作。",
     independentWindow: "独立窗口",
     fileEncoding: "文件编码",
     encodingAuto: "自动",
@@ -1120,6 +1135,7 @@ export default withEnglishFallback({
     saveSql: "保存到 SQL 库",
     saveRoutineToDatabase: "保存到数据库",
     saveSqlFile: "保存到原文件",
+    saveRoutineToFile: "保存至文件",
     openSql: "打开 SQL 文件",
     exPasteSqlInCondition: "ExPaste：粘贴为 IN 条件",
     theme: "主题",
@@ -1508,6 +1524,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "已修改 {count} 个 SQL 文件的目标",
     changeTargetPartial: "已修改 {count} 个 SQL 文件，{failed} 个失败：{message}",
     changeTargetFailed: "修改 SQL 目标失败：{message}",
+    changeTargetTabSyncFailed: "文件目标已保存，但打开的标签页仍在使用其他目标。",
     clearSelection: "清除选择",
     sortByDate: "按修改日期排序",
     sortByDateCreated: "按创建日期排序",
@@ -2351,6 +2368,10 @@ export default withEnglishFallback({
     connectedSelected: "已连接 {count} 个连接",
     connectSelectedPartial: "已连接 {succeeded} 个连接，{failed} 个失败",
     disconnected: "已断开连接",
+    disconnectFailed: "无法关闭连接。{message}",
+    disconnectUnconfirmed: "DBX 未能确认连接已关闭。请查看连接状态，如果仍然打开，再试一次。",
+    disconnectBlockedByTransaction: "请回到开启事务的窗口结束事务，再试一次。",
+    disconnectInProgress: "正在关闭此连接或数据库。请等关闭完成后再试。",
     disconnectedSelected: "已断开 {count} 个连接",
     disconnectSelectedPartial: "已断开 {succeeded} 个连接，{failed} 个失败",
     databaseConnectionClosed: "已关闭数据库连接：{name}",
@@ -2861,6 +2882,8 @@ export default withEnglishFallback({
     },
     noExecutableStatementAtCursor: "光标所在位置没有可执行语句",
     executeScriptBoundaryMismatch: "此处依赖前面的 SQL 分隔符或批次边界。请从分隔符所在行开始执行，或选中完整脚本执行。",
+    confirmFullScriptExecution: "当前没有选区。要执行整个 SQL 脚本吗？",
+    scriptExecutionTargetChanged: "SQL 或执行目标已变化，请重新执行脚本命令。",
     executionPicker: {
       title: "执行目标",
       currentStatement: "当前 SQL",
@@ -2872,6 +2895,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "找不到匹配的 SQL 全文，以下 {count} 份草稿只恢复了预览。\n{detail}",
     sql: "SQL",
     emptyGroup: "暂无打开的页签",
     table: "表",
@@ -4242,6 +4266,7 @@ export default withEnglishFallback({
     dataUnavailableAutoReloadHint: "若要在打开标签页时自动重新加载，请在 设置 › {section} 中启用「{setting}」。",
     cachedResultUnavailable: "缓存结果缺失或不兼容。",
     reexecuteQuery: "重新运行查询",
+    originalQueryUnavailable: "找不到上次运行的完整 SQL。请在编辑器中确认并运行所需的查询。",
     refresh: "刷新",
     undoChange: "撤销更改",
     redoChange: "重做更改",
@@ -11672,6 +11697,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "根据当前 SQL 语法位置自动显示候选。",
     sqlSemanticDiagnosticsEnabled: "SQL 语义诊断",
     sqlSemanticDiagnosticsEnabledDescription: "开启后，编辑器会提示未知表、字段等语义问题；关闭可减少 SQL 解析和元数据检查的性能开销。",
+    confirmFullScriptExecution: "执行整页 SQL 脚本前确认",
     confirmDangerousSqlExecution: "执行危险操作前弹出确认",
     confirmDangerousSqlExecutionDescription: "关闭后，危险 SQL 以及表格行或文档删除将不再弹出确认。",
     continueOnErrorOnBatch: "批量执行遇错继续",

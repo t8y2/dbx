@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default {
+  routineExecution: { ...routineExecutionMessages.en },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",
@@ -104,6 +106,9 @@ export default {
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "The execution result is not confirmed. Further operations are unavailable.",
+    },
     compile: {
       currentObservation: "Current dictionary readback",
       title: "Debug information",
@@ -112,6 +117,8 @@ export default {
       requires_compile: "Compilation required",
       unknown: "Not confirmed",
       ddlImpact: "This DDL may implicitly commit. It can invalidate dependent objects and affect other callers.",
+      onStart: "Start debugging may compile the routine for debugging. Compilation can implicitly commit and affect other callers.",
+      preparationUnavailable: "Cannot confirm debug information. Check the object and access to debug metadata.",
       packageImpact: "The entire PACKAGE BODY is compiled, including all members and initialization code. Existing package state may be invalidated.",
       settingsImpact: "Compiler settings may be taken from the compilation session.",
       sourceUnavailable: "The complete source or exact object identity is unavailable. Read the preview again after correcting permissions or the source.",
@@ -253,6 +260,9 @@ export default {
       unsupported: "This server does not support PL/SQL debugging.",
       invalidObject: "The object is invalid. Inspect its compile errors or compile it explicitly.",
       anonymousTitle: "Anonymous block",
+      editorDeclaration: "Select the procedure or function declaration name. For a package member, select its package-level declaration.",
+      editorContextChanged: "The editor no longer matches the original object. Reopen the object source.",
+      finishCurrent: "Finish or restore the current debug session first.",
       anonymousInvalid: "Not an anonymous block: the text must start with DECLARE, BEGIN or a <<label>>.",
       anonymousEmpty: "Nothing to debug: select an anonymous block or write one in the editor.",
     },
@@ -280,10 +290,13 @@ export default {
       textValue: "Value",
       defaultValue: "Use default",
       metadataUnavailable: "No confirmed executable signature is available. Refresh the preview or inspect the object and its errors.",
+      executionHelp: "Execution may write data, commit transactions or run DDL. Closing the debugger cannot undo program-issued commits or autonomous transactions; if the control connection is lost, execution may continue.",
       riskAcknowledgement: "I understand this program may write data, commit or run DDL. Its own commits and autonomous transactions cannot be rolled back by closing the debugger; losing the controller may let it continue.",
       recover: "Restore original session",
     },
     breakpoints: {
+      sourceChanged: "Source changed",
+      confirmOriginalLine: "The source has changed. Restore this breakpoint at its original line {line}?",
       object: "Object",
       line: "Line",
       actions: "Actions",
@@ -1122,6 +1135,8 @@ export default {
     logoutConfirm: "Are you sure you want to log out?",
   },
   toolbar: {
+    transactionChoiceTitle: "Resolve the open transaction",
+    transactionChoiceMessage: "“{target}” has an open transaction. Commit, roll back, or cancel this action.",
     independentWindow: "Separate Window",
     fileEncoding: "File encoding",
     encodingAuto: "Auto",
@@ -1186,6 +1201,7 @@ export default {
     saveSql: "Save to SQL Library",
     saveRoutineToDatabase: "Save to Database",
     saveSqlFile: "Save to Original File",
+    saveRoutineToFile: "Save to File",
     openSql: "Open SQL file",
     exPasteSqlInCondition: "ExPaste: paste as IN condition",
     theme: "Theme",
@@ -1574,6 +1590,7 @@ export default {
     changeTargetSuccess: "Changed the target for {count} SQL file(s)",
     changeTargetPartial: "Changed {count} SQL file(s); {failed} failed: {message}",
     changeTargetFailed: "Failed to change SQL target: {message}",
+    changeTargetTabSyncFailed: "The file target was saved, but an open tab still uses a different target.",
     clearSelection: "Clear Selection",
     sortByDate: "Sort by Date Modified",
     sortByDateCreated: "Sort by Date Created",
@@ -2417,6 +2434,10 @@ export default {
     connectedSelected: "{count} connections connected",
     connectSelectedPartial: "Connected {succeeded} connections; {failed} failed",
     disconnected: "Disconnected",
+    disconnectFailed: "Could not close the connection. {message}",
+    disconnectUnconfirmed: "DBX did not confirm the disconnect. Check the connection state and try again if it is still open.",
+    disconnectBlockedByTransaction: "Finish the active transaction in the window where it started, then try closing the connection again.",
+    disconnectInProgress: "This connection or database is closing. Try again when it finishes.",
     disconnectedSelected: "{count} connections disconnected",
     disconnectSelectedPartial: "Disconnected {succeeded} connections; {failed} failed",
     databaseConnectionClosed: "Closed database connection: {name}",
@@ -2933,6 +2954,8 @@ export default {
     },
     noExecutableStatementAtCursor: "There is no executable statement at the cursor.",
     executeScriptBoundaryMismatch: "This position depends on a SQL delimiter or batch boundary. Start at the delimiter line, or select the complete script to execute.",
+    confirmFullScriptExecution: "Run the entire SQL script? No text is selected.",
+    scriptExecutionTargetChanged: "The SQL or its target changed. Use the script command again.",
     executionPicker: {
       title: "Execution Target",
       currentStatement: "Current SQL",
@@ -2944,8 +2967,7 @@ export default {
     },
   },
   tabs: {
-    sqlTruncatedOnRestore: "{count} tab(s) had SQL larger than the session-restore limit, so only the first part was kept. The full text was saved to:\n{detail}",
-    sqlTruncatedNoPath: "(recovery file unavailable — the truncated part was not saved)",
+    sqlTruncatedOnRestore: "DBX could only restore a preview for {count} SQL draft(s) because the matching full text was unavailable.\n{detail}",
     sql: "SQL",
     emptyGroup: "No open tabs",
     table: "Table",
@@ -4314,6 +4336,7 @@ export default {
     viewSnapshotSelectionNotRestored: "The previous view was restored, but its selection was too large to keep.",
     cachedResultUnavailable: "The cached result is missing or incompatible.",
     reexecuteQuery: "Run query again",
+    originalQueryUnavailable: "The full SQL that was run is unavailable. Run the intended query from the editor.",
     dataUnavailableHintPrefix: "Press ",
     dataUnavailableHintSuffix: " or click Refresh below to reload.",
     dataUnavailableAutoReloadHint: 'Enable "{setting}" in Settings › {section} to reload automatically when you open the tab.',
@@ -11718,6 +11741,7 @@ export default {
     completionTriggerModePositionalDescription: "Show candidates automatically based on the current SQL syntax position.",
     sqlSemanticDiagnosticsEnabled: "SQL semantic diagnostics",
     sqlSemanticDiagnosticsEnabledDescription: "When enabled, the editor reports semantic issues such as unknown tables and columns. Disable it to reduce parsing and metadata checks for large SQL.",
+    confirmFullScriptExecution: "Confirm before running the entire SQL script",
     confirmDangerousSqlExecution: "Confirm before dangerous operations",
     confirmDangerousSqlExecutionDescription: "When disabled, dangerous SQL and table row or document deletions run without the warning dialog.",
     continueOnErrorOnBatch: "Continue on Error",

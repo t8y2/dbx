@@ -52,6 +52,7 @@ import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
+import DangerConfirmDialog from "./DangerConfirmDialog.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
 import type { TableStructurePeekInsertKind } from "./TableStructurePeekDialog.vue";
@@ -164,7 +165,7 @@ import { createQueryEditorSelectionCaseShortcutBindings } from "@/lib/editor/que
 import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionShortcutHandler, createQueryEditorPostCompositionKeyGuard } from "@/lib/editor/queryEditorExecutionShortcut";
 import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste } from "@/lib/database/databaseFeatureSupport";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
+import { launchPlDebugFromEditor } from "@/components/debug/plDebugLaunch";
 import { normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -317,18 +318,35 @@ const liveFontSize = ref(settingsStore.editorSettings.fontSize);
 const gestureStartFontSize = ref(settingsStore.editorSettings.fontSize);
 const isGestureZooming = ref(false);
 
-const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captureExecutionSnapshot, requestExecute, requestExecuteAll, requestExecuteInNewResultTab, onPickerActiveIndexChange, onPickerConfirm, closePicker, sqlExecutionSnapshotFromView, sqlExecutionSnapshotForRange } =
-  useQueryEditorExecution({
-    props,
-    view,
-    editorRef,
-    settingsStore,
-    executionViewportOwnership,
-    sqlStatementParameterOptions,
-    setPreviewRange,
-    emitExecutionRequest,
-    onExecute: (source) => emit("execute", source),
-  });
+const {
+  pickerVisible,
+  pickerCandidates,
+  pickerActiveIndex,
+  pickerAnchor,
+  captureExecutionSnapshot,
+  requestExecute,
+  requestExecuteAll,
+  requestExecuteScript,
+  scriptConfirmationOpen,
+  confirmExecuteScript,
+  requestExecuteInNewResultTab,
+  onPickerActiveIndexChange,
+  onPickerConfirm,
+  closePicker,
+  sqlExecutionSnapshotFromView,
+  sqlExecutionSnapshotForRange,
+} = useQueryEditorExecution({
+  props,
+  view,
+  editorRef,
+  settingsStore,
+  executionViewportOwnership,
+  isSqlScript: () => queryEditorSelectionLanguage() === "sql",
+  sqlStatementParameterOptions,
+  setPreviewRange,
+  emitExecutionRequest,
+  onExecute: (source) => emit("execute", source),
+});
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
 const resultSearchPeer = useQuerySearchScope(
@@ -1099,8 +1117,7 @@ function executeFromContextMenu() {
 
 function executeAllFromContextMenu() {
   if (!canExecuteContextSql.value) return;
-  requestExecuteAll();
-  focusEditor();
+  requestExecuteScript();
 }
 
 function executeAllWithoutClientTimeout() {
@@ -1241,6 +1258,25 @@ function resyncCaretAfterPaste(view: EditorViewType) {
     if (!view.dom.isConnected || view.state.selection.ranges.length !== 1 || view.state.selection.main.head !== pos || !view.state.selection.main.empty) return;
     view.dispatch({ selection: EditorSelection.cursor(nudged) });
     view.dispatch({ selection: EditorSelection.cursor(pos) });
+  });
+}
+
+function clampViewportAfterPaste(editor: EditorViewType) {
+  const doc = editor.state.doc;
+  const selection = editor.state.selection;
+  editor.requestMeasure({
+    key: clampViewportAfterPaste,
+    read: () => {
+      const viewportHeight = editor.scrollDOM.clientHeight;
+      if (view.value !== editor || editor.state.doc !== doc || !editor.state.selection.eq(selection) || viewportHeight <= 0) return null;
+      // CodeMirror reports block heights in scaled pixels; scrollTop uses CSS pixels.
+      // Exclude scrollPastEnd padding when keeping pasted content visible.
+      const lastLineBottom = (editor.documentPadding.top + editor.lineBlockAt(doc.length).bottom) / editor.scaleY;
+      return Math.max(0, lastLineBottom - viewportHeight);
+    },
+    write: (maxScrollTop) => {
+      if (maxScrollTop !== null && editor.scrollDOM.scrollTop > maxScrollTop) editor.scrollDOM.scrollTop = maxScrollTop;
+    },
   });
 }
 
@@ -1445,19 +1481,15 @@ const contextMenuActions: QueryEditorContextMenuActions = {
     const currentView = view.value;
     if (!currentView || !props.connectionId || !props.database) return;
     const selection = currentView.state.selection.main;
-    const selectedText = currentView.state.doc.sliceString(selection.from, selection.to);
-    const connectionTarget = {
+    void launchPlDebugFromEditor({
       connectionId: props.connectionId,
       database: props.database,
       databaseType: effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId)) ?? props.databaseType,
       schema: props.schema,
-    };
-    if (!selectedText.trim() && props.debugRoutine) {
-      const { schema, name, objectType } = props.debugRoutine;
-      void launchPlDebug({ ...connectionTarget, schema: schema ?? props.schema, objectName: name, objectType });
-      return;
-    }
-    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: currentView.state.doc.toString() });
+      tabId: props.tabId,
+      selection,
+      documentText: currentView.state.doc.toString(),
+    });
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
@@ -1572,7 +1604,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
     ? []
     : createQueryEditorExecutionShortcutBindings(
         shortcuts.executeAllSql,
-        () => requestExecuteAll(),
+        () => requestExecuteScript(),
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
@@ -2605,6 +2637,10 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             rememberFocusedQueryEditorView(update.view);
           }
           if (update.docChanged) {
+            const pasted = update.transactions.some((tr) => tr.isUserEvent("input.paste") || tr.isUserEvent(LARGE_PASTE_HISTORY_USER_EVENT));
+            if (pasted || (!update.state.doc.length && update.transactions.some((tr) => tr.isUserEvent("delete")))) {
+              documentState.cancelEditorViewportRestore();
+            }
             completion.invalidateRequests();
             updateLargeDocumentMode(update.view);
             searchPanelRef.value?.scheduleDocumentSearchUpdate();
@@ -2633,9 +2669,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
-            if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
-              resyncCaretAfterPaste(update.view);
-            }
+            if (pasted) clampViewportAfterPaste(update.view);
+            if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) resyncCaretAfterPaste(update.view);
           }
           if (update.selectionSet || update.docChanged) {
             syncEditorSelectionState(update.view);
@@ -3481,6 +3516,7 @@ defineExpose({
   shouldBlockExecutionShortcut,
   requestExecute,
   requestExecuteAll,
+  requestExecuteScript,
   requestExecuteInNewResultTab,
   requestPreviewChanges,
   captureExecutionSnapshot,
@@ -3533,6 +3569,16 @@ defineExpose({
       <EditorGotoLinePanel ref="gotoLinePanelRef" :view="view" @open="searchPanelRef?.closeSearch()" />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
+    <DangerConfirmDialog
+      v-if="scriptConfirmationOpen"
+      v-model:open="scriptConfirmationOpen"
+      :title="t('toolbar.executeAllSql')"
+      :message="t('editor.confirmFullScriptExecution')"
+      :confirm-label="t('toolbar.executeAllSql')"
+      :close-on-confirm="false"
+      initial-focus="cancel"
+      @confirm="confirmExecuteScript"
+    />
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />
     <TableStructurePeekDialog
       v-for="panel in structurePeekPanels"

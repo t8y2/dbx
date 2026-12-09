@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -50,6 +51,7 @@ const damengDump = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.th },
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",
@@ -89,7 +91,11 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "ยังยืนยันผลการทำงานไม่ได้ จึงยังดำเนินการต่อไม่ได้",
+    },
     compile: {
+      preparationUnavailable: "ยืนยันข้อมูลการดีบักไม่ได้ โปรดตรวจสอบออบเจ็กต์และสิทธิ์อ่านเมทาดาทาการดีบัก",
       title: "ข้อมูลการดีบัก",
       preview: "ดูตัวอย่างการคอมไพล์เพื่อดีบัก",
       ready: "พร้อมใช้งาน",
@@ -112,6 +118,7 @@ export default withEnglishFallback({
       noAutoStart: "ตรวจสอบพารามิเตอร์ที่อัปเดตแล้วเริ่มดีบักแยกต่างหาก",
       readbackIncomplete: "เก็บผลลัพธ์ DDL ไว้แล้ว แต่การอ่านกลับยังไม่สมบูรณ์ อย่าคอมไพล์ซ้ำเพื่อกู้คืนผลลัพธ์นี้",
       readOriginal: "อ่านผลลัพธ์เดิม",
+      onStart: "การเริ่มดีบักอาจคอมไพล์รูทีนก่อน การคอมไพล์อาจคอมมิตโดยปริยายและส่งผลกระทบต่อผู้เรียกใช้งานรายอื่น",
     },
     results: {
       open: "ดูผลลัพธ์",
@@ -191,6 +198,9 @@ export default withEnglishFallback({
       unsupported: "เซิร์ฟเวอร์นี้ไม่รองรับการดีบัก PL/SQL",
       invalidObject: "ออบเจ็กต์ไม่ถูกต้อง ตรวจสอบข้อผิดพลาดในการคอมไพล์หรือคอมไพล์อย่างชัดเจน",
       anonymousTitle: "บล็อกนิรนาม",
+      editorDeclaration: "เลือกชื่อในการประกาศโพรซีเยอร์หรือฟังก์ชัน สำหรับสมาชิกแพ็กเกจ ให้เลือกการประกาศระดับแพ็กเกจ",
+      editorContextChanged: "เนื้อหาในตัวแก้ไขไม่ตรงกับออบเจ็กต์เดิม โปรดเปิดซอร์สของออบเจ็กต์อีกครั้ง",
+      finishCurrent: "โปรดจบหรือกู้คืนเซสชันดีบักปัจจุบันก่อน",
       anonymousInvalid: "ไม่ใช่บล็อกนิรนาม: ข้อความต้องขึ้นต้นด้วย DECLARE, BEGIN หรือ <<label>>",
       anonymousEmpty: "ไม่มีสิ่งให้ดีบัก: เลือกบล็อกนิรนามหรือเขียนในตัวแก้ไข",
     },
@@ -218,10 +228,13 @@ export default withEnglishFallback({
       textValue: "ค่า",
       defaultValue: "ใช้ค่าเริ่มต้น",
       metadataUnavailable: "ไม่มีซิกเนเจอร์ที่ยืนยันแล้วว่าสามารถเรียกใช้ได้ โปรดรีเฟรชตัวอย่างหรือตรวจสอบออบเจ็กต์และข้อผิดพลาด",
+      executionHelp: "โปรแกรมอาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       riskAcknowledgement: "ฉันเข้าใจว่าโปรแกรมนี้อาจเขียนข้อมูล commit หรือเรียกใช้ DDL การปิดดีบักเกอร์ไม่สามารถย้อนกลับ commit ที่โปรแกรมทำเองหรือ autonomous transaction ได้ หากการเชื่อมต่อควบคุมขาดหาย โปรแกรมอาจทำงานต่อไป",
       recover: "คืนค่าเซสชันเดิม",
     },
     breakpoints: {
+      sourceChanged: "ซอร์สโค้ดเปลี่ยนไป",
+      confirmOriginalLine: "ซอร์สโค้ดเปลี่ยนไป ต้องการคืนค่าจุดพักที่บรรทัดเดิม {line} หรือไม่",
       object: "ออบเจ็กต์",
       line: "บรรทัด",
       actions: "การดำเนินการ",
@@ -982,6 +995,8 @@ export default withEnglishFallback({
     logoutConfirm: "คุณแน่ใจหรือไม่ว่าต้องการออกจากระบบ?",
   },
   toolbar: {
+    transactionChoiceTitle: "จัดการธุรกรรมที่ยังไม่สิ้นสุด",
+    transactionChoiceMessage: "“{target}” มีธุรกรรมที่ยังไม่สิ้นสุด โปรดเลือกคอมมิต ย้อนกลับ หรือยกเลิกการดำเนินการนี้",
     fileEncoding: "การเข้ารหัสไฟล์",
     encodingAuto: "อัตโนมัติ",
     immediateSync: "ซิงก์ตอนนี้",
@@ -1048,6 +1063,7 @@ export default withEnglishFallback({
     saveSql: "บันทึกไปยังไลบรารี SQL",
     saveRoutineToDatabase: "บันทึกลงฐานข้อมูล",
     saveSqlFile: "บันทึกไปยังไฟล์ต้นฉบับ",
+    saveRoutineToFile: "บันทึกเป็นไฟล์",
     openSql: "เปิดไฟล์ SQL",
     exPasteSqlInCondition: "ExPaste: วางเป็นเงื่อนไข IN",
     theme: "ธีม",
@@ -1438,6 +1454,7 @@ export default withEnglishFallback({
     changeTargetSuccess: "เปลี่ยนเป้าหมายสำหรับไฟล์ SQL แล้ว {count} รายการ",
     changeTargetPartial: "เปลี่ยนไฟล์ SQL แล้ว {count} รายการ ล้มเหลว {failed} รายการ: {message}",
     changeTargetFailed: "เปลี่ยนเป้าหมาย SQL ไม่สำเร็จ: {message}",
+    changeTargetTabSyncFailed: "บันทึกเป้าหมายของไฟล์แล้ว แต่แท็บที่เปิดอยู่ยังใช้เป้าหมายอื่น",
     clearSelection: "ล้างการเลือก",
     sortByDate: "เรียงตามวันที่แก้ไข",
     sortByFolder: "เรียงตามโครงสร้างโฟลเดอร์",
@@ -2204,6 +2221,10 @@ export default withEnglishFallback({
     connectedSelected: "เชื่อมต่อแล้ว {count} รายการ",
     connectSelectedPartial: "เชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ",
     disconnected: "ตัดการเชื่อมต่อแล้ว",
+    disconnectFailed: "ไม่สามารถปิดการเชื่อมต่อได้ {message}",
+    disconnectUnconfirmed: "DBX ยังไม่ได้ยืนยันว่าปิดการเชื่อมต่อแล้ว ตรวจสอบสถานะแล้วลองอีกครั้งหากการเชื่อมต่อยังเปิดอยู่",
+    disconnectBlockedByTransaction: "จบธุรกรรมที่ยังทำงานอยู่ในหน้าต่างที่เริ่มธุรกรรมนั้น แล้วลองปิดการเชื่อมต่ออีกครั้ง",
+    disconnectInProgress: "กำลังปิดการเชื่อมต่อหรือฐานข้อมูลนี้ ลองอีกครั้งเมื่อดำเนินการเสร็จ",
     disconnectedSelected: "ตัดการเชื่อมต่อแล้ว {count} รายการ",
     disconnectSelectedPartial: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ",
     databaseConnectionClosed: "ปิดการเชื่อมต่อฐานข้อมูลแล้ว: {name}",
@@ -2785,6 +2806,8 @@ export default withEnglishFallback({
     fullscreenResultsPane: "แสดงผลลัพธ์แบบเต็มหน้าจอ",
     exitFullscreenResultsPane: "ออกจากโหมดเต็มหน้าจอผลลัพธ์",
     executeScriptBoundaryMismatch: "ตำแหน่งนี้ขึ้นอยู่กับตัวคั่น SQL หรือขอบเขตแบตช์ก่อนหน้า โปรดเริ่มเรียกใช้จากบรรทัดที่มีตัวคั่น หรือเลือกสคริปต์ทั้งหมดเพื่อเรียกใช้",
+    confirmFullScriptExecution: "ไม่ได้เลือกข้อความ ต้องการเรียกใช้สคริปต์ SQL ทั้งหมดหรือไม่",
+    scriptExecutionTargetChanged: "SQL หรือเป้าหมายการเรียกใช้เปลี่ยนไป โปรดใช้คำสั่งเรียกใช้สคริปต์อีกครั้ง",
     clipboardCompare: {
       title: "เปรียบเทียบกับคลิปบอร์ด",
       editor: "ตัวแก้ไข",
@@ -2799,6 +2822,7 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "สคริปต์เริ่มทำงานแล้ว ไคลเอนต์จะไม่กำหนดเวลาหมดเวลา; หากต้องการให้คลิก “หยุด” เพื่อยกเลิก",
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX กู้คืนได้เฉพาะตัวอย่างของฉบับร่าง SQL {count} รายการ เนื่องจากไม่พบข้อความฉบับเต็มที่ตรงกัน\n{detail}",
     sql: "SQL",
     emptyGroup: "ไม่มีแท็บที่เปิดอยู่",
     table: "ตาราง",
@@ -4077,6 +4101,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "คืนค่ามุมมองก่อนหน้าแล้ว แต่ Selection ใหญ่เกินกว่าจะเก็บไว้",
     cachedResultUnavailable: "ผลลัพธ์ที่แคชไว้หายไปหรือเข้ากันไม่ได้",
     reexecuteQuery: "เรียกใช้ Query อีกครั้ง",
+    originalQueryUnavailable: "ไม่พบข้อความ SQL แบบเต็มที่เคยเรียกใช้ โปรดเรียกใช้คำสั่งที่ต้องการจากตัวแก้ไข",
     dataUnavailableHintPrefix: "กด ",
     dataUnavailableHintSuffix: " หรือคลิกรีเฟรชด้านล่างเพื่อโหลดใหม่",
     dataUnavailableAutoReloadHint: 'เปิดใช้ "{setting}" ใน Settings › {section} เพื่อโหลดใหม่อัตโนมัติเมื่อเปิดแท็บ',
@@ -12172,6 +12197,7 @@ export default withEnglishFallback({
     completionTriggerModePositionalDescription: "แสดงตัวเลือกอัตโนมัติตามตำแหน่ง Syntax ของ SQL ปัจจุบัน",
     sqlSemanticDiagnosticsEnabled: "การวินิจฉัยความหมายของ SQL",
     sqlSemanticDiagnosticsEnabledDescription: "เมื่อเปิดใช้ Editor จะรายงานปัญหาด้านความหมาย เช่น ตารางและคอลัมน์ที่ไม่รู้จัก ปิดเพื่อลดการตรวจ Parser และ Metadata สำหรับ SQL ขนาดใหญ่",
+    confirmFullScriptExecution: "ยืนยันก่อนเรียกใช้สคริปต์ SQL ทั้งหมด",
     confirmDangerousSqlExecution: "ยืนยันก่อนการดำเนินการอันตราย",
     confirmDangerousSqlExecutionDescription: "เมื่อปิด SQL ที่เป็นอันตรายและการลบแถวตารางหรือเอกสารจะทำงานโดยไม่แสดง Dialog คำเตือน",
     continueOnErrorOnBatch: "ดำเนินการต่อเมื่อเกิดข้อผิดพลาด",

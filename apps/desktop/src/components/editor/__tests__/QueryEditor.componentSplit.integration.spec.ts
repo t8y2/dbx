@@ -388,6 +388,11 @@ describe("QueryEditor component split integration", () => {
     settingsStore.editorSettings.executeMode = executeMode;
     view.dispatch({ selection: { anchor: 12 } });
     expect(editor.requestExecute({ bypassPicker: true })).toBe(true);
+    if (executeMode === "all") {
+      expect(onExecute).not.toHaveBeenCalled();
+      await nextTick();
+      clickDialogButton("toolbar.executeAllSql");
+    }
     const source = onExecute.mock.calls[0][0];
     expect(source.fullSql).toBe(props.modelValue);
     expect(source.cursorPos).toBe(12);
@@ -412,6 +417,69 @@ describe("QueryEditor component split integration", () => {
     expect(snapshot.selectionFrom).toBe(0);
     expect(snapshot.selectionTo).toBe(props.modelValue.length);
     expect(host.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it("executes only nonblank SQL selected for script execution", async () => {
+    const { editor, view, onExecute } = await mountEditor();
+    view.dispatch({ selection: EditorSelection.range(9, 10) });
+    expect(editor.requestExecuteScript()).toBe(true);
+    expect(onExecute).not.toHaveBeenCalled();
+
+    view.dispatch({ selection: EditorSelection.range(10, 18) });
+    expect(editor.requestExecuteScript()).toBe(true);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: "SELECT 2", selectionFrom: 10, selectionTo: 18 }));
+  });
+
+  function clickDialogButton(label: string) {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((entry) => entry.textContent?.trim() === label);
+    expect(button).toBeDefined();
+    button!.click();
+  }
+
+  it("asks before executing an entire script and rejects a stale confirmation", async () => {
+    const { editor, props, onExecute, connectionStore } = await mountEditor({ schema: "APP", connectionId: "target" });
+    connectionStore.connections.push({ id: "target", name: "Target", db_type: "mysql", host: "original", port: 3306, username: "", password: "", database: "app" });
+    async function requestScript() {
+      expect(editor.requestExecuteScript()).toBe(true);
+      await nextTick();
+      expect(onExecute).not.toHaveBeenCalled();
+    }
+    await requestScript();
+    clickDialogButton("dangerDialog.cancel");
+    await nextTick();
+    expect(onExecute).not.toHaveBeenCalled();
+
+    await requestScript();
+    props.schema = "REPORTING";
+    await nextTick();
+    clickDialogButton("toolbar.executeAllSql");
+    await nextTick();
+    expect(onExecute).not.toHaveBeenCalled();
+
+    await requestScript();
+    connectionStore.getConfig("target")!.host = "replacement";
+    clickDialogButton("toolbar.executeAllSql");
+    await nextTick();
+    expect(onExecute).not.toHaveBeenCalled();
+
+    await requestScript();
+    props.modelValue += "\nSELECT 3;";
+    await nextTick();
+    clickDialogButton("toolbar.executeAllSql");
+    await nextTick();
+    expect(onExecute).not.toHaveBeenCalled();
+
+    await requestScript();
+    clickDialogButton("toolbar.executeAllSql");
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: props.modelValue }));
+  });
+
+  it("runs the entire script immediately when the user disables its confirmation", async () => {
+    const { editor, props, settingsStore, onExecute } = await mountEditor();
+    expect(settingsStore.editorSettings.confirmFullScriptExecution).toBe(true);
+    settingsStore.updateEditorSettings({ confirmFullScriptExecution: false });
+    expect(editor.requestExecuteScript()).toBe(true);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: props.modelValue }));
   });
 
   it("keeps the new-result-tab shortcut independent of the optional picker", async () => {
@@ -458,8 +526,27 @@ describe("QueryEditor component split integration", () => {
     keydown(picker, "Enter");
     await vi.waitFor(() => expect(onExecute).toHaveBeenCalledTimes(1));
     expect(onExecute.mock.calls[0][0].selectedSql).toBe(props.modelValue);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(host.querySelector('[role="listbox"]')).toBeNull();
     expect(host.querySelector(".cm-editor")).toBe(view.dom);
+  });
+
+  it("discards an explicit range-picker choice after the target changes", async () => {
+    const { editor, host, view, props, settingsStore, onExecute } = await mountEditor({ schema: "APP" });
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 10, right: 12, top: 20, bottom: 40 });
+    expect(editor.requestExecute()).toBe(true);
+    await nextTick();
+    const picker = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(picker).not.toBeNull();
+    props.schema = "OTHER";
+    await nextTick();
+    keydown(picker, "ArrowDown");
+    await nextTick();
+    keydown(picker, "Enter");
+    await nextTick();
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    expect(onExecute).not.toHaveBeenCalled();
   });
 
   it("preselects the configured statement when offering a nested query", async () => {
@@ -520,6 +607,10 @@ describe("QueryEditor component split integration", () => {
     settingsStore.editorSettings.executeAllOnBlankLine = fallback;
     view.dispatch({ selection: { anchor: 10 } });
     expect(editor.requestExecute()).toBe(true);
+    expect(onExecute).not.toHaveBeenCalled();
+    await nextTick();
+    if (fallback) clickDialogButton("toolbar.executeAllSql");
+    else expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(onExecute).toHaveBeenCalledTimes(fallback ? 1 : 0);
     if (fallback) expect(onExecute.mock.calls[0][0].selectedSql).toBe(props.modelValue);
   });

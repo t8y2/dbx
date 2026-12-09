@@ -69,7 +69,10 @@ describe("database node DDL actions", () => {
     const close = vi.spyOn(store, "closeDatabaseConnection").mockResolvedValue(false);
     const updateTree = vi.spyOn(store, "updateDatabaseVGroupMember");
     const node = databaseNode("sqlserver", "sales");
-    const drop = host.buildContextMenu(node).flatMap((item) => item.children ?? []).find((item) => item.sidebarActionId === "contextMenu.dropDatabase");
+    const drop = host
+      .buildContextMenu(node)
+      .flatMap((item) => item.children ?? [])
+      .find((item) => item.sidebarActionId === "contextMenu.dropDatabase");
     await drop!.action!();
     await nextTick();
     const [request] = openDialog.mock.calls[0]!;

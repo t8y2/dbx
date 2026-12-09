@@ -664,6 +664,8 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
+        database_export_progress: RwLock::new(HashMap::new()),
+        download_jobs: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -1487,13 +1489,17 @@ async fn serve() -> Result<(), String> {
         .route("/transfer/sort-tables-by-fk", post(routes::transfer::sort_tables_by_fk_dependency))
         // Database export
         .route("/export/database", post(routes::database_export::start_database_export))
+        .route("/export/database/plan", post(routes::database_export::plan_database_object_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
         .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))
         // Table export
         .route("/export/table", post(routes::table_export::start_table_export))
         .route("/export/table/progress/{exportId}", get(routes::table_export::table_export_progress))
-        .route("/export/table/download/{exportId}", get(routes::table_export::table_export_download))
+        .route(
+            "/export/table/download/{exportId}",
+            get(routes::table_export::table_export_download).head(routes::export_download::reject_download_head),
+        )
         .route("/export/table/cancel", post(routes::table_export::cancel_table_export))
         // Query result export
         .route("/export/query-result", post(routes::query_result_export::start_query_result_export))
@@ -1503,7 +1509,8 @@ async fn serve() -> Result<(), String> {
         )
         .route(
             "/export/query-result/download/{exportId}",
-            get(routes::query_result_export::query_result_export_download),
+            get(routes::query_result_export::query_result_export_download)
+                .head(routes::export_download::reject_download_head),
         )
         .route("/export/query-result/cancel", post(routes::query_result_export::cancel_query_result_export))
         // SQL file

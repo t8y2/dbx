@@ -2335,6 +2335,7 @@ pub fn run() {
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
+        .manage(commands::table_export::TableExportTasks::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
         .manage(commands::plugin_storage::PluginUiStorageState::new())
@@ -3588,6 +3589,7 @@ pub fn run() {
             commands::transfer::cancel_transfer,
             commands::database_export::begin_database_backup_snapshot,
             commands::database_export::export_database_sql,
+            commands::database_export::plan_database_object_export,
             commands::database_export::cancel_database_export,
             commands::database_export::clear_database_export_cancellation,
             commands::database_export::database_export_destination_needs_confirmation,

@@ -1350,6 +1350,7 @@ export interface EditorSettings {
   redisValuePreviewLimitKiB: number;
   exportRowLimitEnabled: boolean;
   exportRowLimit: number;
+  exportRowLimitPreferenceVersion: number;
   queryExportKeysetOptimizationEnabled: boolean;
   updateDownloadSource: UpdateDownloadSource;
   updateChannel: UpdateChannel;
@@ -1512,6 +1513,8 @@ export const COMPACT_TAB_TITLE_DEFAULT_VERSION = 1;
 export const COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION = 1;
 const LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS = 500;
 
+export const EXPORT_ROW_LIMIT_PREFERENCE_VERSION = 1;
+
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: DEFAULT_MONO_FONT_FAMILY,
   fontSize: 13,
@@ -1627,8 +1630,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showResultSourceDatabase: true,
   showDataGridStatusSql: true,
   dataGridSelectionSummaryMetric: "sum",
-  dataGridExportInToolbar: false,
-  dataGridLoadAllInToolbar: false,
+  dataGridExportInToolbar: true,
+  dataGridLoadAllInToolbar: true,
   showSaveResult: true,
   warnIncompleteExport: true,
   defaultExportMode: "immediate",
@@ -1785,6 +1788,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   redisValuePreviewLimitKiB: REDIS_VALUE_PREVIEW_LIMIT_KIB_DEFAULT,
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
+  exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
   queryExportKeysetOptimizationEnabled: true,
   updateDownloadSource: "official",
   updateChannel: "stable",
@@ -2480,8 +2484,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showResultSourceDatabase: settings.showResultSourceDatabase ?? DEFAULT_EDITOR_SETTINGS.showResultSourceDatabase,
     showDataGridStatusSql: settings.showDataGridStatusSql !== false,
     dataGridSelectionSummaryMetric: normalizeDataGridSelectionSummaryMetric(settings.dataGridSelectionSummaryMetric),
-    dataGridExportInToolbar: settings.dataGridExportInToolbar === true,
-    dataGridLoadAllInToolbar: settings.dataGridLoadAllInToolbar === true,
+    dataGridExportInToolbar: typeof settings.dataGridExportInToolbar === "boolean" ? settings.dataGridExportInToolbar : DEFAULT_EDITOR_SETTINGS.dataGridExportInToolbar,
+    dataGridLoadAllInToolbar: typeof settings.dataGridLoadAllInToolbar === "boolean" ? settings.dataGridLoadAllInToolbar : DEFAULT_EDITOR_SETTINGS.dataGridLoadAllInToolbar,
     showSaveResult: settings.showSaveResult !== false,
     warnIncompleteExport: settings.warnIncompleteExport !== false,
     defaultExportMode: settings.defaultExportMode === "queued" ? "queued" : "immediate",
@@ -2693,8 +2697,9 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       typeof settings.redisDatabaseDisplayLimit === "number" && settings.redisDatabaseDisplayLimit >= REDIS_DATABASE_DISPLAY_LIMIT_MIN && settings.redisDatabaseDisplayLimit <= REDIS_DATABASE_DISPLAY_LIMIT_MAX
         ? Math.round(settings.redisDatabaseDisplayLimit)
         : DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit,
-    exportRowLimitEnabled: typeof settings.exportRowLimitEnabled === "boolean" ? settings.exportRowLimitEnabled : DEFAULT_EDITOR_SETTINGS.exportRowLimitEnabled,
+    exportRowLimitEnabled: settings.exportRowLimitEnabled === true && settings.exportRowLimitPreferenceVersion === EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
     exportRowLimit: typeof settings.exportRowLimit === "number" && settings.exportRowLimit >= 100 && settings.exportRowLimit <= 2147483647 ? Math.round(settings.exportRowLimit) : DEFAULT_EDITOR_SETTINGS.exportRowLimit,
+    exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
     queryExportKeysetOptimizationEnabled: typeof settings.queryExportKeysetOptimizationEnabled === "boolean" ? settings.queryExportKeysetOptimizationEnabled : DEFAULT_EDITOR_SETTINGS.queryExportKeysetOptimizationEnabled,
     updateDownloadSource: normalizeUpdateDownloadSource(settings.updateDownloadSource),
     updateChannel: normalizeUpdateChannel(settings.updateChannel),
@@ -2970,6 +2975,7 @@ export const useSettingsStore = defineStore("settings", () => {
           const needsWelcomePageDefaultMigration = typeof savedSettings.welcomePageModeDefaultVersion !== "number" || savedSettings.welcomePageModeDefaultVersion < WELCOME_PAGE_DEFAULT_VERSION;
           const needsCompactTabTitleDefaultMigration = typeof savedSettings.compactTabTitleDefaultVersion !== "number" || savedSettings.compactTabTitleDefaultVersion < COMPACT_TAB_TITLE_DEFAULT_VERSION;
           const needsCompletionDelayDefaultMigration = typeof savedSettings.completionAutoActivationDelayDefaultVersion !== "number" || savedSettings.completionAutoActivationDelayDefaultVersion < COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION;
+          const needsExportRowLimitMigration = savedSettings.exportRowLimitEnabled === true && normalized.exportRowLimitEnabled === false;
           const needsTabNavigationShortcutMigration = needsTabNavigationHistoryShortcutMigration(savedSettings.shortcuts);
           const savedNullText = (savedSettings.dataGridExtractorOptions as Partial<DataGridExtractorOptions> | undefined)?.dsv?.nullText;
           // v3 also resets a historically persisted includeDatabaseName=false (from v2), so
@@ -2991,6 +2997,7 @@ export const useSettingsStore = defineStore("settings", () => {
             needsWelcomePageDefaultMigration ||
             needsCompactTabTitleDefaultMigration ||
             needsCompletionDelayDefaultMigration ||
+            needsExportRowLimitMigration ||
             needsTabNavigationShortcutMigration ||
             needsSidebarBrowseObjectsMigration ||
             needsDataGridExtractorOptionsMigration ||

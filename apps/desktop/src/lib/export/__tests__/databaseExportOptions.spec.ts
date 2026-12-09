@@ -49,6 +49,7 @@ describe("databaseExportOptions", () => {
 
     const loaded = loadSavedDatabaseExportOptions(storage);
     expect(loaded).toEqual({
+      ...DEFAULT_DATABASE_EXPORT_OPTIONS,
       includeStructure: false,
       includeData: true,
       insertDialect: "standard",
@@ -65,7 +66,27 @@ describe("databaseExportOptions", () => {
       rowsPerTableLimit: 1,
       rowLimitSortColumn: "",
       rowLimitSortDescending: false,
+      outputOrganization: "split",
     });
+  });
+
+  it("migrates stored split settings and persists the independent object output choices", () => {
+    const storage = createMemoryStorage({
+      [DATABASE_EXPORT_OPTIONS_STORAGE_KEY]: JSON.stringify({ splitSqlOutput: true, splitSqlPartMaxMb: 48, includeGrants: true, includeStorage: true }),
+    });
+    expect(loadSavedDatabaseExportOptions(storage)).toMatchObject({ outputOrganization: "split", splitSqlPartMaxMb: 48 });
+    saveDatabaseExportOptions({ outputOrganization: "objects", objectDestination: "zip", mergePackageBody: true, omitSourceSchema: true }, storage);
+    const loaded = loadSavedDatabaseExportOptions(storage);
+    expect(loaded).toMatchObject({
+      outputOrganization: "objects",
+      splitSqlOutput: false,
+      splitSqlPartMaxMb: 48,
+      objectDestination: "zip",
+      mergePackageBody: true,
+      omitSourceSchema: true,
+    });
+    expect(loaded).not.toHaveProperty("includeGrants");
+    expect(loaded).not.toHaveProperty("includeStorage");
   });
 
   it("preserves unmodified fields when saving partial options", () => {

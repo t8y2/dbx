@@ -28,6 +28,16 @@ it("changes export and toolbar preferences from table view options", async () =>
     toggle.click();
     await nextTick();
     expect(settings.editorSettings.dataGridHideToolbarLabels).toBe(true);
+    for (const [label, key] of [
+      ["Show export in top toolbar", "dataGridExportInToolbar"],
+      ["Show load all in top toolbar", "dataGridLoadAllInToolbar"],
+    ] as const) {
+      const button = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+      expect(button.getAttribute("aria-checked")).toBe("true");
+      button.click();
+      await nextTick();
+      expect(settings.editorSettings[key]).toBe(false);
+    }
     expect(host.textContent).toContain("Warn about incomplete exports");
   } finally {
     app.unmount();

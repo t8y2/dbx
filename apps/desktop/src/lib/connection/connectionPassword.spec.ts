@@ -157,5 +157,16 @@ describe("isSameConnectionPasswordTarget", () => {
     expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, database: "ORCLPDB1" })).toBe(false);
     expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, oracle_connection_type: "sid" })).toBe(false);
     expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, sysdba: true })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, url_params: "SERVICE NAME=OTHER" })).toBe(false);
+    const savedOci: ConnectionConfig = {
+      ...savedOracle,
+      database: "APP",
+      driver_profile: "oci",
+      oracle_connection_type: "tns",
+      oracle_oci_tns_admin: "/wallet/primary",
+    };
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, name: "Renamed" })).toBe(true);
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, oracle_oci_tns_admin: "/wallet/secondary" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, driver_profile: undefined })).toBe(false);
   });
 });

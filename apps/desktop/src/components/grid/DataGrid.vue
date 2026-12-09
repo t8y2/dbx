@@ -352,7 +352,7 @@ import {
 import { normalizeResultPageSize, resultPageSizeMenuOptions } from "@/lib/dataGrid/paginationPageSize";
 import { dataGridPageSizeSettingsPatch, preferredDataGridPageSize, resolveDataGridPageSizePreference, type DataGridPageSizePreference } from "@/lib/dataGrid/dataGridPageSizePreference";
 import { savedTableOpenPageSize, saveTableOpenPageSize, type TableOpenPageScope } from "@/lib/table/tableOpenPageLimit";
-import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { allNullColumnIndexes, identicalValueColumnIndexes } from "@/lib/dataGrid/dataGridColumnVisibility";
 import { buildDataGridColumnLookupItems, dataGridColumnCommentFor, filterDataGridColumnLookupItems, type DataGridColumnLookupMatchMode } from "@/lib/dataGrid/dataGridColumnLookup";
 import { columnNamesInIndexOrder, moveDisplayableColumnIndex, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
@@ -422,6 +422,7 @@ import { useDataGridScrollbars, type DataGridScrollbarsRuntime } from "@/composa
 import { useDataGridSelection } from "@/composables/useDataGridSelection";
 import { dataGridNavigationOrigin, dataGridPageScrollTop, dataGridRowScrollTop, moveDataGridCell, navigateDataGridCell, type DataGridNavigationDirection, type DataGridScrollAlignment } from "@/lib/dataGrid/dataGridNavigation";
 import { bulkEditInputToSqlValue, dataGridDirectCellEditValue, dataGridInlineBulkEditValue, isDataGridPlainEditEnter } from "@/lib/dataGrid/dataGridInlineBulkEdit";
+import { parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
 import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
@@ -842,6 +843,10 @@ const emit = defineEmits<{
   "update:orderByInput": [value: string];
   "update:resultTransposeEnabled": [value: boolean];
   "update:structuredOrderByInput": [value: string];
+  "update:sortColumn": [value: string | undefined];
+  "update:sortColumnIndex": [value: number | undefined];
+  "update:sortDirection": [value: DataGridSortDirection | undefined];
+  "update:sortMode": [value: DataGridSortMode | undefined];
   "local-column-filters-change": [value: Record<string, string[]>];
   changeQueryTimeout: [connectionId: string];
   cancel: [];
@@ -1058,7 +1063,14 @@ watch(splitDataGridToolbar, () => {
 });
 const infiniteScrollEnabled = computed(() => props.paginationEnabled && settingsStore.editorSettings.infiniteScroll);
 const queryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
-const paginationMaxRows = computed(() => (isResultsContext.value ? queryResultMaxRows.value : undefined));
+const paginationMaxRows = computed(() =>
+  resolveDiscreteQueryPaginationMaxRows({
+    isResultsContext: isResultsContext.value,
+    maxRows: queryResultMaxRows.value,
+    hasServerSqlPagination: Boolean(props.pageSql || props.result.sqlPage),
+    hasExplicitPaginationTotal: props.paginationTotalRowCount !== undefined,
+  }),
+);
 const infiniteScrollMaxRows = computed(() => continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const showWhitespaceEnabled = computed(() => settingsStore.editorSettings.dataGridShowWhitespace);
 const flatteningMultiLineEnabled = computed(() => settingsStore.editorSettings.flatteningMultiLineText);
@@ -2303,8 +2315,14 @@ async function applyStructuredFilters() {
   const isLatestApply = beginStructuredFilterApply();
   const sourceRules = structuredFilterRules.value;
   const rules = cloneDataGridStructuredFilterRules(sourceRules);
+  const hadAppliedWhere = Boolean(appliedStructuredWhereInput.value.trim() || whereFilterInput.value.trim() || structuredWhereDraft.value?.appliedWhere?.trim());
+  const hasIncompleteEnabledRule = rules.some((rule) => !rule.disabled && (!rule.columnName || !isStructuredFilterRuleComplete(rule)));
   const where = await buildStructuredWhereFromRules(rules);
   if (!isLatestApply() || structuredFilterScopeKey.value !== scopeKey || structuredFilterCacheKey.value !== cacheKey || revision !== conditionInputRevision.value || sourceRules !== structuredFilterRules.value) return;
+  if (!where && (hasIncompleteEnabledRule || !hadAppliedWhere)) {
+    toast(t("grid.filterBuilderCompleteRuleFirst"));
+    return;
+  }
   await applyStructuredWhere(where, rules);
 }
 
@@ -2622,6 +2640,46 @@ const sortBuilderOpen = sortBuilder.open;
 const appliedStructuredOrderByInput = sortBuilder.appliedOrderByInput;
 const sortButtonCount = sortBuilder.activeRuleCount;
 const sortButtonActive = computed(() => !!appliedStructuredOrderByInput.value);
+const displayedOrderByInput = computed({
+  get: () => (!appliedStructuredOrderByInput.value ? orderByInput.value : !orderByInput.value ? appliedStructuredOrderByInput.value : (effectiveOrderBy() ?? "")),
+  set: setDisplayedOrderByInput,
+});
+
+watch(
+  [appliedStructuredWhereInput, appliedStructuredOrderByInput],
+  () => {
+    conditionInputRevision.value += 1;
+  },
+  { flush: "sync" },
+);
+
+function setDisplayedOrderByInput(value: string) {
+  const rules = parseDataGridOrderByInput(value, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+  structuredSortRules.value = rules?.map((rule) => ({ ...rule, id: uuid() })) ?? [];
+  orderByInput.value = rules?.length ? "" : value;
+  sortBuilder.markApplied(rules?.length ? value : "");
+  emit("update:orderByInput", orderByInput.value);
+  emit("update:structuredOrderByInput", appliedStructuredOrderByInput.value);
+}
+
+watch(
+  [orderByInput, appliedStructuredOrderByInput],
+  () => {
+    // Document browsers own their JSON sort and controlled column indicator.
+    // Their fields need not have SQL table metadata or a SQL ORDER BY editor.
+    if (!canShowWhereSearch.value) return;
+    const orderBy = combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value) ?? "";
+    const rules = parseDataGridOrderByInput(orderBy, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+    if (rules?.length && !appliedStructuredOrderByInput.value) {
+      setDisplayedOrderByInput(orderByInput.value);
+      return;
+    }
+    const first = rules?.[0];
+    if (first) setSort(first.columnName, props.result.columns.indexOf(first.columnName), first.direction, "database");
+    else if (localSortMode.value === "database") clearSort();
+  },
+  { immediate: true },
+);
 const applyingOnlyStructuredSort = ref(false);
 const sortSqlPreview = computed(() => {
   const draftStructuredOrderBy = buildDataGridStructuredOrderBy(structuredSortRules.value, queryColumnRef) ?? "";
@@ -2700,7 +2758,8 @@ watch(
       const activeSortColumnIndex = sortColIndex.value ?? 0;
       const activeSortMode = localSortMode.value;
       const hadColumnSort = !!activeSortColumn;
-      const hadDatabaseColumnSort = hadColumnSort && activeSortMode === "database";
+      const hadPropDrivenDatabaseColumnSort = !!props.sortColumn && !!props.sortDirection && (props.sortMode ?? "database") === "database";
+      const hadDatabaseColumnSort = hadColumnSort && activeSortMode === "database" && hadPropDrivenDatabaseColumnSort;
 
       sortBuilder.clear();
       orderByInput.value = "";
@@ -2708,7 +2767,7 @@ watch(
       emit("update:structuredOrderByInput", "");
       clearSort();
 
-      if (hadColumnSort && activeSortColumn) {
+      if (hadColumnSort && activeSortColumn && (hadPropDrivenDatabaseColumnSort || activeSortMode === "local")) {
         // Keep the owning tab's sort state in sync too. For database sorts this
         // event also reloads without ORDER BY; for local sorts it restores the
         // original row order and clears the persisted column indicator.
@@ -3294,7 +3353,7 @@ function columnWidthDisplayValue(value: CellValue, columnIndex: number): CellVal
   return showWhitespaceEnabled.value && typeof display === "string" ? gridCellDisplayValue(display, flatteningMultiLineEnabled.value, true) : display;
 }
 
-const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
+const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, setColumnWidths, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
   columns: visibleColumns,
   sourceRows: computed(() => props.result.rows),
   columnIndexes: visibleColumnIndexes,
@@ -4627,18 +4686,19 @@ watch(
 
 function syncOrderByInputWithSort(column: string | null, direction: "asc" | "desc" | null) {
   const nextOrderByInput = column && direction ? `${queryColumnRef(column)} ${direction.toUpperCase()}` : "";
-  orderByInput.value = nextOrderByInput;
-  emit("update:orderByInput", nextOrderByInput);
+  setDisplayedOrderByInput(nextOrderByInput);
 }
 
 watch(
   () => [props.sortColumn, props.sortColumnIndex, props.sortDirection, props.sortMode] as const,
   ([column, columnIndex, direction, mode], previous) => {
-    const previousOrderWasControlled = previous?.[3] === "database" && simpleDataGridOrderByMatchesSort(orderByInput.value, previous[0], previous[2]);
+    const previousOrderWasControlled = (previous?.[3] ?? "database") === "database" && simpleDataGridOrderByMatchesSort(displayedOrderByInput.value, previous?.[0], previous?.[2]);
     const isControlledSort = !!column && !!direction;
+    if (!isControlledSort && !previousOrderWasControlled && combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value)) return;
     setSort(column && direction ? column : null, typeof columnIndex === "number" && direction ? columnIndex : null, direction ?? "asc", mode ?? "database");
     if (isControlledSort && localSortMode.value === "database") {
-      syncOrderByInputWithSort(sortCol.value, sortDir.value);
+      const first = parseDataGridOrderByInput(displayedOrderByInput.value, filterBuilderColumnOptions.value, resolvedDatabaseType.value)?.[0];
+      if (!canShowWhereSearch.value || first?.columnName !== column || first?.direction !== direction) syncOrderByInputWithSort(sortCol.value, sortDir.value);
     } else if (previousOrderWasControlled) {
       syncOrderByInputWithSort(null, null);
     }
@@ -9010,7 +9070,14 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
     });
     markConditionInputsApplied();
     await props.onExecuteSql(sql);
+    if (sortScopeKey !== sortBuilderScopeKey.value || sortCacheKey !== structuredFilterCacheKey.value) return true;
     if (structuredOrderByOverride !== undefined && sortScopeKey === sortBuilderScopeKey.value && sortCacheKey === structuredFilterCacheKey.value) sortBuilder.markApplied(structuredOrderByOverride);
+    const first = parseDataGridOrderByInput(orderByClause ?? "", filterBuilderColumnOptions.value, resolvedDatabaseType.value)?.[0];
+    if (first) setSort(first.columnName, props.result.columns.indexOf(first.columnName), first.direction, "database");
+    emit("update:sortColumn", first?.columnName);
+    emit("update:sortColumnIndex", first ? props.result.columns.indexOf(first.columnName) : undefined);
+    emit("update:sortDirection", first?.direction);
+    emit("update:sortMode", first ? "database" : undefined);
     return true;
   } catch (e: any) {
     queryControlError.value = String(e?.message || e);
@@ -12149,8 +12216,7 @@ async function applyBulkEditValue() {
     return;
   }
 
-  // Empty input or the bare keyword NULL sets the selected cells to SQL NULL
-  // (the placeholder hints "Value, or NULL").
+  // Empty input clears the text; the bare keyword NULL explicitly sets SQL NULL.
   const value = bulkEditInputToSqlValue(bulkEditValue.value);
   if (!fillSelectionWithValue(value)) return;
   bulkEditDialogOpen.value = false;
@@ -16099,6 +16165,7 @@ defineExpose({
   savePreviewColumnOrder,
   resetColumnOrder,
   autoFitAllColumns,
+  setColumnWidths,
   resetColumnWidths,
   hasUserSizedColumns,
   nullColumnsHidden,
@@ -16966,7 +17033,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   ref="queryControlsRef"
                   :where-input="displayedWhereInput"
                   @update:where-input="updateTypedWhereInput"
-                  v-model:order-by-input="orderByInput"
+                  v-model:order-by-input="displayedOrderByInput"
                   v-model:filter-builder-open="filterBuilderOpen"
                   :sort-builder-open="sortBuilderOpen"
                   :filter-editor-view="filterEditorView"
@@ -17155,6 +17222,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             </template>
           </DataGridToolbar>
         </div>
+        <slot name="query-workbenches" />
         <DataGridFilterWorkbench
           v-if="canUseWhereSearch && filterEditorView === 'conditions' && filterBuilderOpen"
           ref="filterWorkbenchRef"
@@ -17768,7 +17836,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               class="flex h-4 w-4 shrink-0 items-center justify-center rounded"
                               :class="columnIsSorted(col.name, col.actualColIdx) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground'"
                               :title="t('grid.sortOptions')"
-                              :aria-label="t('grid.sortOptions')"
+                              :aria-label="`${t('grid.sort')}: ${col.name}${columnIsSorted(col.name, col.actualColIdx) ? ` ${sortDir.toUpperCase()}` : ''}`"
                               aria-haspopup="menu"
                               :aria-expanded="open"
                               @mousedown.stop

@@ -560,6 +560,10 @@ export function keepNativeSelectionParkedDuringDrag(currentView: EditorView, opt
     shouldKeepParked: () => !currentView.state.selection.main.empty && (options.shouldKeepParked?.() ?? true),
     finalizeClipboardText: options.finalizeClipboardText ?? ((text: string) => text),
     suppressWrites: options.suppressEditorSelectionWrites ?? true,
+    // Keep the caret inside the editable during a drag. Chromium pulls a
+    // caret parked on the editor chrome back into the content and CodeMirror
+    // can mistake that move for a real selection change.
+    insideContent: true,
     // A gesture ends by dispatching a selection change, and that write is both
     // the correct one and the cheap one to land first. See `deferReleaseRestore`.
     deferReleaseRestore: true,

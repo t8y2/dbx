@@ -14,12 +14,12 @@ import (
 	go_ora "github.com/sijms/go-ora/v2"
 )
 
-func TestAppendOracleURLQueryParamPreservesExistingParamsAndEncodesSpecialChars(t *testing.T) {
-	base := "oracle://scott:oldpass@127.0.0.1:1521/FREEPDB1?SID=XE&TIMEOUT=10"
+func TestOraclePasswordChangeDSNPreservesTargetAndUsesSubmittedPassword(t *testing.T) {
+	base := "oracle://scott:oldpass@127.0.0.1:1521/FREEPDB1?SID=XE&TIMEOUT=10&new+password=stale&NewPassword=stale"
 	special := "New#Pass&?=+%!'"
-	got, err := appendOracleURLQueryParam(base, "NEW_PASSWORD", special)
+	got, err := oraclePasswordChangeDSN(base, special)
 	if err != nil {
-		t.Fatalf("appendOracleURLQueryParam failed: %v", err)
+		t.Fatalf("oraclePasswordChangeDSN failed: %v", err)
 	}
 	parsed, err := url.Parse(got)
 	if err != nil {
@@ -28,6 +28,17 @@ func TestAppendOracleURLQueryParamPreservesExistingParamsAndEncodesSpecialChars(
 	q := parsed.Query()
 	if q.Get("SID") != "XE" || q.Get("TIMEOUT") != "10" {
 		t.Fatalf("existing query parameters were not preserved: %s", got)
+	}
+	if len(q["new password"]) != 0 || len(q["NewPassword"]) != 0 {
+		t.Fatal("old password change options were retained")
+	}
+	loginDSN, err := oraclePasswordChangeDSN(got, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := url.Parse(loginDSN)
+	if err != nil || len(login.Query()["NEW_PASSWORD"]) != 0 || login.Query().Get("SID") != "XE" {
+		t.Fatal("ordinary login DSN retained password change state or lost its target")
 	}
 	if q.Get("NEW_PASSWORD") != special {
 		t.Fatalf("NEW_PASSWORD = %q, want %q", q.Get("NEW_PASSWORD"), special)

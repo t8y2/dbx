@@ -4578,7 +4578,9 @@ impl AppState {
             }
             #[cfg(feature = "mq-admin")]
             DatabaseType::Mqtt => {
-                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&config)?;
+                let mut mqtt_source = config.clone();
+                self.hydrate_persisted_mqtt_saved_topics(&mut mqtt_source).await?;
+                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&mqtt_source)?;
                 let client = crate::mqtt::client::MqttClient::connect(mqtt_config).await?;
                 PoolKind::Mqtt(client)
             }
@@ -7550,6 +7552,22 @@ impl AppState {
         Ok(())
     }
 
+    /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
+    /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
+    /// never loses saved subscriptions or resurrects deleted ones.
+    pub async fn hydrate_persisted_mqtt_saved_topics(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mqtt {
+            return Ok(());
+        }
+        let Some(saved_topics) = self.storage.load_connection_mqtt_saved_topics(&config.id).await? else {
+            return Ok(());
+        };
+        if let Some(external_object) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external_object.insert("savedTopics".to_string(), saved_topics);
+        }
+        Ok(())
+    }
+
     pub async fn reset_connection_transport(&self, connection_id: &str) {
         if let Err(error) = self.reset_connection_transport_checked(connection_id).await {
             log::warn!("Transport reset is waiting for original debugger cleanup: {error}");
@@ -9199,6 +9217,16 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
+fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Mqtt {
+        return;
+    }
+    if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+        external.remove("savedTopics");
+        external.remove("saved_topics");
+    }
+}
+
 /// 两个运行态连接配置是否视为同一连接（用于决定是否销毁连接池）。
 ///
 /// 忽略展示配置与 no-save 连接的临时密码，包括 RocketMQ auth.password。
@@ -9211,6 +9239,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9272,6 +9302,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.production_databases.clear();
         config.database_info = None;
 
+        strip_mqtt_saved_topics(&mut config);
         if config.db_type == DatabaseType::Nacos {
             if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
                 external.remove("managedNamespaces");
@@ -10214,6 +10245,89 @@ mod tests {
 
         assert!(connection_configs_pool_equivalent(&a, &b));
         assert!(connection_configs_pool_equivalent(&b, &a));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
     }
 
     #[test]

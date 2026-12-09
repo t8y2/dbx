@@ -102,6 +102,10 @@ export function isSameConnectionPasswordTarget(saved: ConnectionConfig, draft: C
     if ((saved.oracle_connection_type || "service_name") !== (draft.oracle_connection_type || "service_name")) return false;
     if ((saved.database || "").trim().toLowerCase() !== (draft.database || "").trim().toLowerCase()) return false;
     if (Boolean(saved.sysdba) !== Boolean(draft.sysdba)) return false;
+    // TNS aliases and Thin URL options can redirect the connection to another database.
+    if ((saved.driver_profile || "").trim() !== (draft.driver_profile || "").trim()) return false;
+    if ((saved.oracle_oci_tns_admin || "").trim() !== (draft.oracle_oci_tns_admin || "").trim()) return false;
+    if ((saved.url_params || "").trim() !== (draft.url_params || "").trim()) return false;
   }
   return enabledTransportRouteSignature(saved) === enabledTransportRouteSignature(draft);
 }

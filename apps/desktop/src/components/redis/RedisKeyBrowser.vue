@@ -2490,6 +2490,19 @@ function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
     const groupPath = node.pathSegments.join(redisKeySeparator.value);
     const items: ContextMenuItem[] = [
       {
+        label: t("redis.searchKeyPrefix"),
+        icon: Search,
+        action: () => {
+          searchMode.value = "key";
+          fuzzyKeySearch.value = false;
+          searchPattern.value = redisGroupSubtreePattern(node.pathSegments, redisKeySeparator.value);
+          dismissKeyTemplateMenu();
+          dismissSearchHistoryMenu();
+          submitSearch();
+          void nextTick(() => getSearchInput()?.focus());
+        },
+      },
+      {
         label: groupRefreshLabel(node.id),
         icon: RefreshCw,
         action: () => refreshGroupSubtree(node),

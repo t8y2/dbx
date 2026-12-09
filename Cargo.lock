@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.149"
+version = "0.4.150"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2277,6 +2277,7 @@ dependencies = [
  "arc-swap",
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -2306,6 +2307,7 @@ dependencies = [
  "minijinja",
  "mongodb",
  "mysql_async",
+ "mysql_common",
  "nix 0.31.3",
  "notify",
  "percent-encoding",
@@ -2580,6 +2582,7 @@ dependencies = [
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -2601,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.149"
+version = "0.4.150"
 dependencies = [
  "async-trait",
  "axum",

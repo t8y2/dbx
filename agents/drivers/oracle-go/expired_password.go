@@ -11,13 +11,31 @@ import (
 	"github.com/sijms/go-ora/v2/converters"
 )
 
-func appendOracleURLQueryParam(dsn, key, value string) (string, error) {
+// Keep password changes confined to the explicit RPC. Go-ora accepts several
+// equivalent spellings, so stale URL options must not override the submitted secret.
+func oraclePasswordChangeDSN(dsn, newPassword string) (string, error) {
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid Oracle connection URL")
 	}
-	query := parsed.Query()
-	query.Set(key, value)
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return "", errors.New("invalid Oracle connection URL parameters")
+	}
+	changed := false
+	for key := range query {
+		switch strings.ToUpper(strings.TrimSpace(key)) {
+		case "NEW PASSWORD", "NEW_PASSWORD", "NEWPASSWORD":
+			query.Del(key)
+			changed = true
+		}
+	}
+	if newPassword == "" && !changed {
+		return dsn, nil
+	}
+	if newPassword != "" {
+		query.Set("NEW_PASSWORD", newPassword)
+	}
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
@@ -62,7 +80,7 @@ func changeExpiredPassword(params connectParams, newPassword string, timeout tim
 	if err != nil {
 		return err
 	}
-	resetDSN, err := appendOracleURLQueryParam(dsn, "NEW_PASSWORD", newPassword)
+	resetDSN, err := oraclePasswordChangeDSN(dsn, newPassword)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { useQueryStore } from "@/stores/queryStore";
+import { useObjectSourceSaveConfirmStore } from "@/stores/objectSourceSaveConfirmStore";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,6 +98,12 @@ function openDependencyObject(context: ObjectDependencyTarget, target: SqlObject
 const content = ref("");
 const editableText = ref("");
 const draft = ref("");
+/**
+ * Text the draft is compared against for the gutter change markers: whatever the
+ * editor was seeded with when editing started, so a reload or a cancelled edit
+ * moves the baseline with the draft instead of marking the whole file.
+ */
+const editBaseline = computed(() => (editing.value ? resolveObjectSourceEditDraft(props.databaseType, resolvedObjectType.value, content.value, editableText.value) : undefined));
 const loading = ref(false);
 const saving = ref(false);
 const editing = ref(false);
@@ -365,6 +372,19 @@ async function saveSource() {
   const objectType = resolvedObjectType.value,
     serial = loadSerial;
   const schema = props.schema || props.database;
+  const baseline = editBaseline.value;
+  if (baseline !== undefined && baseline !== draft.value) {
+    // Hold the button through the confirmation: the dialog stays open while the
+    // operator reads the diff, and a second click would queue another save.
+    saving.value = true;
+    let confirmed = false;
+    try {
+      confirmed = await useObjectSourceSaveConfirmStore().requestConfirmation({ targetLabel: `${schema}.${name} (${objectType})`, baseline, current: draft.value });
+    } finally {
+      saving.value = false;
+    }
+    if (!confirmed) return;
+  }
   saving.value = true;
   saveError.value = "";
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
@@ -582,6 +602,7 @@ defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableT
             :database-type="props.databaseType"
             :dialect="props.dialect"
             :format-dialect="props.formatDialect"
+            :change-baseline="editBaseline"
             force-word-wrap
             hide-execution-controls
             @save="section === 'source' && saveSource()"

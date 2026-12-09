@@ -37,6 +37,7 @@ import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import type { MultiDbExecutionContext } from "@/composables/useMultiDbExecution";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
+import { useObjectSourceSaveConfirmStore } from "@/stores/objectSourceSaveConfirmStore";
 import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitionRightSidebarPanels, useSettingsStore, type RightSidebarPanelId, type RightSidebarPanelState } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
@@ -3122,7 +3123,14 @@ async function openSaveSqlDialog(tabId?: string) {
 }
 
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
-  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
+  return saveObjectSourceTab(tab, {
+    connection: connectionStore.getConfig(tab.connectionId),
+    queryStore,
+    t,
+    toast,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId),
+    confirmSave: (targetLabel, baseline, current) => useObjectSourceSaveConfirmStore().requestConfirmation({ targetLabel, baseline, current }),
+  });
 }
 
 function saveSqlFolderDisplayName(id: string) {

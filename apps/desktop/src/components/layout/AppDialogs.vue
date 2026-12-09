@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 const ConnectionDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionDialog.vue"));
 const DangerConfirmDialog = defineAsyncComponent(() => import("@/components/editor/DangerConfirmDialog.vue"));
 const MultiDbDangerConfirmDialog = defineAsyncComponent(() => import("@/components/layout/MultiDbDangerConfirmDialog.vue"));
+const ObjectSourceSaveConfirmDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceSaveConfirmDialog.vue"));
 const SqlParameterDialog = defineAsyncComponent(() => import("@/components/editor/SqlParameterDialog.vue"));
 const DataTransferDialog = defineAsyncComponent(() => import("@/components/transfer/DataTransferDialog.vue"));
 const SchemaDiffDialog = defineAsyncComponent(() => import("@/components/diff/SchemaDiffDialog.vue"));
@@ -33,10 +34,13 @@ const PlDebugRecoveryDialog = defineAsyncComponent(() => import("@/components/de
 import { plDebugLaunchTarget, plDebugRecoveryConnectionId } from "@/components/debug/plDebugLaunch";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
+import { useObjectSourceSaveConfirmStore } from "@/stores/objectSourceSaveConfirmStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { useReadOnlyUnlockStore, WRITE_UNLOCK_FIVE_MINUTES_SECS, WRITE_UNLOCK_ONE_MINUTE_SECS, type WriteUnlockDurationSecs } from "@/stores/readOnlyUnlockStore";
 import { useDialogSources } from "@/composables/useDialogSources";
 import { useMountedOnce } from "@/composables/useMountedOnce";
+import { useToast } from "@/composables/useToast";
+import { copyToClipboard } from "@/lib/common/clipboard";
 import type { ConnectionDeepLinkDraft } from "@/lib/connection/connectionDeepLink";
 import type { ConnectionEditPrefill } from "@/lib/connection/connectionEditPrefill";
 import type { DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
@@ -107,11 +111,13 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
 const readOnlyUnlockStore = useReadOnlyUnlockStore();
 const unlockDuration = ref<WriteUnlockDurationSecs>(WRITE_UNLOCK_ONE_MINUTE_SECS);
 const sqlExecutionDangerStore = useSqlExecutionDangerStore();
+const objectSourceSaveConfirmStore = useObjectSourceSaveConfirmStore();
 const dialogs = useDialogSources();
 const transferDialogMounted = useMountedOnce(() => dialogs.showTransferDialog.value);
 const sqlFileDialogMounted = useMountedOnce(() => dialogs.showSqlFileDialog.value);
@@ -125,6 +131,17 @@ const productionConfirmationDetails = computed(() => {
     source: request.source || "-",
   });
 });
+async function copyObjectSourceConfirmSide(side: "before" | "after") {
+  const request = objectSourceSaveConfirmStore.pending;
+  if (!request) return;
+  try {
+    await copyToClipboard(side === "before" ? request.baseline : request.current);
+    toast(t("grid.copied"), 2000);
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 5000);
+  }
+}
+
 const readOnlyUnlockDetails = computed(() => {
   const request = readOnlyUnlockStore.pending;
   if (!request) return "";
@@ -236,6 +253,20 @@ watch(
     </template>
   </DangerConfirmDialog>
   <MultiDbDangerConfirmDialog v-if="sqlExecutionDangerStore.pending" :request="sqlExecutionDangerStore.pending" @confirm="sqlExecutionDangerStore.confirm()" @cancel="sqlExecutionDangerStore.cancel()" />
+  <ObjectSourceSaveConfirmDialog
+    v-if="objectSourceSaveConfirmStore.pending"
+    :open="true"
+    :target-label="objectSourceSaveConfirmStore.pending.targetLabel"
+    :baseline="objectSourceSaveConfirmStore.pending.baseline"
+    :current="objectSourceSaveConfirmStore.pending.current"
+    :baseline-label="t('objects.saveConfirmBaselineLabel')"
+    :current-label="t('objects.saveConfirmCurrentLabel')"
+    :copy-baseline-title="t('grid.copy')"
+    :copy-current-title="t('grid.copy')"
+    @update:open="(open) => !open && objectSourceSaveConfirmStore.cancel()"
+    @confirm="objectSourceSaveConfirmStore.confirm()"
+    @copy="copyObjectSourceConfirmSide"
+  />
   <SqlParameterDialog
     v-if="showSqlParameterDialog"
     :open="showSqlParameterDialog"

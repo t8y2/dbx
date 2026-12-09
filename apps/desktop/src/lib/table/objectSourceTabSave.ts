@@ -16,10 +16,33 @@ interface ObjectSourceTabSaveContext {
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
    * database type alone (GaussDB M/B/MYSQL mode reports a backtick). */
   identifierQuote?: string;
+  /**
+   * Asks the operator to confirm committing `current` over `baseline`; `false` aborts the save.
+   *
+   * Injected rather than read from a store so this module stays free of UI and Pinia:
+   * it is called from the editor, the tab strip and the close-with-unsaved-changes
+   * flow, and only some of those run inside a component that could host a dialog.
+   * Defaults to allowing the save, which keeps programmatic callers working.
+   */
+  confirmSave?: (targetLabel: string, baseline: string, current: string) => Promise<boolean>;
+}
+
+/**
+ * Asks the operator to confirm committing `tab.sql` over `tab.originalSql`.
+ *
+ * A save with no edits resolves straight through: the DDL still has to run
+ * (Oracle re-verifies the object), but there is nothing to review. `tab.originalSql`
+ * is the baseline the editor's change markers use, so the dialog and the gutter
+ * always describe the same diff.
+ */
+async function confirmObjectSourceSave(tab: QueryTab, targetLabel: string, confirmSave: ObjectSourceTabSaveContext["confirmSave"]): Promise<boolean> {
+  const baseline = tab.originalSql;
+  if (!confirmSave || baseline === undefined || baseline === tab.sql) return true;
+  return confirmSave(targetLabel, baseline, tab.sql);
 }
 
 /** App's source-tab Save/Save-and-close handler, including confirmation and clean timing. */
-export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote }: ObjectSourceTabSaveContext): Promise<boolean> {
+export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote, confirmSave }: ObjectSourceTabSaveContext): Promise<boolean> {
   const source = tab.objectSource;
   if (!connection || !source) return false;
   const { connectionId, database, sql } = tab;
@@ -33,6 +56,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
       const owner = schema;
+      if (!(await confirmObjectSourceSave(tab, `${owner}.${source.name} (${source.objectType})`, confirmSave))) return false;
       const result = await requestOracleTypeManagement({
         target: { connectionId, database, owner, name: source.name, databaseType: databaseType as "oracle" | "oceanbase-oracle" | "dameng" },
         operation: source.objectType === "TYPE_BODY" ? "save-body" : "save-spec",
@@ -47,6 +71,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     const identity = queryStore.getObjectSourceIdentitySnapshot(tab)!;
     assertSourceIdentity(identity);
     if (source.objectType === "TRIGGER" && ["oracle", "oceanbase-oracle", "dameng"].includes(databaseType)) return await queryStore.runOracleTriggerSourceAction(tab.id);
+    if (!(await confirmObjectSourceSave(tab, `${schema}.${source.name} (${source.objectType})`, confirmSave))) return false;
     // Each of these is a backend round trip; together they can run for seconds, so the
     // tab advertises the current phase instead of leaving the editor looking idle.
     queryStore.setObjectSourceSaveStage(tab.id, "validating");

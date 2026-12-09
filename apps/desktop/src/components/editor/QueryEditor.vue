@@ -118,6 +118,9 @@ import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
 import { defaultKeymapForGlobalShortcuts } from "@/lib/editor/codemirrorDefaultKeymap";
 import { createQueryEditorFoldShortcutBindings, foldKeymapWithoutAllBindings } from "@/lib/editor/queryEditorFoldKeymap";
 import { createShowWhitespaceExtension } from "@/lib/editor/codemirrorShowWhitespace";
+import { createSourceChangeMarkerExtension, setSourceChangeLines } from "@/lib/editor/codemirrorSourceChangeMarkers";
+import { buildSourceChangeSet } from "@/lib/editor/sourceChangeMarkers";
+import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
 
 import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler, fontSizeFromGestureScale } from "@/lib/editor/editorZoom";
 import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
@@ -1941,6 +1944,14 @@ function indentExtension() {
   return codeMirrorRuntime.codeMirrorIndentUnit.of(editorIndentUnit());
 }
 
+/**
+ * Gutter stripes and line tints for the object-source "what did I change" view.
+ * Empty for every editor without a baseline, so plain query tabs pay nothing.
+ */
+function sourceChangeExtension() {
+  return props.changeBaseline === undefined ? [] : createSourceChangeMarkerExtension();
+}
+
 function selectedSqlFromView(currentView: EditorViewType): string {
   const selection = currentView.state.selection.main;
   return currentView.state.sliceDoc(selection.from, selection.to);
@@ -2593,6 +2604,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         initializedRuntime.showWhitespaceComp.of(showWhitespaceExtension(initialSettings.showWhitespace)),
         initializedRuntime.readOnlyComp.of([EditorState.readOnly.of(!!props.readOnly), EditorView.editable.of(!props.readOnly)]),
         initializedRuntime.indentComp.of(indentExtension()),
+        initializedRuntime.sourceChangeComp.of(sourceChangeExtension()),
         // Alt+drag belongs exclusively to rectangular selection. Registering the
         // same gesture as an added cursor preserves the previous cursor.
         rectangularSelection({
@@ -2963,6 +2975,40 @@ watch(
 function prefetchCompletionTablesIfEnabled() {
   if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
 }
+
+/**
+ * Pushes the change markers for the object-source baseline.
+ *
+ * The diff runs on a short delay after typing settles rather than on every
+ * keystroke: the markers are orientation, not feedback, so a frame of lag is
+ * invisible, while a whole-document diff per key on a large package body is
+ * not. A baseline swap (reload, save) recomputes immediately because that is
+ * also when the markers are supposed to disappear.
+ */
+const sourceChangeTask = createDeferredEditorTask(() => pushSourceChangeLines(), 180);
+let pushedSourceChangeKey = "";
+
+function pushSourceChangeLines() {
+  const currentView = view.value;
+  if (!currentView || !codeMirrorRuntime.sourceChangeComp || props.changeBaseline === undefined) return;
+  const text = currentView.state.doc.toString();
+  const { lines } = buildSourceChangeSet(props.changeBaseline, text);
+  const key = lines.map((line) => `${line.line}:${line.kind}`).join(",");
+  if (key === pushedSourceChangeKey) return;
+  pushedSourceChangeKey = key;
+  currentView.dispatch({ effects: setSourceChangeLines.of(lines) });
+}
+
+watch(
+  () => [props.changeBaseline, props.modelValue] as const,
+  () => {
+    pushedSourceChangeKey = "";
+    sourceChangeTask.schedule();
+  },
+  { flush: "post" },
+);
+
+onBeforeUnmount(() => sourceChangeTask.cancel());
 
 watch(
   () => props.connectionId,
@@ -3649,6 +3695,75 @@ defineExpose({
   min-width: 28px;
 }
 
+/* Object-source change markers: a stripe per changed line plus a faint line
+   tint. Green = added, ochre = modified, a thin bar = lines deleted here. */
+:deep(.cm-db-source-change-gutter) {
+  min-width: 6px;
+}
+
+:deep(.cm-db-source-change-gutter .cm-gutterElement) {
+  display: flex;
+  justify-content: center;
+  padding: 0;
+}
+
+:deep(.cm-db-source-change-gutter-marker) {
+  width: 3px;
+  height: 100%;
+  border-radius: 1px;
+}
+
+:deep(.cm-db-source-change-gutter-marker--added) {
+  background: rgb(22 163 74 / 0.85);
+}
+
+:deep(.cm-db-source-change-gutter-marker--modified) {
+  background: rgb(217 119 6 / 0.85);
+}
+
+:deep(.cm-db-source-change-gutter-marker--removed) {
+  background: rgb(220 38 38 / 0.75);
+  height: 60%;
+}
+
+:deep(.cm-db-source-change-line--added) {
+  background: rgb(22 163 74 / 0.09);
+}
+
+:deep(.cm-db-source-change-line--modified) {
+  background: rgb(217 119 6 / 0.1);
+}
+
+/* Right-edge overview: the whole document compressed into the editor height so
+   changes stay visible while scrolled away from them. Clicking jumps there. */
+:deep(.cm-db-source-change-ruler) {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  z-index: 3;
+}
+
+:deep(.cm-db-source-change-ruler-mark) {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  border-radius: 1px;
+}
+
+:deep(.cm-db-source-change-ruler-mark--added) {
+  background: rgb(22 163 74 / 0.85);
+}
+
+:deep(.cm-db-source-change-ruler-mark--modified) {
+  background: rgb(217 119 6 / 0.85);
+}
+
+:deep(.cm-db-source-change-ruler-mark--removed) {
+  background: rgb(220 38 38 / 0.75);
+}
 :deep(.cm-run-statement-gutter .cm-gutterElement) {
   align-items: center;
   box-sizing: border-box;

@@ -2578,6 +2578,7 @@ defineExpose({
                   :force-word-wrap="activeTab.forceWordWrap"
                   :read-only="!!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
                   :hide-execution-controls="!!activeTab.ddlViewer || managedTypeSource"
+                  :change-baseline="activeTab.objectSource ? activeTab.originalSql : undefined"
                   enable-explain-shortcut
                   :can-explain="!activeTab.isExecuting && !activeTab.isExplaining && hasExecutableSql"
                   :is-executing="activeTab.isExecuting"

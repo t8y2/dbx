@@ -24,6 +24,10 @@ if (args[0] === "release" && args[1] === "view") {
   if (args[2] === "--repo") { console.log("v0.6.59"); process.exit(0); }
   process.exit(1);
 }
+if (args[0] === "release" && args[1] === "list") {
+  // Return no listed tags so these tests use GitHub-generated notes.
+  process.exit(0);
+}
 if (args[0] === "api" && args[1]?.includes("/git/ref/tags/")) {
   process.exit(1);
 }
@@ -73,14 +77,15 @@ process.exit(1);
 
 test("daily beta creates a real tag before creating the draft and dispatching its build", () => {
   const result = runDaily();
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.state.dispatched, /^v0\.6\.60-beta\.\d{8}\.1$/);
   assert.equal(result.state.sha, "a".repeat(40));
+  assert.ok(result.state.calls.find(([a, b]) => a === "release" && b === "create").includes("--generate-notes"));
 });
 
 test("daily beta skips a tag left behind without a release", () => {
   const result = runDaily({ MOCK_ORPHAN_TAG: "1" });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.state.dispatched, /^v0\.6\.60-beta\.\d{8}\.2$/);
 });
 

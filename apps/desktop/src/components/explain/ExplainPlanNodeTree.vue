@@ -6,9 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ExplainPlanNode } from "@/lib/diagram/explainPlan";
 import { formatExplainPlanDetails } from "@/lib/diagram/explainPlan";
+import { oraclePlanAccessStyle, oraclePlanEstimatedTime } from "@/lib/diagram/oraclePlanPresentation";
 
 const props = defineProps<{
   node: ExplainPlanNode;
+  oracleLongTimeThreshold?: number;
 }>();
 
 const { t } = useI18n();
@@ -35,7 +37,10 @@ const detailEntries = computed<ExplainPlanDetailEntry[]>(() =>
     .filter((detail) => detail.label || detail.value),
 );
 
-const detailPreviewEntries = computed(() => detailEntries.value.filter((detail) => detail.label !== "Actual Rows").slice(0, 2));
+const oracleAccessStyle = computed(() => (props.oracleLongTimeThreshold === undefined ? undefined : oraclePlanAccessStyle(props.node)));
+const oracleTime = computed(() => (props.oracleLongTimeThreshold === undefined ? undefined : oraclePlanEstimatedTime(props.node)));
+const longOracleTime = computed(() => !!oracleTime.value && oracleTime.value.seconds >= (props.oracleLongTimeThreshold ?? Infinity));
+const detailPreviewEntries = computed(() => detailEntries.value.filter((detail) => detail.label !== "Actual Rows" && !(oracleTime.value && detail.label === "Time")).slice(0, 2));
 
 function toggleCollapsed() {
   collapsed.value = !collapsed.value;
@@ -62,11 +67,14 @@ const rowDiffers = computed(() => hasActualStats.value && actualRows.value !== p
       </Button>
       <span v-else class="h-5 w-5 shrink-0" aria-hidden="true" />
 
-      <span class="shrink-0 rounded bg-muted px-1 py-0.5 font-medium">{{ node.nodeType }}</span>
+      <span class="shrink-0 rounded px-1 py-0.5 font-medium" :class="oracleAccessStyle ?? 'bg-muted'">{{ node.nodeType }}</span>
       <span v-if="node.relation" class="shrink-0 truncate max-w-[120px] text-foreground">{{ node.relation }}</span>
       <span v-if="node.index" class="shrink-0 font-medium text-foreground/80">[{{ node.index }}]</span>
       <span v-if="node.cost" class="shrink-0 tabular-nums text-foreground/80">c:{{ node.cost }}</span>
       <span v-if="node.rows" class="shrink-0 tabular-nums text-foreground/80">e:{{ node.rows }}</span>
+      <span v-if="oracleTime" class="shrink-0 rounded px-1 tabular-nums" :title="t('explain.estimatedTime')" :class="longOracleTime ? 'bg-red-500/15 font-semibold text-red-800 dark:text-red-300' : 'text-foreground/80'">
+        {{ oracleTime.label }}
+      </span>
       <span v-if="hasActualStats" class="shrink-0 tabular-nums font-semibold text-foreground"
         >a:{{ actualRows }}<span v-if="rowDiffers">({{ Math.round((Number(actualRows) / Number(node.rows)) * 100) }}%)</span></span
       >
@@ -102,7 +110,7 @@ const rowDiffers = computed(() => hasActualStats.value && actualRows.value !== p
 
     <!-- Children (collapsible) -->
     <div v-if="node.children.length && !collapsed" class="ml-3 mt-px space-y-px border-l pl-2">
-      <ExplainPlanNodeTree v-for="child in node.children" :key="child.id" :node="child" />
+      <ExplainPlanNodeTree v-for="child in node.children" :key="child.id" :node="child" :oracle-long-time-threshold="oracleLongTimeThreshold" />
     </div>
   </div>
 </template>

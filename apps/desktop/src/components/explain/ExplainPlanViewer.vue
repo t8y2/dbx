@@ -5,6 +5,7 @@ import { AlertCircle, Braces, Check, Copy, Download, GitBranch, Table2, FileText
 import type { ParsedExplainPlan, ExplainPlanNode } from "@/lib/diagram/explainPlan";
 import { flattenExplainPlanNodes, formatExplainPlanDetails } from "@/lib/diagram/explainPlan";
 import { extractActualRows } from "@/lib/diagram/planCanvas";
+import { oraclePlanAccessStyle, oraclePlanEstimatedTime, oraclePlanLongTimeThreshold } from "@/lib/diagram/oraclePlanPresentation";
 import { Button } from "@/components/ui/button";
 import RedisJsonEditor from "@/components/redis/RedisJsonEditor.vue";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -68,6 +69,13 @@ async function exportPlan(format: ExplainPlanExportFormat) {
 const userSelectedView = ref<ExplainView | null>(null);
 const activeView = ref<ExplainView>("canvas");
 const hasTableView = computed(() => !!props.tableResult || !!props.tableError);
+const isOracle = computed(() => props.plan?.databaseType === "oracle");
+const oracleLongTimeThreshold = computed(() => (isOracle.value ? oraclePlanLongTimeThreshold(flatRows.value.map(({ node }) => node)) : undefined));
+
+function summaryDetails(node: ExplainPlanNode, hasOracleTime: boolean): string {
+  const details = formatExplainPlanDetails(node, t("explain.estimatedTime"));
+  return (hasOracleTime ? details.filter((detail) => !detail.startsWith("Time:")) : details).join("; ") || "-";
+}
 
 function isViewAvailable(view: ExplainView): boolean {
   if (view === "table") return hasTableView.value;
@@ -119,6 +127,7 @@ const flatRows = computed(() => {
   props.plan?.nodes.forEach((node) => visit(node, 0));
   return rows;
 });
+const summaryRows = computed(() => flatRows.value.map((row) => ({ ...row, oracleTime: isOracle.value ? oraclePlanEstimatedTime(row.node) : undefined })));
 
 const rawContent = computed(() => {
   if (!props.plan?.raw) return "";
@@ -281,7 +290,7 @@ function tableCellText(value: unknown): string {
 
     <div v-else class="flex-1 min-h-0 overflow-auto">
       <div v-if="activeView === 'tree'" class="mx-auto max-w-5xl space-y-px p-2">
-        <ExplainPlanNodeTree v-for="node in plan.nodes" :key="node.id" :node="node" />
+        <ExplainPlanNodeTree v-for="node in plan.nodes" :key="node.id" :node="node" :oracle-long-time-threshold="oracleLongTimeThreshold" />
       </div>
 
       <div v-else-if="activeView === 'summary'" class="p-3">
@@ -294,20 +303,27 @@ function tableCellText(value: unknown): string {
                 <th class="px-2 py-1.5 font-medium">{{ t("explain.index") }}</th>
                 <th class="px-2 py-1.5 font-medium">{{ t("explain.cost") }}</th>
                 <th class="px-2 py-1.5 font-medium">{{ t("explain.rows") }}</th>
+                <th v-if="isOracle" class="whitespace-nowrap px-2 py-1.5 text-right font-medium">{{ t("explain.estimatedTime") }}</th>
                 <th class="px-2 py-1.5 font-medium">{{ t("explain.details") }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in flatRows" :key="row.node.id" class="border-t">
+              <tr v-for="row in summaryRows" :key="row.node.id" class="border-t">
                 <td class="px-2 py-1.5 font-medium" :style="{ paddingLeft: `${8 + row.depth * 18}px` }">
-                  {{ row.node.title }}
+                  <span v-if="isOracle" class="rounded px-1 py-0.5" :class="oraclePlanAccessStyle(row.node)">{{ row.node.nodeType }}</span>
+                  <template v-else>{{ row.node.title }}</template>
                 </td>
                 <td class="px-2 py-1.5 text-muted-foreground">{{ row.node.relation || "-" }}</td>
                 <td class="px-2 py-1.5 text-muted-foreground">{{ row.node.index || "-" }}</td>
                 <td class="px-2 py-1.5 tabular-nums">{{ row.node.cost || "-" }}</td>
                 <td class="px-2 py-1.5 tabular-nums">{{ row.node.rows || "-" }}</td>
+                <td v-if="isOracle" class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">
+                  <span class="rounded px-1 py-0.5" :class="(row.oracleTime?.seconds ?? 0) >= (oracleLongTimeThreshold ?? Infinity) ? 'bg-red-500/15 font-semibold text-red-800 dark:text-red-300' : ''">
+                    {{ row.oracleTime?.label ?? "-" }}
+                  </span>
+                </td>
                 <td class="px-2 py-1.5 text-muted-foreground">
-                  {{ formatExplainPlanDetails(row.node, t("explain.estimatedTime")).join("; ") || "-" }}
+                  {{ summaryDetails(row.node, !!row.oracleTime) }}
                 </td>
               </tr>
             </tbody>

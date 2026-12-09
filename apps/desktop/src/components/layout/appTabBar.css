@@ -1554,6 +1554,34 @@ html.dbx-legacy-webview .vertical-tab-layout .app-tab-pill:not(.tab-group-tab)[d
   border-radius: 9999px;
 }
 
+/* Separate detail pills follow their own rounded outline. Center the accent
+ * over the padding box and inherit the border so both paint on the same edge
+ * even when the browser rounds the half-pixel border to a device pixel. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .app-tab-pill.tab-group-tab::after {
+  inset: 50% auto auto 50%;
+  box-sizing: content-box;
+  width: 100%;
+  height: 100%;
+  transform: translate(-50%, -50%);
+  border: inherit;
+  border-color: transparent;
+  border-radius: inherit;
+  background: linear-gradient(var(--tab-group-color), var(--tab-group-color)) var(--tab-underline-edge, bottom) / 100% 2px no-repeat border-box;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups[data-placement="bottom"] {
+  --tab-underline-edge: top;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-tab[data-active-tab="true"]::after {
+  background-size: 100% 2.5px;
+}
+
+/* The detail pill already paints its accent when the strip wraps. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-entry:has(.tab-group-tab)::after {
+  content: none;
+}
+
 /* The selected grouped tab gets a very light same-hue gradient that fades
  * upward, so the group color reads as depth instead of a flat tint. */
 .app-tab-bar:not(.vertical-tab-layout) .tab-group-tab[data-active-tab="true"] {

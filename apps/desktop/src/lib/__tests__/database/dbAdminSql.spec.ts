@@ -31,6 +31,7 @@ import {
   supportsMysqlAutoIncrement,
   supportsMysqlTableMaintenance,
   tableAdminSqlOptionsForRow,
+  truncateTableStatement,
 } from "@/lib/database/dbAdminSql";
 
 beforeEach(() => {
@@ -963,6 +964,12 @@ describe("MySQL table maintenance", () => {
     expect(buildMysqlTableMaintenanceSql("check", "orders")).toBe("CHECK TABLE `orders`");
     expect(buildMysqlTableMaintenanceSql("optimize", "orders")).toBe("OPTIMIZE TABLE `orders`");
     expect(buildMysqlTableMaintenanceSql("repair", "we`ird")).toBe("REPAIR TABLE `we``ird`");
+  });
+
+  it("adds Db2's required IMMEDIATE to generated truncate statements and leaves other engines unchanged", () => {
+    expect(truncateTableStatement("db2", '"DB2INST1"."WORKFLOW_MATCH_LIST"')).toBe('TRUNCATE TABLE "DB2INST1"."WORKFLOW_MATCH_LIST" IMMEDIATE;');
+    expect(truncateTableStatement("postgres", '"public"."events"')).toBe('TRUNCATE TABLE "public"."events";');
+    expect(truncateTableStatement(undefined, "events")).toBe("TRUNCATE TABLE events;");
   });
 
   it("reports the final message, or the error text when the server answered with an error row", () => {

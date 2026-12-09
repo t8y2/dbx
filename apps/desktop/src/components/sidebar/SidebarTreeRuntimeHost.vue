@@ -8717,7 +8717,6 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
 
-
   if (node.type === "saved-sql-root" || node.type === "saved-sql-folder") {
     if (supportsConnectionQueryActions(currentDatabaseType())) {
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
@@ -8847,7 +8846,8 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
   if (node.type === "oracle-db-links" || node.type === "oracle-db-link") {
     if (node.type === "oracle-db-links") items.push({ sidebarActionId: "databaseLinks.manage", label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
-    if (node.type === "oracle-db-links" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || ""))) items.push({ sidebarActionId: "databaseLinks.create", label: t("databaseLinks.create"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(node, "create"), icon: Plus });
+    if (node.type === "oracle-db-links" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || "")))
+      items.push({ sidebarActionId: "databaseLinks.create", label: t("databaseLinks.create"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(node, "create"), icon: Plus });
     items.push({ sidebarActionId: "tree.openList", label: t("tree.openList"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(node), icon: TableProperties });
     items.push({ sidebarActionId: "contextMenu.refreshObjects", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw });
     return true;

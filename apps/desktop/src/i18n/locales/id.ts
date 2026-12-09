@@ -3488,6 +3488,19 @@ export default withEnglishFallback({
       "Khusus MySQL. Ambil ntunnel_mysql.php dari instalasi Navicat Anda, unggah ke server PHP, lalu masukkan URL lengkapnya. HTTP dan HTTPS didukung; HTTP mengirim kredensial dan SQL tanpa enkripsi, jadi gunakan hanya di jaringan privat tepercaya. Jika server mengalihkan permintaan, masukkan URL HTTPS tujuan akhir. MySQL SSL dan lapisan terowongan lain tidak didukung.",
     httpTunnelNavicatScriptHelp: "Dimana untuk mendapatkan script PHP resmi",
     httpTunnelNavicatNoToken: "Tidak digunakan oleh protokol Navicat",
+    mysqlPasswordExpiredHint: "Kata sandi akun MySQL ini telah kedaluwarsa, silakan atur kata sandi baru di dialog atau reset kata sandi di server lalu coba lagi.",
+    expiredPasswordTitle: "Kata sandi telah kedaluwarsa",
+    expiredPasswordMessage: 'Kata sandi database untuk koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordMessageWithUser: 'Kata sandi akun "{username}" pada koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordNewLabel: "Kata sandi baru",
+    expiredPasswordNewPlaceholder: "Masukkan kata sandi baru",
+    expiredPasswordConfirmLabel: "Konfirmasi kata sandi baru",
+    expiredPasswordConfirmPlaceholder: "Masukkan kembali kata sandi baru",
+    expiredPasswordUpdateSaved: "Perbarui juga kata sandi koneksi yang tersimpan",
+    expiredPasswordRequired: "Masukkan kata sandi baru.",
+    expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
+    expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
+    expiredPasswordSubmitting: "Memperbarui kata sandi...",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -10059,6 +10072,7 @@ export default withEnglishFallback({
     tableFilterExamples: "Dua bentuk didukung: WHERE predikat (id <= 90000) atau lengkap SELECT (pilih * dari t_order di mana id <= 90000).",
     tableFilterSave: "Simpan",
     postgresSourceSnapshotWarning: "Tabel-tabel dalam transfer ini tidak berbagi snapshot transaksi sumber yang sama. Jika sumber berubah selama transfer, tabel atau halaman dapat berisi data dari waktu commit yang berbeda.",
+    batchSizeAuto: "Otomatis",
   },
 
   tableImport: {

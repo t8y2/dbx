@@ -1876,6 +1876,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   }
 }
 
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  return invokeBackend("change_expired_password", { config, newPassword });
+}
+
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------

@@ -40,10 +40,15 @@ async function mountTree(dbType: ConnectionConfig["db_type"]) {
   return { store, ensureConnected };
 }
 
-async function clickMenuItem(nodeId: string, labelKey: string) {
+async function clickMenuItem(nodeId: string, labelKey: string, group?: string) {
   const row = document.querySelector(`[data-node-id="${nodeId}"]`);
   expect(row).not.toBeNull();
   row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 20 }));
+  if (group) {
+    await vi.waitFor(() => expect(document.querySelector(`[data-menu-action="${group}"]`)).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(`[data-menu-action="${group}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await nextTick();
+  }
   const label = i18n.global.t(labelKey);
   const item = await vi.waitFor(() => {
     const button = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((entry) => entry.textContent?.trim() === label);
@@ -61,7 +66,7 @@ describe("navigation preference shortcuts", () => {
     { dbType: "mysql", node: "catalogs", label: "contextMenu.configureVisibleObjects", catalog: undefined },
   ] as const)("edits the connection from the $dbType $node $label menu item", async ({ dbType, node, label, catalog }) => {
     const { store, ensureConnected } = await mountTree(dbType);
-    await clickMenuItem(node, label);
+    await clickMenuItem(node, label, "menu.navigation.view");
 
     expect(store.editingConnectionId).toBe("catalogs");
     expect(store.editingVisibleSchemaDatabase).toBe(catalog);
@@ -71,9 +76,9 @@ describe("navigation preference shortcuts", () => {
 
   it("opens ordinary menu customization without opening connection editing", async () => {
     const { store } = await mountTree("postgres");
-    await clickMenuItem("actual-db", "sidebarMenu.customize");
+    await clickMenuItem("actual-db", "menuCustomization.customize");
 
-    const title = i18n.global.t("sidebarMenu.customizeTitle", { scope: i18n.global.t("sidebarMenu.scopes.database") });
+    const title = i18n.global.t("menuCustomization.navigationTitle");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title));
     expect(store.editingConnectionId).toBeNull();
   });

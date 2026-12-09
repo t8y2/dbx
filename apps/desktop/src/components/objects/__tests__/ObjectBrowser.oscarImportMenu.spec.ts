@@ -26,6 +26,8 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () =>
     Object.assign(mocks.store, {
       getConfig: () => connection,
+      schemaChoiceRevision: () => 0,
+      readVisibleSchemaSelection: async () => ({ visibleNames: ["SYSDBA"] }),
       ensureConnected: vi.fn().mockResolvedValue(undefined),
       connectionIdentifierQuote: () => '"',
       tableNameFilterForScope: () => undefined,
@@ -118,6 +120,10 @@ describe("ObjectBrowser Oscar import context menu (#16291)", () => {
     tableRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await nextTick();
 
+    const transfer = document.querySelector<HTMLButtonElement>('[data-menu-action="menu.navigation.transfer"]');
+    expect(transfer).not.toBeNull();
+    transfer!.click();
+    await nextTick();
     const importButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("contextMenu.importData"));
     expect(importButton).toBeDefined();
     importButton!.click();

@@ -80,6 +80,13 @@ fn effective_mcp_policy(state: McpGlobalPolicyState) -> McpGlobalPolicy {
     effective_mcp_policy_with_legacy_allow_writes(state, legacy_mcp_allow_writes())
 }
 
+/// When `DBX_MCP_ALLOW_WRITES=0` forces a read-only CLI run, treat the policy
+/// as configured so `resolve_plugin_connection` cannot widen a writable plugin
+/// connection back up to `Write` on a fresh install with no saved MCP policy.
+fn effective_mcp_policy_configured(configured: bool, legacy_allow_writes: Option<bool>) -> bool {
+    legacy_allow_writes == Some(false) || configured
+}
+
 fn effective_mcp_access_policy(
     mut access: dbx_core::mcp_access::McpAccessPolicy,
 ) -> dbx_core::mcp_access::McpAccessPolicy {
@@ -1379,7 +1386,9 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
-        self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true)
+        let configured =
+            self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
+        effective_mcp_policy_configured(configured, legacy_mcp_allow_writes())
     }
 
     async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
@@ -2008,6 +2017,9 @@ impl DbxBackend for WebBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
+        if legacy_mcp_allow_writes() == Some(false) {
+            return true;
+        }
         // Same source as `load_mcp_global_policy` and as LocalBackend: the
         // enforced global policy state's `configured` flag. Transport or
         // parse failures count as configured — unreadable hides, never widens.
@@ -3907,6 +3919,15 @@ mod tests {
         // Unset env var leaves the policy as-is.
         assert!(!effective_mcp_policy_with_legacy_allow_writes(policy_state(true, false), None).read_only);
         assert!(effective_mcp_policy_with_legacy_allow_writes(policy_state(true, true), None).read_only);
+    }
+
+    #[test]
+    fn legacy_read_only_override_prevents_unconfigured_plugin_write_widening() {
+        assert!(effective_mcp_policy_configured(false, Some(false)));
+        assert!(effective_mcp_policy_configured(true, Some(false)));
+        assert!(!effective_mcp_policy_configured(false, None));
+        assert!(!effective_mcp_policy_configured(false, Some(true)));
+        assert!(effective_mcp_policy_configured(true, None));
     }
 
     #[test]

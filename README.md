@@ -68,6 +68,17 @@
 
 ## ❤️ Sponsors
 
+<p align="center">
+  <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">
+    <img src="docs/public/sponsors/apinebula-banner.jpg" alt="APINebula" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  APINebula is an enterprise-grade AI aggregation platform from Galaxy Recording Bureau, offering Claude, GPT, Gemini and other full-capacity models through one API, from as low as 60% of list price, with high concurrency, formal contracts, corporate payment and invoicing. Register through this link and enter promo code "DBX" when topping up for 10% off.
+  <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">Visit APINebula</a>
+</p>
+
 <table>
   <tr>
     <td align="center" valign="middle" width="200">

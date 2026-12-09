@@ -7485,19 +7485,7 @@ fn plugin_tool_is_destructive(tool: &dbx_core::ai::plugin_tools::RawPluginTool) 
 }
 
 fn policy_allows_tool(policy: &McpGlobalPolicy, tool_name: &str) -> bool {
-    let Some(allowed) = policy.allowed_tool_names.as_ref() else { return true };
-    if allowed.iter().any(|name| name == tool_name) {
-        return true;
-    }
-    // Plugin wildcard entries: plugin tool names are discovered from sidecars
-    // at runtime, so a static settings list cannot name them individually —
-    // `dbx_<prefix>__*` exposes every tool of one plugin, `dbx_*__*` every
-    // plugin. Static tools never contain the `__` separator (guarded by
-    // `is_plugin_tool_name`), so a wildcard cannot widen their access.
-    let Some((prefix, _)) = tool_name.strip_prefix("dbx_").and_then(|rest| rest.split_once("__")) else {
-        return false;
-    };
-    allowed.iter().any(|name| name == "dbx_*__*" || name == &format!("dbx_{prefix}__*"))
+    dbx_core::mcp_policy::policy_allows_tool(policy, tool_name)
 }
 
 fn database_scope_for_connection(
@@ -15965,6 +15953,203 @@ mod tests {
             .await;
         assert!(result_text(&prepared).contains("NOT_SALESFORCE_CONNECTION"), "{prepared:?}");
         assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn codex_scoped_ssh_session_exposes_readonly_sftp_tools_and_blocks_writes_and_other_connections() {
+        let ssh_manifest: dbx_core::plugins::PluginManifest = serde_json::from_value(json!({
+            "manifest_version": 1,
+            "id": "io.dbx.ssh",
+            "name": "SSH Terminal",
+            "version": "1.2.0",
+            "publisher": "dbx",
+            "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+            "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+            "contributions": [{
+                "type": "mcp",
+                "id": "io.dbx.ssh.mcp",
+                "external_tools": true,
+                "toolsets": [
+                    { "id": "files", "title": "SFTP" },
+                    { "id": "terminal", "title": "Terminal" }
+                ],
+                "tools": {
+                    "sftp_stat": { "toolset": "files", "access": "read" },
+                    "sftp_list_dir": { "toolset": "files", "access": "read" },
+                    "sftp_write_file": { "toolset": "files", "access": "write" },
+                    "ssh_exec": { "toolset": "terminal", "access": "full" }
+                }
+            }]
+        }))
+        .unwrap();
+        let full_grant = dbx_core::storage::PluginMcpGrant {
+            external: true,
+            ceiling: dbx_core::storage::PluginMcpAccessLevel::Full,
+            approved_tools: [
+                ("sftp_stat".to_string(), dbx_core::storage::PluginMcpAccessLevel::Read),
+                ("sftp_list_dir".to_string(), dbx_core::storage::PluginMcpAccessLevel::Read),
+                ("sftp_write_file".to_string(), dbx_core::storage::PluginMcpAccessLevel::Write),
+                ("ssh_exec".to_string(), dbx_core::storage::PluginMcpAccessLevel::Full),
+            ]
+            .into(),
+            disabled_tools: Vec::new(),
+        };
+        let raw_tools = dbx_core::ai::plugin_tools::parse_tool_list(&json!({
+            "tools": [
+                {
+                    "name": "sftp_stat",
+                    "description": "Inspect remote path metadata",
+                    "annotations": { "readOnlyHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "sftp_list_dir",
+                    "description": "List remote directory",
+                    "annotations": { "readOnlyHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "sftp_write_file",
+                    "description": "Write remote file",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "ssh_exec",
+                    "description": "Run shell command",
+                    "annotations": { "destructiveHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "command": { "type": "string" }
+                        },
+                        "required": ["connectionId", "command"]
+                    }
+                }
+            ]
+        }));
+        let exposed = dbx_core::plugin_mcp::exposed_tools(&ssh_manifest, Some(&full_grant), raw_tools);
+        let provider = crate::plugin_tools::PluginToolProvider {
+            plugin_id: "io.dbx.ssh".to_string(),
+            plugin_name: "SSH Terminal".to_string(),
+            tools: exposed,
+            scope: None,
+            scope_list_method: None,
+            toolsets: [
+                ("sftp_stat".to_string(), "files".to_string()),
+                ("sftp_list_dir".to_string(), "files".to_string()),
+                ("sftp_write_file".to_string(), "files".to_string()),
+                ("ssh_exec".to_string(), "terminal".to_string()),
+            ]
+            .into(),
+        };
+
+        let policy = McpGlobalPolicy { read_only: true, allow_dangerous_sql: false, ..Default::default() };
+        let access = dbx_core::mcp_access::McpAccessPolicy::from_v1(&policy);
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                plugin_connection("ssh-1", "Prod SSH", "io.dbx.ssh"),
+                plugin_connection("ssh-2", "Other SSH", "io.dbx.ssh"),
+            ],
+            policy: policy.clone(),
+            access_policy: Some(access.clone()),
+            plugin_providers: vec![provider],
+            // Matches DBX_MCP_ALLOW_WRITES=0 forcing effective_mcp_policy_configured = true.
+            mcp_policy_configured: true,
+            ..Default::default()
+        });
+        let scope = McpScope { connection_ids: vec!["ssh-1".to_string()], ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        let advertised: Vec<String> =
+            server.policy_filtered_tools().await.into_iter().map(|tool| tool.name.to_string()).collect();
+
+        // Regression proof: static Codex allowlist alone drops every SFTP tool while keeping dbx_list_connections.
+        let static_codex_allowlist = dbx_core::ai_codex_cli::codex_enabled_tools(true);
+        let before_fix: Vec<&String> =
+            advertised.iter().filter(|name| static_codex_allowlist.contains(&name.as_str())).collect();
+        assert!(before_fix.iter().any(|name| name.as_str() == "dbx_list_connections"));
+        assert!(!before_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_stat"));
+        assert!(!before_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_list_dir"));
+
+        // After fix: Codex allowlist includes authorized read-only plugin tools resolved for ssh-1.
+        let plugin_enabled_tools = dbx_core::plugin_mcp::cli_readonly_external_tool_names_for_policy(
+            &ssh_manifest,
+            &["io.dbx.ssh"],
+            Some(&full_grant),
+            "ssh-1",
+            None,
+            &policy,
+            &access,
+        );
+        let codex_options = dbx_core::ai_cli_agent::CliAgentRunOptions {
+            connection_id: "ssh-1".to_string(),
+            connection_name: "Prod SSH".to_string(),
+            database: String::new(),
+            selected_databases: Vec::new(),
+            schema: None,
+            agent_mode: true,
+            allow_writes: false,
+            allow_dangerous: false,
+            confirmed_write_sql: None,
+            mcp_server_command: None,
+            plugin_enabled_tools,
+        };
+        let fixed_codex_allowlist = dbx_core::ai_codex_cli::codex_enabled_tools_for_options(&codex_options);
+        let after_fix: Vec<&String> =
+            advertised.iter().filter(|name| fixed_codex_allowlist.iter().any(|allowed| allowed == *name)).collect();
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_list_connections"));
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_stat"));
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_list_dir"));
+        assert!(!after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_write_file"));
+        assert!(!after_fix.iter().any(|name| name.as_str() == "dbx_ssh__ssh_exec"));
+
+        // Read-only SFTP dispatch succeeds on the scoped connection.
+        let stat_ok =
+            server.call_plugin_tool_dispatch("dbx_ssh__sftp_stat", json!({ "path": "/etc/hosts" })).await.unwrap();
+        assert_ne!(stat_ok.is_error, Some(true), "{}", result_text(&stat_ok));
+        let recorded = backend.plugin_tool_calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].1, "sftp_stat");
+        assert_eq!(recorded[0].2.as_deref(), Some("ssh-1"));
+
+        // Out-of-scope SSH connection and write/full plugin tools remain blocked.
+        let out_of_scope = server
+            .call_plugin_tool_dispatch("dbx_ssh__sftp_stat", json!({ "dbx_connection": "ssh-2", "path": "/etc/hosts" }))
+            .await
+            .unwrap();
+        assert_eq!(out_of_scope.is_error, Some(true));
+
+        let write_blocked =
+            server.call_plugin_tool_dispatch("dbx_ssh__sftp_write_file", json!({ "path": "/tmp/a" })).await.unwrap();
+        assert_eq!(write_blocked.is_error, Some(true));
+        assert!(result_text(&write_blocked).contains("MCP_READ_ONLY"), "{}", result_text(&write_blocked));
+
+        let exec_blocked =
+            server.call_plugin_tool_dispatch("dbx_ssh__ssh_exec", json!({ "command": "id" })).await.unwrap();
+        assert_eq!(exec_blocked.is_error, Some(true));
+        assert!(result_text(&exec_blocked).contains("MCP_READ_ONLY"), "{}", result_text(&exec_blocked));
+        assert_eq!(backend.plugin_tool_calls.lock().unwrap().len(), 1, "blocked calls must never reach plugin");
     }
 
     #[tokio::test]

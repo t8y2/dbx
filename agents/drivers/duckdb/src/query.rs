@@ -276,6 +276,164 @@ mod tests {
         assert_eq!(result.column_types[5], "DATE");
         assert_eq!(result.column_types[6], "INTEGER[]");
     }
+
+    #[test]
+    fn duckdb_use_context_sql_quotes_special_characters() {
+        assert_eq!(duckdb_use_context_sql("1", Some("a")), r#"USE "1"."a""#);
+        assert_eq!(duckdb_use_context_sql("1", None), r#"USE "1""#);
+        assert_eq!(duckdb_use_context_sql("1", Some("   ")), r#"USE "1""#);
+        assert_eq!(
+            duckdb_use_context_sql("my db", Some(r#"sales "2026".a; DROP TABLE x; --"#)),
+            r#"USE "my db"."sales ""2026"".a; DROP TABLE x; --""#
+        );
+    }
+
+    #[test]
+    fn duckdb_execute_for_database_switches_schema_and_resolves_unqualified_tables() {
+        let dir = std::env::temp_dir().join(format!("dbx-duckdb-schema-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // Reproduce issue #16511: file named `1.duckdb` gives primary catalog `"1"`
+        // while DBX addresses the primary database as `"main"`.
+        let db_path = dir.join("1.duckdb");
+        let con = duckdb::Connection::open(&db_path).expect("open 1.duckdb");
+
+        let special_schemas = ["a", "b", "my schema", "a.b", r#"a"b"#, "a'b"];
+        con.execute_batch("CREATE TABLE main.items (src VARCHAR); INSERT INTO main.items VALUES ('from_main');")
+            .expect("seed main");
+        for schema in special_schemas {
+            let quoted = duckdb_quote_ident(schema);
+            let value = schema.replace('\'', "''");
+            con.execute_batch(&format!(
+                "CREATE SCHEMA {quoted}; \
+                 CREATE TABLE {quoted}.items (src VARCHAR); \
+                 INSERT INTO {quoted}.items VALUES ('from:{value}');"
+            ))
+            .expect("seed schema");
+        }
+
+        for schema in special_schemas {
+            let ctx = duckdb_execute_for_database(
+                &con,
+                &[],
+                Some("main"),
+                Some(schema),
+                "SELECT current_database(), current_schema()",
+                None,
+            )
+            .expect("query current context");
+            assert_eq!(ctx.rows, vec![vec![serde_json::json!("1"), serde_json::json!(schema)]]);
+
+            let rows =
+                duckdb_execute_for_database(&con, &[], Some("main"), Some(schema), "SELECT src FROM items", None)
+                    .expect("query unqualified table");
+            assert_eq!(rows.rows, vec![vec![serde_json::json!(format!("from:{schema}"))]]);
+        }
+
+        // Passing database=None with schema=Some switches schema inside the current catalog.
+        let ctx_without_db = duckdb_execute_for_database(
+            &con,
+            &[],
+            None,
+            Some("a"),
+            "SELECT current_database(), current_schema()",
+            None,
+        )
+        .expect("switch schema with database=None");
+        assert_eq!(ctx_without_db.rows, vec![vec![serde_json::json!("1"), serde_json::json!("a")]]);
+
+        // Switching explicitly back to `main` restores `current_schema() = main`.
+        let back_to_main = duckdb_execute_for_database(
+            &con,
+            &[],
+            Some("main"),
+            Some("main"),
+            "SELECT current_schema(), src FROM items",
+            None,
+        )
+        .expect("switch back to main");
+        assert_eq!(back_to_main.rows, vec![vec![serde_json::json!("main"), serde_json::json!("from_main")]]);
+
+        // Switching to a nonexistent schema fails cleanly without poisoning the connection.
+        let err = duckdb_execute_for_database(&con, &[], Some("main"), Some("missing_schema"), "SELECT 1", None)
+            .expect_err("missing schema should fail");
+        assert!(err.contains("missing_schema") || err.contains("Catalog Error"), "unexpected error: {err}");
+        let probe = duckdb_execute_for_database(&con, &[], Some("main"), Some("b"), "SELECT src FROM items", None)
+            .expect("connection stays healthy after missing schema");
+        assert_eq!(probe.rows, vec![vec![serde_json::json!("from:b")]]);
+
+        drop(con);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn duckdb_execute_for_database_switches_schema_in_attached_and_colliding_catalogs() {
+        let dir = std::env::temp_dir().join(format!("dbx-duckdb-attached-schema-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let primary_path = dir.join("1.duckdb");
+        let attached_path = dir.join("analytics.duckdb");
+        {
+            let attached_con = duckdb::Connection::open(&attached_path).expect("create attached db");
+            attached_con
+                .execute_batch(
+                    "CREATE SCHEMA reporting; \
+                     CREATE TABLE reporting.metrics (src VARCHAR); \
+                     INSERT INTO reporting.metrics VALUES ('attached_reporting');",
+                )
+                .expect("seed attached db");
+        }
+
+        let con = duckdb::Connection::open(&primary_path).expect("open primary db");
+        con.execute_batch(
+            "CREATE SCHEMA analytics; \
+             CREATE TABLE analytics.metrics (src VARCHAR); \
+             INSERT INTO analytics.metrics VALUES ('primary_schema_analytics');",
+        )
+        .expect("seed colliding primary schema");
+        crate::schema::duckdb_attach_database(&con, "analytics", attached_path.to_str().unwrap())
+            .expect("attach analytics");
+        let attached_names = vec!["analytics".to_string()];
+
+        let attached_res = duckdb_execute_for_database(
+            &con,
+            &attached_names,
+            Some("analytics"),
+            Some("reporting"),
+            "SELECT current_database(), current_schema(), src FROM metrics",
+            None,
+        )
+        .expect("query attached schema");
+        assert_eq!(
+            attached_res.rows,
+            vec![vec![
+                serde_json::json!("analytics"),
+                serde_json::json!("reporting"),
+                serde_json::json!("attached_reporting"),
+            ]]
+        );
+
+        // Even when primary DB has a schema named `analytics` colliding with the
+        // attached catalog alias, `USE "1"."analytics"` unambiguously selects the schema.
+        let primary_res = duckdb_execute_for_database(
+            &con,
+            &attached_names,
+            Some("main"),
+            Some("analytics"),
+            "SELECT current_database(), current_schema(), src FROM metrics",
+            None,
+        )
+        .expect("query colliding schema in primary catalog");
+        assert_eq!(
+            primary_res.rows,
+            vec![vec![
+                serde_json::json!("1"),
+                serde_json::json!("analytics"),
+                serde_json::json!("primary_schema_analytics"),
+            ]]
+        );
+
+        drop(con);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
@@ -758,18 +916,60 @@ pub(crate) fn duckdb_execute_for_database(
     con: &duckdb::Connection,
     attached_names: &[String],
     database: Option<&str>,
+    schema: Option<&str>,
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<db::QueryResult, String> {
-    if let Some(database) = database.map(str::trim).filter(|database| !database.is_empty()) {
-        let catalog = if database == "main" {
-            crate::schema::duckdb_primary_catalog(con, attached_names)?
-        } else {
-            database.to_string()
-        };
-        con.execute_batch(&format!("USE {}", duckdb_quote_ident(&catalog))).map_err(|e| e.to_string())?;
-    }
+    duckdb_apply_execution_context(con, attached_names, database, schema)?;
     duckdb_execute_with_max_rows(con, sql, max_rows)
+}
+
+fn duckdb_apply_execution_context(
+    con: &duckdb::Connection,
+    attached_names: &[String],
+    database: Option<&str>,
+    schema: Option<&str>,
+) -> Result<(), String> {
+    let database = database.filter(|database| !database.trim().is_empty());
+    let schema = schema.filter(|schema| !schema.trim().is_empty());
+    match (database, schema) {
+        (Some(database), Some(schema)) => {
+            let catalog = resolve_duckdb_execution_catalog(con, attached_names, database)?;
+            let use_sql = duckdb_use_context_sql(&catalog, Some(schema));
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (None, Some(schema)) => {
+            let catalog = crate::schema::duckdb_current_database(con)?;
+            let use_sql = duckdb_use_context_sql(&catalog, Some(schema));
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (Some(database), None) => {
+            let catalog = resolve_duckdb_execution_catalog(con, attached_names, database)?;
+            let use_sql = duckdb_use_context_sql(&catalog, None);
+            con.execute_batch(&use_sql).map_err(|e| e.to_string())?;
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+fn resolve_duckdb_execution_catalog(
+    con: &duckdb::Connection,
+    attached_names: &[String],
+    database: &str,
+) -> Result<String, String> {
+    if database.trim() == "main" {
+        crate::schema::duckdb_primary_catalog(con, attached_names)
+    } else {
+        Ok(database.to_string())
+    }
+}
+
+pub(crate) fn duckdb_use_context_sql(catalog: &str, schema: Option<&str>) -> String {
+    match schema.filter(|schema| !schema.trim().is_empty()) {
+        Some(schema) => format!("USE {}.{}", duckdb_quote_ident(catalog), duckdb_quote_ident(schema)),
+        None => format!("USE {}", duckdb_quote_ident(catalog)),
+    }
 }
 
 fn duckdb_quote_ident(value: &str) -> String {

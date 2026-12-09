@@ -1275,6 +1275,8 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  dangerDialogMode,
+  dangerBlockedOperations,
   showResultChangesDialog,
   onResultChangesConfirm,
   showDangerDialog,
@@ -1284,6 +1286,7 @@ const {
   doExecute,
   cancelActiveExecution,
   requestDangerConfirmation,
+  openDdlBlockedDialog,
   tryExplain,
   onDangerConfirm,
   showSqlParameterDialog,
@@ -4404,7 +4407,7 @@ function onAiRequestAutoExecuteSql(sql: string, target: AiConversationBinding) {
   if (settingsStore.editorSettings.blockDdlExecution) {
     const ddlAssessment = detectBlockedDdl(sql, kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type);
     if (ddlAssessment.blocked) {
-      toast(t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") }), 5000);
+      openDdlBlockedDialog(sql, ddlAssessment.operations);
       return;
     }
   }
@@ -6435,6 +6438,8 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-dialog-mode="dangerDialogMode"
+          :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"
           :active-database-type="activeConnection?.db_type"
           :show-sql-parameter-dialog="showSqlParameterDialog"
@@ -6467,6 +6472,7 @@ onUnmounted(() => {
             setConnectionDialogOpen(false, { restoreFocus: false });
             openSettings('tunnels');
           "
+          @open-editor-settings="(section?: string) => openSettings('editor', section)"
           @open-connection-settings="
             setConnectionDialogOpen(false, { restoreFocus: false });
             openConnectionSettings($event, 'advanced');

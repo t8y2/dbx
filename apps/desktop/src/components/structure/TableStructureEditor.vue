@@ -7997,7 +7997,7 @@ async function applyChanges() {
   if (settingsStore.editorSettings.blockDdlExecution) {
     const ddlAssessment = detectBlockedDdl(sql, databaseType.value);
     if (ddlAssessment.blocked) {
-      const message = t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") });
+      const message = `${t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") })} ${t("settings.blockDdlExecutionScopeHint")}`;
       errorMessage.value = message;
       toast(message, 5000);
       return false;

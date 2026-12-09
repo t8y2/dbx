@@ -6847,6 +6847,8 @@ async function scrollToInitialSettingsSection() {
   await nextTick();
   if (props.initialSection === "welcome-page-settings") {
     await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
+  } else if (props.initialSection === "editor-block-ddl-execution") {
+    await revealSettingsSearchTarget({ id: "editor-block-ddl-execution", category: "editor", title: t("settings.blockDdlExecution"), description: t("settings.blockDdlExecutionDescription"), categoryLabel: t("settings.editorTab"), targetId: "editor-block-ddl-execution" });
   } else if (props.initialSection === "tableColumnTemplates") {
     tableColumnTemplateSectionRef.value?.scrollIntoView({
       block: "center",
@@ -9133,32 +9135,42 @@ onUnmounted(() => {
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.confirmDangerousSqlExecutionDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-confirm-dangerous-sql" v-model="editConfirmDangerousSqlExecution" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" data-editor-block-ddl-execution>
-                  <div class="space-y-1">
-                    <Label for="editor-block-ddl-execution">{{ t("settings.blockDdlExecution") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.blockDdlExecutionDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-block-ddl-execution" v-model="editBlockDdlExecution" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
                     <Label for="editor-continue-on-error">{{ t("settings.continueOnErrorOnBatch") }}</Label>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.continueOnErrorOnBatchDescription") }}
                     </p>
                   </div>
                   <Switch id="editor-continue-on-error" v-model="editContinueOnErrorOnBatch" class="mt-0.5" />
+                </div>
+
+                <div class="space-y-3 rounded-md border bg-muted/20 p-3 md:col-span-2" data-editor-dangerous-operations-guard>
+                  <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <span>{{ t("settings.dangerousOperationProtection") }}</span>
+                  </div>
+
+                  <div class="settings-item flex items-center justify-between gap-4 rounded-md border border-border/60 bg-background/60 px-3 py-2">
+                    <div class="space-y-1">
+                      <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.confirmDangerousSqlExecutionDescription") }}
+                      </p>
+                    </div>
+                    <Switch id="editor-confirm-dangerous-sql" v-model="editConfirmDangerousSqlExecution" class="mt-0.5 shrink-0" />
+                  </div>
+
+                  <div data-editor-block-ddl-execution data-settings-search-id="editor-block-ddl-execution" :class="['settings-item flex items-start justify-between gap-4 rounded-md border border-border/60 bg-background/60 px-3 py-2.5', settingsSearchTargetClass('editor-block-ddl-execution')]">
+                    <div class="min-w-0 space-y-1.5">
+                      <Label for="editor-block-ddl-execution">{{ t("settings.blockDdlExecution") }}</Label>
+                      <p class="text-xs leading-relaxed text-muted-foreground">
+                        {{ t("settings.blockDdlExecutionDescription") }}
+                      </p>
+                      <p class="rounded border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground" data-editor-block-ddl-scope-hint>
+                        {{ t("settings.blockDdlExecutionScopeHint") }}
+                      </p>
+                    </div>
+                    <Switch id="editor-block-ddl-execution" v-model="editBlockDdlExecution" class="mt-0.5 shrink-0" />
+                  </div>
                 </div>
 
                 <!-- 全局连接超时（秒）：连接编辑对话框「全局」档读取的就是这个值（#13233） -->

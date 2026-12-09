@@ -1,4 +1,4 @@
-import { splitSqlStatementsForSafety } from "@/lib/sql/sqlRisk";
+import { SQL_DDL_KEYWORDS, SQL_EXPLAIN_OPTION_KEYWORDS, SQL_PRIMARY_STATEMENT_KEYWORDS, splitSqlStatementsForSafety, tokenizeSqlForRisk, type SqlRiskToken } from "@/lib/sql/sqlRisk";
 import { isElasticsearchRestRequestText, splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { isCouchDbDatabaseType, isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 
@@ -10,65 +10,33 @@ export interface DdlExecutionAssessment {
   firstOperation?: string;
 }
 
-interface SqlToken {
-  text: string;
-  normalized: string;
+/**
+ * Unified decision produced by the client-side dangerous-operation guardrail:
+ * - `"block-ddl"`: interactive DDL execution is blocked to prevent accidental schema changes.
+ * - `"confirm"`: dangerous SQL requires an explicit confirmation prompt before running.
+ * - `"allow"`: neither client-side guardrail applies.
+ */
+export type SqlDangerGuardDecision = { action: "allow" } | { action: "confirm" } | { action: "block-ddl"; operations: string[]; firstOperation: string };
+
+export interface SqlDangerGuardOptions {
+  databaseType?: DatabaseType;
+  confirmDangerousSqlExecution: boolean;
+  blockDdlExecution: boolean;
+  isDangerousSql: (sql: string, databaseType?: DatabaseType) => boolean;
 }
 
-const DDL_STATEMENT_KEYWORDS = new Set(["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "deny", "reindex", "vacuum", "optimize"]);
-const EXPLAIN_OPTION_KEYWORDS = new Set(["explain", "analyze", "analyse", "verbose", "query", "plan", "format", "type", "costs", "buffers", "timing", "summary", "settings", "wal", "generic_plan"]);
-const PRIMARY_STATEMENT_KEYWORDS = new Set([
-  "select",
-  "show",
-  "describe",
-  "desc",
-  "values",
-  "table",
-  "with",
-  "insert",
-  "update",
-  "delete",
-  "merge",
-  "replace",
-  "upsert",
-  "load",
-  "call",
-  "exec",
-  "execute",
-  "flush",
-  "copy",
-  "pragma",
-  "use",
-  "set",
-  "comment",
-  "begin",
-  "start",
-  "commit",
-  "rollback",
-  "abort",
-  "savepoint",
-  "release",
-  ...DDL_STATEMENT_KEYWORDS,
-]);
-
 const NON_SQL_DIALECTS = new Set(["redis", "mongodb", "neo4j"]);
+
+function isDirectDdlKeyword(keyword: string): boolean {
+  return keyword !== "comment" && SQL_DDL_KEYWORDS.has(keyword);
+}
 
 function isHttpJsonRestDialect(databaseType?: DatabaseType | string): boolean {
   const dbType = databaseType as DatabaseType | undefined;
   return isElasticsearchCompatibleDatabaseType(dbType) || isMeilisearchDatabaseType(dbType) || isSolrDatabaseType(dbType) || isCouchDbDatabaseType(dbType);
 }
 
-function tokenizeSql(sql: string): SqlToken[] {
-  const tokens: SqlToken[] = [];
-  const re = /[A-Za-z_@$#][A-Za-z0-9_@$#-]*|[0-9]+|[(),.;*]|\S/g;
-  for (const match of sql.matchAll(re)) {
-    const text = match[0];
-    tokens.push({ text, normalized: /^[A-Za-z_@$#]/.test(text) ? text.toLowerCase() : text });
-  }
-  return tokens;
-}
-
-function matchingParenIndex(tokens: readonly SqlToken[], openIndex: number): number {
+function matchingParenIndex(tokens: readonly SqlRiskToken[], openIndex: number): number {
   let depth = 0;
   for (let index = openIndex; index < tokens.length; index += 1) {
     if (tokens[index]?.text === "(") depth += 1;
@@ -80,7 +48,7 @@ function matchingParenIndex(tokens: readonly SqlToken[], openIndex: number): num
   return -1;
 }
 
-function trimWrappingParentheses(tokens: SqlToken[]): SqlToken[] {
+function trimWrappingParentheses(tokens: SqlRiskToken[]): SqlRiskToken[] {
   let start = 0;
   let end = tokens.length;
   while (tokens[start]?.text === "(" && matchingParenIndex(tokens, start) === end - 1) {
@@ -90,8 +58,8 @@ function trimWrappingParentheses(tokens: SqlToken[]): SqlToken[] {
   return tokens.slice(start, end);
 }
 
-function classifyExplainTokensForDdl(tokens: SqlToken[]): string | undefined {
-  const innerIndex = tokens.findIndex((token, index) => index > 0 && PRIMARY_STATEMENT_KEYWORDS.has(token.normalized) && !EXPLAIN_OPTION_KEYWORDS.has(token.normalized));
+function classifyExplainTokensForDdl(tokens: SqlRiskToken[]): string | undefined {
+  const innerIndex = tokens.findIndex((token, index) => index > 0 && SQL_PRIMARY_STATEMENT_KEYWORDS.has(token.normalized) && !SQL_EXPLAIN_OPTION_KEYWORDS.has(token.normalized));
   if (innerIndex < 0) return undefined;
   const optionTokens = tokens.slice(1, innerIndex);
   const executesStatement = optionTokens.some((token) => token.normalized === "analyze" || token.normalized === "analyse");
@@ -99,7 +67,7 @@ function classifyExplainTokensForDdl(tokens: SqlToken[]): string | undefined {
   return classifyTokensForDdl(tokens.slice(innerIndex));
 }
 
-function classifyWithTokensForDdl(tokens: SqlToken[]): string | undefined {
+function classifyWithTokensForDdl(tokens: SqlRiskToken[]): string | undefined {
   let depth = 0;
   let afterAs = false;
   let inCteBody = false;
@@ -140,33 +108,33 @@ function classifyWithTokensForDdl(tokens: SqlToken[]): string | undefined {
       continue;
     }
 
-    if (PRIMARY_STATEMENT_KEYWORDS.has(token.normalized) && token.normalized !== "set") {
+    if (SQL_PRIMARY_STATEMENT_KEYWORDS.has(token.normalized) && token.normalized !== "set") {
       return classifyTokensForDdl(tokens.slice(index));
     }
   }
   return undefined;
 }
 
-function classifySetTokensForDdl(tokens: SqlToken[]): string | undefined {
+function classifySetTokensForDdl(tokens: SqlRiskToken[]): string | undefined {
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (!token) continue;
     if (tokens[index - 1]?.text !== "(") continue;
     if (tokens[index + 1]?.text === "(") continue;
-    if (DDL_STATEMENT_KEYWORDS.has(token.normalized)) {
+    if (isDirectDdlKeyword(token.normalized)) {
       return token.normalized.toUpperCase();
     }
   }
   return undefined;
 }
 
-function classifyTokensForDdl(tokens: SqlToken[]): string | undefined {
+function classifyTokensForDdl(tokens: SqlRiskToken[]): string | undefined {
   const useful = trimWrappingParentheses(tokens);
   const firstIndex = useful.findIndex((token) => /^[a-z_]/i.test(token.text));
   if (firstIndex < 0) return undefined;
   const firstKeyword = useful[firstIndex]!.normalized;
 
-  if (DDL_STATEMENT_KEYWORDS.has(firstKeyword)) {
+  if (isDirectDdlKeyword(firstKeyword)) {
     return firstKeyword.toUpperCase();
   }
   if (firstKeyword === "comment") {
@@ -210,10 +178,11 @@ function collectCandidateSafetyStatements(sql: string, databaseType?: DatabaseTy
  * Inspects SQL text (single statement or multi-statement batch) for DDL operations
  * such as CREATE, ALTER, DROP, TRUNCATE, RENAME, GRANT, REVOKE, COMMENT ON, etc.
  *
- * Uses dialect-aware statement splitting and comment/string stripping so DDL keywords
- * inside string literals, comments, SHOW CREATE, or plain EXPLAIN are not flagged,
- * while DDL preceded by comments, hidden in multi-statement batches (including SQL
- * Server GO and MySQL DELIMITER/executable comments), or run via EXPLAIN ANALYZE is detected.
+ * Reuses `sqlRisk.ts`'s dialect-aware keyword definitions and comment/string stripping
+ * together with `splitSqlStatementRanges` so DDL keywords inside string literals,
+ * comments, SHOW CREATE, or plain EXPLAIN are not flagged, while DDL preceded by
+ * comments, hidden in multi-statement batches (including SQL Server GO and MySQL
+ * DELIMITER/executable comments), or run via EXPLAIN ANALYZE is detected.
  */
 export function detectBlockedDdl(sql: string, databaseType?: DatabaseType | string): DdlExecutionAssessment {
   if (!sql || !sql.trim()) {
@@ -230,7 +199,7 @@ export function detectBlockedDdl(sql: string, databaseType?: DatabaseType | stri
   const operations: string[] = [];
   const seenOperations = new Set<string>();
   for (const statement of collectCandidateSafetyStatements(sql, databaseType)) {
-    const operation = classifyTokensForDdl(tokenizeSql(statement));
+    const operation = classifyTokensForDdl(tokenizeSqlForRisk(statement));
     if (operation && !seenOperations.has(operation)) {
       seenOperations.add(operation);
       operations.push(operation);
@@ -246,4 +215,25 @@ export function detectBlockedDdl(sql: string, databaseType?: DatabaseType | stri
 
 export function containsDdlStatement(sql: string, databaseType?: DatabaseType | string): boolean {
   return detectBlockedDdl(sql, databaseType).blocked;
+}
+
+/**
+ * Evaluates both client-side dangerous-operation guardrails in one place so interactive
+ * DDL blocking takes precedence over dangerous-operation confirmation when enabled.
+ */
+export function evaluateSqlDangerGuard(sql: string, options: SqlDangerGuardOptions): SqlDangerGuardDecision {
+  if (options.blockDdlExecution) {
+    const ddlAssessment = detectBlockedDdl(sql, options.databaseType);
+    if (ddlAssessment.blocked && ddlAssessment.firstOperation) {
+      return {
+        action: "block-ddl",
+        operations: ddlAssessment.operations,
+        firstOperation: ddlAssessment.firstOperation,
+      };
+    }
+  }
+  if (options.confirmDangerousSqlExecution && options.isDangerousSql(sql, options.databaseType)) {
+    return { action: "confirm" };
+  }
+  return { action: "allow" };
 }

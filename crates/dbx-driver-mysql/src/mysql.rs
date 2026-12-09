@@ -2073,10 +2073,40 @@ impl MySqlEofMode {
 impl MySqlTcpKeepaliveMode {
     fn duration(self) -> Option<Duration> {
         match self {
-            Self::Enabled => Some(Duration::from_millis(u64::from(MYSQL_TCP_KEEPALIVE_MS))),
+            Self::Enabled => configured_mysql_tcp_keepalive(),
             Self::Disabled => None,
         }
     }
+}
+
+/// Default TCP keepalive idle time DBX requests on MySQL sockets.
+fn default_mysql_tcp_keepalive() -> Option<Duration> {
+    Some(Duration::from_millis(u64::from(MYSQL_TCP_KEEPALIVE_MS)))
+}
+
+/// Resolve the TCP keepalive idle duration from a raw override string.
+///
+/// `None`/unparseable falls back to the built-in default. `"0"`/`"off"` disables
+/// TCP keepalive entirely (passes `None` to `mysql_async`), which is the escape
+/// hatch for networks/firewalls that reset a flow on a keepalive probe and sever
+/// long-running queries about 30s after the socket goes quiet (see #15993).
+fn parse_mysql_tcp_keepalive_secs(value: Option<&str>) -> Option<Duration> {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("off") => None,
+        Some(v) => match v.parse::<u64>() {
+            Ok(0) => None,
+            Ok(secs) => Some(Duration::from_secs(secs)),
+            Err(_) => default_mysql_tcp_keepalive(),
+        },
+        None => default_mysql_tcp_keepalive(),
+    }
+}
+
+/// TCP keepalive duration honoring the `DBX_MYSQL_TCP_KEEPALIVE_SECS` env override
+/// (`0`/`off` disables it, a positive integer sets the idle seconds, unset keeps 30s).
+fn configured_mysql_tcp_keepalive() -> Option<Duration> {
+    let raw = std::env::var("DBX_MYSQL_TCP_KEEPALIVE_SECS").ok();
+    parse_mysql_tcp_keepalive_secs(raw.as_deref())
 }
 
 const MYSQL_GROUP_CONCAT_MAX_LEN: u64 = 1_048_576;
@@ -11772,11 +11802,23 @@ mod tests {
     #[test]
     fn mysql_tcp_keepalive_uses_milliseconds_not_seconds() {
         assert_eq!(MYSQL_TCP_KEEPALIVE_MS, 30_000);
+        assert_eq!(MySqlTcpKeepaliveMode::Enabled.duration(), default_mysql_tcp_keepalive());
         assert_eq!(
-            MySqlTcpKeepaliveMode::Enabled.duration(),
+            default_mysql_tcp_keepalive(),
             Some(Duration::from_millis(u64::from(MYSQL_TCP_KEEPALIVE_MS)))
         );
         assert_eq!(MySqlTcpKeepaliveMode::Disabled.duration(), None);
+    }
+
+    #[test]
+    fn mysql_tcp_keepalive_env_override_parses() {
+        assert_eq!(parse_mysql_tcp_keepalive_secs(None), Some(Duration::from_millis(30_000)));
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("  ")), Some(Duration::from_millis(30_000)));
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("0")), None);
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("off")), None);
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("OFF")), None);
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("120")), Some(Duration::from_secs(120)));
+        assert_eq!(parse_mysql_tcp_keepalive_secs(Some("bogus")), Some(Duration::from_millis(30_000)));
     }
 
     #[test]

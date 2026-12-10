@@ -309,6 +309,8 @@ const props = defineProps<{
   initialViewRequestId?: number;
   selectedObjectFilter?: ObjectFilter;
   initialSearchQuery?: string;
+  /** Per-tab DDL switches; the editor settings only seed them when the tab has none. */
+  initialDdlPreferences?: DdlTextPreferences;
   viewport?: ObjectBrowserViewport;
   propertyRequest?: QueryTab["objectPropertiesRequest"];
 }>();
@@ -319,6 +321,7 @@ const emit = defineEmits<{
   schemaChange: [schema: string | undefined];
   viewportChange: [viewport: ObjectBrowserViewport];
   searchChange: [query: string];
+  ddlPreferencesChange: [preferences: DdlTextPreferences];
   filterChange: [filter: ObjectFilter];
   indexRequestConsumed: [kind: "create" | "view"];
   addToAi: [tables: Array<{ name: string; schema?: string }>];
@@ -489,7 +492,8 @@ const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
 const rawTableDdlContent = ref("");
 // #16698: this panel owns its DDL switches; the editor settings only seed them.
-const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
 const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);

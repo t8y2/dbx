@@ -40,7 +40,17 @@ async function mountViewer(type: "oracle" | "oceanbase-oracle" = "oracle", separ
   settings.editorSettings.separateDdlIndexes = separateIndexes;
   const id = store.createTab(connection.id, "service", "DDL", "query", "Owner", "", undefined, { forceNew: true, sourceView: true });
   const tab = store.tabs.find((tab) => tab.id === id)!;
-  tab.ddlViewer = { schema, explicitOwner, tableName: "First", formatDialect: "plsql" };
+  tab.ddlViewer = {
+    schema,
+    explicitOwner,
+    tableName: "First",
+    formatDialect: "plsql",
+    preferences: {
+      includeDdlStorage: settings.editorSettings.includeDdlStorage,
+      compactDdlSql: settings.editorSettings.compactDdlSql,
+      separateDdlIndexes: separateIndexes,
+    },
+  };
   const activeTab = shallowRef(tab);
   const container = document.createElement("div");
   document.body.append(container);
@@ -143,15 +153,15 @@ it.each([
   { type: "oracle", initial: true, fail: true },
   { type: "oceanbase-oracle", initial: true, fail: false },
   { type: "oceanbase-oracle", initial: false, fail: true },
-] as const)("reconciles a pending $type viewer (initial=$initial, failure=$fail) after preferences change on another tab", async ({ type, initial, fail }) => {
+] as const)("reconciles a pending $type viewer (initial=$initial, failure=$fail) after its own switches change while the tab is inactive", async ({ type, initial, fail }) => {
   const pending = deferred<{ ddl: string }>();
   const corrected = deferred<{ ddl: string }>();
   mocks.load.mockReturnValueOnce(pending.promise).mockReturnValueOnce(corrected.promise);
-  const { tab, store, settings, activeTab } = await mountViewer(type, initial);
+  const { tab, store, activeTab } = await mountViewer(type, initial);
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = !initial;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: !initial };
   await nextTick();
   activeTab.value = tab;
   await nextTick();
@@ -172,12 +182,12 @@ it.each([
 it("rechecks preferences after asynchronous formatting before publishing", async () => {
   const formatting = deferred<string>();
   mocks.format.mockReturnValueOnce(formatting.promise);
-  const { tab, store, settings, activeTab } = await mountViewer();
+  const { tab, store, activeTab } = await mountViewer();
   await vi.waitFor(() => expect(mocks.format).toHaveBeenCalledOnce());
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = true;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: true };
   await nextTick();
   formatting.resolve("STALE FORMATTED DDL");
   await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
@@ -191,11 +201,11 @@ it.each(["close", "replace"] as const)("does not publish a corrected request aft
   const corrected = deferred<{ ddl: string }>();
   const replacement = deferred<{ ddl: string }>();
   mocks.load.mockReturnValueOnce(first.promise).mockReturnValueOnce(corrected.promise).mockReturnValueOnce(replacement.promise);
-  const { tab, store, settings, activeTab } = await mountViewer();
+  const { tab, store, activeTab } = await mountViewer();
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = true;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: true };
   await nextTick();
   first.resolve({ ddl: "STALE FIRST" });
   await vi.waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));

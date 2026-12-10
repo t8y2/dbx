@@ -1804,7 +1804,7 @@ function setDdlViewerPreferences(preferences: DdlTextPreferences) {
 }
 
 watch(
-  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences],
+  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes],
   (current, previous) => {
     if (previous && current[0] !== previous[0]) {
       ddlRefreshGeneration++;
@@ -1812,11 +1812,13 @@ watch(
     }
     const tab = props.activeTab;
     const viewer = tab.ddlViewer;
-    // A tab restored from an older session carries no copy yet: take one now, so
-    // the switches on screen and the SQL they describe cannot drift apart.
-    if (viewer && !viewer.preferences) viewer.preferences = ddlTextPreferencesFrom(settingsStore.editorSettings);
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId) ?? props.activeConnection);
     if (!viewer || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return;
+    // #16698: once a tab owns its switches, changing the editor defaults no longer
+    // re-renders it; a tab restored from an older session (no copy yet) still
+    // follows the settings, exactly as before.
+    const preferencesMoved = !!previous && current[1] !== previous[1];
+    if (viewer.preferences && !preferencesMoved) return;
     const preferences = ddlViewerPreferences.value;
     const indexChanged = !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
     if (tab.ddlLoad && !tab.ddlLoad.error && !indexChanged) return;
@@ -4241,6 +4243,12 @@ defineExpose({
           "
           :selected-object-filter="activeTab.objectBrowser?.filter"
           :initial-search-query="activeTab.objectBrowser?.searchQuery"
+          :initial-ddl-preferences="activeTab.objectBrowser?.ddlPreferences"
+          @ddl-preferences-change="
+            (preferences) => {
+              if (activeTab.objectBrowser) activeTab.objectBrowser.ddlPreferences = preferences;
+            }
+          "
           :viewport="activeTab.objectBrowser?.viewport"
           :property-request="activeTab.objectPropertiesRequest"
           @property-request-consumed="

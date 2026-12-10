@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
@@ -5904,6 +5905,162 @@ func TestOraclePlanTableNamePrefersSessionUserTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := oraclePlanTableName(tc.sessionOwner, tc.sessionName, tc.publicOwner, tc.publicName); got != tc.want {
 				t.Fatalf("oraclePlanTableName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEffectiveConnectTimeout(t *testing.T) {
+	cases := []struct {
+		name     string
+		secs     int
+		fallback time.Duration
+		want     time.Duration
+	}{
+		{name: "missing config keeps the caller default", secs: 0, fallback: 15 * time.Second, want: 15 * time.Second},
+		{name: "negative config keeps the caller default", secs: -1, fallback: 5 * time.Second, want: 5 * time.Second},
+		{name: "configured value beats the legacy default", secs: 60, fallback: 5 * time.Second, want: 60 * time.Second},
+		{name: "configured value is clamped to the shared maximum", secs: 500, fallback: 15 * time.Second, want: 300 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			params := connectParams{ConnectTimeoutSecs: tc.secs}
+			if got := params.effectiveConnectTimeout(tc.fallback); got != tc.want {
+				t.Fatalf("effectiveConnectTimeout() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecodeParamsKeepsConfiguredConnectTimeout(t *testing.T) {
+	var params connectParams
+	if err := decodeParams(map[string]json.RawMessage{
+		"connect_timeout_secs": json.RawMessage(`45`),
+	}, &params); err != nil {
+		t.Fatalf("decodeParams() error: %v", err)
+	}
+	if got := params.effectiveConnectTimeout(defaultOracleConnectTimeout); got != 45*time.Second {
+		t.Fatalf("config timeout = %v, want 45s", got)
+	}
+}
+
+// A listener that accepts but never speaks the Oracle protocol keeps the
+// handshake blocked, so the only way test_connection can finish in ~1s is the
+// configured budget overriding the legacy 5s default.
+func TestTestConnectionHonorsConfiguredTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	params := map[string]json.RawMessage{
+		"host":                 json.RawMessage(`"127.0.0.1"`),
+		"port":                 json.RawMessage(strconv.Itoa(port)),
+		"database":             json.RawMessage(`"ORCLPDB1"`),
+		"username":             json.RawMessage(`"u"`),
+		"password":             json.RawMessage(`"p"`),
+		"connect_timeout_secs": json.RawMessage(`1`),
+	}
+	started := time.Now()
+	if _, _, err := newServer().dispatch("test_connection", params); err == nil {
+		t.Fatal("test_connection against a silent listener must fail")
+	}
+	elapsed := time.Since(started)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("test_connection returned after %v, want it to wait for the configured 1s budget", elapsed)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("test_connection waited %v, want about the configured 1s budget", elapsed)
+	}
+}
+
+// connect is the entry the desktop app uses and has its own 15s legacy
+// default, so the same silent listener has to prove that path honors the
+// configured budget too.
+func TestConnectHonorsConfiguredTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	params := map[string]json.RawMessage{
+		"host":                 json.RawMessage(`"127.0.0.1"`),
+		"port":                 json.RawMessage(strconv.Itoa(port)),
+		"database":             json.RawMessage(`"ORCLPDB1"`),
+		"username":             json.RawMessage(`"u"`),
+		"password":             json.RawMessage(`"p"`),
+		"connect_timeout_secs": json.RawMessage(`1`),
+	}
+	started := time.Now()
+	if _, _, err := newServer().dispatch("connect", params); err == nil {
+		t.Fatal("connect against a silent listener must fail")
+	}
+	elapsed := time.Since(started)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("connect returned after %v, want it to wait for the configured 1s budget", elapsed)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("connect waited %v, want about the configured 1s budget", elapsed)
+	}
+}
+
+func TestBuildDSNCarriesConfiguredConnectTimeout(t *testing.T) {
+	dsn := buildDSN(connectParams{
+		Host:               "db.example.com",
+		Port:               1521,
+		Database:           "XE",
+		Username:           "scott",
+		Password:           "tiger",
+		ConnectTimeoutSecs: 120,
+	})
+	config, err := configurations.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("go-ora rejected the generated DSN: %v (dsn: %s)", err, dsn)
+	}
+	if config.SessionInfo.ConnectTimeout != 120*time.Second {
+		t.Fatalf("thin driver connect timeout = %v, want 120s; dsn: %s", config.SessionInfo.ConnectTimeout, dsn)
+	}
+}
+
+func TestBuildDSNPreservesUserConnectTimeout(t *testing.T) {
+	cases := map[string]connectParams{
+		"url params": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECTION+TIMEOUT=5",
+			ConnectTimeoutSecs: 120,
+		},
+		"connect timeout alias": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECT_TIMEOUT=6",
+			ConnectTimeoutSecs: 120,
+		},
+		"underscore alias is promoted": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECTION_TIMEOUT=7",
+			ConnectTimeoutSecs: 120,
+		},
+		"oracle url": {
+			ConnectionString:   "oracle://scott:tiger@db.example.com:1521/ORCLPDB1?CONNECTION+TIMEOUT=5",
+			ConnectTimeoutSecs: 120,
+		},
+	}
+	want := map[string]time.Duration{
+		"url params":                   5 * time.Second,
+		"connect timeout alias":        6 * time.Second,
+		"underscore alias is promoted": 7 * time.Second,
+		"oracle url":                   5 * time.Second,
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			dsn := buildDSN(params)
+			config, err := configurations.ParseConfig(dsn)
+			if err != nil {
+				t.Fatalf("go-ora rejected the generated DSN: %v (dsn: %s)", err, dsn)
+			}
+			if config.SessionInfo.ConnectTimeout != want[name] {
+				t.Fatalf("user connect timeout = %v, want %v preserved; dsn: %s", config.SessionInfo.ConnectTimeout, want[name], dsn)
 			}
 		})
 	}

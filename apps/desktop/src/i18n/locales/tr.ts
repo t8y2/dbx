@@ -3383,6 +3383,9 @@ export default withEnglishFallback({
     partnerProviders: "Premium sponsorlar",
     hualongSponsored: "2 $ ücretsiz kredi",
     hualongDescription: "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉DBX&HUALONG promosyon koduyla kayıt olun, 2$ kredi kazanın!",
+    apinebulaSponsored: "Yüklemede %10 indirim",
+    apinebulaDescription:
+      "APINebula, Galaxy Recording Bureau'nun kurumsal yapay zeka birleştirme platformudur: Claude, GPT, Gemini ve diğer tam kapasiteli modellere tek API ile, kararlı ve uygun fiyatla, liste fiyatının %60'ından başlayan fiyatlarla erişim sağlar; yüksek eşzamanlılık, resmi sözleşme, kurumsal ödeme ve fatura desteği sunar.\n🎁 Bu bağlantıdan kaydolun ve bakiye yüklerken DBX promosyon kodunu girerek %10 indirim kazanın.",
     x6aiSponsored: "%20 indirim",
     x6aiDescription:
       "x6.ai, Claude, GPT, Gemini, Grok ve Çin'in önde gelen modelleri dahil 100'den fazla modeli tek bir anahtarla bağlar; önbellek isabet oranı en az %91 olarak garanti edilir. İstemci tek tıkla indirilip giriş yapılır, yapılandırma gerekmez; üyelik ayda 5 $'dan başlar ve Alipay, Visa, Mastercard desteklenir.\n🎁 Bu bağlantıdan kaydolun, %20 ve %10 indirim kuponu kazanın. Müşteri hizmetlerine özel mesajla \"dbx\" yazın ve 1 $ alın.",
@@ -9544,6 +9547,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Yordam kaynağı",
     mcpToolGetSchemaContext: "Şema bağlamı",
     mcpToolSearchSchema: "Şema meta verilerinde ara",
+    mcpToolExplainQuery: "SQL sorgusu yürütme planını görüntüle",
     mcpToolExecuteQuery: "SQL / Mongo komutlarını çalıştır",
     mcpToolExecuteBatch: "SQL toplu işlemini çalıştır",
     mcpToolOpenSession: "Sorgu oturumu aç",

@@ -174,6 +174,23 @@ API keys use the existing encrypted password storage and follow **Save password*
 
 For CLI/MCP configurations, set `external_config.authType` to `"apiKey"` and put the encoded key in `password`; do not put the key in URL parameters or `external_config`.
 
+### SQL Server Microsoft Entra Sign-in
+
+To sign in to Azure SQL Database, Azure SQL Managed Instance or Synapse with your Microsoft Entra ID (Azure AD) account instead of a SQL login, set `authentication` in the URL parameters (or under **Parameters → authentication**):
+
+| Value | Sign-in |
+| --- | --- |
+| `ActiveDirectoryInteractive` | DBX opens your browser to sign in to Microsoft Entra, like DBeaver and other JDBC clients. No Azure CLI or app registration is needed. |
+| `ActiveDirectoryDefault` | DBX uses the account signed in to the Azure CLI or Azure Developer CLI. |
+
+The password is ignored for both. With `ActiveDirectoryInteractive`, a user name such as `name@example.com` pre-fills the browser, and the connection is refused unless you sign in as that account. Leave the user name empty to choose the account in the browser on every connection. Either way the account needs a database user (`CREATE USER [name@example.com] FROM EXTERNAL PROVIDER`).
+
+With `ActiveDirectoryInteractive`, DBX signs in as the public client app of the Microsoft JDBC driver and receives the browser redirect on a local `http://localhost` port. DBX keeps each account's tokens in memory and renews them without the browser until it exits; sign-ins without a user name are not kept. Guest users of another tenant cannot sign in this way yet.
+
+With `ActiveDirectoryDefault`, DBX asks the Azure CLI for an access token (`az account get-access-token`) and falls back to the Azure Developer CLI (`azd auth token`). Sign in once with `az login` (or `azd auth login`). DBX asks the CLI again for every new connection, so it always uses the account the CLI is signed in to at that moment. If the CLI is not on DBX's `PATH`, DBX also looks in the default install locations.
+
+Entra sign-in follows the same TLS rules as Windows authentication: the connection is always encrypted, never falls back to the legacy encryption modes and cannot be combined with `encrypt=false`. The server certificate is verified by default (`sslrootcert` and `hostNameInCertificate` apply as described below); add `trustServerCertificate=true` to accept any certificate while keeping TLS. `authentication` cannot be combined with `sqlserverAuth`, and Entra sign-in needs the default driver rather than Legacy mode. Environment service principals and managed identity are not supported yet.
+
 ### SQL Server Certificate Verification
 
 By default the native SQL Server driver encrypts when the server supports it, accepts any server certificate, and falls back to the legacy encryption modes when the encrypted handshake fails. Add `trustServerCertificate=false` to the URL parameters to verify the server certificate instead:

@@ -5109,6 +5109,9 @@ export default withEnglishFallback({
     unpinConversation: "Désépingler la conversation",
     x6aiDescription:
       "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %. Envoyez \"dbx\" en message privé au service client pour obtenir 1 $.",
+    apinebulaSponsored: "10 % de remise sur la recharge",
+    apinebulaDescription:
+      "APINebula est une plateforme d'agrégation d'IA d'entreprise de Galaxy Recording Bureau : Claude, GPT, Gemini et d'autres modèles à pleine capacité via une seule API, stable et économique, jusqu'à 60 % du tarif public, avec forte concurrence, contrat formel, paiement entreprise et facturation.\n🎁 Inscrivez-vous via ce lien et saisissez le code promo DBX lors de la recharge pour 10 % de remise.",
     x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
@@ -11406,6 +11409,7 @@ export default withEnglishFallback({
     mcpToolListRoutines: "Lister les routines",
     mcpToolGetRoutineSource: "Source de la routine",
     mcpToolGetSchemaContext: "Contexte du schéma",
+    mcpToolExplainQuery: "Afficher le plan d'exécution d'une requête SQL",
     mcpToolExecuteQuery: "Exécuter des commandes SQL / Mongo",
     mcpToolExecuteBatch: "Exécuter un lot SQL",
     mcpToolOpenSession: "Ouvrir une session de requête",

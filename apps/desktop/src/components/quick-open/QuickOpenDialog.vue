@@ -64,6 +64,8 @@ const {
   scopeConnectionIds,
   scopeActive,
   setScopeConnectionIds,
+  databaseScopes,
+  databaseScopeId,
 } = useQuickOpen({ extraItems: pluginPalette.items, category: activeCategory, enabled: computed(() => props.open) });
 const previewEditing = ref(false);
 const pinnedPreviewItem = ref<QuickOpenItem | null>(null);
@@ -170,6 +172,7 @@ const SCOPE_ALL_VALUE = "__all_connections__";
 const scopeSelection = computed<string>({
   get: () => (scopeActive.value && scopeConnectionIds.value.length === 1 ? scopeConnectionIds.value[0] : SCOPE_ALL_VALUE),
   set: (value) => {
+    if (value !== scopeSelection.value) databaseScopeId.value = "";
     setScopeConnectionIds(value === SCOPE_ALL_VALUE ? [] : [value]);
   },
 });
@@ -664,6 +667,8 @@ watch(selectedIndex, async () => {
             :preview-editing="previewEditing"
             :scope-selection="scopeSelection"
             :scope-all-value="SCOPE_ALL_VALUE"
+            :database-scopes="databaseScopes"
+            v-model:database-scope-id="databaseScopeId"
             :connections="scopeConnections"
             :connected-ids="connectionStore.connectedIds"
             @update:scope-selection="scopeSelection = $event"

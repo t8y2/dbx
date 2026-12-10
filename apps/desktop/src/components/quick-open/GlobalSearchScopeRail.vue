@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { ChevronRight, Circle, Server } from "@lucide/vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useI18n } from "vue-i18n";
+import type { QuickOpenItem } from "@/composables/useQuickOpen";
 import type { ConnectionConfig } from "@/types/database";
 
 const props = defineProps<{
@@ -10,6 +12,7 @@ const props = defineProps<{
   scopeSelection: string;
   scopeAllValue: string;
   connections: ConnectionConfig[];
+  databaseScopes: Array<Pick<QuickOpenItem, "id" | "label" | "catalog">>;
   connectedIds?: ReadonlySet<string>;
 }>();
 
@@ -19,6 +22,9 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const ALL_DATABASES = "__all_databases__";
+const databaseScopeId = defineModel<string>("databaseScopeId", { required: true });
+const displayedDatabaseScopeId = computed(() => (props.databaseScopes.some((database) => database.id === databaseScopeId.value) ? databaseScopeId.value : ALL_DATABASES));
 const quickFilters = ["kind:column", "kind:table", "kind:file", "source:remote"];
 </script>
 
@@ -33,6 +39,13 @@ const quickFilters = ["kind:column", "kind:table", "kind:file", "source:remote"]
       <SelectContent>
         <SelectItem :value="props.scopeAllValue">{{ t("quickOpen.scopeAll") }}</SelectItem>
         <SelectItem v-for="connection in props.connections" :key="connection.id" :value="connection.id">{{ connection.name }}</SelectItem>
+      </SelectContent>
+    </Select>
+    <Select v-if="!props.contentMode && props.databaseScopes.length" :model-value="displayedDatabaseScopeId" :disabled="props.previewEditing" @update:model-value="databaseScopeId = typeof $event === 'string' && $event !== ALL_DATABASES ? $event : ''">
+      <SelectTrigger class="mb-3 h-8 w-full gap-1 px-2 text-xs" :aria-label="t('common.database')"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem :value="ALL_DATABASES">{{ t("sidebar.searchAllDatabases") }}</SelectItem>
+        <SelectItem v-for="database in props.databaseScopes" :key="database.id" :value="database.id">{{ database.catalog ? `${database.catalog} / ${database.label}` : database.label }}</SelectItem>
       </SelectContent>
     </Select>
     <div class="hidden md:block">

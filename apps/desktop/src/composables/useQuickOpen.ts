@@ -346,6 +346,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const extraItems = options.extraItems;
   const searchQuery = ref("");
   const selectedIndex = ref(0);
+  const databaseScopeId = ref("");
   const remoteItems = ref<QuickOpenItem[]>([]);
   const sqlFileItems = ref<QuickOpenItem[]>([]);
   let remoteSearchGeneration = 0;
@@ -863,12 +864,24 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     });
   });
 
+  const databaseScopes = computed(() => {
+    if (quickOpenScopeIds.value.length !== 1) return [];
+    const connectionId = quickOpenScopeIds.value[0];
+    return searchableMetadataItems.value.filter((item) => item.type === "database" && item.connectionId === connectionId && item.database);
+  });
+  const databaseScope = computed(() => databaseScopes.value.find((item) => item.id === databaseScopeId.value));
+
+  function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog">): boolean {
+    const scope = databaseScope.value;
+    return !scope || (scope.connectionId === item.connectionId && scope.database === item.database && scope.catalog === item.catalog);
+  }
+
   // Update the index from reactive snapshots while reusing unchanged entries.
   // Query keystrokes only read this index; source updates rebuild changed keys.
   let previousQuickSearchIndex: QuickSearchIndex<QuickOpenItem> | undefined;
   const quickSearchIndex = computed(() => {
     const results = [...searchableMetadataItems.value, ...sqlLibraryAllItems.value, ...sqlFileItems.value, ...remoteItems.value, ...(extraItems?.value ?? [])];
-    previousQuickSearchIndex = updateQuickSearchIndex(previousQuickSearchIndex, results);
+    previousQuickSearchIndex = updateQuickSearchIndex(previousQuickSearchIndex, results.filter(matchesDatabaseScope));
     return previousQuickSearchIndex;
   });
 
@@ -1405,7 +1418,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         [...databases.values()].filter((context) => !context.catalog).map((context) => context.database),
       );
       if (defaultDatabase) addDatabase(defaultDatabase);
-      const matchingDatabases = [...databases.values()].filter(({ database }) => {
+      const matchingDatabases = [...databases.values()].filter(({ database, catalog }) => {
+        if (!matchesDatabaseScope({ connectionId: conn.id, database, catalog })) return false;
         if (!matchesQuickSearchContext({ connectionName: conn.name, database }, query)) return false;
         // Apply the database-as-schema alias before the global context budget;
         // otherwise a matching ninth database can be truncated before the
@@ -1741,19 +1755,15 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     { flush: "sync" },
   );
 
-  // Changing the connection scope re-runs the current query immediately, without retyping.
-  watch(quickOpenScopeIds, () => {
+  // Changing either scope re-runs the current query without retyping.
+  watch([quickOpenScopeIds, () => databaseScope.value?.id], () => {
     scheduleRemoteSearch(searchQuery.value);
   });
 
   const matchingItems = computed((): MatchedItem[] => {
     if (!searchQuery.value.trim()) {
       // Show live tree items, last-known offline metadata, and a limited set of recent files.
-      return [...searchableMetadataItems.value, ...sqlLibraryRecentItems.value, ...sqlFileRecentItems.value, ...(extraItems?.value ?? [])].map((item) => ({
-        ...item,
-        matchScore: Infinity,
-        matchIndices: [],
-      }));
+      return [...searchableMetadataItems.value, ...sqlLibraryRecentItems.value, ...sqlFileRecentItems.value, ...(extraItems?.value ?? [])].filter(matchesDatabaseScope).map((item) => ({ ...item, matchScore: Infinity, matchIndices: [] }));
     }
 
     const matched: MatchedItem[] = [];
@@ -1849,6 +1859,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   });
 
   const homeItems = computed<QuickOpenItem[]>(() => {
+    if (databaseScope.value) return searchableMetadataItems.value.filter(matchesDatabaseScope).slice(0, RECENT_QUICK_OPEN_LIMIT);
     const activeConnectionId = connectionStore.activeConnectionId;
     // Resolve history against the complete current file index, not its top-20
     // presentation slice. Library files may have been renamed, rebound or deleted.
@@ -1987,5 +1998,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     scopeConnectionIds: quickOpenScopeIds,
     scopeActive: computed(() => isQuickOpenScopeActive()),
     setScopeConnectionIds: setQuickOpenScopeIds,
+    databaseScopes,
+    databaseScopeId,
   };
 }

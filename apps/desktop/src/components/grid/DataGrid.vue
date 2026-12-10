@@ -364,6 +364,7 @@ import { dataGridFrameCoversRow, dataGridSelectionEdgeMask, dataGridSelectionFra
 import {
   createDataGridCellContextMenuItems,
   createDataGridColumnContextMenuItems,
+  createDataGridColumnFormatterSubmenu,
   createDataGridCompactColumnActionItems,
   createDataGridContextMenuItems,
   createDataGridFilterSubmenu,
@@ -6803,6 +6804,7 @@ const {
   closeColumnFormatter,
   handleColumnFormatterOpenChange,
   saveColumnFormatter,
+  applyQuickColumnFormatter,
   clearColumnFormatter,
   formatterDraftIsSavable,
   selectFormatterKind,
@@ -16321,6 +16323,30 @@ function highlightSubmenu(): ContextMenuItem {
   });
 }
 
+function columnFormatterContextMenuItem(): ContextMenuItem | undefined {
+  const columnIndex = contextHeaderColumnIndex.value;
+  if (columnIndex === null || !formatterKeyForColumn(columnIndex)) return undefined;
+  const active = columnFormatter(columnIndex);
+  return createDataGridColumnFormatterSubmenu({
+    label: t("grid.columnFormatter"),
+    icon: Code2,
+    clearIcon: Eraser,
+    activeKind: active?.kind,
+    canClear: !!active,
+    binaryFormats: canFormatBinaryColumn(columnIndex)
+      ? BINARY_COLUMN_FORMATS.map((kind) => ({
+          kind,
+          label: t(`grid.binaryColumnFormats.${kind}`),
+          action: () => applyQuickColumnFormatter(columnIndex, { kind }),
+        }))
+      : undefined,
+    openFormatterLabel: `${t("grid.columnFormatter")}...`,
+    clearLabel: t("grid.clearFormatter"),
+    openFormatter: () => openCompactColumnFormatter(columnIndex),
+    clear: () => clearColumnFormatter(columnIndex),
+  });
+}
+
 function buildExtractorContextItems(destination: "copy" | "export" = "copy"): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
   let separatorPending = false;
@@ -16736,6 +16762,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canDeleteColumn: canShowContextDeleteColumn ? !deleteColumnToolbarCapability.value.disabled : undefined,
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
+      formatterSubmenu: columnFormatterContextMenuItem(),
       highlightSubmenu: highlightSubmenu(),
     }),
     createDataGridCellContextMenuItems({
@@ -18162,7 +18189,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                 <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyHint") }}</div>
                               </div>
 
-                              <div v-else class="space-y-2">
+                              <div v-else-if="formatterKind === 'custom-template'" class="space-y-2">
                                 <div v-if="savedCustomFormatters.length" class="space-y-1.5">
                                   <div class="text-xs font-medium text-muted-foreground">
                                     {{ t("grid.formatterSavedCustom") }}

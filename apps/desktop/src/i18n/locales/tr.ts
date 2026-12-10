@@ -8912,6 +8912,8 @@ export default withEnglishFallback({
     customThemeNumber: "Sayı",
     customThemeComment: "Açıklama",
     customThemeTable: "Tablo",
+    customThemeSchema: "Şema",
+    customThemeAlias: "Tablo takma adı",
     customThemeOperator: "Operator",
     customThemeType: "Tür",
     customThemeBuiltin: "Yerleşik",

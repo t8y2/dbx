@@ -12027,6 +12027,8 @@ export default withEnglishFallback({
     customThemeNumber: "数字",
     customThemeComment: "注释",
     customThemeTable: "表名",
+    customThemeSchema: "Schema",
+    customThemeAlias: "表别名",
     customThemeOperator: "运算符",
     customThemeType: "类型",
     customThemeBuiltin: "内置变量",

@@ -10657,6 +10657,8 @@ export default withEnglishFallback({
     customThemeNumber: "숫자",
     customThemeComment: "주석",
     customThemeTable: "테이블",
+    customThemeSchema: "스키마",
+    customThemeAlias: "테이블 별칭",
     customThemeOperator: "연산자",
     customThemeType: "타입",
     customThemeBuiltin: "내장",

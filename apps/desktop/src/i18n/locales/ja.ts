@@ -10843,6 +10843,8 @@ export default withEnglishFallback({
     customThemeNumber: "数値",
     customThemeComment: "コメント",
     customThemeTable: "テーブル",
+    customThemeSchema: "スキーマ",
+    customThemeAlias: "テーブルエイリアス",
     customThemeOperator: "演算子",
     customThemeType: "タイプ",
     customThemeBuiltin: "組み込み",

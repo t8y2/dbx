@@ -12501,6 +12501,8 @@ export default withEnglishFallback({
     customThemeNumber: "Number",
     customThemeComment: "คอมเมนต์",
     customThemeTable: "ตาราง",
+    customThemeSchema: "Schema",
+    customThemeAlias: "Alias ตาราง",
     customThemeOperator: "Operator",
     customThemeType: "ชนิด",
     customThemeBuiltin: "ในตัว",

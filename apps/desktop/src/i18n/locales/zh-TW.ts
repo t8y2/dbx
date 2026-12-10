@@ -9559,6 +9559,8 @@ export default withEnglishFallback({
     customThemeNumber: "數字",
     customThemeComment: "註釋",
     customThemeTable: "表名",
+    customThemeSchema: "Schema",
+    customThemeAlias: "資料表別名",
     customThemeOperator: "運算符",
     customThemeType: "類型",
     customThemeBuiltin: "內置變量",

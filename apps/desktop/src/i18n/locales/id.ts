@@ -9812,6 +9812,8 @@ export default withEnglishFallback({
     customThemeNumber: "Angka",
     customThemeComment: "Komentar",
     customThemeTable: "Tabel",
+    customThemeSchema: "Skema",
+    customThemeAlias: "Alias tabel",
     customThemeOperator: "Operator",
     customThemeType: "Tipe",
     customThemeBuiltin: "Bawaan",

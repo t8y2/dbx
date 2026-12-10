@@ -18,13 +18,15 @@ import {
   type ColumnFormatterConfig,
   type DateTimeFormatterUnit,
   type ForeignKeyDisplayFilterConfig,
+  type ForeignKeyDisplayKeyPair,
 } from "@/lib/dataGrid/columnFormatter";
 import { filterModeNeedsValue, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import { isBinaryColumnFormat } from "@/lib/dataGrid/binaryCellDownload";
-import { manualReferenceColumnValidation, manualReferenceKeyColumns, reconcileManualReferenceColumn, type ManualReferenceMetadataStatus } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
-import type { ColumnInfo, DatabaseType, ForeignKeyInfo, QueryResultSourceColumnRef, ReferenceKeyInfo } from "@/types/database";
+import { findMatchingForeignKeyDisplayAssociation, manualReferenceColumnValidation, manualReferenceKeyColumns, reconcileManualReferenceColumn, type ManualReferenceMetadataStatus } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
+import { foreignKeyColumnLookupKey, foreignKeyPairForColumn, formatForeignKeyTargetLabel, type ForeignKeyAssociation, type ForeignKeyIdentifierMatchOptions } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import type { ColumnInfo, DatabaseType, QueryResultSourceColumnRef, ReferenceKeyInfo } from "@/types/database";
 import { useSettingsStore } from "@/stores/settingsStore";
 
 dayjs.extend(utc);
@@ -65,12 +67,16 @@ export interface DataGridColumnFormatterOptions {
   resolvedDatabaseType: ComputedRef<DatabaseType | undefined>;
   resolvedConnectionUrlParams: ComputedRef<string | undefined>;
   tableColumnForGridColumn: (columnIndex: number) => ColumnInfo | undefined;
-  foreignKeyForColumn: (columnIndex: number) => ForeignKeyInfo | undefined;
+  foreignKeyAssociationsForColumn: (columnIndex: number) => ForeignKeyAssociation[];
+  sourceColumnNameForColumn?: (columnIndex: number) => string | undefined;
+  sourceColumnsForColumn?: (columnIndex: number) => string[];
+  databaseTreeHierarchy?: ComputedRef<boolean>;
+  identifierOptions?: () => ForeignKeyIdentifierMatchOptions | undefined;
   fetchForeignKeys: () => Promise<void>;
   displayRowRefs: ComputedRef<readonly unknown[]>;
   displayItemAt: (rowIndex: number) => { data: CellValue[] } | undefined;
   shouldIgnoreHeaderPanelClose: (columnIndex: number, openColumn: number | null) => boolean;
-  formatForeignKeyCellDisplay: (value: CellValue, columnIndex: number) => string;
+  formatForeignKeyCellDisplay: (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
   toast?: (message: string, duration?: number) => void;
 }
 
@@ -101,6 +107,9 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   const formatterForeignKeyRefColumn = ref("");
   const formatterForeignKeyDisplayColumn = ref("");
   const formatterForeignKeyManual = ref(false);
+  const formatterForeignKeyAssociations = ref<ForeignKeyAssociation[]>([]);
+  const formatterForeignKeyAssociationIndex = ref(0);
+  const formatterForeignKeyExtraPairs = ref<ForeignKeyDisplayKeyPair[]>([]);
   const formatterForeignKeySchemas = ref<string[]>([]);
   const formatterForeignKeyTables = ref<string[]>([]);
   const formatterForeignKeyColumns = ref<ColumnInfo[]>([]);
@@ -120,6 +129,67 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   let formatterForeignKeyColumnsRequest = 0;
   let formatterForeignKeyTargetRequest = 0;
 
+  function currentOpenSourceColumnName(columnIndex = formatterOpenColumn.value): string {
+    if (columnIndex === null || columnIndex < 0) return "";
+    return options.sourceColumnNameForColumn?.(columnIndex) || props.queryDisplaySourceColumns?.[columnIndex]?.sourceColumn || props.sourceColumns?.[columnIndex] || props.result.columns[columnIndex] || "";
+  }
+
+  const formatterForeignKeySelectedAssociation = computed<ForeignKeyAssociation | undefined>(() => formatterForeignKeyAssociations.value[formatterForeignKeyAssociationIndex.value]);
+  const formatterForeignKeyAutoPairs = computed<ForeignKeyDisplayKeyPair[]>(() => {
+    const association = formatterForeignKeySelectedAssociation.value;
+    if (!association) return [];
+    return association.columnPairs.map((pair) => ({ sourceColumn: pair.column, refColumn: pair.ref_column }));
+  });
+  const formatterForeignKeyTargetLabel = computed(() => {
+    const association = formatterForeignKeySelectedAssociation.value;
+    const currentSchema = props.tableMeta?.schema || props.schema;
+    if (association) {
+      return formatForeignKeyTargetLabel(association, currentSchema, options.identifierOptions?.());
+    }
+    const schemaPrefix = formatterForeignKeyRefSchema.value ? `${formatterForeignKeyRefSchema.value}.` : "";
+    return `${schemaPrefix}${formatterForeignKeyRefTable.value}.${formatterForeignKeyRefColumn.value}`;
+  });
+  const formatterForeignKeyAssociationOptions = computed(() => {
+    const currentSchema = props.tableMeta?.schema || props.schema;
+    const idOpts = options.identifierOptions?.();
+    return formatterForeignKeyAssociations.value.map((association, index) => ({
+      value: String(index),
+      label: formatForeignKeyTargetLabel(association, currentSchema, idOpts) + (association.virtual ? ` (${t("grid.virtualForeignKeyBadge")})` : ""),
+    }));
+  });
+  const formatterForeignKeyAvailableSourceColumns = computed(() => {
+    const columnIndex = formatterOpenColumn.value;
+    if (columnIndex === null || columnIndex < 0) return [];
+    const idOpts = options.identifierOptions?.();
+    const currentKey = foreignKeyColumnLookupKey(currentOpenSourceColumnName(columnIndex), idOpts);
+    const all = options.sourceColumnsForColumn?.(columnIndex) ?? props.result.columns.filter(Boolean);
+    return all.filter((col) => foreignKeyColumnLookupKey(col, idOpts) !== currentKey);
+  });
+  const formatterForeignKeyExtraRefColumns = computed(() => formatterForeignKeyExtraPairs.value.map((pair) => pair.refColumn.trim()).filter(Boolean));
+  const formatterForeignKeyManualHasDuplicatePairs = computed(() => {
+    if (!formatterForeignKeyManual.value || formatterForeignKeyExtraPairs.value.length === 0) return false;
+    const idOpts = options.identifierOptions?.();
+    const seenSource = new Set<string>();
+    const currentSourceKey = foreignKeyColumnLookupKey(currentOpenSourceColumnName(), idOpts);
+    if (currentSourceKey) seenSource.add(currentSourceKey);
+    const seenRef = new Set<string>();
+    if (formatterForeignKeyRefColumn.value.trim()) seenRef.add(formatterForeignKeyRefColumn.value.trim());
+    for (const pair of formatterForeignKeyExtraPairs.value) {
+      const sourceKey = foreignKeyColumnLookupKey(pair.sourceColumn, idOpts);
+      if (sourceKey) {
+        if (seenSource.has(sourceKey)) return true;
+        seenSource.add(sourceKey);
+      }
+      const refCol = pair.refColumn.trim();
+      if (refCol) {
+        if (seenRef.has(refCol)) return true;
+        seenRef.add(refCol);
+      }
+    }
+    return false;
+  });
+  const formatterForeignKeyManualPairsComplete = computed(() => formatterForeignKeyExtraPairs.value.every((pair) => !!pair.sourceColumn.trim() && !!pair.refColumn.trim()));
+
   const formatterForeignKeyReferenceFilter = computed<ForeignKeyDisplayFilterConfig | undefined>(() =>
     formatterForeignKeyFilterEnabled.value
       ? {
@@ -130,8 +200,12 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
         }
       : undefined,
   );
-  const formatterForeignKeyReferenceColumns = computed(() => (formatterForeignKeyManual.value ? manualReferenceKeyColumns(formatterForeignKeyColumns.value, formatterForeignKeyReferenceKeys.value, formatterForeignKeyReferenceFilter.value) : formatterForeignKeyColumns.value));
-  const formatterForeignKeyReferenceValidation = computed(() => manualReferenceColumnValidation(formatterForeignKeyColumns.value, formatterForeignKeyReferenceKeys.value, formatterForeignKeyRefColumn.value, formatterForeignKeyReferenceMetadataStatus.value, formatterForeignKeyReferenceFilter.value));
+  const formatterForeignKeyReferenceColumns = computed(() =>
+    formatterForeignKeyManual.value ? manualReferenceKeyColumns(formatterForeignKeyColumns.value, formatterForeignKeyReferenceKeys.value, formatterForeignKeyReferenceFilter.value, formatterForeignKeyExtraRefColumns.value) : formatterForeignKeyColumns.value,
+  );
+  const formatterForeignKeyReferenceValidation = computed(() =>
+    manualReferenceColumnValidation(formatterForeignKeyColumns.value, formatterForeignKeyReferenceKeys.value, formatterForeignKeyRefColumn.value, formatterForeignKeyReferenceMetadataStatus.value, formatterForeignKeyReferenceFilter.value, formatterForeignKeyExtraRefColumns.value),
+  );
   const savedCustomFormatters = computed(() => Object.values(settingsStore.editorSettings.customColumnFormatters).sort((left, right) => left.name.localeCompare(right.name)));
 
   // Every header, cell format and menu asks for a column's keys several times per render, and building them
@@ -209,12 +283,15 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     }
     if (formatterKind.value === "custom-template") return { kind: "custom-template", template: formatterCustomTemplate.value.trim() || "${value}" };
     if (formatterKind.value === "foreign-key-display") {
+      const keyPairs: ForeignKeyDisplayKeyPair[] = formatterForeignKeyManual.value
+        ? [{ sourceColumn: currentOpenSourceColumnName(), refColumn: formatterForeignKeyRefColumn.value }, ...formatterForeignKeyExtraPairs.value.map((pair) => ({ sourceColumn: pair.sourceColumn, refColumn: pair.refColumn }))]
+        : formatterForeignKeyAutoPairs.value.map((pair) => ({ ...pair }));
       return {
         kind: "foreign-key-display",
         referenceMode: formatterForeignKeyManual.value ? "manual" : "foreign-key",
         refSchema: formatterForeignKeyRefSchema.value || undefined,
         refTable: formatterForeignKeyRefTable.value,
-        refColumn: formatterForeignKeyRefColumn.value,
+        keyPairs,
         displayColumn: formatterForeignKeyDisplayColumn.value,
         filter: formatterForeignKeyFilterEnabled.value
           ? {
@@ -229,8 +306,11 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     return { kind: "datetime", unit: formatterDateUnit.value, pattern: formatterDatetimePattern.value, timezone: formatterDateTimezone.value };
   }
 
-  function loadFormatterDraft(formatter: ColumnFormatterConfig | undefined) {
+  function loadFormatterDraft(formatter: ColumnFormatterConfig | undefined, columnIndex?: number) {
     formatterForeignKeyManual.value = false;
+    formatterForeignKeyAssociations.value = [];
+    formatterForeignKeyAssociationIndex.value = 0;
+    formatterForeignKeyExtraPairs.value = [];
     formatterForeignKeyRefSchema.value = "";
     formatterForeignKeyRefTable.value = "";
     formatterForeignKeyRefColumn.value = "";
@@ -280,7 +360,11 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
       formatterForeignKeyManual.value = draft.referenceMode === "manual";
       formatterForeignKeyRefSchema.value = draft.refSchema ?? "";
       formatterForeignKeyRefTable.value = draft.refTable;
-      formatterForeignKeyRefColumn.value = draft.refColumn;
+      const idOpts = options.identifierOptions?.();
+      const sourceColKey = foreignKeyColumnLookupKey(currentOpenSourceColumnName(columnIndex ?? null), idOpts);
+      const primaryPair = (sourceColKey ? draft.keyPairs.find((pair) => foreignKeyColumnLookupKey(pair.sourceColumn, idOpts) === sourceColKey) : undefined) ?? draft.keyPairs[0];
+      formatterForeignKeyRefColumn.value = primaryPair?.refColumn ?? "";
+      formatterForeignKeyExtraPairs.value = draft.referenceMode === "manual" ? draft.keyPairs.filter((pair) => pair !== primaryPair).map((pair) => ({ ...pair })) : [];
       formatterForeignKeyDisplayColumn.value = draft.displayColumn;
       formatterForeignKeyFilterEnabled.value = !!draft.filter;
       formatterForeignKeyFilterColumn.value = draft.filter?.column ?? "";
@@ -304,11 +388,13 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     if (!props.connectionId || !formatterForeignKeyRefTable.value) return;
     formatterForeignKeyColumnsLoading.value = true;
     try {
+      const isDbTree = options.databaseTreeHierarchy?.value === true;
+      const targetDatabase = isDbTree && formatterForeignKeyRefSchema.value ? formatterForeignKeyRefSchema.value : props.database || "";
       const schema = formatterForeignKeyRefSchema.value || props.tableMeta?.schema || props.schema || props.database || "";
       const manual = formatterForeignKeyManual.value;
       const [columnsResult, referenceKeysResult] = await Promise.allSettled([
-        api.getColumns(props.connectionId, props.database || "", schema, formatterForeignKeyRefTable.value, props.tableMeta?.catalog),
-        manual ? api.listReferenceKeys(props.connectionId, props.database || "", schema, formatterForeignKeyRefTable.value, props.tableMeta?.catalog) : Promise.resolve([] as ReferenceKeyInfo[]),
+        api.getColumns(props.connectionId, targetDatabase, schema, formatterForeignKeyRefTable.value, props.tableMeta?.catalog),
+        manual ? api.listReferenceKeys(props.connectionId, targetDatabase, schema, formatterForeignKeyRefTable.value, props.tableMeta?.catalog) : Promise.resolve([] as ReferenceKeyInfo[]),
       ]);
       if (request !== formatterForeignKeyColumnsRequest || formatterOpenColumn.value !== columnIndex) return;
       if (columnsResult.status === "rejected") throw columnsResult.reason;
@@ -321,15 +407,17 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
         formatterForeignKeyReferenceKeys.value = referenceKeysResult.status === "fulfilled" ? referenceKeysResult.value : [];
         formatterForeignKeyReferenceMetadataStatus.value = "available";
       }
-      const referenceColumns = manualReferenceKeyColumns(columns, formatterForeignKeyReferenceKeys.value, formatterForeignKeyReferenceFilter.value);
-      const foreignKey = options.foreignKeyForColumn(columnIndex);
+      const referenceColumns = manualReferenceKeyColumns(columns, formatterForeignKeyReferenceKeys.value, formatterForeignKeyReferenceFilter.value, formatterForeignKeyExtraRefColumns.value);
+      const selectedAssociation = formatterForeignKeySelectedAssociation.value;
+      const primaryFk = selectedAssociation ? foreignKeyPairForColumn(selectedAssociation, currentOpenSourceColumnName(columnIndex), options.identifierOptions?.()) : undefined;
       if (manual) {
         formatterForeignKeyRefColumn.value = reconcileManualReferenceColumn(formatterForeignKeyRefColumn.value, referenceColumns, formatterForeignKeyReferenceMetadataStatus.value);
       } else if (!formatterForeignKeyRefColumn.value || !columns.some((column) => column.name === formatterForeignKeyRefColumn.value)) {
-        formatterForeignKeyRefColumn.value = foreignKey?.ref_column ?? "";
+        formatterForeignKeyRefColumn.value = primaryFk?.ref_column ?? "";
       }
       if (!formatterForeignKeyDisplayColumn.value || !columns.some((column) => column.name === formatterForeignKeyDisplayColumn.value)) {
-        formatterForeignKeyDisplayColumn.value = columns.find((column) => column.name !== formatterForeignKeyRefColumn.value)?.name ?? columns[0]?.name ?? "";
+        const excludedRefColumns = new Set(selectedAssociation ? selectedAssociation.columnPairs.map((pair) => pair.ref_column) : [formatterForeignKeyRefColumn.value]);
+        formatterForeignKeyDisplayColumn.value = columns.find((column) => !excludedRefColumns.has(column.name))?.name ?? columns[0]?.name ?? "";
       }
       if (formatterForeignKeyFilterEnabled.value && !columns.some((column) => column.name === formatterForeignKeyFilterColumn.value)) formatterForeignKeyFilterColumn.value = "";
     } catch (error: any) {
@@ -385,6 +473,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     formatterForeignKeyRefSchema.value = value;
     formatterForeignKeyRefTable.value = "";
     formatterForeignKeyRefColumn.value = "";
+    formatterForeignKeyExtraPairs.value = [];
     formatterForeignKeyDisplayColumn.value = "";
     formatterForeignKeyFilterColumn.value = "";
     formatterForeignKeyColumns.value = [];
@@ -398,12 +487,57 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     formatterForeignKeyTargetRequest += 1;
     formatterForeignKeyRefTable.value = value;
     formatterForeignKeyRefColumn.value = "";
+    formatterForeignKeyExtraPairs.value = [];
     formatterForeignKeyDisplayColumn.value = "";
     formatterForeignKeyFilterColumn.value = "";
     formatterForeignKeyReferenceKeys.value = [];
     formatterForeignKeyReferenceMetadataStatus.value = "loading";
     formatterForeignKeyReferenceMetadataError.value = "";
     void loadFormatterForeignKeyColumns(columnIndex);
+  }
+
+  function applySelectedForeignKeyAssociation(association: ForeignKeyAssociation, columnIndex: number) {
+    const primaryPair = foreignKeyPairForColumn(association, currentOpenSourceColumnName(columnIndex), options.identifierOptions?.());
+    formatterForeignKeyRefSchema.value = primaryPair.ref_schema || props.tableMeta?.schema || props.schema || "";
+    formatterForeignKeyRefTable.value = primaryPair.ref_table;
+    formatterForeignKeyRefColumn.value = primaryPair.ref_column;
+  }
+
+  function selectFormatterForeignKeyAssociation(value: string, columnIndex: number) {
+    const index = Number(value);
+    if (!Number.isInteger(index) || index < 0 || index >= formatterForeignKeyAssociations.value.length) return;
+    formatterForeignKeyAssociationIndex.value = index;
+    const association = formatterForeignKeyAssociations.value[index]!;
+    formatterForeignKeyDisplayColumn.value = "";
+    applySelectedForeignKeyAssociation(association, columnIndex);
+    void loadFormatterForeignKeyColumns(columnIndex);
+  }
+
+  function addFormatterForeignKeyExtraPair() {
+    const idOpts = options.identifierOptions?.();
+    const usedSource = new Set<string>([foreignKeyColumnLookupKey(currentOpenSourceColumnName(), idOpts), ...formatterForeignKeyExtraPairs.value.map((pair) => foreignKeyColumnLookupKey(pair.sourceColumn, idOpts))].filter(Boolean));
+    const usedRef = new Set<string>([formatterForeignKeyRefColumn.value.trim(), ...formatterForeignKeyExtraRefColumns.value].filter(Boolean));
+    const nextSource = formatterForeignKeyAvailableSourceColumns.value.find((col) => !usedSource.has(foreignKeyColumnLookupKey(col, idOpts))) ?? "";
+    const nextSourceKey = foreignKeyColumnLookupKey(nextSource, idOpts);
+    const matchingRef = nextSourceKey ? formatterForeignKeyColumns.value.find((col) => !usedRef.has(col.name) && foreignKeyColumnLookupKey(col.name, idOpts) === nextSourceKey)?.name : undefined;
+    formatterForeignKeyExtraPairs.value.push({
+      sourceColumn: nextSource,
+      refColumn: matchingRef ?? "",
+    });
+  }
+
+  function removeFormatterForeignKeyExtraPair(index: number) {
+    formatterForeignKeyExtraPairs.value.splice(index, 1);
+  }
+
+  function updateFormatterForeignKeyExtraPairSource(index: number, value: string) {
+    const pair = formatterForeignKeyExtraPairs.value[index];
+    if (pair) pair.sourceColumn = value;
+  }
+
+  function updateFormatterForeignKeyExtraPairRef(index: number, value: string) {
+    const pair = formatterForeignKeyExtraPairs.value[index];
+    if (pair) pair.refColumn = value;
   }
 
   function selectFormatterForeignKeyFilterMode(value: DataGridContextFilterMode) {
@@ -414,18 +548,20 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
 
   async function openColumnFormatter(columnIndex: number) {
     const savedFormatter = savedColumnFormatter(columnIndex);
-    loadFormatterDraft(savedFormatter);
+    loadFormatterDraft(savedFormatter, columnIndex);
     formatterOpenColumn.value = columnIndex;
     await options.fetchForeignKeys();
-    const foreignKey = options.foreignKeyForColumn(columnIndex);
+    const associations = options.foreignKeyAssociationsForColumn(columnIndex);
+    formatterForeignKeyAssociations.value = associations;
     if (savedFormatter?.kind === "foreign-key-display" && savedFormatter.referenceMode === "manual") {
       formatterForeignKeyManual.value = true;
       await loadFormatterManualReferenceOptions(columnIndex);
-    } else if (foreignKey) {
+    } else if (associations.length > 0) {
       formatterForeignKeyManual.value = false;
-      formatterForeignKeyRefSchema.value = foreignKey.ref_schema || props.tableMeta?.schema || props.schema || "";
-      formatterForeignKeyRefTable.value = foreignKey.ref_table;
-      formatterForeignKeyRefColumn.value = foreignKey.ref_column;
+      const matched = savedFormatter?.kind === "foreign-key-display" ? findMatchingForeignKeyDisplayAssociation(savedFormatter, associations, props.tableMeta?.schema || props.schema, options.identifierOptions?.()) : undefined;
+      const matchedIndex = matched ? associations.indexOf(matched) : 0;
+      formatterForeignKeyAssociationIndex.value = matchedIndex >= 0 ? matchedIndex : 0;
+      applySelectedForeignKeyAssociation(associations[formatterForeignKeyAssociationIndex.value]!, columnIndex);
       await loadFormatterForeignKeyColumns(columnIndex);
     }
   }
@@ -471,24 +607,27 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
 
   function formatterDraftIsSavable(): boolean {
     const formatter = normalizeColumnFormatter(currentFormatterDraft());
-    if (!formatter || formatter.kind !== "foreign-key-display" || formatter.referenceMode !== "manual") return !!formatter;
-    return formatterForeignKeyReferenceValidation.value === "valid";
+    if (!formatter || formatter.kind !== "foreign-key-display") return !!formatter;
+    if (formatter.referenceMode !== "manual") return true;
+    return formatterForeignKeyReferenceValidation.value === "valid" && formatterForeignKeyManualPairsComplete.value && !formatterForeignKeyManualHasDuplicatePairs.value;
   }
 
   function selectFormatterKind(value: FormatterDraftKind, columnIndex: number) {
     formatterKind.value = value;
     if (value !== "foreign-key-display") return;
-    const foreignKey = options.foreignKeyForColumn(columnIndex);
-    formatterForeignKeyManual.value = !foreignKey;
-    if (foreignKey) {
-      formatterForeignKeyRefSchema.value = foreignKey.ref_schema || props.tableMeta?.schema || props.schema || "";
-      formatterForeignKeyRefTable.value = foreignKey.ref_table;
-      formatterForeignKeyRefColumn.value = foreignKey.ref_column;
+    const associations = options.foreignKeyAssociationsForColumn(columnIndex);
+    formatterForeignKeyAssociations.value = associations;
+    formatterForeignKeyManual.value = associations.length === 0;
+    if (associations.length > 0) {
+      formatterForeignKeyAssociationIndex.value = 0;
+      formatterForeignKeyExtraPairs.value = [];
+      applySelectedForeignKeyAssociation(associations[0]!, columnIndex);
       void loadFormatterForeignKeyColumns(columnIndex);
     } else {
       formatterForeignKeyRefSchema.value = formatterForeignKeyDefaultSchema();
       formatterForeignKeyRefTable.value = "";
       formatterForeignKeyRefColumn.value = "";
+      formatterForeignKeyExtraPairs.value = [];
       formatterForeignKeyDisplayColumn.value = "";
       formatterForeignKeyFilterEnabled.value = false;
       void loadFormatterManualReferenceOptions(columnIndex);
@@ -544,7 +683,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
       return {
         index: index + 1,
         raw: displayCellValue(value),
-        formatted: formatter?.kind === "foreign-key-display" ? options.formatForeignKeyCellDisplay(value, columnIndex) : applyColumnFormatter(value, formatter),
+        formatted: formatter?.kind === "foreign-key-display" ? options.formatForeignKeyCellDisplay(value, columnIndex, item?.data) : applyColumnFormatter(value, formatter),
       };
     });
   }
@@ -573,6 +712,14 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     formatterForeignKeyRefColumn,
     formatterForeignKeyDisplayColumn,
     formatterForeignKeyManual,
+    formatterForeignKeyAssociations,
+    formatterForeignKeyAssociationIndex,
+    formatterForeignKeyAssociationOptions,
+    formatterForeignKeyAutoPairs,
+    formatterForeignKeyTargetLabel,
+    formatterForeignKeyExtraPairs,
+    formatterForeignKeyAvailableSourceColumns,
+    formatterForeignKeyManualHasDuplicatePairs,
     formatterForeignKeySchemas,
     formatterForeignKeyTables,
     formatterForeignKeyColumns,
@@ -611,6 +758,11 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     selectFormatterKind,
     selectFormatterForeignKeySchema,
     selectFormatterForeignKeyTable,
+    selectFormatterForeignKeyAssociation,
+    addFormatterForeignKeyExtraPair,
+    removeFormatterForeignKeyExtraPair,
+    updateFormatterForeignKeyExtraPairSource,
+    updateFormatterForeignKeyExtraPairRef,
     selectFormatterForeignKeyFilterMode,
     selectCustomFormatter,
     requestDeleteCustomFormatter,

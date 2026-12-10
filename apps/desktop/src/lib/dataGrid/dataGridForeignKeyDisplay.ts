@@ -1,16 +1,23 @@
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import type { ColumnFormatterConfig, ForeignKeyDisplayFilterConfig } from "@/lib/dataGrid/columnFormatter";
 import { isNumericColumnType } from "@/lib/dataGrid/dataGridColumnType";
-import type { ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
-import type { ColumnInfo, ForeignKeyInfo, QueryResult, ReferenceKeyInfo } from "@/types/database";
+import { foreignKeyColumnLookupKey, type ForeignKeyAssociation, type ForeignKeyIdentifierMatchOptions } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import type { ColumnInfo, QueryResult, ReferenceKeyInfo } from "@/types/database";
 
 export type ForeignKeyDisplayConfig = Extract<ColumnFormatterConfig, { kind: "foreign-key-display" }>;
 
 export const FOREIGN_KEY_DISPLAY_BATCH_SIZE = 500;
+export const FOREIGN_KEY_DISPLAY_COMPOSITE_BATCH_SIZE = 200;
+export const FOREIGN_KEY_DISPLAY_COMPOSITE_MAX_GROUPS = 50;
 export const FOREIGN_KEY_DISPLAY_MAX_VALUES = 2000;
 export const FOREIGN_KEY_DISPLAY_REQUEST_CONCURRENCY = 2;
 export const FOREIGN_KEY_DISPLAY_REQUEST_CACHE_TTL_MS = 30_000;
 export const FOREIGN_KEY_DISPLAY_REQUEST_CACHE_MAX_ENTRIES = 128;
+
+export interface ForeignKeyDisplayQueryGroup {
+  prefixValues: CellValue[];
+  lastValues: CellValue[];
+}
 
 export interface ForeignKeyDisplayRequestCoordinatorOptions {
   concurrency?: number;
@@ -151,47 +158,68 @@ export function createForeignKeyDisplayRequestCoordinator(options: ForeignKeyDis
   };
 }
 
-export function singleColumnForeignKey(association: ForeignKeyAssociation | null | undefined): ForeignKeyInfo | undefined {
-  return association?.columnPairs.length === 1 ? association.foreignKey : undefined;
-}
-
-export function foreignKeyDisplayConfigMatches(config: ForeignKeyDisplayConfig, foreignKey: ForeignKeyInfo, currentSchema?: string): boolean {
+export function foreignKeyDisplayAssociationMatches(config: ForeignKeyDisplayConfig, association: ForeignKeyAssociation, currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): boolean {
+  const fk = association.foreignKey;
   const expectedSchema = config.refSchema || currentSchema || "";
-  const actualSchema = foreignKey.ref_schema || currentSchema || "";
-  return config.refTable.toLowerCase() === foreignKey.ref_table.toLowerCase() && config.refColumn.toLowerCase() === foreignKey.ref_column.toLowerCase() && expectedSchema.toLowerCase() === actualSchema.toLowerCase();
+  const actualSchema = fk.ref_schema || currentSchema || "";
+  if (foreignKeyColumnLookupKey(expectedSchema, identifierOptions) !== foreignKeyColumnLookupKey(actualSchema, identifierOptions)) return false;
+  if (foreignKeyColumnLookupKey(config.refTable, identifierOptions) !== foreignKeyColumnLookupKey(fk.ref_table, identifierOptions)) return false;
+  if (association.columnPairs.length !== config.keyPairs.length) return false;
+  const expectedPairs = config.keyPairs.map((pair) => `${foreignKeyColumnLookupKey(pair.sourceColumn, identifierOptions)}\u0000${foreignKeyColumnLookupKey(pair.refColumn, identifierOptions)}`).sort();
+  const actualPairs = association.columnPairs.map((pair) => `${foreignKeyColumnLookupKey(pair.column, identifierOptions)}\u0000${foreignKeyColumnLookupKey(pair.ref_column, identifierOptions)}`).sort();
+  return expectedPairs.every((pair, index) => pair === actualPairs[index]);
 }
 
-export function foreignKeyDisplayConfigIsUsable(config: ForeignKeyDisplayConfig, foreignKey: ForeignKeyInfo | undefined, currentSchema?: string): boolean {
+export function findMatchingForeignKeyDisplayAssociation(config: ForeignKeyDisplayConfig, associations: readonly ForeignKeyAssociation[], currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): ForeignKeyAssociation | undefined {
+  return associations.find((association) => foreignKeyDisplayAssociationMatches(config, association, currentSchema, identifierOptions));
+}
+
+export function foreignKeyDisplayConfigIsUsable(config: ForeignKeyDisplayConfig, associations: readonly ForeignKeyAssociation[], currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): boolean {
   if (config.referenceMode === "manual") return true;
-  return !!foreignKey && foreignKeyDisplayConfigMatches(config, foreignKey, currentSchema);
+  return associations.some((association) => foreignKeyDisplayAssociationMatches(config, association, currentSchema, identifierOptions));
 }
 
 export type ManualReferenceMetadataStatus = "loading" | "available" | "unavailable";
 export type ManualReferenceColumnValidation = "pending" | "valid" | "invalid" | "unavailable";
 
-export function manualReferenceKeySupportsColumn(referenceKeys: readonly ReferenceKeyInfo[], columnName: string, filter?: ForeignKeyDisplayFilterConfig): boolean {
-  if (!columnName) return false;
-  return referenceKeys.some((key) => {
-    if (!key.columns.includes(columnName)) return false;
-    if (key.columns.length === 1) return true;
-    if (key.columns.length !== 2 || filter?.mode !== "equals" || !filter.value?.trim()) return false;
-    const otherColumn = key.columns.find((column) => column !== columnName);
-    return !!otherColumn && filter.column === otherColumn;
-  });
+export function manualReferenceKeySupportsColumns(referenceKeys: readonly ReferenceKeyInfo[], refColumns: readonly string[], filter?: ForeignKeyDisplayFilterConfig): boolean {
+  if (refColumns.length === 0) return false;
+  const trimmed = refColumns.map((column) => column.trim());
+  if (trimmed.some((column) => !column)) return false;
+  const bound = new Set(trimmed);
+  if (bound.size !== trimmed.length) return false;
+  if (filter?.mode === "equals" && filter.value?.trim() && filter.column.trim()) {
+    bound.add(filter.column.trim());
+  }
+  const primaryColumn = trimmed[0]!;
+  return referenceKeys.some((key) => key.columns.length > 0 && key.columns.includes(primaryColumn) && key.columns.every((column) => bound.has(column)));
 }
 
-export function manualReferenceKeyColumns(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], filter?: ForeignKeyDisplayFilterConfig): ColumnInfo[] {
-  return columns.filter((column) => manualReferenceKeySupportsColumn(referenceKeys, column.name, filter));
+export function manualReferenceKeyColumns(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], filter?: ForeignKeyDisplayFilterConfig, extraRefColumns?: readonly string[]): ColumnInfo[] {
+  const extras = (extraRefColumns ?? []).map((column) => column.trim()).filter(Boolean);
+  return columns.filter((column) => manualReferenceKeySupportsColumns(referenceKeys, [column.name, ...extras], filter));
 }
 
-export function manualReferenceKeyColumnIsUnique(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], columnName: string, filter?: ForeignKeyDisplayFilterConfig): boolean {
-  return !!columns.some((column) => column.name === columnName) && manualReferenceKeySupportsColumn(referenceKeys, columnName, filter);
+export function manualReferenceKeyColumnIsUnique(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], columnName: string, filter?: ForeignKeyDisplayFilterConfig, extraRefColumns?: readonly string[]): boolean {
+  const extras = (extraRefColumns ?? []).map((column) => column.trim());
+  if (!columnName.trim() || extras.some((column) => !column)) return false;
+  const allRefColumns = [columnName, ...extras];
+  const columnNames = new Set(columns.map((column) => column.name));
+  if (allRefColumns.some((column) => !columnNames.has(column))) return false;
+  return manualReferenceKeySupportsColumns(referenceKeys, allRefColumns, filter);
 }
 
-export function manualReferenceColumnValidation(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], columnName: string, metadataStatus: ManualReferenceMetadataStatus, filter?: ForeignKeyDisplayFilterConfig): ManualReferenceColumnValidation {
+export function manualReferenceColumnValidation(
+  columns: readonly ColumnInfo[],
+  referenceKeys: readonly ReferenceKeyInfo[],
+  columnName: string,
+  metadataStatus: ManualReferenceMetadataStatus,
+  filter?: ForeignKeyDisplayFilterConfig,
+  extraRefColumns?: readonly string[],
+): ManualReferenceColumnValidation {
   if (metadataStatus === "loading") return "pending";
   if (metadataStatus === "unavailable") return "unavailable";
-  return manualReferenceKeyColumnIsUnique(columns, referenceKeys, columnName, filter) ? "valid" : "invalid";
+  return manualReferenceKeyColumnIsUnique(columns, referenceKeys, columnName, filter, extraRefColumns) ? "valid" : "invalid";
 }
 
 export function reconcileManualReferenceColumn(currentColumn: string, referenceColumns: readonly ColumnInfo[], metadataStatus: ManualReferenceMetadataStatus): string {
@@ -225,39 +253,115 @@ export function foreignKeyDisplayValueKey(value: CellValue | undefined, keyDataT
   return `${typeof value}\u0000${String(value)}`;
 }
 
-export function foreignKeyDisplayLookupRequestKey(options: { connectionId: string; database?: string; catalog?: string; schema?: string; table: string; refColumn: string; displayColumn: string; keyDataType?: string; filter?: ForeignKeyDisplayFilterConfig; values: readonly CellValue[] }): string {
-  const valueKeys = options.values.map((value) => foreignKeyDisplayValueKey(value, options.keyDataType) ?? "").sort();
-  return JSON.stringify(["lookup", options.connectionId, options.database ?? "", options.catalog ?? "", options.schema ?? "", options.table, options.refColumn, options.displayColumn, options.keyDataType ?? "", options.filter ?? null, valueKeys]);
+export function foreignKeyDisplayTupleKey(values: readonly (CellValue | undefined)[], keyDataTypes?: readonly (string | undefined)[]): string | undefined {
+  if (values.length === 0) return undefined;
+  if (values.length === 1) return foreignKeyDisplayValueKey(values[0], keyDataTypes?.[0]);
+  const parts: string[] = [];
+  for (let index = 0; index < values.length; index += 1) {
+    const part = foreignKeyDisplayValueKey(values[index], keyDataTypes?.[index]);
+    if (!part) return undefined;
+    parts.push(part);
+  }
+  return JSON.stringify(parts);
 }
 
-export function collectForeignKeyDisplayValues(rows: QueryResult["rows"], columnIndex: number, keyDataType?: string, maxValues = FOREIGN_KEY_DISPLAY_MAX_VALUES): CellValue[] {
-  const values: CellValue[] = [];
+export function foreignKeyDisplayLookupRequestKey(options: {
+  connectionId: string;
+  database?: string;
+  catalog?: string;
+  schema?: string;
+  table: string;
+  refColumns: readonly string[];
+  displayColumn: string;
+  keyDataTypes?: readonly (string | undefined)[];
+  filter?: ForeignKeyDisplayFilterConfig;
+  tuples: readonly (readonly CellValue[])[];
+}): string {
+  const tupleKeys = options.tuples.map((tuple) => foreignKeyDisplayTupleKey(tuple, options.keyDataTypes) ?? "").sort();
+  return JSON.stringify(["lookup", options.connectionId, options.database ?? "", options.catalog ?? "", options.schema ?? "", options.table, options.refColumns, options.displayColumn, options.keyDataTypes ?? [], options.filter ?? null, tupleKeys]);
+}
+
+export function collectForeignKeyDisplayTuples(rows: QueryResult["rows"], columnIndexes: readonly number[], keyDataTypes?: readonly (string | undefined)[], maxValues = FOREIGN_KEY_DISPLAY_MAX_VALUES): CellValue[][] {
+  if (columnIndexes.length === 0 || columnIndexes.some((index) => index < 0)) return [];
+  const tuples: CellValue[][] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    const value = row[columnIndex] as CellValue | undefined;
-    const key = foreignKeyDisplayValueKey(value, keyDataType);
+    const tuple = columnIndexes.map((columnIndex) => row[columnIndex] as CellValue | undefined);
+    const key = foreignKeyDisplayTupleKey(tuple, keyDataTypes);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    values.push(value!);
-    if (values.length >= maxValues) break;
+    tuples.push(tuple as CellValue[]);
+    if (tuples.length >= maxValues) break;
   }
-  return values;
+  return tuples;
 }
 
-export function splitForeignKeyDisplayValues(values: readonly CellValue[], batchSize = FOREIGN_KEY_DISPLAY_BATCH_SIZE): CellValue[][] {
-  if (batchSize <= 0) return [];
-  const batches: CellValue[][] = [];
-  for (let index = 0; index < values.length; index += batchSize) batches.push(values.slice(index, index + batchSize));
+export function splitForeignKeyDisplayBatches(tuples: readonly (readonly CellValue[])[], keyDataTypes?: readonly (string | undefined)[], maxTuplesPerBatch?: number, maxGroupsPerBatch = FOREIGN_KEY_DISPLAY_COMPOSITE_MAX_GROUPS): ForeignKeyDisplayQueryGroup[][] {
+  if (tuples.length === 0) return [];
+  const arity = tuples[0]?.length ?? 0;
+  if (arity === 0) return [];
+  const effectiveMaxTuples = maxTuplesPerBatch ?? (arity === 1 ? FOREIGN_KEY_DISPLAY_BATCH_SIZE : FOREIGN_KEY_DISPLAY_COMPOSITE_BATCH_SIZE);
+  if (effectiveMaxTuples <= 0 || maxGroupsPerBatch <= 0) return [];
+
+  if (arity === 1) {
+    const values = tuples.map((tuple) => tuple[0]!);
+    const batches: ForeignKeyDisplayQueryGroup[][] = [];
+    for (let index = 0; index < values.length; index += effectiveMaxTuples) {
+      batches.push([{ prefixValues: [], lastValues: values.slice(index, index + effectiveMaxTuples) }]);
+    }
+    return batches;
+  }
+
+  const prefixTypes = keyDataTypes?.slice(0, -1);
+  const grouped = new Map<string, ForeignKeyDisplayQueryGroup>();
+  for (const tuple of tuples) {
+    if (tuple.length !== arity) continue;
+    const prefixValues = tuple.slice(0, -1) as CellValue[];
+    const lastValue = tuple[tuple.length - 1]!;
+    const prefixKey = foreignKeyDisplayTupleKey(prefixValues, prefixTypes);
+    if (!prefixKey) continue;
+    let group = grouped.get(prefixKey);
+    if (!group) {
+      group = { prefixValues, lastValues: [] };
+      grouped.set(prefixKey, group);
+    }
+    group.lastValues.push(lastValue);
+  }
+
+  const chunkedGroups: ForeignKeyDisplayQueryGroup[] = [];
+  for (const group of grouped.values()) {
+    for (let index = 0; index < group.lastValues.length; index += effectiveMaxTuples) {
+      chunkedGroups.push({
+        prefixValues: group.prefixValues,
+        lastValues: group.lastValues.slice(index, index + effectiveMaxTuples),
+      });
+    }
+  }
+
+  const batches: ForeignKeyDisplayQueryGroup[][] = [];
+  let currentBatch: ForeignKeyDisplayQueryGroup[] = [];
+  let currentTupleCount = 0;
+  for (const group of chunkedGroups) {
+    if (currentBatch.length > 0 && (currentBatch.length >= maxGroupsPerBatch || currentTupleCount + group.lastValues.length > effectiveMaxTuples)) {
+      batches.push(currentBatch);
+      currentBatch = [];
+      currentTupleCount = 0;
+    }
+    currentBatch.push(group);
+    currentTupleCount += group.lastValues.length;
+  }
+  if (currentBatch.length > 0) batches.push(currentBatch);
   return batches;
 }
 
-export function foreignKeyDisplayMapFromResult(result: QueryResult, keyColumn = result.columns[0], displayColumn = result.columns[1], keyDataType?: string): Map<string, string> {
+export function foreignKeyDisplayMapFromResult(result: QueryResult, keyColumns: readonly string[], displayColumn: string, keyDataTypes?: readonly (string | undefined)[]): Map<string, string> {
   const map = new Map<string, string>();
-  const keyIndex = result.columns.findIndex((column) => column === keyColumn);
+  const keyIndexes = keyColumns.map((keyColumn) => result.columns.findIndex((column) => column === keyColumn));
   const displayIndex = result.columns.findIndex((column) => column === displayColumn);
-  if (keyIndex < 0 || displayIndex < 0) return map;
+  if (keyIndexes.length === 0 || keyIndexes.some((index) => index < 0) || displayIndex < 0) return map;
   for (const row of result.rows) {
-    const key = foreignKeyDisplayValueKey(row[keyIndex] as CellValue | undefined, keyDataType);
+    const tuple = keyIndexes.map((index) => row[index] as CellValue | undefined);
+    const key = foreignKeyDisplayTupleKey(tuple, keyDataTypes);
     const labelValue = row[displayIndex] as CellValue | undefined;
     if (!key || labelValue === null || labelValue === undefined || map.has(key)) continue;
     map.set(key, displayCellValue(labelValue));
@@ -265,9 +369,9 @@ export function foreignKeyDisplayMapFromResult(result: QueryResult, keyColumn = 
   return map;
 }
 
-export function formatForeignKeyDisplayValue(value: CellValue, labels: ReadonlyMap<string, string> | undefined, keyDataType?: string): string {
+export function formatForeignKeyDisplayValue(value: CellValue, tupleValues: readonly (CellValue | undefined)[] | undefined, labels: ReadonlyMap<string, string> | undefined, keyDataTypes?: readonly (string | undefined)[]): string {
   const raw = displayCellValue(value);
-  const key = foreignKeyDisplayValueKey(value, keyDataType);
+  const key = tupleValues ? foreignKeyDisplayTupleKey(tupleValues, keyDataTypes) : undefined;
   const label = key ? labels?.get(key) : undefined;
   if (label === undefined || label === raw || !label.trim()) return raw;
   return `${raw} (${label})`;

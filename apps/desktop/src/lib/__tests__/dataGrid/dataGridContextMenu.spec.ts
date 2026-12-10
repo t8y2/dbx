@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createDataGridCellContextMenuItems,
   createDataGridColumnContextMenuItems,
+  createDataGridColumnFormatterSubmenu,
   createDataGridCompactColumnActionItems,
   createDataGridFilterSubmenu,
   createDataGridHighlightSubmenu,
@@ -573,5 +574,113 @@ describe("dataGridContextMenu", () => {
     expect(revertRowEntry?.label).toBe("Revert Row Changes");
     revertRowEntry?.action?.();
     expect(revertRow).toHaveBeenCalledOnce();
+  });
+
+  it("builds a column formatter submenu with binary format options and clear action", () => {
+    const selectUuid = vi.fn();
+    const openFormatter = vi.fn();
+    const clear = vi.fn();
+    const submenu = createDataGridColumnFormatterSubmenu({
+      label: "Column formatter",
+      icon,
+      clearIcon: icon,
+      activeKind: "binary-uuid",
+      canClear: true,
+      binaryFormats: [
+        { kind: "binary-hex", label: "Binary as hexadecimal", action: vi.fn() },
+        { kind: "binary-uuid", label: "Binary as UUID", action: selectUuid },
+      ],
+      openFormatterLabel: "Column formatter...",
+      clearLabel: "Clear formatter",
+      openFormatter,
+      clear,
+    });
+
+    expect(submenu.label).toBe("Column formatter");
+    expect(submenu.children?.map((item) => ({ label: item.label, checked: item.checked, disabled: item.disabled, separator: item.separator }))).toEqual([
+      { label: "Binary as hexadecimal", checked: false, disabled: undefined, separator: undefined },
+      { label: "Binary as UUID", checked: true, disabled: undefined, separator: undefined },
+      { label: "", checked: undefined, disabled: undefined, separator: true },
+      { label: "Column formatter...", checked: undefined, disabled: undefined, separator: undefined },
+      { label: "Clear formatter", checked: undefined, disabled: false, separator: undefined },
+    ]);
+
+    submenu.children?.[1]?.action?.();
+    submenu.children?.[3]?.action?.();
+    submenu.children?.[4]?.action?.();
+    expect(selectUuid).toHaveBeenCalledOnce();
+    expect(openFormatter).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it("returns a single formatter action for non-binary columns and avoids duplicate separators in header menus", () => {
+    const openFormatter = vi.fn();
+    const formatterSubmenu = createDataGridColumnFormatterSubmenu({
+      label: "Column formatter",
+      icon,
+      canClear: false,
+      openFormatterLabel: "Column formatter...",
+      clearLabel: "Clear formatter",
+      openFormatter,
+      clear: vi.fn(),
+    });
+    expect(formatterSubmenu.children).toBeUndefined();
+    expect(formatterSubmenu.checked).toBe(false);
+    formatterSubmenu.action?.();
+    expect(openFormatter).toHaveBeenCalledOnce();
+
+    const action = vi.fn();
+    const filter = createDataGridFilterSubmenu({
+      label: "filter",
+      icon,
+      labels: { equals: "equals", notEquals: "not equals", like: "like", notLike: "not like", lessThan: "less", greaterThan: "greater", custom: "custom", isNull: "null", isNotNull: "not null", clear: "clear" },
+      apply: action,
+      applyCustom: action,
+      clear: action,
+    });
+    const highlight = createDataGridHighlightSubmenu({
+      label: "Highlight",
+      icon,
+      labels: { duplicates: "dup", nulls: "nulls", clear: "clear" },
+      toggleDuplicates: action,
+      toggleNulls: action,
+      clear: action,
+    });
+    const items = createDataGridColumnContextMenuItems({
+      headerColumn: true,
+      contextColumn: false,
+      canCopyAlterSql: false,
+      canFilter: false,
+      hasSort: false,
+      sortMode: "database",
+      labels: {
+        copyName: "copy name",
+        copyComment: "copy comment",
+        copyNames: "copy names",
+        details: "details",
+        copyAlterSql: "alter",
+        databaseAscending: "db asc",
+        databaseDescending: "db desc",
+        localAscending: "local asc",
+        localDescending: "local desc",
+        clearSort: "clear sort",
+        freezeToColumn: "freeze",
+        freezeSelectedColumns: "freeze selected",
+        unfreezeColumns: "unfreeze",
+        hideColumn: "hide",
+        hideSelectedColumns: "hide selected",
+        showAllColumnsMenu: "show all",
+      },
+      icons: { copy: icon, columnDetails: icon, database: icon, ascending: icon, descending: icon, clearSort: icon },
+      actions: { copyName: action, copyComment: action, copyNames: action, details: action, copyAlterSql: action, sort: action, freezeToColumn: action, freezeSelectedColumns: action, unfreezeColumns: action, hideColumn: action, hideSelectedColumns: action, showAllColumnsMenu: action },
+      filterSubmenu: filter,
+      formatterSubmenu,
+      highlightSubmenu: highlight,
+    });
+    const formatterIndex = items.findIndex((item) => item.label === "Column formatter");
+    const highlightIndex = items.findIndex((item) => item.label === "Highlight");
+    expect(formatterIndex).toBeGreaterThan(0);
+    expect(items[formatterIndex - 1]?.separator).toBe(true);
+    expect(highlightIndex).toBe(formatterIndex + 1);
   });
 });

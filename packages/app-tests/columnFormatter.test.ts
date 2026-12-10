@@ -198,3 +198,15 @@ test("resolves saved custom formatter references", () => {
   assert.deepEqual(resolveColumnFormatter({ kind: "custom-ref", formatterId: "fmt_1" }, { fmt_1: { id: "fmt_1", name: "User label", template: "user:${value}" } }), { kind: "custom-template", template: "user:${value}" });
   assert.equal(resolveColumnFormatter({ kind: "custom-ref", formatterId: "missing" }, {}), undefined);
 });
+
+test("normalizes and applies binary UUID column formatters for Oracle RAW(16) values", () => {
+  assert.deepEqual(normalizeColumnFormatter({ kind: "binary-uuid" }), { kind: "binary-uuid" });
+  assert.deepEqual(normalizeColumnFormatter({ kind: "binary-uuid-swapped" }), { kind: "binary-uuid-swapped" });
+  const row = ["0x2aa8e2903ab140c7b5889ced0009e8c1", "2AA8E2903AB140C7B5889CED0009E8C1", "0x1234", null];
+  assert.equal(applyColumnFormatter(row[0], { kind: "binary-uuid" }), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[1], { kind: "binary-uuid" }), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[0], { kind: "binary-uuid-swapped" }), "3ab140c7-e290-2aa8-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[2], { kind: "binary-uuid" }), "0x1234");
+  assert.equal(applyColumnFormatter(row[3], { kind: "binary-uuid" }), "NULL");
+  assert.deepEqual(row, ["0x2aa8e2903ab140c7b5889ced0009e8c1", "2AA8E2903AB140C7B5889CED0009E8C1", "0x1234", null]);
+});

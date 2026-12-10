@@ -2925,12 +2925,18 @@ async function loadAiSchemas() {
 // force a fresh read for the new database instead of reusing the old answer.
 watch([boundConnectionId, aiSchemaDatabaseKey], ([connectionId, database], [previousConnectionId, previousDatabase]) => {
   if (!connectionId || !database || !showAiSchemaSelector.value) return;
-  // Ignore the initial binding settling on mount: that is not a user retarget
-  // and must not race the panel's normal lazy loading (or an unconnected
-  // draft connection's first load).
+  // Not `immediate`, so the first callback already carries a real previous
+  // binding. Only a move between two bound targets is a retarget: a binding
+  // arriving from empty (an unbound chat's first connection, or its first
+  // database) is the initial selection settling, and the picker reads that
+  // list when it is first opened.
   const targetChanged = !!previousConnectionId && previousConnectionId === connectionId && !!previousDatabase && previousDatabase !== database;
   const connectionChanged = !!previousConnectionId && previousConnectionId !== connectionId;
   if (!targetChanged && !connectionChanged) return;
+  // Passive refresh, like the toolbar's prefetch: it is not a request to
+  // connect, so a connection the user closed in the sidebar stays closed. The
+  // picker re-reads when the user opens it.
+  if (connectionStore.isConnectionClosedByUser(connectionId)) return;
   void loadSchemaOptions(connectionId, database, true).catch(() => {});
 });
 

@@ -15,6 +15,7 @@ import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
+import { schemaOptionsCacheKey } from "@/composables/useSchemaOptions";
 import { invalidateSchemaOptionsCache, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
@@ -1968,7 +1969,8 @@ describe("AiAssistant mount", () => {
   // and hid schemas that already existed in the new target.
   it("reloads the retargeted database's schemas instead of reusing the old picker cache (#16609)", async () => {
     aiAssistantMountApi.databaseNames = ["postgres", "appdb"];
-    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public"] : ["public"]);
+    // `reporting` already exists in appdb; only the picker's cache is behind.
+    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public", "reporting"] : ["public"]);
     aiAssistantMountApi.conversations = [storedConversation({ id: "conv-pg", connectionId: "postgres", connectionName: "PostgreSQL", database: "postgres", schema: "public" })];
     const { container, errors, pinia } = await mountPanel(true, POSTGRES, (settings) => {
       configureAiPanel(settings);
@@ -1986,6 +1988,11 @@ describe("AiAssistant mount", () => {
     expect(schemaOptions()).not.toContain("reporting");
     schemaTrigger()!.click();
 
+    // The editor read appdb's schemas before `reporting` was created. The
+    // picker shares that cache, so the retarget starts from a stale list.
+    const appdbKey = schemaOptionsCacheKey(POSTGRES.id, "appdb", false);
+    schemaOptionsByKey.value[appdbKey] = ["public"];
+
     // Promote appdb to the target through the composer.
     container.querySelector<HTMLButtonElement>(".ai-database-selector-trigger")!.click();
     await vi.waitFor(() => expect(container.querySelector("[data-ai-database-target-action]")).not.toBeNull());
@@ -1998,13 +2005,75 @@ describe("AiAssistant mount", () => {
     // The retarget itself is a metadata boundary: the new database's schemas
     // are read even before the user opens the dropdown again.
     await vi.waitFor(() => expect(aiAssistantMountApi.listSchemasCalls.some((call) => call.database === "appdb")).toBe(true));
+    await vi.waitFor(() => expect(schemaOptionsByKey.value[appdbKey]).toEqual(["public", "reporting"]));
 
-    // A schema created after the retarget (or after the first load) must show up
-    // when the picker is opened, even when the target database did not move.
-    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public", "reporting"] : ["public"]);
+    // The schema the stale list was missing is offered as soon as it opens.
     schemaTrigger()!.click();
     await vi.waitFor(() => expect(schemaOptions()).toContain("reporting"));
     expect(schemaOptions()).toEqual(expect.arrayContaining(["public", "reporting"]));
+    schemaTrigger()!.click();
+    await settle();
+
+    // A schema created after the retarget (or after the first load) must show up
+    // when the picker is opened, even when the target database did not move.
+    aiAssistantMountApi.schemaNamesByDatabase = (database) => (database === "appdb" ? ["public", "reporting", "staging"] : ["public"]);
+    schemaTrigger()!.click();
+    await vi.waitFor(() => expect(schemaOptions()).toContain("staging"));
+    expect(schemaOptions()).toEqual(expect.arrayContaining(["public", "reporting"]));
+    expect(errors.map(String)).toEqual([]);
+  });
+
+  // The retarget refresh is passive: it is not the user asking to connect. A
+  // connection closed in the sidebar must stay closed (the editor toolbar's
+  // prefetch skips it for the same reason) until the user opens the picker.
+  it("does not wake a connection the user closed when the bound target changes (#16609)", async () => {
+    // One chat on a connection that is still open, and two on the connection
+    // the user is about to close (one per target database). The newest opens.
+    aiAssistantMountApi.conversations = [
+      storedConversation({ id: "conv-open", connectionId: "pg-open", connectionName: "PostgreSQL (open)", database: "postgres", schema: "public", updatedAt: "2026-10-03T00:00:00.000Z" }),
+      storedConversation({ id: "conv-closed", connectionId: "postgres", connectionName: "PostgreSQL", database: "postgres", schema: "public", updatedAt: "2026-10-01T00:00:00.000Z" }),
+      storedConversation({ id: "conv-closed-appdb", connectionId: "postgres", connectionName: "PostgreSQL", database: "appdb", updatedAt: "2026-10-02T00:00:00.000Z" }),
+    ];
+    const PG_OPEN: ConnectionConfig = { ...POSTGRES, id: "pg-open", name: "PostgreSQL (open)" };
+    const { errors, panelRef, pinia } = await mountPanel(
+      true,
+      PG_OPEN,
+      (settings) => {
+        configureAiPanel(settings);
+        settings.restoreLastConversation = true;
+      },
+      undefined,
+      [POSTGRES],
+    );
+    const connectionStore = useConnectionStore(pinia);
+    connectionStore.connectedIds.add(PG_OPEN.id);
+    const ensureConnected = vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined);
+    await settle();
+
+    // What the sidebar's "Close connection" leaves behind; the write itself is
+    // covered by connectionStore.userClosedConnection.spec.
+    connectionStore.userClosedConnectionIds = new Set([POSTGRES.id]);
+    const schemaReads = () => aiAssistantMountApi.listSchemasCalls.filter((call) => call.connectionId === POSTGRES.id);
+    const wakeUps = () => ensureConnected.mock.calls.filter(([connectionId]) => connectionId === POSTGRES.id);
+
+    // Opening a chat bound to the closed connection moves the binding to it.
+    panelRef.value!.selectConversationById("conv-closed");
+    await settle();
+    expect(schemaReads()).toEqual([]);
+    expect(wakeUps()).toEqual([]);
+
+    // Moving to its other database is the other retarget path.
+    panelRef.value!.selectConversationById("conv-closed-appdb");
+    await settle();
+    expect(schemaReads()).toEqual([]);
+    expect(wakeUps()).toEqual([]);
+
+    // Once the user reconnects on purpose, the next retarget refreshes again.
+    connectionStore.userClosedConnectionIds = new Set();
+    connectionStore.connectedIds.add(POSTGRES.id);
+    panelRef.value!.selectConversationById("conv-closed");
+    await vi.waitFor(() => expect(schemaReads()).toContainEqual({ connectionId: POSTGRES.id, database: "postgres" }));
+    expect(wakeUps().map(([connectionId]) => connectionId)).toEqual([POSTGRES.id]);
     expect(errors.map(String)).toEqual([]);
   });
 

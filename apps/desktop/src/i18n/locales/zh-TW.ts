@@ -8693,6 +8693,7 @@ export default withEnglishFallback({
     tabGroupDatabase: "依資料庫分組",
     tabGroupConnection: "依連線分組",
     tabGroupSidebar: "依連線、資料庫與資料表分組",
+    showQueryTabDatabaseIcon: "查詢標籤頁顯示資料庫圖示",
     tabGroupRows: "分組行數",
     tabGroupRowsSingle: "單行",
     tabGroupRowsTwoRow: "兩行（分組單獨一行）",

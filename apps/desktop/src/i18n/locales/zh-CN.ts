@@ -10998,6 +10998,7 @@ export default withEnglishFallback({
     tabGroupDatabase: "按数据库分组",
     tabGroupConnection: "按连接分组",
     tabGroupSidebar: "按连接、库和表分组",
+    showQueryTabDatabaseIcon: "查询页签显示数据库图标",
     tabGroupRows: "分组行数",
     tabGroupRowsSingle: "单行",
     tabGroupRowsTwoRow: "两行（分组单独一行）",

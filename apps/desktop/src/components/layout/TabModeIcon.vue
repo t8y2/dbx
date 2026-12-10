@@ -1,13 +1,21 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { Activity, AlertTriangle, Braces, CalendarClock, Clock, Code2, Database, Eye, FileCode, Gauge, KeyRound, Link2, ListTree, Network, Package, PencilRuler, ScrollText, Search, ShieldCheck, Table, TableProperties, UsersRound, Zap } from "@lucide/vue";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import PluginIcon from "@/components/plugins/PluginIcon.vue";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { isEventObjectBrowserTab, tabDatabaseIconType } from "@/lib/tabs/tabPresentation";
 import type { QueryTab } from "@/types/database";
 
 // Mirrors EditorGroupTabBar's per-mode tab icon chain so surfaces outside the
 // group bar (e.g. the special-page strip's return tabs) render identical icons.
-defineProps<{ tab: QueryTab }>();
+const props = defineProps<{ tab: QueryTab }>();
+const settingsStore = useSettingsStore();
+const queryDatabaseIcon = computed(() => {
+  if (props.tab.mode !== "query" || !settingsStore.editorSettings.showQueryTabDatabaseIcon) return undefined;
+  const iconType = tabDatabaseIconType(props.tab);
+  return iconType === "unknown" ? undefined : iconType;
+});
 </script>
 
 <template>
@@ -42,6 +50,7 @@ defineProps<{ tab: QueryTab }>();
   <Gauge v-else-if="tab.mode === 'dolt-version-control'" />
   <PluginIcon v-else-if="tab.mode === 'plugin-workbench' && tab.pluginWorkbench" :plugin-id="tab.pluginWorkbench.pluginId" :contribution-id="tab.pluginWorkbench.contributionId" />
   <PluginIcon v-else-if="tab.mode === 'plugin-filesystem' && tab.pluginFilesystem" :plugin-id="tab.pluginFilesystem.pluginId" :contribution-id="tab.pluginFilesystem.providerId" />
+  <DatabaseIcon v-else-if="queryDatabaseIcon" :db-type="queryDatabaseIcon" />
   <FileCode v-else-if="tab.mode === 'query'" />
   <Code2 v-else />
 </template>

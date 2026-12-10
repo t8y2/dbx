@@ -11041,6 +11041,7 @@ export default {
     tabGroupDatabase: "Group by database",
     tabGroupConnection: "Group by connection",
     tabGroupSidebar: "Group by connection, database and table",
+    showQueryTabDatabaseIcon: "Use database icons on query tabs",
     tabGroupRows: "Group rows",
     tabGroupRowsSingle: "Single row",
     tabGroupRowsTwoRow: "Two rows (groups on their own row)",

@@ -1639,8 +1639,8 @@ const hasEditorDraftChanges = computed(() => editorSettingsDraftChanged(currentE
 // open. Refresh untouched draft fields so both entry points stay consistent,
 // without overwriting an edit the user is actively making here.
 watch(
-  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize] as const,
-  ([pageSize, tableOpenPageSize]) => {
+  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize, settingsStore.editorSettings.queryResultMaxRows] as const,
+  ([pageSize, tableOpenPageSize, queryResultMaxRows]) => {
     if (editPageSize.value === editEditorSettingsBase.value.pageSize) {
       editPageSize.value = pageSize;
       editEditorSettingsBase.value.pageSize = pageSize;
@@ -1648,6 +1648,10 @@ watch(
     if (editTableOpenPageSize.value === editEditorSettingsBase.value.tableOpenPageSize) {
       editTableOpenPageSize.value = tableOpenPageSize;
       editEditorSettingsBase.value.tableOpenPageSize = tableOpenPageSize;
+    }
+    if (editQueryResultMaxRows.value === editEditorSettingsBase.value.queryResultMaxRows) {
+      editQueryResultMaxRows.value = queryResultMaxRows;
+      editEditorSettingsBase.value.queryResultMaxRows = queryResultMaxRows;
     }
   },
 );

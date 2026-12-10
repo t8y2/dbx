@@ -352,7 +352,7 @@ import {
 import { normalizeResultPageSize, resultPageSizeMenuOptions } from "@/lib/dataGrid/paginationPageSize";
 import { dataGridPageSizeSettingsPatch, preferredDataGridPageSize, resolveDataGridPageSizePreference, type DataGridPageSizePreference } from "@/lib/dataGrid/dataGridPageSizePreference";
 import { savedTableOpenPageSize, saveTableOpenPageSize, type TableOpenPageScope } from "@/lib/table/tableOpenPageLimit";
-import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { continuousQueryResultMaxRows, effectivePageQueryResultMaxRows, effectiveQueryResultMaxRows, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { allNullColumnIndexes, identicalValueColumnIndexes } from "@/lib/dataGrid/dataGridColumnVisibility";
 import { buildDataGridColumnLookupItems, dataGridColumnCommentFor, filterDataGridColumnLookupItems, type DataGridColumnLookupMatchMode } from "@/lib/dataGrid/dataGridColumnLookup";
 import { columnNamesInIndexOrder, moveDisplayableColumnIndex, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
@@ -1066,7 +1066,7 @@ const queryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsSt
 const paginationMaxRows = computed(() =>
   resolveDiscreteQueryPaginationMaxRows({
     isResultsContext: isResultsContext.value,
-    maxRows: queryResultMaxRows.value,
+    maxRows: effectivePageQueryResultMaxRows(queryResultMaxRows.value, pageSize.value),
     hasServerSqlPagination: Boolean(props.pageSql || props.result.sqlPage),
     hasExplicitPaginationTotal: props.paginationTotalRowCount !== undefined,
   }),
@@ -4985,13 +4985,19 @@ function changePageSize(size: number) {
   emit("paginate", 0, normalizedSize, currentWhereInput(), effectiveOrderBy());
 }
 
-function setDefaultPageSize() {
-  settingsStore.updateEditorSettings(dataGridPageSizeSettingsPatch(pageSizePreference.value, pageSize.value));
+function setDefaultPageSize(size = pageSize.value) {
+  settingsStore.updateEditorSettings(
+    dataGridPageSizeSettingsPatch(pageSizePreference.value, size, {
+      queryResultMaxRowsEnabled: settingsStore.editorSettings.queryResultMaxRowsEnabled,
+      queryResultMaxRows: settingsStore.editorSettings.queryResultMaxRows,
+    }),
+  );
 }
 
 function applyCustomPageSizeAndSetDefault() {
-  applyCustomPageSize();
-  setDefaultPageSize();
+  const normalizedSize = normalizeResultPageSize(customPageSizeInput.value, pageSize.value);
+  setDefaultPageSize(normalizedSize);
+  changePageSize(normalizedSize);
 }
 
 function applyCustomPageSizeAndSaveForTable() {

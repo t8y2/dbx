@@ -9690,6 +9690,10 @@ export default withEnglishFallback({
     shortcutLowercaseSelection: "Seçimi küçük harfe dönüştür",
     shortcutToggleCaseSelection: "Seçimin büyük/küçük harf durumunu değiştir",
     shortcutExPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
+    dataGridStructuralColumnColors: "Yapısal sütun arka plan rengi",
+    dataGridStructuralColumnColorsDescription: "Tablo verileri sayfasında ve çözümlenmiş sütun meta verilerine sahip sorgu sonuçlarında, sütun tanımına göre tüm sütunu renklendirin. İki kural aynı anda karşılanırsa birincil anahtar rengi esas alınır.",
+    dataGridPrimaryKeyColumnColor: "Birincil anahtar sütunu",
+    dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

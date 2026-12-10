@@ -11840,6 +11840,10 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "前回の編集位置に移動",
     shortcutToggleLineCommentAndAdvance: "行コメントを切り替えて次の行へ移動",
     mcpToolQuery: "読み取り専用のSQLクエリを実行",
+    dataGridStructuralColumnColors: "構造列の背景色",
+    dataGridStructuralColumnColorsDescription: "テーブルデータページおよび列メタデータが解決されたクエリ結果で、列定義に従って列全体を色付けします。両方のルールに該当する場合は、主キーの色が優先されます。",
+    dataGridPrimaryKeyColumnColor: "主キー列",
+    dataGridNotNullColumnColor: "NOT NULL 列",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

@@ -339,6 +339,8 @@ test("Java CI acquires before original commands without retrying packaging or te
   for (const name of ["jdbc", "offline-jdbc-release"]) {
     assert.ok(job(name).includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   }
+  const release = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
+  assert.ok(release.includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-gradle.test.py"));
 });
 

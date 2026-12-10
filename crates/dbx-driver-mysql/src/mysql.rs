@@ -847,6 +847,14 @@ pub(super) fn quote_value(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+fn quote_value_for_sql_mode(s: &str, no_backslash_escapes: bool) -> String {
+    if no_backslash_escapes {
+        format!("'{}'", s.replace('\'', "''"))
+    } else {
+        quote_value(s)
+    }
+}
+
 pub(super) fn quote_identifier(s: &str) -> String {
     format!("`{}`", s.replace('`', "``"))
 }
@@ -9246,41 +9254,73 @@ pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str
         .ok_or_else(|| "Failed to read DDL".to_string())
 }
 
-pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+fn get_opt_str_at(row: &mysql_async::Row, idx: usize) -> Option<String> {
+    row_get::<String, _>(row, idx).or_else(|| row_get::<Vec<u8>, _>(row, idx).map(bytes_to_string_lossy))
+}
+
+fn get_opt_i32_at(row: &mysql_async::Row, idx: usize) -> Option<i32> {
+    row_get::<i32, _>(row, idx)
+        .or_else(|| numeric_metadata_i64_to_i32(row_get::<i64, _>(row, idx)))
+        .or_else(|| numeric_metadata_u64_to_i32(row_get::<u64, _>(row, idx)))
+        .or_else(|| numeric_metadata_str_to_i32(row_get::<String, _>(row, idx)))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|v| numeric_metadata_str_to_i32(Some(v)))
+        })
+}
+
+fn get_opt_u64_at(row: &mysql_async::Row, idx: usize) -> Option<u64> {
+    row_get::<u64, _>(row, idx)
+        .or_else(|| row_get::<i64, _>(row, idx).and_then(|value| u64::try_from(value).ok()))
+        .or_else(|| row_get::<String, _>(row, idx).and_then(|value| value.trim().parse::<u64>().ok()))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        })
+}
+
+fn mysql_list_partitions_sql(database: &str, table: &str, no_backslash_escapes: bool) -> String {
     // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
     // partition and report an estimate only when every contributing row has one.
-    conn.exec_map(
+    format!(
         "SELECT PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                 PARTITION_METHOD, PARTITION_EXPRESSION, \
-                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END \
+                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END AS ESTIMATED_ROWS \
          FROM information_schema.PARTITIONS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL \
+         WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} AND PARTITION_NAME IS NOT NULL \
          GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                   PARTITION_METHOD, PARTITION_EXPRESSION \
          ORDER BY PARTITION_ORDINAL_POSITION",
-        (database, table),
-        |(name, position, value, partition_type, partition_key, estimated_rows): (
-            String,
-            i32,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<u64>,
-        )| PartitionInfo {
-            name,
-            position,
-            value: value.unwrap_or_default(),
-            partition_type,
-            partition_key: partition_key.unwrap_or_default(),
-            estimated_rows,
-            online: None,
-            auto_partition_type: None,
-            auto_partition_span: None,
-        },
+        quote_value_for_sql_mode(database, no_backslash_escapes),
+        quote_value_for_sql_mode(table, no_backslash_escapes),
     )
-    .await
-    .map_err(|error| error.to_string())
+}
+
+fn partition_info_from_row(row: &mysql_async::Row) -> Option<PartitionInfo> {
+    let name = get_opt_str_at(row, 0).filter(|value| !value.is_empty())?;
+    Some(PartitionInfo {
+        name,
+        position: get_opt_i32_at(row, 1).unwrap_or_default(),
+        value: get_opt_str_at(row, 2).unwrap_or_default(),
+        partition_type: get_opt_str_at(row, 3).unwrap_or_default(),
+        partition_key: get_opt_str_at(row, 4).unwrap_or_default(),
+        estimated_rows: get_opt_u64_at(row, 5),
+        online: None,
+        auto_partition_type: None,
+        auto_partition_span: None,
+    })
+}
+
+pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    // Use the text protocol like other metadata queries so MySQL proxies such
+    // as TDSQL that restrict COM_STMT_PREPARE on information_schema succeed.
+    let sql = mysql_list_partitions_sql(database, table, conn_uses_no_backslash_escapes(&conn));
+    let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|error| error.to_string())?;
+    Ok(rows.iter().filter_map(partition_info_from_row).collect())
 }
 
 pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
@@ -16037,5 +16077,56 @@ mod tests {
                 assert_eq!(queries[0], r"ALTER USER USER() IDENTIFIED BY 'New\Pass''2!'");
             }
         }
+    }
+
+    #[test]
+    fn list_partitions_sql_escapes_identifiers_for_standard_and_no_backslash_modes() {
+        let standard = mysql_list_partitions_sql(r"app\db", "order's", false);
+        assert!(standard.contains(r"WHERE TABLE_SCHEMA = 'app\\db' AND TABLE_NAME = 'order\'s'"));
+        assert!(standard.contains("FROM information_schema.PARTITIONS"));
+        assert!(standard.contains("GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, PARTITION_METHOD, PARTITION_EXPRESSION"));
+        assert!(standard.contains("ORDER BY PARTITION_ORDINAL_POSITION"));
+
+        let no_backslash = mysql_list_partitions_sql(r"app\db", "order's", true);
+        assert!(no_backslash.contains(r"WHERE TABLE_SCHEMA = 'app\db' AND TABLE_NAME = 'order''s'"));
+    }
+
+    #[test]
+    fn partition_info_from_row_decodes_text_protocol_values_and_nullable_estimates() {
+        let row = mysql_test_row(vec![
+            Value::Bytes(b"p2026".to_vec()),
+            Value::Bytes(b"1".to_vec()),
+            Value::Bytes(b"'2027-01-01'".to_vec()),
+            Value::Bytes(b"RANGE COLUMNS".to_vec()),
+            Value::Bytes(b"`occurred_on`".to_vec()),
+            Value::Bytes(b"0".to_vec()),
+        ]);
+        let parsed = partition_info_from_row(&row).expect("valid partition row");
+        assert_eq!(parsed.name, "p2026");
+        assert_eq!(parsed.position, 1);
+        assert_eq!(parsed.value, "'2027-01-01'");
+        assert_eq!(parsed.partition_type, "RANGE COLUMNS");
+        assert_eq!(parsed.partition_key, "`occurred_on`");
+        assert_eq!(parsed.estimated_rows, Some(0));
+
+        let nullable = mysql_test_row(vec![
+            Value::Bytes(b"p_hash_0".to_vec()),
+            Value::UInt(2),
+            Value::NULL,
+            Value::Bytes(b"HASH".to_vec()),
+            Value::NULL,
+            Value::NULL,
+        ]);
+        let parsed_nullable = partition_info_from_row(&nullable).expect("nullable partition row");
+        assert_eq!(parsed_nullable.name, "p_hash_0");
+        assert_eq!(parsed_nullable.position, 2);
+        assert_eq!(parsed_nullable.value, "");
+        assert_eq!(parsed_nullable.partition_type, "HASH");
+        assert_eq!(parsed_nullable.partition_key, "");
+        assert_eq!(parsed_nullable.estimated_rows, None);
+
+        let empty_name =
+            mysql_test_row(vec![Value::NULL, Value::Int(1), Value::NULL, Value::NULL, Value::NULL, Value::NULL]);
+        assert!(partition_info_from_row(&empty_name).is_none());
     }
 }

@@ -4542,6 +4542,7 @@ export default {
     loadFailed: "Unable to load DBX. Please try again.",
   },
   common: {
+    x11ClipboardTextTooLarge: "The text exceeds the X11 clipboard size limit. Export the data to a file instead.",
     fileNotFound: "File does not exist: {path}",
     loading: "Loading...",
     stopping: "Stopping...",

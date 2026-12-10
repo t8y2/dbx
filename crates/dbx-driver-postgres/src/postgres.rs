@@ -4109,7 +4109,7 @@ fn database_storage_sql() -> &'static str {
             END AS size_bytes \
      FROM pg_database d \
      WHERE d.datallowconn = true \
-       AND d.datname = ANY($1::text[]) \
+       AND d.datname = ANY($1::pg_catalog.text[]) \
      ORDER BY d.datname"
 }
 
@@ -4553,11 +4553,11 @@ fn postgres_completion_tables_sql() -> &'static str {
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     WHERE ($1::text IS NOT NULL AND n.nspname = $1 \
-            OR $1::text IS NULL AND (pg_catalog.pg_table_is_visible(c.oid) \
+     WHERE ($1::pg_catalog.text IS NOT NULL AND n.nspname = $1 \
+            OR $1::pg_catalog.text IS NULL AND (pg_catalog.pg_table_is_visible(c.oid) \
                 OR $5::bool AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' \
                    AND pg_catalog.has_schema_privilege(n.oid, 'USAGE'))) \
-       AND c.relkind::text = ANY($3::text[]) \
+       AND c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
        AND ($2 = '%%' OR c.relname ILIKE $2 ESCAPE '~') \
      ORDER BY c.relname LIMIT $4"
 }
@@ -4569,7 +4569,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
             pg_get_function_identity_arguments(p.oid) AS signature \
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-     WHERE n.nspname = $1 AND p.prokind::text = ANY($3::text[]) \
+     WHERE n.nspname = $1 AND p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
        AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
      ORDER BY p.proname LIMIT $4";
     }
@@ -4612,8 +4612,8 @@ fn postgres_completion_sequences_sql() -> &'static str {
     "SELECT c.relname, n.nspname, obj_description(c.oid) AS sequence_comment \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-     WHERE ($1::text IS NOT NULL AND n.nspname = $1 \
-            OR $1::text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
+     WHERE ($1::pg_catalog.text IS NOT NULL AND n.nspname = $1 \
+            OR $1::pg_catalog.text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
        AND c.relkind = 'S' \
        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
        AND CASE WHEN c.relkind = 'S' \
@@ -6246,7 +6246,7 @@ pub fn postgres_foreign_keys_for_relations_sql() -> &'static str {
      ref_a.attname AS ref_column, \
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
-     FROM unnest($1::text[], $2::text[]) AS rel(rel_schema, rel_table) \
+     FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[]) AS rel(rel_schema, rel_table) \
      JOIN pg_catalog.pg_constraint con ON true \
      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -6280,8 +6280,8 @@ pub fn postgres_foreign_keys_for_relations_compat_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM ( \
-       SELECT ($1::text[])[rel.i] AS rel_schema, ($2::text[])[rel.i] AS rel_table \
-       FROM generate_subscripts($1::text[], 1) AS rel(i) \
+       SELECT ($1::pg_catalog.text[])[rel.i] AS rel_schema, ($2::pg_catalog.text[])[rel.i] AS rel_table \
+       FROM generate_subscripts($1::pg_catalog.text[], 1) AS rel(i) \
      ) AS rel \
      JOIN pg_catalog.pg_constraint con ON true \
      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
@@ -13949,7 +13949,7 @@ mod tests {
     #[test]
     fn database_storage_is_scoped_and_permission_guarded() {
         let sql = database_storage_sql();
-        assert!(sql.contains("d.datname = ANY($1::text[])"));
+        assert!(sql.contains("d.datname = ANY($1::pg_catalog.text[])"));
         assert!(sql.contains("has_database_privilege"));
         assert!(sql.contains("pg_read_all_stats"));
         assert!(sql.contains("pg_database_size"));
@@ -16571,7 +16571,7 @@ mod tests {
 
         let modern_sql = tiers[0];
         assert_eq!(modern_sql, postgres_foreign_keys_for_relations_sql());
-        assert!(modern_sql.contains("unnest($1::text[], $2::text[])"));
+        assert!(modern_sql.contains("unnest($1::pg_catalog.text[], $2::pg_catalog.text[])"));
         assert!(!modern_sql.contains("generate_subscripts"));
         assert!(modern_sql.contains("pg_catalog.pg_constraint"));
         assert!(!modern_sql.contains("information_schema"));
@@ -16582,10 +16582,10 @@ mod tests {
 
         let compat_sql = tiers[1];
         assert_eq!(compat_sql, postgres_foreign_keys_for_relations_compat_sql());
-        assert!(!compat_sql.contains("unnest($1::text[]"));
-        assert!(compat_sql.contains("generate_subscripts($1::text[], 1)"));
-        assert!(compat_sql.contains("($1::text[])[rel.i] AS rel_schema"));
-        assert!(compat_sql.contains("($2::text[])[rel.i] AS rel_table"));
+        assert!(!compat_sql.contains("unnest($1::pg_catalog.text[]"));
+        assert!(compat_sql.contains("generate_subscripts($1::pg_catalog.text[], 1)"));
+        assert!(compat_sql.contains("($1::pg_catalog.text[])[rel.i] AS rel_schema"));
+        assert!(compat_sql.contains("($2::pg_catalog.text[])[rel.i] AS rel_table"));
         assert!(compat_sql.contains("pg_catalog.pg_constraint"));
         assert!(!compat_sql.contains("information_schema"));
         assert!(compat_sql.contains("confdeltype"));
@@ -19266,11 +19266,13 @@ mod tests {
         );
         assert!(postgres_completion_tables_sql().contains("c.relname ILIKE $2 ESCAPE '~'"));
         assert!(postgres_completion_tables_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
-        assert!(postgres_completion_tables_sql().contains("c.relkind::text = ANY($3::text[])"));
+        assert!(postgres_completion_tables_sql().contains("c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[])"));
         assert!(postgres_completion_tables_sql().contains("WHEN 'm' THEN 'MATERIALIZED_VIEW'"));
         assert!(postgres_completion_tables_sql().contains("ORDER BY c.relname LIMIT $4"));
         assert!(postgres_completion_routines_sql(true).contains("p.proname ILIKE $2 ESCAPE '~'"));
-        assert!(postgres_completion_routines_sql(true).contains("p.prokind::text = ANY($3::text[])"));
+        assert!(
+            postgres_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
+        );
         assert!(
             postgres_completion_routines_sql(true).contains("pg_get_function_identity_arguments(p.oid) AS signature")
         );
@@ -19313,7 +19315,9 @@ mod tests {
             // The prefix mask still applies before the LIMIT.
             assert!(sql.contains("$2 = '%%' OR p.proname ILIKE $2 ESCAPE '~'"));
         }
-        assert!(opengauss_completion_routines_sql(true).contains("p.prokind::text = ANY($3::text[])"));
+        assert!(
+            opengauss_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
+        );
         assert!(!opengauss_completion_routines_sql(false).contains("p.prokind"));
     }
 

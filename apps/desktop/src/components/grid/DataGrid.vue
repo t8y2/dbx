@@ -115,6 +115,7 @@ import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterP
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
 import DataGridCellDetailHexViewer from "@/components/grid/DataGridCellDetailHexViewer.vue";
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
+import DataGridCellHoverPreview from "@/components/grid/DataGridCellHoverPreview.vue";
 import DataGridCellDetailForeignKey, { type ForeignKeyRowPreviewState } from "@/components/grid/DataGridCellDetailForeignKey.vue";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import EnumCellEditor from "@/components/grid/EnumCellEditor.vue";
@@ -223,6 +224,8 @@ import {
 } from "@/lib/dataGrid/binaryCellDownload";
 import { buildBinaryHexViewRows } from "@/lib/dataGrid/binaryHexViewer";
 import { canFormatCellDetailJson, defaultCellDetailTab, isGeometryColumnType, linkedCellDetailTarget, looksLikeJsonContainerText, visibleCellDetailTabs, type CellDetailTab } from "@/lib/dataGrid/cellDetailPresentation";
+import { buildCellHoverPreview, CELL_HOVER_PREVIEW_CLOSE_DELAY_MS, CELL_HOVER_PREVIEW_OPEN_DELAY_MS, type CellHoverPreviewContent } from "@/lib/dataGrid/cellHoverPreview";
+import { visibleTriggerRect, type FloatingRect } from "@/lib/common/floatingViewportPosition";
 import {
   buildDataGridCellDetail,
   buildDataGridColumnDetail,
@@ -577,6 +580,7 @@ const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.dataGridCellDetailButtonVisible);
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
+const cellHoverPreviewEnabled = computed(() => settingsStore.editorSettings.dataGridCellHoverPreview);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 // The DOM rows use a 1.2 line height, eight pixels of padding and a border.
@@ -1218,6 +1222,7 @@ const contextHeaderColumn = ref<string | null>(null);
 const contextHeaderColumnIndex = ref<number | null>(null);
 const contextHeaderVisibleColIdx = ref<number | null>(null);
 let contextMenuLifecycle = 0;
+const gridContextMenuOpen = ref(false);
 
 function invalidateContextMenuTarget() {
   contextSelectionIsSynthetic.value = false;
@@ -1228,6 +1233,8 @@ function invalidateContextMenuTarget() {
 }
 
 function onGridContextMenuOpen() {
+  gridContextMenuOpen.value = true;
+  dismissCellHoverPreview();
   contextMenuLifecycle += 1;
   const cell = contextCell.value;
   const columnName = cell ? props.result.columns[cell.col] : undefined;
@@ -1257,6 +1264,7 @@ watch(
 );
 
 function onGridContextMenuClose() {
+  gridContextMenuOpen.value = false;
   const lifecycle = ++contextMenuLifecycle;
   const target = contextFilterTarget.value;
   const targetId = target?.id;
@@ -1301,6 +1309,23 @@ const gridSnapshotSource = ref<GridSnapshotSource | null>(null);
 const detailCell = ref<{ rowIndex: number; col: number } | null>(null);
 const hoveredDetailCell = ref<{ rowIndex: number; col: number } | null>(null);
 const quickDownloadMenuCell = ref<{ rowIndex: number; col: number } | null>(null);
+interface CellHoverPreviewTarget {
+  rowIndex: number;
+  visibleColIdx: number;
+  actualColIdx: number;
+  anchorEl: HTMLElement | null;
+}
+interface ActiveCellHoverPreview {
+  rowIndex: number;
+  actualColIdx: number;
+  preview: CellHoverPreviewContent;
+  anchor: FloatingRect;
+}
+const activeCellHoverPreview = shallowRef<ActiveCellHoverPreview | null>(null);
+let cellHoverPreviewOpenTimer: ReturnType<typeof setTimeout> | null = null;
+let cellHoverPreviewCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let cellHoverPreviewPendingTarget: CellHoverPreviewTarget | null = null;
+let cellHoverPreviewPointerInsidePopover = false;
 const showCellDetail = ref(false);
 const showMongoJsonPreview = ref(false);
 const mongoJsonPreviewScope = ref<"selected" | "page">("selected");
@@ -4149,6 +4174,7 @@ function updateDomGridVisibleItemsDuringScroll(scroller: HTMLElement) {
 }
 
 function markGridScrolling() {
+  dismissCellHoverPreview();
   if (!isScrolling.value) isScrolling.value = true;
   clearTimeout(scrollingTimer);
   scrollingTimer = window.setTimeout(() => {
@@ -7939,11 +7965,13 @@ function onCellMouseenter(rowIndex: number, visibleColIdx: number, actualColIdx:
   if (!isSelectingCells.value) {
     quickDownloadMenuCell.value = retainBinaryCellDownloadMenuForHover(quickDownloadMenuCell.value, { rowIndex, col: actualColIdx });
     if (!isScrolling.value) hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+    scheduleCellHoverPreviewOpen(rowIndex, visibleColIdx, actualColIdx, event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
   }
   if (isCellSelectionDragConfirmed()) extendCellSelection(rowIndex, visibleColIdx);
 }
 
 function onCellMouseleave(rowIndex: number, actualColIdx: number) {
+  onCellHoverPreviewCellLeave(rowIndex, actualColIdx);
   if (isScrolling.value) return;
   if (hoveredDetailCell.value?.rowIndex === rowIndex && hoveredDetailCell.value.col === actualColIdx) {
     hoveredDetailCell.value = null;
@@ -9870,6 +9898,7 @@ function onCanvasMouseLeave(event?: MouseEvent) {
     const previousActualColIdx = visibleColumnIndexes.value[previous.visibleColIdx];
     if (previousActualColIdx !== undefined) onCellMouseleave(previous.rowIndex, previousActualColIdx);
   }
+  clearCellHoverPreviewOpenTimer();
   canvasHoverCell.value = null;
   scheduleCanvasDraw();
 }
@@ -10340,6 +10369,7 @@ watch(
 
 function pauseCanvasGridWork() {
   dataGridIsActive = false;
+  dismissCellHoverPreview();
   releaseGridKeyboardOwnership();
   stopLoadingElapsedTimer();
   gridFocusActivationToken += 1;
@@ -11217,6 +11247,7 @@ function hydrateCellDetailTarget(target: { rowIndex: number; col: number }) {
 }
 
 function showCellDetails(rowIndex: number, colIndex: number) {
+  dismissCellHoverPreview();
   closeMongoJsonPreview();
   resetDetailEdit();
   detailCell.value = { rowIndex, col: colIndex };
@@ -11240,6 +11271,7 @@ function showCellDetailsForVisibleCell(rowIndex: number, visibleColIdx: number, 
 }
 
 function openCellDetailDialog(rowIndex: number, columnIndex: number) {
+  dismissCellHoverPreview();
   cellDetailDialogTarget.value = { rowIndex, col: columnIndex };
   cellDetailDialogOpen.value = true;
   hydrateCellDetailTarget(cellDetailDialogTarget.value);
@@ -11342,10 +11374,11 @@ function transposeCellEditorActive(recordIndex: number, valueIndex: number): boo
   return (editingCell.value?.rowId === rowId && editingCell.value.col === valueIndex) || readonlyTextCellMatches(rowId, valueIndex);
 }
 
-function onTransposeCellMouseenter(rowIndex: number, actualColIdx: number) {
+function onTransposeCellMouseenter(rowIndex: number, actualColIdx: number, event?: MouseEvent) {
   quickDownloadMenuCell.value = retainBinaryCellDownloadMenuForHover(quickDownloadMenuCell.value, { rowIndex, col: actualColIdx });
   if (isScrolling.value) return;
   hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+  scheduleCellHoverPreviewOpen(rowIndex, visibleColumnIndexes.value.indexOf(actualColIdx), actualColIdx, event?.currentTarget instanceof HTMLElement ? event.currentTarget : null);
 }
 
 function selectTransposeCell(rowIndex: number, actualColIdx: number, event: MouseEvent) {
@@ -11386,6 +11419,7 @@ async function onTransposeCellDblClick(rowIndex: number, actualColIdx: number, d
 }
 
 function onTransposeCellContext(rowIndex: number, actualColIdx: number, event: MouseEvent) {
+  dismissCellHoverPreview();
   const item = displayItemAt(rowIndex);
   if (item && isRowSelected(item.id)) {
     // Keep the selected records for export, but target this cell for actions such as filtering.
@@ -12890,6 +12924,7 @@ function onRowNumberMouseDown(item: RowItem, event: MouseEvent) {
 }
 
 function prepareDataCellMouseDown(item: RowItem, actualColIdx: number) {
+  dismissCellHoverPreview();
   batchAppendPasteRowId.value = null;
   const editing = editingCell.value;
   if (editing?.rowId === quickEntryDraftRowId && item.isDraft && item.id === quickEntryDraftRowId && editing.col !== actualColIdx) {
@@ -13828,6 +13863,214 @@ const transposeReserveTypeLine = computed(() => showTransposeFieldMetadata.value
 const transposeReserveCommentLine = computed(() => showTransposeFieldMetadata.value && showTransposeColumnComments.value && transposeRows.value.some((row) => row.comment));
 const transposeRowHeight = computed(() => gridRowHeight.value + 4 + (transposeReserveTypeLine.value ? 14 : 0) + (transposeReserveCommentLine.value ? 14 : 0));
 const isTransposeMode = computed(() => showTranspose.value && transposeRows.value.length > 0);
+
+function clearCellHoverPreviewOpenTimer() {
+  if (cellHoverPreviewOpenTimer !== null) {
+    clearTimeout(cellHoverPreviewOpenTimer);
+    cellHoverPreviewOpenTimer = null;
+  }
+  cellHoverPreviewPendingTarget = null;
+}
+
+function clearCellHoverPreviewCloseTimer() {
+  if (cellHoverPreviewCloseTimer !== null) {
+    clearTimeout(cellHoverPreviewCloseTimer);
+    cellHoverPreviewCloseTimer = null;
+  }
+}
+
+function dismissCellHoverPreview() {
+  clearCellHoverPreviewOpenTimer();
+  clearCellHoverPreviewCloseTimer();
+  cellHoverPreviewPointerInsidePopover = false;
+  activeCellHoverPreview.value = null;
+}
+
+function scheduleCellHoverPreviewClose() {
+  if (!activeCellHoverPreview.value) return;
+  clearCellHoverPreviewCloseTimer();
+  cellHoverPreviewCloseTimer = setTimeout(() => {
+    cellHoverPreviewCloseTimer = null;
+    if (!cellHoverPreviewPointerInsidePopover) {
+      activeCellHoverPreview.value = null;
+    }
+  }, CELL_HOVER_PREVIEW_CLOSE_DELAY_MS);
+}
+
+function canShowCellHoverPreviewFor(rowIndex: number, actualColIdx: number): boolean {
+  if (!cellHoverPreviewEnabled.value) return false;
+  if (isScrolling.value || isSelectingCells.value || selection.isSelectingRows.value) return false;
+  if (gridContextMenuOpen.value || quickDownloadMenuCell.value !== null) return false;
+  const item = displayItemAt(rowIndex);
+  if (!item) return false;
+  if (editingCell.value && editingCell.value.rowId === item.id && editingCell.value.col === actualColIdx) return false;
+  if (readonlyTextCellMatches(item.id, actualColIdx)) return false;
+  return true;
+}
+
+function resolveCellHoverPreviewAnchor(target: CellHoverPreviewTarget): FloatingRect | null {
+  if (useCanvasGridRows.value && !isTransposeMode.value) {
+    const canvas = activeCanvasSurface();
+    const cellRect = canvasCellViewportRect(target.rowIndex, target.visibleColIdx);
+    if (!canvas || !cellRect) return null;
+    const canvasRect = canvas.getBoundingClientRect();
+    const viewportW = canvasEffectiveViewportWidth() || canvasRect.width;
+    const viewportH = canvasEffectiveViewportHeight() || canvasRect.height;
+    const visibleLeft = Math.max(rowNumberWidth.value, cellRect.left);
+    const visibleRight = viewportW > 0 ? Math.min(viewportW, cellRect.left + cellRect.width) : cellRect.left + cellRect.width;
+    const visibleTop = Math.max(0, cellRect.top);
+    const visibleBottom = viewportH > 0 ? Math.min(viewportH, cellRect.top + cellRect.height) : cellRect.top + cellRect.height;
+    if (visibleRight <= visibleLeft || visibleBottom <= visibleTop) return null;
+    return {
+      left: canvasRect.left + visibleLeft,
+      right: canvasRect.left + visibleRight,
+      top: canvasRect.top + visibleTop,
+      bottom: canvasRect.top + visibleBottom,
+    };
+  }
+  if (!target.anchorEl || !target.anchorEl.isConnected) return null;
+  return visibleTriggerRect(target.anchorEl);
+}
+
+function openCellHoverPreviewForTarget(target: CellHoverPreviewTarget) {
+  if (!canShowCellHoverPreviewFor(target.rowIndex, target.actualColIdx)) {
+    activeCellHoverPreview.value = null;
+    return;
+  }
+  const item = displayItemAt(target.rowIndex);
+  const column = props.result.columns[target.actualColIdx];
+  if (!item || column === undefined) {
+    activeCellHoverPreview.value = null;
+    return;
+  }
+  const value = item.data[target.actualColIdx] ?? null;
+  const pendingPlaceholder = isPendingDecode(item, target.actualColIdx) ? t("grid.largeValuePendingDecode") : undefined;
+  const text = pendingPlaceholder ?? formatCell(value, target.actualColIdx, undefined, false);
+  const preview = buildCellHoverPreview({
+    column,
+    text,
+    isNull: pendingPlaceholder === undefined && gridDetailIsNullValue(value),
+    isPlaceholder: pendingPlaceholder === undefined && !!newRowCellPlaceholder(item, target.actualColIdx),
+    isSourceTruncated: pendingPlaceholder !== undefined || isLargeValuePreview(item, target.actualColIdx),
+  });
+  if (!preview) {
+    activeCellHoverPreview.value = null;
+    return;
+  }
+  const anchor = resolveCellHoverPreviewAnchor(target);
+  if (!anchor) {
+    activeCellHoverPreview.value = null;
+    return;
+  }
+  clearCellHoverPreviewCloseTimer();
+  activeCellHoverPreview.value = {
+    rowIndex: target.rowIndex,
+    actualColIdx: target.actualColIdx,
+    preview,
+    anchor,
+  };
+}
+
+function scheduleCellHoverPreviewOpen(rowIndex: number, visibleColIdx: number, actualColIdx: number, anchorEl: HTMLElement | null) {
+  if (!canShowCellHoverPreviewFor(rowIndex, actualColIdx)) {
+    clearCellHoverPreviewOpenTimer();
+    return;
+  }
+  // Returning to the cell that already owns the open preview keeps it open.
+  const active = activeCellHoverPreview.value;
+  if (active && active.rowIndex === rowIndex && active.actualColIdx === actualColIdx) {
+    clearCellHoverPreviewCloseTimer();
+    clearCellHoverPreviewOpenTimer();
+    return;
+  }
+  clearCellHoverPreviewOpenTimer();
+  const target: CellHoverPreviewTarget = { rowIndex, visibleColIdx, actualColIdx, anchorEl };
+  cellHoverPreviewPendingTarget = target;
+  cellHoverPreviewOpenTimer = setTimeout(() => {
+    cellHoverPreviewOpenTimer = null;
+    const pending = cellHoverPreviewPendingTarget;
+    cellHoverPreviewPendingTarget = null;
+    if (!pending) return;
+    openCellHoverPreviewForTarget(pending);
+  }, CELL_HOVER_PREVIEW_OPEN_DELAY_MS);
+}
+
+function onCellHoverPreviewCellLeave(rowIndex: number, actualColIdx: number) {
+  if (cellHoverPreviewPendingTarget?.rowIndex === rowIndex && cellHoverPreviewPendingTarget.actualColIdx === actualColIdx) {
+    clearCellHoverPreviewOpenTimer();
+  }
+  const active = activeCellHoverPreview.value;
+  if (active && active.rowIndex === rowIndex && active.actualColIdx === actualColIdx) {
+    scheduleCellHoverPreviewClose();
+  }
+}
+
+function onCellHoverPreviewPopoverEnter() {
+  cellHoverPreviewPointerInsidePopover = true;
+  clearCellHoverPreviewCloseTimer();
+  clearCellHoverPreviewOpenTimer();
+}
+
+function onCellHoverPreviewPopoverLeave() {
+  cellHoverPreviewPointerInsidePopover = false;
+  scheduleCellHoverPreviewClose();
+}
+
+async function copyCellHoverPreviewValue() {
+  const active = activeCellHoverPreview.value;
+  if (!active) return;
+  const item = displayItemAt(active.rowIndex);
+  if (!item) return;
+  if (!(await hydrateLargeValueCell(item.id, active.actualColIdx))) return;
+  const detail = cellDetailFor(active.rowIndex, active.actualColIdx);
+  if (!detail) return;
+  copyText(detailClipboardText(detail));
+}
+
+function openCellHoverPreviewDetails() {
+  const active = activeCellHoverPreview.value;
+  if (!active) return;
+  dismissCellHoverPreview();
+  if (isTransposeMode.value) {
+    showTransposeCellDetails(active.rowIndex, active.actualColIdx);
+    return;
+  }
+  const visibleColIdx = visibleColumnIndexes.value.indexOf(active.actualColIdx);
+  if (visibleColIdx >= 0) {
+    showCellDetailsForVisibleCell(active.rowIndex, visibleColIdx, active.actualColIdx);
+  } else {
+    showCellDetails(active.rowIndex, active.actualColIdx);
+  }
+}
+
+watch(cellHoverPreviewEnabled, (enabled) => {
+  if (!enabled) dismissCellHoverPreview();
+});
+watch([isScrolling, editingCell, readonlyTextCell, isSelectingCells, quickDownloadMenuCell], ([scrolling, editing, readonlyCell, selecting, quickMenu]) => {
+  if (scrolling || editing || readonlyCell || selecting || quickMenu) dismissCellHoverPreview();
+});
+watch([isTransposeMode, useCanvasGridRows, () => props.result], () => {
+  dismissCellHoverPreview();
+});
+watch(
+  () => activeCellHoverPreview.value !== null,
+  (open, _, onCleanup) => {
+    if (!open || typeof window === "undefined") return;
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      dismissCellHoverPreview();
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onBlur = () => dismissCellHoverPreview();
+    window.addEventListener("keydown", onKeydown, true);
+    window.addEventListener("blur", onBlur);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeydown, true);
+      window.removeEventListener("blur", onBlur);
+    });
+  },
+);
 const transposeInfoWidthOverride = ref<number | null>(null);
 const transposeInfoWidth = computed(() => (transposeMetadataInInfoColumn.value ? (transposeInfoWidthOverride.value ?? defaultTransposeInfoWidth(columnWidthDensity.value)) : 0));
 const transposeTotalWidth = computed(() => transposePinnedWidth.value + transposeRecordOffsets.value[transposeRecordOffsets.value.length - 1] + transposeEndSpacerWidth.value + transposeInfoWidth.value);
@@ -14463,6 +14706,7 @@ function clearNativeTextSelection() {
 }
 
 function onCellContext(rowId: number, rowIndex: number, colIdx: number, visibleColIdx: number, event?: MouseEvent) {
+  dismissCellHoverPreview();
   event?.preventDefault();
   clearNativeTextSelection();
   invalidateContextMenuTarget();
@@ -15888,6 +16132,7 @@ onActivated(() => {
   autoRefresh.start();
 });
 onDeactivated(() => {
+  dismissCellHoverPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
   pendingColumnOrder.value = null;
@@ -15898,6 +16143,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  dismissCellHoverPreview();
   gridClipboardActive = false;
   pendingPasteAsNewRows.value = null;
   gridClipboardLifecycle++;
@@ -17610,10 +17856,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         :style="{
                           width: `${getTransposeRecordWidth(cell.recordIndex)}px`,
                         }"
-                        :title="cell.display"
+                        :title="cellHoverPreviewEnabled ? undefined : cell.display"
                         @mousedown="prepareTransposeCellMouseDown(cell.recordIndex, cell.valueIndex)"
                         @click="selectTransposeCell(cell.recordIndex, cell.valueIndex, $event)"
-                        @mouseenter="onTransposeCellMouseenter(cell.recordIndex, cell.valueIndex)"
+                        @mouseenter="onTransposeCellMouseenter(cell.recordIndex, cell.valueIndex, $event)"
                         @mouseleave="onCellMouseleave(cell.recordIndex, cell.valueIndex)"
                         @contextmenu="onTransposeCellContext(cell.recordIndex, cell.valueIndex, $event)"
                         @dblclick.stop="onTransposeCellDblClick(cell.recordIndex, cell.valueIndex, cell.display, $event)"
@@ -19279,6 +19525,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :database-type="resolvedDatabaseType"
       :incomplete="binaryTextPreviewDetail.isSourceTruncated"
       @update:open="!$event && (binaryTextPreviewDetail = null)"
+    />
+
+    <DataGridCellHoverPreview
+      :preview="activeCellHoverPreview?.preview ?? null"
+      :anchor="activeCellHoverPreview?.anchor ?? null"
+      @pointerenter="onCellHoverPreviewPopoverEnter"
+      @pointerleave="onCellHoverPreviewPopoverLeave"
+      @copy="copyCellHoverPreviewValue"
+      @open-details="openCellHoverPreviewDetails"
     />
 
     <DataGridValueDiffDialog v-if="detailValueDiffSnapshot" v-model:open="detailValueDiffOpen" :snapshot="detailValueDiffSnapshot" />

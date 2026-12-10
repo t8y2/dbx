@@ -1569,7 +1569,391 @@ mod tests {
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].password, "cache-pw");
         assert_eq!(backup_dirs(dir.path()).len(), 1);
+        assert!(pre_recover_files(dir.path()).is_empty(), "staging file must be cleaned up after reopen verification");
         let integrity = recovered.with_conn(|conn| check_database_integrity(conn)).await.unwrap();
         assert!(integrity.is_empty(), "got: {integrity:?}");
+    }
+
+    fn pre_recover_files(data_dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(data_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.contains(PRE_RECOVER_MARKER))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn concurrent_wal_writer_never_produces_torn_cross_table_snapshot_or_lost_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage
+            .save_connections(&[
+                sample_connection("conn-1", "First DB", "pw-1"),
+                sample_connection("conn-2", "Second DB", "pw-2"),
+            ])
+            .await
+            .unwrap();
+        let marker = "__CONCURRENT_WRITER_OVERFLOW_16277__";
+        storage
+            .save_open_tabs_state(&serde_json::json!({
+                "tabs": [{ "sql": format!("SELECT '{}{marker}{}'", "A".repeat(64 * 1024), "B".repeat(64 * 1024)) }]
+            }))
+            .await
+            .unwrap();
+        drop(storage);
+
+        truncate_overflow_chain_at_marker(&db_path, marker);
+
+        // Switch back to WAL mode to match production multi-process access.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+        }
+
+        // Part A: Verify a single rebuild pass pins a consistent WAL snapshot across
+        // `connections` and `connection_secrets` even when another WAL writer commits
+        // a new `(connection, secret)` pair right between the two table copies.
+        let snapshot_target = dir.path().join("snapshot-check.db");
+        let damaged = HashSet::from([APP_STATE_TABLE.to_string()]);
+        let mut source_conn = open_query_only_source(&db_path).unwrap();
+        let mut injected = false;
+        let db_path_for_writer = db_path.clone();
+        let summary = rebuild_database_with_table_hook(&mut source_conn, &snapshot_target, &damaged, |table| {
+            if table == "connections" && !injected {
+                injected = true;
+                let mut writer = Connection::open(&db_path_for_writer).unwrap();
+                let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+                tx.execute(
+                    "INSERT INTO connections (id, config_json) VALUES (?1, ?2)",
+                    [
+                        "conn-3",
+                        &serde_json::to_string(&sample_connection("conn-3", "Third DB", "")).unwrap(),
+                    ],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO connection_secrets (connection_id, key, secret, secret_enc) VALUES (?1, 'password', '', 'enc-dummy')",
+                    ["conn-3"],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }
+        })
+        .unwrap();
+        assert!(injected, "test hook must have fired right after copying `connections`");
+
+        {
+            let rebuilt = Connection::open(&snapshot_target).unwrap();
+            let conn_count: i64 = rebuilt.query_row("SELECT COUNT(*) FROM connections", [], |r| r.get(0)).unwrap();
+            let secret_count: i64 = rebuilt
+                .query_row("SELECT COUNT(*) FROM connection_secrets WHERE key = 'password'", [], |r| r.get(0))
+                .unwrap();
+            let conn3_secret: i64 = rebuilt
+                .query_row("SELECT COUNT(*) FROM connection_secrets WHERE connection_id = 'conn-3'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(conn_count, 2, "pinned WAL snapshot must see pre-commit connections count");
+            assert_eq!(secret_count, 2, "pinned WAL snapshot must see matching pre-commit secrets count");
+            assert_eq!(conn3_secret, 0, "snapshot must never include torn post-commit secret without its connection");
+        }
+
+        // `acquire_exclusive_swap_lock` must also detect that a concurrent commit occurred
+        // after the snapshot was pinned, so recovery retries instead of overwriting it.
+        match acquire_exclusive_swap_lock(source_conn, summary.snapshot_data_version) {
+            Err(SwapLockFailure::ConcurrentWrite) => {}
+            Ok(_) => panic!("expected ConcurrentWrite detection after concurrent WAL commit"),
+            Err(SwapLockFailure::Busy(detail)) => panic!("expected ConcurrentWrite, got Busy: {detail}"),
+            Err(SwapLockFailure::Other { reason, .. }) => panic!("expected ConcurrentWrite, got Other: {reason}"),
+        }
+        let _ = std::fs::remove_file(&snapshot_target);
+
+        // Part B: Verify full recovery retries cleanly when a concurrent WAL writer commits
+        // mid-rebuild on attempt 0 and exits before swap, preserving BOTH earlier rows AND
+        // the concurrent writer's newly committed `(conn-4, secret)` without torn state.
+        let mut injected_e2e = false;
+        let db_path_for_e2e = db_path.clone();
+        let outcome = recover_corrupted_non_critical_tables_with_table_hook(
+            &db_path,
+            &[APP_STATE_TABLE],
+            |attempt, table| {
+                if attempt == 0 && table == "connections" && !injected_e2e {
+                    injected_e2e = true;
+                    let mut writer = Connection::open(&db_path_for_e2e).unwrap();
+                    let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+                    tx.execute(
+                        "INSERT INTO connections (id, config_json) VALUES (?1, ?2)",
+                        ["conn-4", &serde_json::to_string(&sample_connection("conn-4", "Fourth DB", "")).unwrap()],
+                    )
+                    .unwrap();
+                    tx.execute(
+                        "INSERT INTO connection_secrets (connection_id, key, secret, secret_enc) VALUES (?1, 'password', '', 'enc-4')",
+                        ["conn-4"],
+                    )
+                    .unwrap();
+                    tx.commit().unwrap();
+                }
+            },
+        );
+        assert!(injected_e2e);
+        match outcome {
+            StorageRecoveryOutcome::Recovered(report) => {
+                assert_eq!(report.preserved_table_rows.get("connections"), Some(&4));
+                assert_eq!(report.preserved_table_rows.get("connection_secrets"), Some(&4));
+                finalize_recovery_staging(&db_path, report.staging_old_path.as_deref(), &Ok(()));
+            }
+            other => panic!("expected clean retry recovery after concurrent WAL commit, got: {other:?}"),
+        }
+        assert_eq!(backup_dirs(dir.path()).len(), 1, "stale attempt-0 backup must be cleaned up on retry");
+        assert!(pre_recover_files(dir.path()).is_empty());
+
+        let final_conn = Connection::open(&db_path).unwrap();
+        let final_conns: i64 = final_conn.query_row("SELECT COUNT(*) FROM connections", [], |r| r.get(0)).unwrap();
+        let final_secrets: i64 =
+            final_conn.query_row("SELECT COUNT(*) FROM connection_secrets", [], |r| r.get(0)).unwrap();
+        assert_eq!(final_conns, 4);
+        assert_eq!(final_secrets, 4);
+        assert!(check_database_integrity(&final_conn).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn swap_holds_exclusive_lock_and_rejects_concurrent_active_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_connections(&[sample_connection("lock-1", "Locked DB", "lock-pw")]).await.unwrap();
+        let marker = "__SWAP_LOCK_OVERFLOW_16277__";
+        storage
+            .save_open_tabs_state(&serde_json::json!({
+                "tabs": [{ "sql": format!("SELECT '{}{marker}{}'", "L".repeat(64 * 1024), "R".repeat(64 * 1024)) }]
+            }))
+            .await
+            .unwrap();
+        drop(storage);
+
+        truncate_overflow_chain_at_marker(&db_path, marker);
+
+        // Part A: Active writer holding `BEGIN IMMEDIATE` causes recovery swap lock
+        // acquisition to defer cleanly without replacing `dbx.db` or leaking backups.
+        {
+            let active_writer = Connection::open(&db_path).unwrap();
+            active_writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let outcome = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+            assert!(
+                matches!(outcome, StorageRecoveryOutcome::DeferredBusy { .. }),
+                "expected DeferredBusy while an active writer holds a transaction, got: {outcome:?}"
+            );
+            assert_eq!(backup_dirs(dir.path()).len(), 0, "busy deferral must not leave backup directories behind");
+            active_writer.execute_batch("ROLLBACK;").unwrap();
+        }
+
+        // Part B (Unix): Prove `BEGIN EXCLUSIVE` remains held across the atomic rename
+        // swap window so no concurrent writer can start a transaction while swapping.
+        #[cfg(unix)]
+        {
+            let recovering_path = dir.path().join("dbx.db.recovering-test");
+            let mut source_conn = open_query_only_source(&db_path).unwrap();
+            let damaged = HashSet::from([APP_STATE_TABLE.to_string()]);
+            let summary =
+                rebuild_database_with_table_hook(&mut source_conn, &recovering_path, &damaged, |_| {}).unwrap();
+            let exclusive_conn = acquire_exclusive_swap_lock(source_conn, summary.snapshot_data_version)
+                .unwrap_or_else(|_| panic!("expected exclusive swap lock to succeed when no other writer exists"));
+
+            let db_path_probe = db_path.clone();
+            let mut probe_observed_busy = false;
+            let staging_old =
+                swap_database_file_under_lock_with_hook(&db_path, &recovering_path, exclusive_conn, || {
+                    let rival = Connection::open(&db_path_probe).unwrap();
+                    let _ = rival.busy_timeout(Duration::from_millis(0));
+                    let err = rival.execute_batch("BEGIN IMMEDIATE;").unwrap_err();
+                    assert!(
+                        is_rusqlite_busy_error(&err),
+                        "rival writer must see SQLITE_BUSY during swap window, got: {err}"
+                    );
+                    probe_observed_busy = true;
+                })
+                .unwrap();
+            assert!(probe_observed_busy);
+            assert!(staging_old.is_file(), "staging_old must stay on disk until reopen verification succeeds");
+            finalize_recovery_staging(&db_path, Some(&staging_old), &Ok(()));
+            assert!(!staging_old.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_restores_orphaned_pre_recover_file_instead_of_creating_empty_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage
+            .save_connections(&[
+                sample_connection("orphan-1", "Primary DB", "orphan-pw-1"),
+                sample_connection("orphan-2", "Replica DB", "orphan-pw-2"),
+            ])
+            .await
+            .unwrap();
+        let marker = "__ORPHAN_CORRUPT_APP_STATE__";
+        storage
+            .save_open_tabs_state(&serde_json::json!({
+                "tabs": [{ "sql": format!("SELECT '{}{marker}{}'", "O".repeat(64 * 1024), "P".repeat(64 * 1024)) }]
+            }))
+            .await
+            .unwrap();
+        drop(storage);
+
+        flush_wal_to_main_file(&db_path);
+
+        // Case 1: Simulate power loss after moving `dbx.db` to `.pre-recover-*` and before
+        // moving the recovered file into place (`dbx.db` is missing).
+        let orphan_path = dir.path().join("dbx.db.pre-recover-interrupted01");
+        std::fs::rename(&db_path, &orphan_path).unwrap();
+        assert!(!db_path.exists());
+
+        let restored = test_storage::open(&db_path).await.unwrap();
+        let connections = restored.load_connections().await.unwrap();
+        assert_eq!(connections.len(), 2, "startup must restore orphaned staging file instead of creating empty dbx.db");
+        assert_eq!(connections.iter().find(|c| c.id == "orphan-1").unwrap().password, "orphan-pw-1");
+        assert_eq!(connections.iter().find(|c| c.id == "orphan-2").unwrap().password, "orphan-pw-2");
+        assert!(pre_recover_files(dir.path()).is_empty());
+        drop(restored);
+
+        // Case 2: Orphan `.pre-recover-*` has corrupted `app_state` while `dbx.db` is 0 bytes;
+        // startup must restore the orphan AND self-heal `app_state` in one open.
+        truncate_overflow_chain_at_marker(&db_path, marker);
+        let orphan_corrupt = dir.path().join("dbx.db.pre-recover-interrupted02");
+        std::fs::rename(&db_path, &orphan_corrupt).unwrap();
+        std::fs::write(&db_path, []).unwrap();
+
+        let healed = test_storage::open(&db_path).await.unwrap();
+        let connections = healed.load_connections().await.unwrap();
+        assert_eq!(connections.len(), 2);
+        assert_eq!(connections.iter().find(|c| c.id == "orphan-1").unwrap().password, "orphan-pw-1");
+        assert!(pre_recover_files(dir.path()).is_empty());
+        assert_eq!(backup_dirs(dir.path()).len(), 1);
+        let integrity = healed.with_conn(|conn| check_database_integrity(conn)).await.unwrap();
+        assert!(integrity.is_empty(), "got: {integrity:?}");
+    }
+
+    #[tokio::test]
+    async fn staging_old_is_retained_on_reopen_failure_and_removed_after_reopen_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_connections(&[sample_connection("stage-1", "Staged DB", "stage-pw")]).await.unwrap();
+        let marker = "__STAGING_RETENTION_OVERFLOW__";
+        storage
+            .save_open_tabs_state(&serde_json::json!({
+                "tabs": [{ "sql": format!("SELECT '{}{marker}{}'", "S".repeat(64 * 1024), "T".repeat(64 * 1024)) }]
+            }))
+            .await
+            .unwrap();
+        drop(storage);
+
+        truncate_overflow_chain_at_marker(&db_path, marker);
+        let pre_swap_bytes = std::fs::read(&db_path).unwrap();
+
+        let outcome = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        let staging_path = match outcome {
+            StorageRecoveryOutcome::Recovered(report) => {
+                report.staging_old_path.expect("recovery report must retain staging_old path until reopen verification")
+            }
+            other => panic!("expected Recovered outcome, got: {other:?}"),
+        };
+
+        assert!(staging_path.is_file(), "staging_old must still exist before reopen schema verification");
+        assert_eq!(
+            std::fs::read(&staging_path).unwrap(),
+            pre_swap_bytes,
+            "staging_old must preserve the exact pre-swap database bytes"
+        );
+
+        // Simulated reopen / schema verification failure MUST retain `staging_old`.
+        finalize_recovery_staging(&db_path, Some(&staging_path), &Err("simulated schema verification failure".into()));
+        assert!(staging_path.is_file(), "staging_old must be retained when reopen/schema verification fails");
+
+        // Once reopen verification succeeds, `staging_old` is removed cleanly.
+        finalize_recovery_staging(&db_path, Some(&staging_path), &Ok(()));
+        assert!(!staging_path.exists(), "staging_old must be deleted after reopen verification succeeds");
+    }
+
+    #[tokio::test]
+    async fn non_corruption_sqlite_errors_do_not_trigger_recovery_or_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_connections(&[sample_connection("healthy-1", "Healthy DB", "healthy-pw")]).await.unwrap();
+        storage.save_editor_settings(&serde_json::json!({ "fontSize": 14 })).await.unwrap();
+        drop(storage);
+
+        flush_wal_to_main_file(&db_path);
+
+        // Part A: Holding `BEGIN EXCLUSIVE` on a healthy DB makes `detect_recoverable_table_corruption`
+        // encounter `SQLITE_BUSY` (`database is locked`). That operational error must be logged and
+        // ignored rather than classified as corruption.
+        let holder = Connection::open(&db_path).unwrap();
+        let probe = Connection::open(&db_path).unwrap();
+        let _ = probe.busy_timeout(Duration::from_millis(0));
+
+        // Prepare `PRAGMA integrity_check("app_state")` BEFORE acquiring the exclusive lock so we
+        // specifically test `rows.next()` hitting `SQLITE_BUSY` during row iteration (review item #3).
+        let mut prepared = probe.prepare("PRAGMA integrity_check(\"app_state\")").unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+
+        let mut rows = prepared.query([]).unwrap();
+        let row_findings = collect_integrity_findings_from_rows(APP_STATE_TABLE, &mut rows);
+        assert!(
+            row_findings.is_empty(),
+            "SQLITE_BUSY during integrity_check row iteration must NOT be reported as corruption, got: {row_findings:?}"
+        );
+        drop(rows);
+        drop(prepared);
+
+        let table_findings = detect_recoverable_table_corruption(&probe, RECOVERABLE_NON_CRITICAL_TABLES);
+        assert!(
+            table_findings.is_empty(),
+            "SQLITE_BUSY during table integrity detection must NOT be reported as corruption, got: {table_findings:?}"
+        );
+
+        // Even if recovery were invoked while a healthy DB is locked, it must NEVER create backup dirs.
+        drop(probe);
+        // Set holder's lock down briefly only after confirming `open_query_only_source` path with zero backups:
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+
+        let reopened = test_storage::open(&db_path).await.unwrap();
+        assert_eq!(backup_dirs(dir.path()).len(), 0, "healthy DB must never create dbx-corrupt-backup-* directories");
+        assert_eq!(reopened.load_connections().await.unwrap().len(), 1);
+        drop(reopened);
+
+        // Also confirm healthy DB with `BEGIN EXCLUSIVE` held via `recover_corrupted_non_critical_tables`
+        // returns AlreadyHealthy or Aborted with ZERO backups created and zero bytes changed.
+        flush_wal_to_main_file(&db_path);
+        let bytes_before_locked_recovery = std::fs::read(&db_path).unwrap();
+        let holder2 = Connection::open(&db_path).unwrap();
+        holder2.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let outcome = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        assert!(
+            matches!(
+                outcome,
+                StorageRecoveryOutcome::AlreadyHealthy | StorageRecoveryOutcome::Aborted { backup_path: None, .. }
+            ),
+            "non-corruption lock contention must never trigger backup or rebuild, got: {outcome:?}"
+        );
+        assert_eq!(backup_dirs(dir.path()).len(), 0, "non-corruption error must create zero backup directories");
+        holder2.execute_batch("ROLLBACK;").unwrap();
+        drop(holder2);
+        assert_eq!(std::fs::read(&db_path).unwrap(), bytes_before_locked_recovery);
     }
 }

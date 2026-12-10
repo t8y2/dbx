@@ -1352,3 +1352,24 @@ test("does not leak migrated SQL formatter mutations into defaults", async () =>
     }
   });
 });
+
+test("normalizes tabMenuPreferences allowing closeAll promotion and reordering while keeping close fixed", () => {
+  const normalized = normalizeEditorSettings({
+    tabMenuPreferences: {
+      placements: {
+        close: "hidden",
+        closeAfter: "top",
+        closeAll: "top",
+      },
+      order: ["close", "closeAfter", "closeAll"],
+    },
+  });
+
+  assert.deepEqual(normalized.tabMenuPreferences, {
+    placements: {
+      closeAfter: "top",
+      closeAll: "top",
+    },
+    order: ["close", "closeAfter", "closeAll"],
+  });
+});

@@ -990,18 +990,20 @@ export function useSqlExecution(deps: {
         worker.result = results[0];
         worker.resultBaseSql = sql;
         worker.lastExecutedSql = sql;
-      } else
+      } else {
+        const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
           // the editor's first page. The user's own result-row limit still wins.
-          pagination: { limit: MULTI_SOURCE_MAX_ROWS_PER_SOURCE, offset: 0 },
+          pagination: { limit: multiSourceLimit, offset: 0 },
           ...(input.targetContext ? { targetContext: input.targetContext } : {}),
           ...(sourceOffset !== undefined ? { sourceOffset } : {}),
           ...(input.syntaxDialect ? { syntaxDialect: input.syntaxDialect } : {}),
           ...(connection.db_type === "redis" ? { skipRedisSafetyCheck: !blockRedisCommands } : {}),
         });
+      }
       const latest = queryStore.getExecutionTab(executionTabId) ?? tab;
       if (cancelRequested() || tabCancelRequested(cancelRequestCount)) {
         return await failedManualResult("cancelled");

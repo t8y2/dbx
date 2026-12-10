@@ -141,7 +141,7 @@ import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock }
 import { appendIndexedResultCells, remapIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, remapLargeValueCells, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
 import { simpleDataGridOrderByReferencesMissingColumn, sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
-import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { agentProtocolQueryResultMaxRows, effectivePageQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
@@ -9994,7 +9994,8 @@ export const useQueryStore = defineStore("query", () => {
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
-        const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, queryResultMaxRows) : undefined;
+        const cursorQueryResultMaxRows = !options?.appendResult ? effectivePageQueryResultMaxRows(queryResultMaxRows, plan.pageLimit) : queryResultMaxRows;
+        const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, cursorQueryResultMaxRows) : undefined;
         const effectiveCursorOffset = boundedCursorPagination?.offset ?? pagination.offset;
         if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && effectiveCursorOffset > 0 && !pagination.sessionId) {
           throw new Error("This query requires an existing result session for offset pagination in a manual transaction");
@@ -10190,6 +10191,7 @@ export const useQueryStore = defineStore("query", () => {
 
       const dataTabMeta = tab.mode === "data" ? (options?.tablePreviewMetadata ?? tableMetaForDataTab(tab)) : undefined;
       const useTableDataPreview = canUseTableDataLargeValuePreview(effectiveDbType, dataTabMeta?.columns ?? [], dataTabMeta?.primaryKeys ?? []);
+      const effectivePaginatedQueryResultMaxRows = !options?.appendResult ? effectivePageQueryResultMaxRows(queryResultMaxRows, pageLimit) : queryResultMaxRows;
       const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
         // Query and data tabs use a tab-scoped pool so repeated executions keep
@@ -10201,7 +10203,7 @@ export const useQueryStore = defineStore("query", () => {
             ? useAgentResultSession
               ? {
                   // Agent cursors apply maxRows cumulatively across fetched pages.
-                  maxRows: agentProtocolQueryResultMaxRows(queryResultMaxRows),
+                  maxRows: agentProtocolQueryResultMaxRows(effectivePaginatedQueryResultMaxRows),
                   fetchSize: pageLimit,
                   pageSize: pageLimit,
                   resultSessionId: options?.pagination?.sessionId,
@@ -10211,7 +10213,7 @@ export const useQueryStore = defineStore("query", () => {
                   // the driver cap at the normal global limit so an unsupported
                   // statement in the same batch is not accidentally truncated
                   // to the probe size of another statement.
-                  maxRows: batchPagination ? agentProtocolQueryResultMaxRows(queryResultMaxRows) : (pageProbeLimit ?? pageLimit),
+                  maxRows: batchPagination ? agentProtocolQueryResultMaxRows(effectivePaginatedQueryResultMaxRows) : (pageProbeLimit ?? pageLimit),
                   fetchSize: pageProbeLimit ?? pageLimit,
                 }
             : { maxRows: agentProtocolQueryResultMaxRows(queryResultMaxRows) }),
@@ -10313,7 +10315,7 @@ export const useQueryStore = defineStore("query", () => {
                   sqlToExecute,
                   executionDatabase,
                   executionSchema,
-                  useAgentResultSession || batchPagination ? agentProtocolQueryResultMaxRows(queryResultMaxRows) : (pageProbeLimit ?? pageLimit ?? agentProtocolQueryResultMaxRows(queryResultMaxRows)),
+                  useAgentResultSession || batchPagination ? agentProtocolQueryResultMaxRows(effectivePaginatedQueryResultMaxRows) : (pageProbeLimit ?? pageLimit ?? agentProtocolQueryResultMaxRows(queryResultMaxRows)),
                   deferLobs ? useTableDataPreview : useLargeValuePreview,
                   useAgentResultSession ? pageSize : undefined,
                   useAgentResultSession ? resultSessionId : undefined,
@@ -10687,7 +10689,7 @@ export const useQueryStore = defineStore("query", () => {
           ? queryResultMaxRows
           : resolveDiscreteQueryPaginationMaxRows({
               isResultsContext: current.mode === "query",
-              maxRows: queryResultMaxRows,
+              maxRows: effectivePageQueryResultMaxRows(queryResultMaxRows, pageLimit),
               hasServerSqlPagination: !useAgentResultSession && pageSql !== undefined && typeof pageLimit === "number",
             });
         const resultLimitReached = !!current.result && queryResultLimitReached(resultStartOffset, resultRowCount, resultRowLimit);

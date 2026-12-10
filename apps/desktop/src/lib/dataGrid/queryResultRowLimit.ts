@@ -20,6 +20,19 @@ export function agentProtocolQueryResultMaxRows(maxRows: number | undefined): nu
   return maxRows ?? MAX_QUERY_RESULT_MAX_ROWS;
 }
 
+/**
+ * Ensures an enabled query-result row cap does not silently shrink an
+ * explicitly requested single page below its own page size (e.g. a 200,000-row
+ * page when the default cumulative cap is 100,000, #16273).
+ */
+export function effectivePageQueryResultMaxRows(maxRows: number | undefined, requestedPageLimit: number | undefined): number | undefined {
+  if (maxRows === undefined) return undefined;
+  if (typeof requestedPageLimit !== "number" || !Number.isFinite(requestedPageLimit) || requestedPageLimit < 1) {
+    return maxRows;
+  }
+  return Math.max(maxRows, Math.min(Math.floor(requestedPageLimit), MAX_QUERY_RESULT_MAX_ROWS));
+}
+
 export function limitQueryPagination<T extends { limit: number; offset: number }>(pagination: T, maxRows: number | undefined): T {
   if (maxRows === undefined) return pagination;
   const requestedOffset = Math.max(0, pagination.offset);

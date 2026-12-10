@@ -16510,6 +16510,85 @@ mod object_source_tests {
     }
 
     #[test]
+    fn postgres_view_source_fallbacks_drop_search_path_isolation_for_views_and_materialized_views() {
+        let caps = PostgresCatalogCaps::default();
+
+        // When isolated `WITH dbx_search_path ... set_config('search_path', '', true)` fails
+        // (e.g. Postgres-XL / compatible forks), fall back to non-isolated `pg_get_viewdef`
+        // before trying `pg_views`, and include a non-isolated `pg_views` tier as well.
+        let view_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(view_fallbacks.len(), 3);
+        assert_eq!(view_fallbacks[0].0, "without search_path isolation");
+        assert!(!view_fallbacks[0].1.contains("set_config"));
+        assert!(view_fallbacks[0].1.contains("pg_get_viewdef(c.oid, 0)"));
+        assert_eq!(view_fallbacks[1].0, "pg_views");
+        assert!(view_fallbacks[1].1.contains("set_config"));
+        assert_eq!(view_fallbacks[2].0, "pg_views without search_path isolation");
+        assert!(!view_fallbacks[2].1.contains("set_config"));
+        assert!(view_fallbacks[2].1.contains("FROM pg_catalog.pg_views"));
+
+        let matview_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "mv_orders",
+            &ObjectSourceKind::MaterializedView,
+            None,
+            true,
+            caps,
+            "ERROR: cannot execute set_config in CTE",
+        );
+        assert_eq!(matview_fallbacks.len(), 1);
+        assert_eq!(matview_fallbacks[0].0, "without search_path isolation");
+        assert!(!matview_fallbacks[0].1.contains("set_config"));
+        assert!(matview_fallbacks[0].1.contains("CREATE MATERIALIZED VIEW"));
+
+        let relispopulated_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "ERROR: column c.relispopulated does not exist",
+        );
+        assert_eq!(relispopulated_fallbacks[0].0, "relispopulated");
+        assert!(!relispopulated_fallbacks[0].1.contains("relispopulated"));
+        assert_eq!(relispopulated_fallbacks[1].0, "relispopulated without search_path isolation");
+        assert!(!relispopulated_fallbacks[1].1.contains("set_config"));
+        assert!(!relispopulated_fallbacks[1].1.contains("relispopulated"));
+
+        // Non-isolated callers keep only the plain pg_views fallback for regular views.
+        let non_isolated = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            false,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(non_isolated.len(), 1);
+        assert_eq!(non_isolated[0].0, "pg_views");
+        assert!(!non_isolated[0].1.contains("set_config"));
+    }
+
+    #[test]
+    fn postgres_legacy_signature_fallback_triggers_on_not_found_or_missing_formatter() {
+        assert!(postgres_legacy_signature_fallback_trigger("Object source not found"));
+        assert!(postgres_legacy_signature_fallback_trigger(
+            "ERROR: function pg_get_function_identity_arguments(oid) does not exist"
+        ));
+        assert!(!postgres_legacy_signature_fallback_trigger("ERROR: permission denied for function f"));
+    }
+
+    #[test]
     fn builds_oracle_object_source_sql_using_metadata_api() {
         assert_eq!(
             oracle_object_source_sql("HR", "ACTIVE_USERS", &ObjectSourceKind::View),

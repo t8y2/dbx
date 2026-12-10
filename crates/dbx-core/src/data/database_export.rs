@@ -7293,8 +7293,8 @@ mod tests {
         DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
         PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExtensionMembers,
         SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT,
-        POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL,
-        POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
+        POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
+        POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
     };
     use super::{
         await_export_operation, await_export_stream_operation, clear_export_cancelled, combine_schema_sql_export,
@@ -8085,6 +8085,53 @@ mod tests {
                 "{name}"
             );
         }
+
+        // Objects-only / data+objects whole-schema export (`include_structure = false`)
+        // must still export standalone sequences while skipping table-owned sequences
+        // whose tables are not being created.
+        let without_structure_cases = [
+            ("objects only whole schema, standalone", "invoice_seq", None, &none, true, None, true),
+            ("objects only whole schema, owned", "orders_id_seq", Some("orders"), &none, true, None, false),
+            ("objects only table selection, standalone", "invoice_seq", None, &orders, true, None, false),
+            ("objects only table selection, owned", "orders_id_seq", Some("orders"), &orders, true, None, false),
+            ("objects only object pick, standalone", "invoice_seq", None, &none, true, Some(&picked), true),
+            ("without structure or objects, standalone", "invoice_seq", None, &none, false, None, false),
+        ];
+        for (name, sequence, owner, selected_tables, include_objects, selected_sequences, expected) in
+            without_structure_cases
+        {
+            assert_eq!(
+                exports_postgres_sequence(
+                    sequence,
+                    owner,
+                    selected_tables,
+                    &none,
+                    false,
+                    include_objects,
+                    selected_sequences,
+                ),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn database_export_list_object_types_narrows_postgres_to_routines() {
+        use super::database_export_list_object_types;
+
+        assert_eq!(
+            database_export_list_object_types(DatabaseType::Postgres, true, true, false, false),
+            Some(vec!["PROCEDURE".to_string(), "FUNCTION".to_string()])
+        );
+        assert_eq!(
+            database_export_list_object_types(DatabaseType::OpenGauss, true, true, false, false),
+            Some(vec!["PROCEDURE".to_string(), "FUNCTION".to_string()])
+        );
+        // MySQL needs triggers/events, Oracle needs packages/sequences, Kingbase needs sequences.
+        assert_eq!(database_export_list_object_types(DatabaseType::Mysql, true, true, false, false), None);
+        assert_eq!(database_export_list_object_types(DatabaseType::Oracle, true, true, true, true), None);
+        assert_eq!(database_export_list_object_types(DatabaseType::Kingbase, true, true, true, false), None);
     }
 
     #[test]
@@ -12408,6 +12455,15 @@ mod tests {
         for fallback in ["'1'", "'9223372036854775807'", "false"] {
             assert!(POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL.contains(fallback));
         }
+        // Cross-schema owners must not hide sequences in the exported schema.
+        for sql in [POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL] {
+            assert!(sql.contains("CASE WHEN tn.oid IS NOT NULL THEN t.relname END"), "missing owner guard in {sql}");
+            assert!(sql.contains("CASE WHEN tn.oid IS NOT NULL THEN a.attname END"), "missing column guard in {sql}");
+            assert!(sql.contains("FROM pg_catalog.pg_class c"), "missing pg_catalog qualifier in {sql}");
+        }
+        // Unreadable sequences must not abort last_value retrieval for the whole schema.
+        assert!(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL.contains("pg_catalog.has_sequence_privilege"));
+        assert!(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL.contains("pg_catalog.pg_sequence_last_value(c.oid)"));
     }
 
     fn postgres_sequence(name: &str) -> PostgresExportSequence {

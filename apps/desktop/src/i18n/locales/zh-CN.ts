@@ -11257,6 +11257,8 @@ export default withEnglishFallback({
     sidebarBrowseObjectsOnDatabaseActivationDescription: "开启后，按照所选的单击或双击激活方式操作数据库或模式节点时，会打开“浏览对象”标签页。",
     sidebarAutoExpandOnDatabaseActivation: "激活数据库节点时自动展开侧边列表",
     sidebarAutoExpandOnDatabaseActivationDescription: "启用“激活数据库节点时浏览对象”后，控制是否同时展开侧边列表。关闭后，仅打开或聚焦“浏览对象”标签页，侧边列表保持原有展开状态。",
+    sidebarPreloadSqlServerLinkedServers: "预加载 SQL Server 链接服务器",
+    sidebarPreloadSqlServerLinkedServersDescription: "关闭后，展开 SQL Server 连接时跳过链接服务器枚举，展开「链接服务器」分组时再加载。",
     sidebarTableDoubleClickAction: "表节点双击动作",
     sidebarTableDoubleClickActionDescription: "单击定位到已打开的同表数据标签页，双击按此处选择的动作执行。仅影响侧边栏中的表。",
     sidebarTableDoubleClickDefault: "默认行为（跟随侧边栏打开方式与数据标签页复用设置）",

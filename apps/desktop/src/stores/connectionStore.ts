@@ -7182,7 +7182,7 @@ export const useConnectionStore = defineStore("connection", () => {
               // sidebar search.
               const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
-                const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
+                const linkedServers = useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers !== false ? await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []) : [];
                 const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
                 databaseNodes.push({
                   ...sqlServerLinkedRootNode(connectionId, linkedDatabase),

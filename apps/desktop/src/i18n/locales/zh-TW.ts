@@ -8930,6 +8930,8 @@ export default withEnglishFallback({
     sidebarBrowseObjectsOnDatabaseActivationDescription: "開啟後，依照所選的單擊或雙擊啟用方式操作資料庫或結構描述節點時，會開啟「瀏覽物件」分頁。",
     sidebarAutoExpandOnDatabaseActivation: "啟用資料庫節點時自動展開側邊清單",
     sidebarAutoExpandOnDatabaseActivationDescription: "啟用「啟用資料庫節點時瀏覽物件」後，控制是否同時展開側邊清單。關閉後，僅開啟或聚焦「瀏覽物件」分頁，側邊清單維持原有展開狀態。",
+    sidebarPreloadSqlServerLinkedServers: "預先載入 SQL Server 連結伺服器",
+    sidebarPreloadSqlServerLinkedServersDescription: "關閉後，展開 SQL Server 連線時略過列舉連結伺服器，展開「連結伺服器」群組時再載入。",
     sidebarTableDoubleClickAction: "資料表節點雙擊動作",
     sidebarTableDoubleClickActionDescription: "單擊定位到已開啟的同表資料分頁，雙擊依此處選擇的動作執行。僅影響側邊欄中的資料表。",
     sidebarTableDoubleClickDefault: "預設行為（跟隨側邊欄開啟方式與資料分頁重用設定）",

@@ -11,7 +11,7 @@ import type { TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
-const compiled = compileConnectionTreeTestScript(["globalSearchConnectionRoots", "loadGlobalRemoteSearchResults", "isGlobalTableIndexParent", "discoverGlobalSearchChildren", "globalSearchContext", "remoteSearchResults"]);
+const compiled = compileConnectionTreeTestScript(["globalSearchConnectionRoots", "globalSearchDatabaseScope", "loadGlobalRemoteSearchResults", "isGlobalTableIndexParent", "discoverGlobalSearchChildren", "globalSearchContext", "remoteSearchResults"]);
 const cleanups: Array<() => void> = [];
 
 beforeEach(() => vi.useFakeTimers());
@@ -49,6 +49,7 @@ function mountSearch() {
     toast,
     queryStore: { openDatabaseKeys: new Set() },
     selectedSearchScopes: ref([]),
+    activeSearchDatabase: ref(undefined),
     searchableNodeTypes: ref(undefined),
     useSidebarRemoteSearch,
     runSidebarSearchTasks,

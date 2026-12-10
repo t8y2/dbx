@@ -40,7 +40,7 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { runSidebarSearchTasks } from "./sidebarSearchTaskRunner";
-import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
@@ -255,6 +255,16 @@ const sidebarObjectSourceDialect = computed(() => codeMirrorSqlDialect(sidebarOb
 const sidebarObjectSourceFormatDialect = computed(() => sqlFormatDialectForDbType(sidebarObjectSourceDatabaseType.value));
 type SearchScope = "connection" | "database" | "schema" | "table" | "view";
 const selectedSearchScopes = ref<SearchScope[]>([]);
+const searchOnlySelectedDatabase = ref(false);
+const selectedSearchDatabase = computed(() => {
+  if (!store.selectedTreeNodeId || store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1) return undefined;
+  const database = resolveSelectedSidebarSearchDatabase(store.treeNodes, store.selectedTreeNodeId);
+  return database?.connectionId && database.database != null ? database : undefined;
+});
+const activeSearchDatabase = computed(() => (searchOnlySelectedDatabase.value ? selectedSearchDatabase.value : undefined));
+watch(selectedSearchDatabase, (database) => {
+  if (!database) searchOnlySelectedDatabase.value = false;
+});
 const searchCollapsedIds = ref<Set<string>>(new Set());
 const searchExpandedIds = ref<Set<string>>(new Set());
 let searchTimer: number | undefined;
@@ -459,14 +469,21 @@ const sidebarListOptionItems = computed(() => [
     separatorBefore: true,
     disabled: regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
   },
+  {
+    value: "selected-database",
+    label: t("sidebar.searchSelectedDatabaseOnly"),
+    role: "menuitemcheckbox" as const,
+    disabled: !selectedSearchDatabase.value && !searchOnlySelectedDatabase.value,
+  },
 ]);
 const selectedSidebarListOptions = computed(() => [
   `match:${searchMatchMode.value}`,
   `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`,
   ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
-  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly ? ["opened-databases"] : []),
+  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value ? ["opened-databases"] : []),
+  ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
 ]);
-const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value);
+const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value);
 
 function updateConnectionListSortMode(mode: string) {
   if (mode === "manual" || mode === "asc" || mode === "desc") {
@@ -496,9 +513,15 @@ function toggleSearchScope(scope: SearchScope) {
 }
 
 function selectSidebarListOption(value: string) {
+  if (value === "selected-database") {
+    if (selectedSearchDatabase.value || searchOnlySelectedDatabase.value) searchOnlySelectedDatabase.value = !searchOnlySelectedDatabase.value;
+    return;
+  }
   if (value === "opened-databases") {
     if (!regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal) {
-      settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: !settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly });
+      const enabled = !!activeSearchDatabase.value || !settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
+      searchOnlySelectedDatabase.value = false;
+      settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: enabled });
     }
     return;
   }
@@ -629,14 +652,30 @@ const localTableSearchRequestRevisions = new Map<string, number>();
 type InvalidatedTableSearchScope = SidebarRegexScopeIdentity & { parentNodeId: string };
 const pendingInvalidatedTableSearchScopes = new Map<string, InvalidatedTableSearchScope>();
 function globalSearchConnectionRoots() {
+  const database = activeSearchDatabase.value;
+  const nodes = database ? restrictSidebarSearchTreeToDatabase(store.treeNodes, database) : store.treeNodes;
   return [...store.connectedIds].flatMap((connectionId) => {
-    const path = findNodePathByIdentity(store.treeNodes, connectionId, { connectionId, database: "", nodeType: "connection" });
+    if (database && database.connectionId !== connectionId) return [];
+    const path = findNodePathByIdentity(nodes, connectionId, { connectionId, database: "", nodeType: "connection" });
     const root = path?.[path.length - 1];
     return root ? [{ connectionId, root }] : [];
   });
 }
 
+function globalSearchDatabaseScope(root: TreeNode) {
+  if (activeSearchDatabase.value) return new Set([activeSearchDatabase.value.id]);
+  return resolveSidebarSearchDatabaseScope(root, {
+    enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly,
+    isChildrenLoaded: store.isTreeNodeChildrenLoaded,
+    openDatabaseKeys: queryStore.openDatabaseKeys,
+  });
+}
+
 const globalSearchContext = [
+  () => {
+    const database = activeSearchDatabase.value;
+    return database ? JSON.stringify([database.connectionId, database.id, database.database, database.catalog]) : "";
+  },
   () => regexMode.value,
   () => settingsStore.editorSettings.sidebarSearchMatchMode,
   () => settingsStore.editorSettings.sidebarGlobalSearchLocal,
@@ -668,7 +707,7 @@ const qualifiedGlobalSearch = computed(() => {
 // them. In `schema.table` the first segment names the MySQL database.
 const databaseSearchQuery = computed(() => {
   const qualified = qualifiedGlobalSearch.value;
-  if (searchableNodeTypes.value && !searchableNodeTypes.value.has("database")) return "";
+  if (activeSearchDatabase.value || (searchableNodeTypes.value && !searchableNodeTypes.value.has("database"))) return "";
   return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
 });
 watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }));
@@ -713,7 +752,7 @@ async function loadGlobalRemoteSearchResults(query: string, signal: AbortSignal,
       results[index] = await collectSidebarRemoteSearchResults({
         root,
         connectionId,
-        databaseScope: resolveSidebarSearchDatabaseScope(root, { enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly, isChildrenLoaded: store.isTreeNodeChildrenLoaded, openDatabaseKeys: queryStore.openDatabaseKeys }),
+        databaseScope: globalSearchDatabaseScope(root),
         signal,
         includeScope: (node) => {
           const qualified = splitQualifiedTableQuery(query);
@@ -758,24 +797,22 @@ async function discoverGlobalSearchChildren(node: TreeNode): Promise<readonly Tr
 async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgress: (scopes: SidebarRegexIndexScope[]) => void): Promise<SidebarRegexIndexScope[]> {
   if (searchableNodeTypes.value && !["table", "view", "materialized_view"].some((type) => searchableNodeTypes.value?.has(type as TreeNodeType))) return [];
   if (regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal) {
+    const database = activeSearchDatabase.value;
     return collectSidebarRegexIndexScopes(
       {
-        loadSidebarTableSearchIndexScopes: () => store.loadSidebarTableSearchIndexScopes(),
+        loadSidebarTableSearchIndexScopes: () => store.loadSidebarTableSearchIndexScopes(database ? (scope) => scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog : undefined),
         loadSidebarTableSearchIndex: (parent) => store.loadSidebarTableSearchIndex(parent.parentNodeId, parent),
       },
-      store.treeNodes,
+      database ? restrictSidebarSearchTreeToDatabase(store.treeNodes, database) : store.treeNodes,
       shouldCancel,
     );
   }
   const results: SidebarRegexIndexScope[][] = [];
+  const database = activeSearchDatabase.value;
   await runSidebarSearchTasks(
     globalSearchConnectionRoots().map(({ connectionId, root }, index) => async () => {
       if (shouldCancel() || !store.connectedIds.has(connectionId)) return;
-      const databaseScope = resolveSidebarSearchDatabaseScope(root, {
-        enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly,
-        isChildrenLoaded: store.isTreeNodeChildrenLoaded,
-        openDatabaseKeys: queryStore.openDatabaseKeys,
-      });
+      const databaseScope = globalSearchDatabaseScope(root);
       const qualified = qualifiedGlobalSearch.value;
       // Schema-scoped nodes attribute all indexed rows to that schema.
       const includeScope = (scope: Pick<TreeNode, "database" | "schema" | "catalog">) => !qualified || !scope.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, scope);
@@ -785,7 +822,11 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
             loadCachedScopes: async () =>
               (
                 await store.loadSidebarTableSearchIndexScopes(
-                  (scope) => scope.connectionId === connectionId && includeScope(scope) && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
+                  (scope) =>
+                    scope.connectionId === connectionId &&
+                    (!database || (scope.database === database.database && scope.catalog === database.catalog)) &&
+                    includeScope(scope) &&
+                    (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
                 )
               ).map(({ scope, entries, stale }) => ({ ...scope, entries, stale })),
             isIndexParent: isGlobalTableIndexParent,
@@ -941,6 +982,7 @@ const filteredNodes = computed(() => {
   const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
   nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches);
   nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+  if (deferredSearchQuery.value && activeSearchDatabase.value) nodes = restrictSidebarSearchTreeToDatabase(nodes, activeSearchDatabase.value);
   if (settingsStore.editorSettings.hideCommonColumns) {
     nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
       const config = store.getConfig(connectionId);
@@ -3475,7 +3517,7 @@ defineExpose({
             class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
             :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
             :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
-            :placeholder="t('grid.search')"
+            :placeholder="activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
             @keydown="onSearchKeydown"
           />
           <div class="absolute inset-y-0 right-0.5 flex items-center">

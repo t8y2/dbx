@@ -1413,6 +1413,8 @@ export default withEnglishFallback({
     regexSearch: "正则搜索",
     regexSearchTooltip: "使用 JavaScript 正则表达式匹配侧边栏名称、备注和别名。",
     listOptions: "排序与筛选",
+    searchSelectedDatabaseOnly: "仅搜索选中的数据库",
+    searchInSelectedDatabase: "搜索 {name}",
     searchAllDatabases: "搜索全部数据库",
     searchMatchMode: "搜索匹配",
     searchMatchModeFuzzy: "智能匹配",

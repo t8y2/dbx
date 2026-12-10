@@ -5351,6 +5351,8 @@ watch(saveConfirmOpen, (isOpen) => {
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
 });
 
+let resyncDetailEditOnDiscard: (() => void) | undefined;
+
 const editor = useDataGridEditor({
   result: computed(() => props.result),
   editable: computed(() => effectiveEditable.value),
@@ -5370,6 +5372,7 @@ const editor = useDataGridEditor({
   onSaveConflict: (message) => toast(message, 5000),
   onAdoptedSaveCompleted: () => toast(t("grid.saveCompleted"), 3000),
   hasPendingEditorDraft: () => hasPendingDataEditorDraft.value,
+  onChangesDiscarded: () => resyncDetailEditOnDiscard?.(),
   sql: computed(() => props.sql),
   searchText,
   whereFilterInput,
@@ -8759,6 +8762,7 @@ const {
   canCompareDetailJson,
   activeValueEditorActions,
   resetDetailEdit,
+  resyncDetailEdit,
   syncEditorFromDetailEdit,
   startDetailEdit,
   commitDetailEdit,
@@ -8773,6 +8777,7 @@ const {
   openDetailJsonCompare,
   setDetailNull,
 } = detailEdit;
+resyncDetailEditOnDiscard = resyncDetailEdit;
 
 const hasPendingDataEditorDraft = computed(() => hasPendingDetailEditorDraft.value || hasPendingInlineEditorDraft.value);
 const oracleLoadAllWouldDiscardEdits = computed(() => {
@@ -12319,6 +12324,7 @@ function applyGeneratedDetailValue(kind: CellValueGenerationKind, generationOpti
     preserveEmptyString: kind === "empty",
   });
   detailEditValue.value = cellEditorTextForValue(value, detail.colIndex);
+  detailEditOriginalValue.value = detailEditValue.value;
   syncEditorFromDetailEdit();
   isEditingDetail.value = activeCellDetailTab.value === "valueEditor";
   detailCell.value = { ...detailCell.value! };

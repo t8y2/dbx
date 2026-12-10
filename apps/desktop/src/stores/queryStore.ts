@@ -7681,7 +7681,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!executionTabId) return;
     const tab = tabs.value.find((item) => item.id === executionTabId);
     if (tab && (tab.isExecuting || pendingResultRunPreparations.has(tab))) return false;
-    const previousGridKey = tab ? resultGridInstanceKey(tab) : undefined;
+    const previousGridKeys = tab ? (tab.results?.length ? Array.from({ length: tab.results.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex })) : [resultGridInstanceKey(tab)]) : [];
     if (tab?.mode === "query") {
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
@@ -7696,9 +7696,11 @@ export const useQueryStore = defineStore("query", () => {
         current.resultGridRevision = uuid();
         if (current.activeResultRunId) syncActiveResultRunFromDisplayed(current);
         await nextTick();
-        if (previousGridKey && options?.openInNewResultTab !== true) {
-          clearDataGridPendingSnapshot(previousGridKey);
-          clearDataGridViewSnapshot(previousGridKey);
+        if (previousGridKeys.length > 0 && options?.openInNewResultTab !== true) {
+          for (const previousGridKey of previousGridKeys) {
+            clearDataGridPendingSnapshot(previousGridKey);
+            clearDataGridViewSnapshot(previousGridKey);
+          }
         }
       }
     }
@@ -9010,6 +9012,12 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (tab.typeManagementDraft || isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)), tab.objectSource?.objectType)) throw new Error(t("objects.typeManagementUseSave"));
     if (pendingResultRunPreparations.has(tab)) return false;
+
+    const previousMultiResults = tab.results;
+    const replacedMultiResultGridKeys =
+      tab.mode === "query" && options?.refreshActiveResultRun === true && options?.replaceActiveResultInGroup !== true && (previousMultiResults?.length ?? 0) > 1
+        ? Array.from({ length: previousMultiResults!.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }))
+        : [];
 
     const openInNewResultTab = tab.mode === "query" && options?.openInNewResultTab === true;
     // Auto-saved results need two independent decisions: keep the currently
@@ -10967,6 +10975,9 @@ export const useQueryStore = defineStore("query", () => {
           restorePendingResultRun(current, executionId);
         } else {
           pendingResultRunRestores.delete(executionId);
+        }
+        if (producedResult && replacedMultiResultGridKeys.length > 0 && current.results !== previousMultiResults) {
+          for (const key of replacedMultiResultGridKeys) clearDataGridPendingSnapshot(key);
         }
         pendingQueryLocatorRetries.delete(executionId);
         current.isExecuting = false;

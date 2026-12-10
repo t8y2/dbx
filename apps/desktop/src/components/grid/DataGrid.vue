@@ -353,7 +353,7 @@ import {
 import { normalizeResultPageSize, resultPageSizeMenuOptions } from "@/lib/dataGrid/paginationPageSize";
 import { dataGridPageSizeSettingsPatch, preferredDataGridPageSize, resolveDataGridPageSizePreference, type DataGridPageSizePreference } from "@/lib/dataGrid/dataGridPageSizePreference";
 import { savedTableOpenPageSize, saveTableOpenPageSize, type TableOpenPageScope } from "@/lib/table/tableOpenPageLimit";
-import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { allNullColumnIndexes, identicalValueColumnIndexes } from "@/lib/dataGrid/dataGridColumnVisibility";
 import { buildDataGridColumnLookupItems, dataGridColumnCommentFor, filterDataGridColumnLookupItems, type DataGridColumnLookupMatchMode } from "@/lib/dataGrid/dataGridColumnLookup";
 import { columnNamesInIndexOrder, moveDisplayableColumnIndex, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
@@ -375,6 +375,7 @@ import {
   type DataGridColumnSortState,
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
+import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
 import {
   buildColumnForeignKeyMap,
   combineForeignKeyConditions,
@@ -435,6 +436,7 @@ import { useDataGridScrollbars, type DataGridScrollbarsRuntime } from "@/composa
 import { useDataGridSelection } from "@/composables/useDataGridSelection";
 import { dataGridNavigationOrigin, dataGridPageScrollTop, dataGridRowScrollTop, moveDataGridCell, navigateDataGridCell, type DataGridNavigationDirection, type DataGridScrollAlignment } from "@/lib/dataGrid/dataGridNavigation";
 import { bulkEditInputToSqlValue, dataGridDirectCellEditValue, dataGridInlineBulkEditValue, isDataGridPlainEditEnter } from "@/lib/dataGrid/dataGridInlineBulkEdit";
+import { parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
 import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
@@ -862,6 +864,10 @@ const emit = defineEmits<{
   "update:orderByInput": [value: string];
   "update:resultTransposeEnabled": [value: boolean];
   "update:structuredOrderByInput": [value: string];
+  "update:sortColumn": [value: string | undefined];
+  "update:sortColumnIndex": [value: number | undefined];
+  "update:sortDirection": [value: DataGridSortDirection | undefined];
+  "update:sortMode": [value: DataGridSortMode | undefined];
   "local-column-filters-change": [value: Record<string, string[]>];
   changeQueryTimeout: [connectionId: string];
   cancel: [];
@@ -1078,7 +1084,14 @@ watch(splitDataGridToolbar, () => {
 });
 const infiniteScrollEnabled = computed(() => props.paginationEnabled && settingsStore.editorSettings.infiniteScroll);
 const queryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
-const paginationMaxRows = computed(() => (isResultsContext.value ? queryResultMaxRows.value : undefined));
+const paginationMaxRows = computed(() =>
+  resolveDiscreteQueryPaginationMaxRows({
+    isResultsContext: isResultsContext.value,
+    maxRows: queryResultMaxRows.value,
+    hasServerSqlPagination: Boolean(props.pageSql || props.result.sqlPage),
+    hasExplicitPaginationTotal: props.paginationTotalRowCount !== undefined,
+  }),
+);
 const infiniteScrollMaxRows = computed(() => continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const showWhitespaceEnabled = computed(() => settingsStore.editorSettings.dataGridShowWhitespace);
 const flatteningMultiLineEnabled = computed(() => settingsStore.editorSettings.flatteningMultiLineText);
@@ -2323,8 +2336,14 @@ async function applyStructuredFilters() {
   const isLatestApply = beginStructuredFilterApply();
   const sourceRules = structuredFilterRules.value;
   const rules = cloneDataGridStructuredFilterRules(sourceRules);
+  const hadAppliedWhere = Boolean(appliedStructuredWhereInput.value.trim() || whereFilterInput.value.trim() || structuredWhereDraft.value?.appliedWhere?.trim());
+  const hasIncompleteEnabledRule = rules.some((rule) => !rule.disabled && (!rule.columnName || !isStructuredFilterRuleComplete(rule)));
   const where = await buildStructuredWhereFromRules(rules);
   if (!isLatestApply() || structuredFilterScopeKey.value !== scopeKey || structuredFilterCacheKey.value !== cacheKey || revision !== conditionInputRevision.value || sourceRules !== structuredFilterRules.value) return;
+  if (!where && (hasIncompleteEnabledRule || !hadAppliedWhere)) {
+    toast(t("grid.filterBuilderCompleteRuleFirst"));
+    return;
+  }
   await applyStructuredWhere(where, rules);
 }
 
@@ -2642,6 +2661,46 @@ const sortBuilderOpen = sortBuilder.open;
 const appliedStructuredOrderByInput = sortBuilder.appliedOrderByInput;
 const sortButtonCount = sortBuilder.activeRuleCount;
 const sortButtonActive = computed(() => !!appliedStructuredOrderByInput.value);
+const displayedOrderByInput = computed({
+  get: () => (!appliedStructuredOrderByInput.value ? orderByInput.value : !orderByInput.value ? appliedStructuredOrderByInput.value : (effectiveOrderBy() ?? "")),
+  set: setDisplayedOrderByInput,
+});
+
+watch(
+  [appliedStructuredWhereInput, appliedStructuredOrderByInput],
+  () => {
+    conditionInputRevision.value += 1;
+  },
+  { flush: "sync" },
+);
+
+function setDisplayedOrderByInput(value: string) {
+  const rules = parseDataGridOrderByInput(value, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+  structuredSortRules.value = rules?.map((rule) => ({ ...rule, id: uuid() })) ?? [];
+  orderByInput.value = rules?.length ? "" : value;
+  sortBuilder.markApplied(rules?.length ? value : "");
+  emit("update:orderByInput", orderByInput.value);
+  emit("update:structuredOrderByInput", appliedStructuredOrderByInput.value);
+}
+
+watch(
+  [orderByInput, appliedStructuredOrderByInput],
+  () => {
+    // Document browsers own their JSON sort and controlled column indicator.
+    // Their fields need not have SQL table metadata or a SQL ORDER BY editor.
+    if (!canShowWhereSearch.value) return;
+    const orderBy = combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value) ?? "";
+    const rules = parseDataGridOrderByInput(orderBy, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+    if (rules?.length && !appliedStructuredOrderByInput.value) {
+      setDisplayedOrderByInput(orderByInput.value);
+      return;
+    }
+    const first = rules?.[0];
+    if (first) setSort(first.columnName, props.result.columns.indexOf(first.columnName), first.direction, "database");
+    else if (localSortMode.value === "database") clearSort();
+  },
+  { immediate: true },
+);
 const applyingOnlyStructuredSort = ref(false);
 const sortSqlPreview = computed(() => {
   const draftStructuredOrderBy = buildDataGridStructuredOrderBy(structuredSortRules.value, queryColumnRef) ?? "";
@@ -2720,7 +2779,8 @@ watch(
       const activeSortColumnIndex = sortColIndex.value ?? 0;
       const activeSortMode = localSortMode.value;
       const hadColumnSort = !!activeSortColumn;
-      const hadDatabaseColumnSort = hadColumnSort && activeSortMode === "database";
+      const hadPropDrivenDatabaseColumnSort = !!props.sortColumn && !!props.sortDirection && (props.sortMode ?? "database") === "database";
+      const hadDatabaseColumnSort = hadColumnSort && activeSortMode === "database" && hadPropDrivenDatabaseColumnSort;
 
       sortBuilder.clear();
       orderByInput.value = "";
@@ -2728,7 +2788,7 @@ watch(
       emit("update:structuredOrderByInput", "");
       clearSort();
 
-      if (hadColumnSort && activeSortColumn) {
+      if (hadColumnSort && activeSortColumn && (hadPropDrivenDatabaseColumnSort || activeSortMode === "local")) {
         // Keep the owning tab's sort state in sync too. For database sorts this
         // event also reloads without ORDER BY; for local sorts it restores the
         // original row order and clears the persisted column indicator.
@@ -3314,7 +3374,7 @@ function columnWidthDisplayValue(value: CellValue, columnIndex: number): CellVal
   return showWhitespaceEnabled.value && typeof display === "string" ? gridCellDisplayValue(display, flatteningMultiLineEnabled.value, true) : display;
 }
 
-const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
+const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, setColumnWidths, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
   columns: visibleColumns,
   sourceRows: computed(() => props.result.rows),
   columnIndexes: visibleColumnIndexes,
@@ -4647,18 +4707,19 @@ watch(
 
 function syncOrderByInputWithSort(column: string | null, direction: "asc" | "desc" | null) {
   const nextOrderByInput = column && direction ? `${queryColumnRef(column)} ${direction.toUpperCase()}` : "";
-  orderByInput.value = nextOrderByInput;
-  emit("update:orderByInput", nextOrderByInput);
+  setDisplayedOrderByInput(nextOrderByInput);
 }
 
 watch(
   () => [props.sortColumn, props.sortColumnIndex, props.sortDirection, props.sortMode] as const,
   ([column, columnIndex, direction, mode], previous) => {
-    const previousOrderWasControlled = previous?.[3] === "database" && simpleDataGridOrderByMatchesSort(orderByInput.value, previous[0], previous[2]);
+    const previousOrderWasControlled = (previous?.[3] ?? "database") === "database" && simpleDataGridOrderByMatchesSort(displayedOrderByInput.value, previous?.[0], previous?.[2]);
     const isControlledSort = !!column && !!direction;
+    if (!isControlledSort && !previousOrderWasControlled && combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value)) return;
     setSort(column && direction ? column : null, typeof columnIndex === "number" && direction ? columnIndex : null, direction ?? "asc", mode ?? "database");
     if (isControlledSort && localSortMode.value === "database") {
-      syncOrderByInputWithSort(sortCol.value, sortDir.value);
+      const first = parseDataGridOrderByInput(displayedOrderByInput.value, filterBuilderColumnOptions.value, resolvedDatabaseType.value)?.[0];
+      if (!canShowWhereSearch.value || first?.columnName !== column || first?.direction !== direction) syncOrderByInputWithSort(sortCol.value, sortDir.value);
     } else if (previousOrderWasControlled) {
       syncOrderByInputWithSort(null, null);
     }
@@ -5389,6 +5450,8 @@ const {
   applyCellValue,
   stageCellReplacements,
   restoreCellValue,
+  restoreCellValues,
+  restoreRowChanges,
   cancelUntouchedPendingRow,
   cancelEdit,
   onEditKeydown,
@@ -6885,6 +6948,47 @@ const columnHighlightMatches = computed(() => {
 const duplicateHighlightKeys = computed(() => columnHighlightMatches.value.duplicateKeys);
 const nullHighlightKeys = computed(() => columnHighlightMatches.value.nullKeys);
 
+// Structural column colors (Settings → Grid): primary-key and NOT NULL columns.
+// Resolved once per theme into a fill map shared by the canvas renderer, the DOM
+// cells and the DOM header.
+const columnColorFills = computed(() =>
+  resolveDataGridColumnColorFills({
+    columnCount: props.result.columns.length,
+    rules: {
+      primaryKeyEnabled: settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled,
+      primaryKeyColor: settingsStore.editorSettings.dataGridPrimaryKeyColumnColor,
+      notNullEnabled: settingsStore.editorSettings.dataGridNotNullColumnColorEnabled,
+      notNullColor: settingsStore.editorSettings.dataGridNotNullColumnColor,
+    },
+    isPrimaryKeyColumn: (actualColIdx) => primaryKeyColumnNames.value.includes(props.result.columns[actualColIdx] ?? ""),
+    isNotNullColumn: (actualColIdx) => isDataGridNotNullColumn(tableColumnForGridColumn(actualColIdx)),
+    isDark: isDark.value,
+  }),
+);
+
+function columnColorFor(actualColIdx: number): string | undefined {
+  return columnColorFills.value.get(actualColIdx);
+}
+
+/** DOM render mode: CSS variable for the column color layer, or nothing when a cell state owns the background. */
+function domCellColumnColorStyle(item: RowItem, actualColIdx: number, visibleColIdx: number): Record<string, string> | undefined {
+  const fill = columnColorFills.value.get(actualColIdx);
+  if (!fill) return undefined;
+  const show = domCellShowsColumnColor({
+    selected: cellIsSelected(item.displayIndex, visibleColIdx),
+    rowSelected: rowCellsUseSelectionVisual(item.id),
+    dirty: !!item.isDirtyCol[actualColIdx],
+    deleted: !!item.isDeleted,
+    editing: editingCell.value?.rowId === item.id && editingCell.value?.col === actualColIdx,
+    crosshairColumn: !!crosshairTarget.value?.columnCrosshair && crosshairTarget.value.visibleColIdx === visibleColIdx,
+    searchMatch: cellIsSearchMatch(item.displayIndex, actualColIdx),
+    currentSearchMatch: cellIsCurrentMatch(item.displayIndex, actualColIdx),
+    duplicateHighlight: cellIsDuplicateHighlight(item.displayIndex, actualColIdx),
+    nullHighlight: cellIsNullHighlight(item.displayIndex, actualColIdx),
+  });
+  return show ? { "--data-grid-column-color": fill } : undefined;
+}
+
 function columnHasHighlight(colIdx: number): boolean {
   return hasColumnHighlight(columnHighlightRules.value, colIdx);
 }
@@ -8337,6 +8441,12 @@ const activeCellDetail = computed(() => {
   return cell ? cellDetailFor(cell.rowIndex, cell.col) : null;
 });
 
+const activeCellDetailCanRevert = computed(() => {
+  const detail = activeCellDetail.value;
+  if (!detail?.isEditable) return false;
+  return canRevertCellItem(getRowItem(detail.rowId), detail.colIndex);
+});
+
 function columnSourceText(actualColIdx: number): string | undefined {
   return dataGridColumnSourceText(props.queryDisplaySourceColumns?.[actualColIdx]);
 }
@@ -9050,7 +9160,14 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
     });
     markConditionInputsApplied();
     await props.onExecuteSql(sql);
+    if (sortScopeKey !== sortBuilderScopeKey.value || sortCacheKey !== structuredFilterCacheKey.value) return true;
     if (structuredOrderByOverride !== undefined && sortScopeKey === sortBuilderScopeKey.value && sortCacheKey === structuredFilterCacheKey.value) sortBuilder.markApplied(structuredOrderByOverride);
+    const first = parseDataGridOrderByInput(orderByClause ?? "", filterBuilderColumnOptions.value, resolvedDatabaseType.value)?.[0];
+    if (first) setSort(first.columnName, props.result.columns.indexOf(first.columnName), first.direction, "database");
+    emit("update:sortColumn", first?.columnName);
+    emit("update:sortColumnIndex", first ? props.result.columns.indexOf(first.columnName) : undefined);
+    emit("update:sortDirection", first?.direction);
+    emit("update:sortMode", first ? "database" : undefined);
     return true;
   } catch (e: any) {
     queryControlError.value = String(e?.message || e);
@@ -10218,6 +10335,7 @@ function drawCanvasGrid() {
     currentSearchMatch: currentSearchMatch.value,
     duplicateHighlightKeys: duplicateHighlightKeys.value,
     nullHighlightKeys: nullHighlightKeys.value,
+    columnColorFills: columnColorFills.value,
     formatCell: (_value, columnIndex, row) => formatGridItemCell(row, columnIndex, false),
     isNullValue: (value) => value === null || (usesMongoDocumentGridValues.value && value === MONGO_DOCUMENT_GRID_NULL),
     newRowCellPlaceholder,
@@ -10292,6 +10410,7 @@ watch(
     isSelectingAll,
     searchMatchSet,
     currentSearchMatch,
+    columnColorFills,
     isDark,
     canvasRenderStyleKey,
     canvasDevicePixelRatio,
@@ -11951,6 +12070,114 @@ function setSelectionNull() {
   fillSelectionWithValue(null);
 }
 
+interface RevertibleCellTarget {
+  rowId: number;
+  col: number;
+}
+
+function canRevertCellItem(item: RowItem | undefined, columnIndex: number): boolean {
+  if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) return false;
+  if (!item.isDirtyCol[columnIndex]) return false;
+  return canEditCellItem(item, columnIndex);
+}
+
+function revertibleSelectionCells(): RevertibleCellTarget[] {
+  if (!effectiveEditable.value) return [];
+  const seen = new Set<string>();
+  const targets: RevertibleCellTarget[] = [];
+  const pushIfRevertible = (item: RowItem | undefined, actualCol: number) => {
+    if (!item || actualCol < 0 || !canRevertCellItem(item, actualCol)) return;
+    const key = `${item.id}:${actualCol}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push({ rowId: item.id, col: actualCol });
+  };
+
+  if (selectedCellKeys.value.size > 0) {
+    for (const key of selectedCellKeys.value) {
+      const [rStr, cStr] = key.split(":");
+      const rowIndex = Number(rStr);
+      const visibleCol = Number(cStr);
+      if (Number.isNaN(rowIndex) || Number.isNaN(visibleCol)) continue;
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id) || !cellIsSelected(rowIndex, visibleCol)) continue;
+      pushIfRevertible(item, actualColumnIndex(visibleCol));
+    }
+  } else if (selectedRange.value) {
+    const range = selectedRange.value;
+    for (let rowIndex = range.startRow; rowIndex <= range.endRow; rowIndex++) {
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id)) continue;
+      for (let visibleCol = range.startCol; visibleCol <= range.endCol; visibleCol++) {
+        if (cellIsSelected(rowIndex, visibleCol)) pushIfRevertible(item, actualColumnIndex(visibleCol));
+      }
+    }
+  } else if (hasColumnSelection.value) {
+    const visibleCols = selectedVisibleColumnIndexes();
+    for (let rowIndex = 0; rowIndex < displayRowCount.value; rowIndex++) {
+      const item = displayItemAt(rowIndex);
+      if (!item || !transposeIncludesRow(item.id)) continue;
+      for (const visibleCol of visibleCols) {
+        pushIfRevertible(item, actualColumnIndex(visibleCol));
+      }
+    }
+  }
+
+  // Right-clicking a cell while rows are selected (or in transpose mode) may
+  // leave cell selection empty while still targeting contextCell.
+  if (targets.length === 0 && !contextHeaderColumn.value && contextCell.value && contextCell.value.col >= 0) {
+    pushIfRevertible(getRowItem(contextCell.value.rowId), contextCell.value.col);
+  }
+  return targets;
+}
+
+function revertibleRowIds(rowIds: readonly number[]): number[] {
+  if (!effectiveEditable.value) return [];
+  const seen = new Set<number>();
+  const targets: number[] = [];
+  for (const rowId of rowIds) {
+    if (seen.has(rowId)) continue;
+    seen.add(rowId);
+    const item = getRowItem(rowId);
+    if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) continue;
+    const rowChanges = dirtyRows.value.get(item.sourceIndex);
+    if (!rowChanges?.size) continue;
+    if ([...rowChanges.keys()].some((col) => canEditCellItem(item, col))) {
+      targets.push(rowId);
+    }
+  }
+  return targets;
+}
+
+function syncCellDetailAfterRevert(revertedCellMatcher: (rowId: number, col: number) => boolean) {
+  const detail = activeCellDetail.value;
+  if (!detail || !revertedCellMatcher(detail.rowId, detail.colIndex)) return;
+  if (activeCellDetailTab.value === "valueEditor") {
+    if (isEditingDetail.value) cancelValueEditorEdit();
+  } else {
+    cancelDetailEdit();
+  }
+  if (detailCell.value) detailCell.value = { ...detailCell.value };
+}
+
+function revertCells(targets: readonly RevertibleCellTarget[]) {
+  if (!effectiveEditable.value || isSaving.value || isConditionalUpdateActive.value || targets.length === 0) return;
+  const revertedCount = restoreCellValues(targets);
+  if (revertedCount > 0) {
+    const targetKeys = new Set(targets.map(({ rowId, col }) => `${rowId}:${col}`));
+    syncCellDetailAfterRevert((rowId, col) => targetKeys.has(`${rowId}:${col}`));
+  }
+}
+
+function revertDirtyRows(rowIds: readonly number[]) {
+  if (!effectiveEditable.value || isSaving.value || isConditionalUpdateActive.value || rowIds.length === 0) return;
+  const revertedCount = restoreRowChanges(rowIds);
+  if (revertedCount > 0) {
+    const revertedRowSet = new Set(rowIds);
+    syncCellDetailAfterRevert((rowId) => revertedRowSet.has(rowId));
+  }
+}
+
 function openBulkEditDialog() {
   if (!effectiveEditable.value || !selectionHasEditableCells()) return;
   const currentWhere = currentWhereInput()?.trim() ?? "";
@@ -12081,8 +12308,7 @@ async function applyBulkEditValue() {
     return;
   }
 
-  // Empty input or the bare keyword NULL sets the selected cells to SQL NULL
-  // (the placeholder hints "Value, or NULL").
+  // Empty input clears the text; the bare keyword NULL explicitly sets SQL NULL.
   const value = bulkEditInputToSqlValue(bulkEditValue.value);
   if (!fillSelectionWithValue(value)) return;
   bulkEditDialogOpen.value = false;
@@ -16155,6 +16381,7 @@ defineExpose({
   savePreviewColumnOrder,
   resetColumnOrder,
   autoFitAllColumns,
+  setColumnWidths,
   resetColumnWidths,
   hasUserSizedColumns,
   nullColumnsHidden,
@@ -16580,6 +16807,10 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const rowLabels = rowActionLabels();
   const rowIdsForDelete = isMultiRow.value ? affectedRowIds() : row ? [row.id] : [];
   const deletableContextRowIds = deletableRowIds(rowIdsForDelete);
+  const revertibleCells = revertibleSelectionCells();
+  const revertibleContextRowIds = revertibleRowIds(rowIdsForDelete);
+  const canEscapeRevertSingleCell = revertibleCells.length === 1 && !isTransposeMode.value && !hasRowSelection.value && !hasColumnSelection.value && selectedCellCount.value === 1;
+  const revertDisabled = isSaving.value || isConditionalUpdateActive.value;
   const hasEditableSelection = selectionHasEditableCells();
   const selectedColumnCount = selectedVisibleColumnIndexes().length;
   const canShowContextDeleteColumn = !!contextHeaderColumn.value && deleteColumnToolbarCapability.value.visible;
@@ -16770,6 +17001,16 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
               disabled: isSaving.value || !!rowPreparationProgress.value,
             }
           : null,
+      revertCellItem:
+        revertibleCells.length > 0
+          ? {
+              label: revertibleCells.length > 1 ? t("grid.revertSelectedCells", { count: revertibleCells.length }) : t("grid.revertCell"),
+              icon: RotateCcw,
+              shortcut: canEscapeRevertSingleCell ? "Escape" : undefined,
+              disabled: revertDisabled,
+              action: () => revertCells(revertibleCells),
+            }
+          : null,
       clearSelectionItem: {
         label: t("grid.clearSelection"),
         action: clearCellSelection,
@@ -16798,6 +17039,15 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canClone: !!row && canInsertRows.value && !row.isDraft,
       deleted: !!row?.isDeleted,
       canDelete: deletableContextRowIds.length > 0,
+      revertRowItem:
+        revertibleContextRowIds.length > 0
+          ? {
+              label: revertibleContextRowIds.length > 1 ? t("grid.revertRowsChanges", { count: revertibleContextRowIds.length }) : t("grid.revertRowChanges"),
+              icon: RotateCcw,
+              disabled: revertDisabled,
+              action: () => revertDirtyRows(revertibleContextRowIds),
+            }
+          : null,
       labels: rowLabels,
       icons: { clone: CopyPlus, restore: Undo2, delete: Trash2 },
       actions: {
@@ -16999,7 +17249,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   ref="queryControlsRef"
                   :where-input="displayedWhereInput"
                   @update:where-input="updateTypedWhereInput"
-                  v-model:order-by-input="orderByInput"
+                  v-model:order-by-input="displayedOrderByInput"
                   v-model:filter-builder-open="filterBuilderOpen"
                   :sort-builder-open="sortBuilderOpen"
                   :filter-editor-view="filterEditorView"
@@ -17199,6 +17449,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             </template>
           </DataGridToolbar>
         </div>
+        <slot name="query-workbenches" />
         <DataGridFilterWorkbench
           v-if="canUseWhereSearch && filterEditorView === 'conditions' && filterBuilderOpen"
           ref="filterWorkbenchRef"
@@ -17774,6 +18025,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
+                    :column-color="columnColorFor(col.actualColIdx)"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"
@@ -17812,7 +18064,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               class="flex h-4 w-4 shrink-0 items-center justify-center rounded"
                               :class="columnIsSorted(col.name, col.actualColIdx) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground'"
                               :title="t('grid.sortOptions')"
-                              :aria-label="t('grid.sortOptions')"
+                              :aria-label="`${t('grid.sort')}: ${col.name}${columnIsSorted(col.name, col.actualColIdx) ? ` ${sortDir.toUpperCase()}` : ''}`"
                               aria-haspopup="menu"
                               :aria-expanded="open"
                               @mousedown.stop
@@ -18510,7 +18762,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-for="col in renderedGridColumns"
                           :key="col.actualColIdx"
                           class="data-grid-cell group/cell shrink-0 px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
-                          :style="renderedColumnStyle(col.visibleColIdx)"
+                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx)]"
                           :class="[
                             gridCellTextColorClass(item, col.actualColIdx, col.visibleColIdx),
                             selectionFrameEdgeClass(item.displayIndex, col.visibleColIdx),
@@ -19001,6 +19253,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 :import-binary-value="importDetailBinaryValue"
                 :open-image-preview="openImagePreview"
                 :can-copy-sql-condition="canCopyPreparedDetailSqlCondition"
+                :can-revert="activeCellDetailCanRevert"
+                :revert-disabled="isSaving || isConditionalUpdateActive"
                 :database-type="resolvedDatabaseType"
                 @start-edit="startDetailEdit"
                 @format-json="formatDetailJsonDraft"
@@ -19013,6 +19267,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 @close="escapeCellDetails"
                 @save="onTemporalCellEditorSave"
                 @set-null="setDetailNull"
+                @revert-cell="restoreDetailOriginalValue"
                 @copy-column-name="copyDetailColumnName"
                 @copy-sql-condition="copyDetailSqlCondition"
               />
@@ -19765,6 +20020,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-cell {
   background-color: var(--data-grid-cell-bg);
+}
+
+/* Structural column colors (DOM mode): a layer above the row background, like the
+ * canvas renderer. The script drops the variable while selection, pending edits,
+ * search hits, highlights or the crosshair own the cell; hover still wins here. */
+.data-grid-cell[style*="--data-grid-column-color"] {
+  background-image: linear-gradient(var(--data-grid-column-color), var(--data-grid-column-color));
+}
+
+.data-grid-cell[style*="--data-grid-column-color"][class*="hover:bg-"]:hover {
+  background-image: none;
 }
 
 /* 冻结列：不透明背景遮挡滚动的非冻结列；状态 class 的 !important 会覆盖此项 */

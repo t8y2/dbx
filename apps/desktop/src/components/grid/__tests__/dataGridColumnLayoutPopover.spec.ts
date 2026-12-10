@@ -89,6 +89,38 @@ function createGrid(itemCount: number, optionsOverride: Partial<DataGridColumnLa
 
 // https://github.com/t8y2/dbx/issues/9813
 describe("column layout popover auto fit", () => {
+  it("applies a valid pixel width only to visible search matches", async () => {
+    const setColumnWidths = vi.fn();
+    const gridState = createGrid(4, { setColumnWidths }, [1]);
+    const { host } = await mountPopover(4, [1], gridState);
+    const search = host.querySelector<HTMLInputElement>('input[placeholder="Search columns..."]')!;
+    search.value = "column_";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const width = host.querySelector<HTMLInputElement>("[data-column-explicit-width]")!;
+    const form = width.closest("form")!;
+    const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    for (const input of ["", "59", "84.5", "1201"]) {
+      width.value = input;
+      width.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(form.querySelector("button")?.disabled).toBe(true);
+      submit();
+    }
+    expect(setColumnWidths).not.toHaveBeenCalled();
+    search.value = "column_2";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    width.value = "96";
+    width.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    submit();
+    expect(setColumnWidths).toHaveBeenCalledWith([2], 96);
+    search.value = "column_";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    submit();
+    expect(setColumnWidths).toHaveBeenLastCalledWith([0, 2, 3], 96);
+  });
+
   it("offers an auto fit action that fits every visible column", async () => {
     const { host, autoFitAllColumns } = await mountPopover(3);
 

@@ -174,6 +174,23 @@ API Key 复用现有的加密密码存储，并遵循 **保存密码** 设置（
 
 CLI/MCP 配置中，将 `external_config.authType` 设为 `"apiKey"`，编码后的 Key 填入 `password`；不要把密钥放入 URL 参数或 `external_config`。
 
+### SQL Server Microsoft Entra 登录
+
+如需用 Microsoft Entra ID（Azure AD）账号而非 SQL 登录名连接 Azure SQL Database、Azure SQL Managed Instance 或 Synapse，在 URL 参数（或 **参数 → authentication**）中设置 `authentication`：
+
+| 取值 | 登录方式 |
+| --- | --- |
+| `ActiveDirectoryInteractive` | DBX 打开浏览器登录 Microsoft Entra，与 DBeaver 等 JDBC 客户端相同，无需 Azure CLI 或应用注册。 |
+| `ActiveDirectoryDefault` | DBX 使用 Azure CLI 或 Azure Developer CLI 中已登录的账号。 |
+
+两种方式都会忽略密码。使用 `ActiveDirectoryInteractive` 时，填写的用户名（如 `name@example.com`）会在浏览器中预填，且必须以该账号登录，否则连接会被拒绝。用户名留空时，每次连接都会在浏览器中选择账号。无论哪种方式，账号都需要有数据库用户（`CREATE USER [name@example.com] FROM EXTERNAL PROVIDER`）。
+
+使用 `ActiveDirectoryInteractive` 时，DBX 以 Microsoft JDBC 驱动的公共客户端应用身份登录，并在本机 `http://localhost` 端口接收浏览器重定向。每个账号的令牌只保存在内存中，在 DBX 退出前无需浏览器即可自动续期；未填写用户名的登录不会保留。暂不支持其他租户的来宾用户。
+
+使用 `ActiveDirectoryDefault` 时，DBX 通过 Azure CLI（`az account get-access-token`）获取访问令牌，失败时改用 Azure Developer CLI（`azd auth token`）。请先执行一次 `az login`（或 `azd auth login`）。每次新建连接都会重新向 CLI 获取令牌，因此始终使用 CLI 当前登录的账号。如果 CLI 不在 DBX 的 `PATH` 中，DBX 还会查找默认安装位置。
+
+Entra 登录与 Windows 身份验证采用相同的 TLS 规则：始终加密，不会回退到旧版加密模式，也不能与 `encrypt=false` 同时使用。默认校验服务端证书（`sslrootcert` 与 `hostNameInCertificate` 按下文生效）；如需在保持 TLS 的同时接受任何证书，请加上 `trustServerCertificate=true`。`authentication` 不能与 `sqlserverAuth` 同时使用，且 Entra 登录需要默认驱动而非 Legacy 模式。暂不支持环境变量中的服务主体和托管标识。
+
 ### SQL Server 证书校验
 
 原生 SQL Server 驱动默认在服务端支持时加密、接受任何服务端证书，加密握手失败时回退到旧版加密模式。在 URL 参数中加上 `trustServerCertificate=false` 即改为校验服务端证书：

@@ -21,6 +21,7 @@ function mountMenu(layout: "full" | "grouped" = "full") {
   const actions = {
     executeFromContextMenu: vi.fn(),
     executeAllFromContextMenu: vi.fn(),
+    executeAllWithoutClientTimeout: vi.fn(),
     executeScriptFromContextPosition: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
@@ -147,8 +148,18 @@ describe("QueryEditor extracted context menu", () => {
     const labels = [...submenu.querySelectorAll<HTMLButtonElement>("button")].map((entry) => entry.textContent ?? "");
     expect(labels[labels.length - 2]).toBe("editor.contextMenu.executeScriptFromHere");
     expect(labels[labels.length - 1]).toContain("toolbar.executeAllSql");
+    expect(labels.some((label) => label.includes("editor.contextMenu.executeAllWithoutTimeout"))).toBe(true);
     button("editor.contextMenu.executeScriptFromHere").click();
     expect(actions.executeScriptFromContextPosition).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("routes the no-client-timeout entry to its own menu action", async () => {
+    const { state, open, actions } = mountMenu("full");
+    state.executableSql = "DECLARE l_count NUMBER; BEGIN NULL; END;";
+    await open();
+
+    button("editor.contextMenu.executeAllWithoutTimeout").click();
+    expect(actions.executeAllWithoutClientTimeout).toHaveBeenCalledOnce();
   });
 
   it("places execute-script-from-here above execute-all in the full SQL editor menu", async () => {

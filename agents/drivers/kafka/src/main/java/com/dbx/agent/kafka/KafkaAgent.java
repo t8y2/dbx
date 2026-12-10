@@ -163,7 +163,8 @@ public final class KafkaAgent {
                 yield Collections.singletonMap("ok", true);
             }
             // Topic management
-            case "mq_list_topics" -> listTopics(params);
+            case "mq_list_topics" -> listTopics(requireAdmin(), requestTimeout(params));
+            case "mq_get_topic_message_counts" -> getTopicMessageCounts(params);
             case "mq_create_topic" -> createTopic(params);
             case "mq_delete_topic" -> deleteTopic(params);
             case "mq_update_partitions" -> updatePartitions(params);
@@ -744,18 +745,20 @@ public final class KafkaAgent {
     // Topic management
     // -----------------------------------------------------------------------
 
-    private static Object listTopics(JsonObject params) throws Exception {
-        AdminClient admin = requireAdmin();
-        int timeout = requestTimeout(params);
+    static Object listTopics(Admin admin, int timeout) throws Exception {
+        long deadline = System.currentTimeMillis() + timeout;
         Collection<TopicListing> listings = admin.listTopics(new ListTopicsOptions().timeoutMs(timeout))
             .listings().get(timeout, TimeUnit.MILLISECONDS);
         return topicListResult(
             listings,
-            names -> admin.describeTopics(names).allTopicNames().get(timeout, TimeUnit.MILLISECONDS)
+            names -> admin.describeTopics(names).allTopicNames().get(remainingMillis(deadline), TimeUnit.MILLISECONDS)
         );
     }
 
-    static Object topicListResult(Collection<TopicListing> listings, TopicDescriptionLoader descriptionLoader) throws Exception {
+    static Object topicListResult(
+        Collection<TopicListing> listings,
+        TopicDescriptionLoader descriptionLoader
+    ) throws Exception {
         if (listings.isEmpty()) {
             return Collections.singletonMap("topics", Collections.emptyList());
         }
@@ -797,6 +800,92 @@ public final class KafkaAgent {
     @FunctionalInterface
     interface TopicDescriptionLoader {
         Map<String, TopicDescription> load(Set<String> names) throws Exception;
+    }
+
+    private static Map<String, Long> getTopicMessageCounts(JsonObject params) throws Exception {
+        Set<String> names = new LinkedHashSet<>();
+        for (JsonElement name : params.getAsJsonArray("topicNames")) {
+            names.add(name.getAsString());
+        }
+        if (names.isEmpty() || names.size() > 100) {
+            throw new IllegalArgumentException("Expected 1 to 100 Kafka topic names");
+        }
+        return getTopicMessageCounts(requireAdmin(), names, Math.min(requestTimeout(params), 2_000));
+    }
+
+    static Map<String, Long> getTopicMessageCounts(Admin admin, Set<String> names, int timeoutMs)
+        throws InterruptedException {
+        long start = System.currentTimeMillis();
+        long deadline = start + timeoutMs;
+        // Keep part of the request budget for offsets even if a topic description never arrives.
+        long descriptionDeadline = start + Math.max(1, timeoutMs / 2);
+        var futures = admin.describeTopics(names, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(descriptionDeadline)))
+            .topicNameValues();
+        List<TopicDescription> descriptions = new ArrayList<>();
+        for (var future : futures.values()) {
+            try {
+                descriptions.add(future.get(Math.max(0, descriptionDeadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS));
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                // Other topics can still have usable metadata.
+            }
+        }
+        return loadTopicMessageCounts(admin, descriptions, deadline);
+    }
+
+    static Map<String, Long> loadTopicMessageCounts(
+        Admin admin,
+        Collection<TopicDescription> descriptions,
+        long deadline
+    ) throws InterruptedException {
+        Map<TopicPartition, OffsetSpec> earliestSpecs = new LinkedHashMap<>();
+        Map<TopicPartition, OffsetSpec> latestSpecs = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                earliestSpecs.put(key, OffsetSpec.earliest());
+                latestSpecs.put(key, OffsetSpec.latest());
+            }
+        }
+        if (earliestSpecs.isEmpty() || System.currentTimeMillis() >= deadline) return Collections.emptyMap();
+
+        ListOffsetsResult earliest;
+        ListOffsetsResult latest;
+        try {
+            earliest = admin.listOffsets(earliestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+            latest = admin.listOffsets(latestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+        } catch (RuntimeException error) {
+            logger().debug("Topic message estimates unavailable: {}", normalizeErrorMessage(error));
+            return Collections.emptyMap();
+        }
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            if (description.partitions().isEmpty()) continue;
+            long count = 0;
+            boolean complete = true;
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                Long begin = readTopicOffset(earliest, key, deadline);
+                Long end = readTopicOffset(latest, key, deadline);
+                if (begin == null || end == null || begin < 0 || end < begin || end - begin > Long.MAX_VALUE - count) {
+                    complete = false;
+                    break;
+                }
+                count += end - begin;
+            }
+            if (complete) counts.put(description.name(), count);
+        }
+        return counts;
+    }
+
+    private static Long readTopicOffset(ListOffsetsResult result, TopicPartition partition, long deadline)
+        throws InterruptedException {
+        try {
+            return result.partitionResult(partition)
+                .get(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS).offset();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            return null;
+        }
     }
 
     private static Object createTopic(JsonObject params) throws Exception {

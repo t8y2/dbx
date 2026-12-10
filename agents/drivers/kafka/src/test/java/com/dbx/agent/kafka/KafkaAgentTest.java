@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ExecutionException;
@@ -50,6 +51,7 @@ import org.apache.kafka.clients.admin.ListConsumerGroupsResult;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.ListTopicsResult;
 import org.apache.kafka.clients.admin.internals.CoordinatorKey;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.admin.DescribeConsumerGroupsResult;
@@ -57,6 +59,7 @@ import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.admin.DescribeTopicsResult;
 import org.apache.kafka.clients.admin.TopicListing;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.ConsumerGroupState;
@@ -66,6 +69,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.errors.LeaderNotAvailableException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.Watcher;
@@ -587,7 +591,7 @@ class KafkaAgentTest {
     }
 
     @Test
-    void topicListingKeepsDescriptionMetadataWhenSupported() throws Exception {
+    void topicListingReturnsMetadataWithoutRequestingOffsets() throws Exception {
         Node leader = new Node(1, "broker-1", 9092);
         Node replica = new Node(2, "broker-2", 9092);
         TopicDescription description = new TopicDescription(
@@ -601,10 +605,26 @@ class KafkaAgentTest {
             ))
         );
 
-        Object result = KafkaAgent.topicListResult(
-            Collections.singletonList(new TopicListing("orders", Uuid.randomUuid(), false)),
-            names -> Collections.singletonMap("orders", description)
-        );
+        var listings = ListTopicsResult.class.getDeclaredConstructor(KafkaFuture.class);
+        listings.setAccessible(true);
+        var descriptions = DescribeTopicsResult.class.getDeclaredMethod("ofTopicNames", Map.class);
+        descriptions.setAccessible(true);
+        var calls = new ArrayList<String>();
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> {
+                calls.add(method.getName());
+                return switch (method.getName()) {
+                    case "listTopics" -> listings.newInstance(KafkaFuture.completedFuture(
+                        Map.of("orders", new TopicListing("orders", Uuid.randomUuid(), false))));
+                    case "describeTopics" -> {
+                        assertEquals(Set.of("orders"), args[0]);
+                        yield descriptions.invoke(null, Map.of("orders", KafkaFuture.completedFuture(description)));
+                    }
+                    default -> throw new AssertionError("Unexpected Kafka request: " + method.getName());
+                };
+            });
+        Object result = KafkaAgent.listTopics(admin, 1000);
+        assertEquals(List.of("listTopics", "describeTopics"), calls);
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> topics = (List<Map<String, Object>>) ((Map<String, Object>) result).get("topics");
@@ -612,6 +632,77 @@ class KafkaAgentTest {
         assertEquals(1, topics.get(0).get("partitions"));
         assertEquals(2, topics.get(0).get("replicationFactor"));
         assertEquals(false, topics.get(0).get("internal"));
+        assertFalse(topics.get(0).containsKey("messageCount"));
+    }
+
+    @Test
+    void topicMessageCountsPreserveHealthyTopicWhenAnotherDescriptionTimesOut() throws Exception {
+        var leader = new Node(1, "broker-1", 9092);
+        var partition = new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader));
+        var orders = new TopicDescription("orders", false, List.of(partition));
+        var ordersPartition = new TopicPartition("orders", 0);
+        var topicDescriptions = new LinkedHashMap<String, KafkaFuture<TopicDescription>>();
+        topicDescriptions.put("slow", new KafkaFutureImpl<>());
+        topicDescriptions.put("orders", KafkaFuture.completedFuture(orders));
+
+        var descriptions = DescribeTopicsResult.class.getDeclaredMethod("ofTopicNames", Map.class);
+        descriptions.setAccessible(true);
+        var offsetCalls = new AtomicInteger();
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "describeTopics" -> {
+                    assertEquals(Set.of("slow", "orders"), args[0]);
+                    yield descriptions.invoke(null, topicDescriptions);
+                }
+                case "listOffsets" -> {
+                    assertEquals(Set.of(ordersPartition), ((Map<?, ?>) args[0]).keySet());
+                    long offset = offsetCalls.getAndIncrement() == 0 ? 20 : 140;
+                    yield new ListOffsetsResult(Map.of(ordersPartition, KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(offset, -1, Optional.empty()))));
+                }
+                default -> throw new AssertionError("Unexpected Kafka request: " + method.getName());
+            });
+
+        assertEquals(Map.of("orders", 120L),
+            KafkaAgent.getTopicMessageCounts(admin, Set.of("slow", "orders"), 1_000));
+        assertEquals(2, offsetCalls.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void topicMessageCountsPreserveCompletedTopicsWhenAnotherPartitionFails(boolean timesOut) throws Exception {
+        var leader = new Node(1, "broker-1", 9092);
+        var partition = new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader));
+        var secondPartition = new TopicPartitionInfo(1, leader, List.of(leader), List.of(leader));
+        var descriptions = List.of(
+            new TopicDescription("partial", false, List.of(partition, secondPartition)),
+            new TopicDescription("orders", false, List.of(partition)),
+            new TopicDescription("empty", false, List.of(partition))
+        );
+        var calls = new AtomicInteger();
+        var unavailable = new KafkaFutureImpl<ListOffsetsResult.ListOffsetsResultInfo>();
+        if (!timesOut) unavailable.completeExceptionally(new LeaderNotAvailableException("partition leader unavailable"));
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> {
+                assertEquals("listOffsets", method.getName());
+                assertEquals(Set.of(new TopicPartition("partial", 0), new TopicPartition("partial", 1), new TopicPartition("orders", 0),
+                    new TopicPartition("empty", 0)), ((Map<?, ?>) args[0]).keySet());
+                boolean earliest = calls.getAndIncrement() == 0;
+                return new ListOffsetsResult(Map.of(
+                    new TopicPartition("partial", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(earliest ? 0 : 42, -1, Optional.empty())),
+                    new TopicPartition("partial", 1), earliest ? KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(0, -1, Optional.empty())) : unavailable,
+                    new TopicPartition("orders", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(earliest ? 20 : 140, -1, Optional.empty())),
+                    new TopicPartition("empty", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(7, -1, Optional.empty()))
+                ));
+            });
+
+        assertEquals(Map.of("orders", 120L, "empty", 0L),
+            KafkaAgent.loadTopicMessageCounts(admin, descriptions, System.currentTimeMillis() + 500));
+        assertEquals(2, calls.get());
     }
 
     @Test

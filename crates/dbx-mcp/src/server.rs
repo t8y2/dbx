@@ -23,6 +23,7 @@ use crate::backend::{
     format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary,
     DbxBackend, DBX_NOT_RUNNING_MESSAGE,
 };
+use crate::explain::{build_explain_structured_content, format_explain_result_text, summarize_estimated_plan};
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
 use crate::runtime::McpTransport;
 use crate::session::{McpSession, McpSessionStore};
@@ -47,8 +48,13 @@ use dbx_core::{
         is_production_database, mongo_pipeline_targets_production_database,
         sql_references_disallowed_database_for_connection, targets_production_database,
     },
+    query::plugin_plan::{
+        explain_database_type_for_connection, mcp_explain_timeout_secs, supports_estimated_plan_for_connection,
+        MAX_MCP_EXPLAIN_TIMEOUT_SECS,
+    },
     query_execution_sql::{
-        classify_salesforce_statement_risk, is_write_sql_for_database, supports_sql_query, SalesforceStatementRisk,
+        classify_salesforce_statement_risk, is_safe_explain_sql_for_database, is_write_sql_for_database,
+        strip_sql_comments, supports_sql_query, SalesforceStatementRisk,
     },
     sql_risk::{
         classify_sql_risk_for_database, is_dangerous_sql_for_database, mcp_sql_has_forbidden_database_switch, SqlRisk,
@@ -487,6 +493,12 @@ pub struct GetRoutineSourceRequest {
     pub schema: Option<String>,
 }
 
+/// Upper bound for a per-call `timeout_secs` override on MCP query and batch
+/// tools (1 hour, matching DBX's global `MAX_QUERY_TIMEOUT_SECS`). Per-call
+/// `0` ("unlimited") is intentionally rejected so a client cannot bypass
+/// execution timeouts.
+pub const MAX_MCP_QUERY_TIMEOUT_SECS: u64 = 3600;
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ExecuteQueryRequest {
     #[serde(flatten)]
@@ -516,6 +528,11 @@ pub struct ExecuteQueryRequest {
     )]
     #[schemars(extend("type" = "integer"))]
     pub max_rows: Option<u64>,
+    #[schemars(
+        description = "Optional per-call timeout in seconds (1 to 3600). Overrides the MCP policy and connection query timeout for this call; 0 (unlimited) is rejected. Read queries are cancelled when the timeout elapses; writes and DDL follow DBX's write-safety policy."
+    )]
+    #[schemars(extend("type" = "integer"))]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -840,6 +857,32 @@ pub struct ReadOnlyQueryRequest {
     )]
     #[schemars(extend("type" = "integer"))]
     pub max_rows: Option<u64>,
+    #[schemars(
+        description = "Optional per-call timeout in seconds (1 to 3600). Overrides the MCP policy and connection query timeout for this call; 0 (unlimited) is rejected. The read query is cancelled when the timeout elapses."
+    )]
+    #[schemars(extend("type" = "integer"))]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExplainQueryRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Database name")]
+    #[schemars(extend("type" = "string"))]
+    pub database: Option<String>,
+    #[schemars(description = "Schema name")]
+    #[schemars(extend("type" = "string"))]
+    pub schema: Option<String>,
+    #[schemars(
+        description = "Single read-only SQL query to explain (such as SELECT or WITH ... SELECT). Do not prefix with EXPLAIN or EXPLAIN ANALYZE; DBX generates the dialect-specific estimated EXPLAIN statement automatically without executing the query."
+    )]
+    pub sql: String,
+    #[schemars(
+        description = "Optional timeout in seconds for acquiring the estimated plan (1 to 60). Overrides the MCP policy and connection timeout up to 60 seconds; 0 (unlimited) is rejected."
+    )]
+    #[schemars(extend("type" = "integer"))]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -874,6 +917,11 @@ pub struct ExecuteBatchQueryRequest {
     )]
     #[schemars(extend("type" = "boolean"))]
     pub use_transaction: Option<bool>,
+    #[schemars(
+        description = "Optional per-call timeout in seconds (1 to 3600). Overrides the MCP policy and connection query timeout for this call; 0 (unlimited) is rejected. Read-only batches are cancelled when the timeout elapses; writes and DDL follow DBX's write-safety policy."
+    )]
+    #[schemars(extend("type" = "integer"))]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2985,6 +3033,116 @@ impl DbxMcpServer {
         cancellable_tool_call(cancellation, self.execute_read_only_query(parameters)).await
     }
 
+    #[tool(
+        name = "dbx_explain_query",
+        description = "Get the estimated execution plan for a single read-only SQL query using DBX's dialect-aware planner (no EXPLAIN ANALYZE; the query is never executed). Pass the underlying SELECT or WITH query without an EXPLAIN prefix. Returns both a concise summary and structured plan details (mode, db_type, format, summary, raw_plan, truncated, warnings) in structuredContent.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn explain_query_tool(
+        &self,
+        cancellation: tokio_util::sync::CancellationToken,
+        parameters: Parameters<ExplainQueryRequest>,
+    ) -> CallToolResult {
+        cancellable_tool_call(cancellation, self.explain_query(parameters)).await
+    }
+
+    async fn explain_query(&self, Parameters(request): Parameters<ExplainQueryRequest>) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed("dbx_explain_query").await {
+            return error;
+        }
+        if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_EXPLAIN_TIMEOUT_SECS) {
+            return error;
+        }
+        let resolved = match self.resolve_connection(&request.selector).await {
+            Ok(resolved) => resolved,
+            Err(error) => return error,
+        };
+        let connection = &resolved.connection;
+        let explain_db_type = explain_database_type_for_connection(connection);
+        if !supports_estimated_plan_for_connection(connection) {
+            return tool_error(
+                "EXPLAIN_UNSUPPORTED",
+                format!("Estimated execution plans are not supported for '{}' connections.", explain_db_type.as_str()),
+            );
+        }
+        let database = match self.resolve_database(request.database, &resolved) {
+            Ok(database) => database,
+            Err(error) => return error,
+        };
+        let schema = match self.resolve_schema(request.schema) {
+            Ok(schema) => schema,
+            Err(error) => return error,
+        };
+        let schema_opt = (!schema.is_empty()).then_some(schema.as_str());
+        let sql = request.sql.trim();
+        if sql.is_empty() {
+            return tool_error("EXPLAIN_QUERY_REJECTED", "SQL query cannot be empty.");
+        }
+        if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, sql) {
+            return error;
+        }
+        if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
+            return error;
+        }
+        if starts_with_explain_keyword(sql) {
+            return tool_error(
+                "EXPLAIN_QUERY_REJECTED",
+                "Pass the underlying read-only SQL query directly without prefixing EXPLAIN or EXPLAIN ANALYZE; DBX generates the dialect-specific estimated plan safely.",
+            );
+        }
+        if let Err(error) = dbx_core::query::read_only_gate::require_single_read_only_statement(sql, explain_db_type) {
+            return tool_error("EXPLAIN_QUERY_REJECTED", error.to_string());
+        }
+        if is_write_sql_for_database(sql, explain_db_type) {
+            return tool_error(
+                "EXPLAIN_QUERY_REJECTED",
+                "The statement is not read-only; only single read-only SQL queries can be explained.",
+            );
+        }
+        if !is_safe_explain_sql_for_database(sql, Some(explain_db_type)) {
+            return tool_error(
+                "EXPLAIN_QUERY_REJECTED",
+                "The statement is not eligible for an estimated execution plan; pass a single read-only SELECT, WITH, TABLE, or VALUES query.",
+            );
+        }
+        let timeout_secs =
+            mcp_explain_timeout_secs(request.timeout_secs, resolved.policy.query_timeout_secs, connection);
+        let started_at = Instant::now();
+        match self.backend.explain_query(connection, &database, schema_opt, sql, Some(timeout_secs)).await {
+            Ok(plan) => {
+                self.save_mcp_sql_history(
+                    "dbx_explain_query",
+                    connection,
+                    &database,
+                    sql,
+                    started_at,
+                    true,
+                    None,
+                    None,
+                )
+                .await;
+                let summary = summarize_estimated_plan(&plan);
+                let structured = build_explain_structured_content(&plan, &summary, &database, schema_opt);
+                let rendered = format_explain_result_text(&plan, &summary, &database, schema_opt);
+                structured_text(structured, rendered)
+            }
+            Err(error) => {
+                self.save_mcp_sql_history(
+                    "dbx_explain_query",
+                    connection,
+                    &database,
+                    sql,
+                    started_at,
+                    false,
+                    Some(error.clone()),
+                    None,
+                )
+                .await;
+                backend_tool_error("EXPLAIN_ERROR", error)
+            }
+        }
+    }
+
     /// Run the shared execute path with the read-only gate enabled.
     /// `session_id` is intentionally dropped: a read-only query must not enter
     /// an open transaction or inherit session database state.
@@ -2997,6 +3155,7 @@ impl DbxMcpServer {
             cell_char_offset: request.cell_window.cell_char_offset,
             cell_char_limit: request.cell_window.cell_char_limit,
             max_rows: request.max_rows,
+            timeout_secs: request.timeout_secs,
         };
         self.execute_query_impl(request, true).await
     }
@@ -3011,6 +3170,9 @@ impl DbxMcpServer {
         // only covers the write-capable tool.
         let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
         if let Err(error) = self.ensure_tool_allowed(tool_name).await {
+            return error;
+        }
+        if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
             return error;
         }
         let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
@@ -3086,6 +3248,7 @@ impl DbxMcpServer {
                     session_id: request.session_id.clone(),
                     continue_on_error: None,
                     use_transaction: None,
+                    timeout_secs: request.timeout_secs,
                 })
                 .await;
         }
@@ -3204,7 +3367,24 @@ impl DbxMcpServer {
                     return error;
                 }
             }
-            return match self.backend.execute_mongo_command(connection, &database, &command).await {
+            let mongo_timeout = request
+                .timeout_secs
+                .or(resolved.policy.query_timeout_secs)
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs);
+            let mongo_result = match mongo_timeout {
+                Some(duration) => match tokio::time::timeout(
+                    duration,
+                    self.backend.execute_mongo_command(connection, &database, &command),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(format!("Query timed out after {} seconds", duration.as_secs().max(1))),
+                },
+                None => self.backend.execute_mongo_command(connection, &database, &command).await,
+            };
+            return match mongo_result {
                 Ok(result) => match explicit_cell_window {
                     Some(window) => match format_query_result_as_text(&result, 100, window) {
                         Ok(output) => text(output),
@@ -3342,7 +3522,12 @@ impl DbxMcpServer {
 
             let history_sql = request.sql.clone();
             let started_at = Instant::now();
-            return match lease.query(request.sql, Some(max_rows as usize)).await {
+            let transaction_timeout = request
+                .timeout_secs
+                .or(refreshed.policy.query_timeout_secs)
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs);
+            return match lease.query_with_timeout(request.sql, Some(max_rows as usize), transaction_timeout).await {
                 Ok(execution) => {
                     let rendered = explicit_cell_window
                         .and_then(|window| {
@@ -3392,12 +3577,10 @@ impl DbxMcpServer {
         if let Some(limit) = request.cell_char_limit {
             arguments["cell_char_limit"] = json!(limit);
         }
-        // Surface the global MCP query timeout as a per-query argument. It is
-        // re-read on every tool call, so a settings-page change takes effect on
-        // the next MCP query with no client-config regeneration. A future
-        // per-call `timeout_secs` tool parameter can slot in above this by not
-        // being clobbered when set by the model.
-        if let Some(secs) = resolved.policy.query_timeout_secs {
+        // Surface the effective query timeout: an explicit per-call
+        // `timeout_secs` takes precedence over the global MCP policy override,
+        // which in turn overrides the connection's configured timeout.
+        if let Some(secs) = request.timeout_secs.or(resolved.policy.query_timeout_secs) {
             arguments["timeout_secs"] = json!(secs);
         }
         let started_at = Instant::now();
@@ -3431,6 +3614,9 @@ impl DbxMcpServer {
     }
 
     async fn execute_batch_request(&self, request: ExecuteBatchQueryRequest) -> CallToolResult {
+        if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
+            return error;
+        }
         let resolved = match self.resolve_connection(&request.selector).await {
             Ok(resolved) => resolved,
             Err(error) => return error,
@@ -3670,11 +3856,17 @@ impl DbxMcpServer {
             }
 
             let started_at = Instant::now();
+            let transaction_timeout = request
+                .timeout_secs
+                .or(refreshed.policy.query_timeout_secs)
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs);
             let executions = lease
-                .batch(
+                .batch_with_timeout(
                     execution_plan.statements.clone(),
                     Some(BATCH_MAX_ROWS),
                     request.continue_on_error.unwrap_or(false),
+                    transaction_timeout,
                 )
                 .await;
             let mut results = Vec::with_capacity(executions.len());
@@ -3747,10 +3939,10 @@ impl DbxMcpServer {
             client_session_id: client_session_id.clone(),
             ..Default::default()
         };
-        // Surface the global MCP query timeout. It is re-read on every tool
-        // call, so a settings change takes effect without client-config
-        // regeneration.
-        options.timeout_secs = resolved.policy.query_timeout_secs;
+        // Surface the effective query timeout: an explicit per-call
+        // `timeout_secs` takes precedence over the global MCP policy override,
+        // which in turn overrides the connection's configured timeout.
+        options.timeout_secs = request.timeout_secs.or(resolved.policy.query_timeout_secs);
         let schema = self.scope.schema.as_deref();
         let started_at = Instant::now();
         let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
@@ -6019,7 +6211,9 @@ impl DbxMcpServer {
                 .find(|toolset| toolset.id == descriptor.toolset)
                 .map_or(&[][..], |toolset| toolset.scope_kinds);
             let has_match = connections.iter().any(|connection| {
-                types.contains(&connection.db_type)
+                let matches_type = types.contains(&connection.db_type)
+                    || (descriptor.name == "dbx_explain_query" && supports_estimated_plan_for_connection(connection));
+                matches_type
                     && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
                     && connection_has_tool_access(
                         &access,
@@ -7057,7 +7251,37 @@ fn backend_tool_error(default_code: &str, error: impl Into<String>) -> CallToolR
             return tool_error(code, error[index + marker.len()..].trim());
         }
     }
+    if dbx_core::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+        return tool_error("QUERY_TIMEOUT", error);
+    }
     tool_error(default_code, error)
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_mcp_call_timeout_secs(requested: Option<u64>, max_secs: u64) -> Result<(), CallToolResult> {
+    if let Some(secs) = requested {
+        if secs == 0 || secs > max_secs {
+            return Err(tool_error(
+                "INVALID_TIMEOUT",
+                format!(
+                    "timeout_secs must be between 1 and {max_secs} seconds (0 / unlimited is not permitted per call)."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn starts_with_explain_keyword(sql: &str) -> bool {
+    let cleaned = strip_sql_comments(sql);
+    let trimmed = cleaned.trim_start();
+    let Some(prefix) = trimmed.get(..7) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("EXPLAIN") {
+        return false;
+    }
+    trimmed[7..].chars().next().is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
 }
 
 /// Only an unreachable desktop app is `DBX_NOT_RUNNING`. Any other bridge
@@ -7461,19 +7685,7 @@ fn plugin_tool_is_destructive(tool: &dbx_core::ai::plugin_tools::RawPluginTool) 
 }
 
 fn policy_allows_tool(policy: &McpGlobalPolicy, tool_name: &str) -> bool {
-    let Some(allowed) = policy.allowed_tool_names.as_ref() else { return true };
-    if allowed.iter().any(|name| name == tool_name) {
-        return true;
-    }
-    // Plugin wildcard entries: plugin tool names are discovered from sidecars
-    // at runtime, so a static settings list cannot name them individually —
-    // `dbx_<prefix>__*` exposes every tool of one plugin, `dbx_*__*` every
-    // plugin. Static tools never contain the `__` separator (guarded by
-    // `is_plugin_tool_name`), so a wildcard cannot widen their access.
-    let Some((prefix, _)) = tool_name.strip_prefix("dbx_").and_then(|rest| rest.split_once("__")) else {
-        return false;
-    };
-    allowed.iter().any(|name| name == "dbx_*__*" || name == &format!("dbx_{prefix}__*"))
+    dbx_core::mcp_policy::policy_allows_tool(policy, tool_name)
 }
 
 fn database_scope_for_connection(
@@ -9016,6 +9228,8 @@ mod tests {
         /// Returned by `execute_query_agent_tool` so tests can exercise the
         /// structured `dbx_execute_query` path (#15149).
         query_result: Option<dbx_core::db::QueryResult>,
+        /// Returned by `explain_query` so unit tests can exercise `dbx_explain_query`.
+        explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
         #[cfg(feature = "mq-admin")]
@@ -9061,6 +9275,7 @@ mod tests {
                 tables: Vec::new(),
                 columns: Vec::new(),
                 query_result: None,
+                explain_result: None,
                 bridge_error: None,
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
@@ -9134,6 +9349,7 @@ mod tests {
                         cell_char_offset: None,
                         cell_char_limit: None,
                         max_rows: None,
+                        timeout_secs: None,
                     }))
                     .await
             }
@@ -9299,6 +9515,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("TOOL_OUT_OF_SCOPE"), "{}", result_text(&result));
@@ -9366,6 +9583,7 @@ mod tests {
             cell_char_offset: None,
             cell_char_limit: None,
             max_rows: None,
+            timeout_secs: None,
         };
 
         assert_eq!(result_text(&server.execute_query(Parameters(query())).await), "ok");
@@ -9381,6 +9599,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(!batch.is_error.unwrap_or(false), "{}", result_text(&batch));
@@ -9756,6 +9975,45 @@ mod tests {
             Ok(true)
         }
 
+        async fn explain_query(
+            &self,
+            connection: &ConnectionConfig,
+            database: &str,
+            schema: Option<&str>,
+            sql: &str,
+            timeout_secs: Option<u64>,
+        ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+            self.recorded_arguments.lock().unwrap().push((
+                "explain_query".to_string(),
+                json!({
+                    "connection_id": connection.id,
+                    "database": database,
+                    "schema": schema,
+                    "sql": sql,
+                    "timeout_secs": timeout_secs,
+                }),
+            ));
+            if let Some(result) = &self.explain_result {
+                return result.clone();
+            }
+            Ok(dbx_core::query::plugin_plan::PluginPlanResult {
+                db_type: connection.db_type.as_str().to_string(),
+                db_version: Some("16.0".to_string()),
+                format: dbx_core::query_execution_sql::EstimatedPlanFormat::Json,
+                raw_plan: json!([{
+                    "Plan": {
+                        "Node Type": "Index Scan",
+                        "Relation Name": "users",
+                        "Index Name": "users_pkey",
+                        "Plan Rows": 1,
+                        "Total Cost": 0.42
+                    }
+                }]),
+                truncated: false,
+                warnings: Vec::new(),
+            })
+        }
+
         async fn execute_batch(
             &self,
             _connection: &ConnectionConfig,
@@ -9777,6 +10035,7 @@ mod tests {
                     "continue_on_error": options.continue_on_error,
                     "use_transaction": options.use_transaction,
                     "client_session_id": client_session_id,
+                    "timeout_secs": options.timeout_secs,
                 }),
             ));
             let execution_error = sql.contains("FAIL_MCP_TEST") || sql.contains("FAIL_MCP_NO_MESSAGE_TEST");
@@ -11977,9 +12236,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 53);
+        assert_eq!(tools.len(), 54);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 51);
+        assert_eq!(tools.len(), 52);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -11992,6 +12251,7 @@ mod tests {
         assert!(names.contains(&"dbx_list_routines"));
         assert!(names.contains(&"dbx_get_routine_source"));
         assert!(names.contains(&"dbx_execute_query"));
+        assert!(names.contains(&"dbx_explain_query"));
         assert!(names.contains(&"dbx_execute_batch"));
         assert!(names.contains(&"dbx_begin_transaction"));
         assert!(names.contains(&"dbx_commit_transaction"));
@@ -12024,6 +12284,7 @@ mod tests {
 
         let read_only_tools = [
             "dbx_query",
+            "dbx_explain_query",
             "dbx_list_connections",
             "dbx_list_databases",
             "dbx_list_tables",
@@ -12421,8 +12682,12 @@ mod tests {
             ("dbx_describe_table", &["database", "schema"]),
             ("dbx_list_routines", &["database", "schema", "routine_type"]),
             ("dbx_get_routine_source", &["database", "schema", "signature"]),
-            ("dbx_execute_query", &["database", "session_id", "cell_char_offset", "cell_char_limit", "max_rows"]),
-            ("dbx_query", &["database", "cell_char_offset", "cell_char_limit", "max_rows"]),
+            (
+                "dbx_execute_query",
+                &["database", "session_id", "cell_char_offset", "cell_char_limit", "max_rows", "timeout_secs"],
+            ),
+            ("dbx_query", &["database", "cell_char_offset", "cell_char_limit", "max_rows", "timeout_secs"]),
+            ("dbx_explain_query", &["database", "schema", "timeout_secs"]),
             (
                 "dbx_execute_batch",
                 &[
@@ -12432,6 +12697,7 @@ mod tests {
                     "use_transaction",
                     "cell_char_offset",
                     "cell_char_limit",
+                    "timeout_secs",
                 ],
             ),
             ("dbx_open_session", &["database", "enable_transactions"]),
@@ -12602,15 +12868,16 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 44);
+        assert_eq!(names.len(), 45);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 42);
+        assert_eq!(names.len(), 43);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
         assert!(!names.iter().any(|name| name == "dbx_remove_connection"));
         assert!(!names.iter().any(|name| name == "dbx_open_table"));
         assert!(!names.iter().any(|name| name == "dbx_execute_and_show"));
+        assert!(names.iter().any(|name| name == "dbx_explain_query"));
         assert!(names.iter().any(|name| name == "dbx_execute_batch"));
         assert!(names.iter().any(|name| name == "dbx_list_routines"));
         assert!(names.iter().any(|name| name == "dbx_get_routine_source"));
@@ -13217,6 +13484,7 @@ mod tests {
                         cell_char_offset: None,
                         cell_char_limit: None,
                         max_rows: Some(5),
+                        timeout_secs: None,
                     }))
                     .await;
                 let recorded = backend.recorded_arguments.lock().unwrap();
@@ -13273,6 +13541,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result_text(&show_databases), "- aa\n- aaa\n- abc");
@@ -13735,6 +14004,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(queried.structured_content.is_some(), "{}", result_text(&queried));
@@ -13900,6 +14170,7 @@ mod tests {
                         cell_window: CellWindowArgs::default(),
                         continue_on_error: None,
                         use_transaction: None,
+                        timeout_secs: None,
                     }))
                     .await
             } else {
@@ -13912,6 +14183,7 @@ mod tests {
                         max_rows: None,
                         cell_char_offset: None,
                         cell_char_limit: None,
+                        timeout_secs: None,
                     }))
                     .await
             }
@@ -14036,6 +14308,7 @@ mod tests {
                         cell_char_offset: None,
                         cell_char_limit: None,
                         max_rows: None,
+                        timeout_secs: None,
                     }))
                     .await
             })
@@ -14056,6 +14329,7 @@ mod tests {
                         cell_char_offset: None,
                         cell_char_limit: None,
                         max_rows: None,
+                        timeout_secs: None,
                     }))
                     .await
             })
@@ -14116,6 +14390,7 @@ mod tests {
                         session_id: Some(session_id),
                         continue_on_error: Some(true),
                         use_transaction: None,
+                        timeout_secs: None,
                     }))
                     .await
             })
@@ -14136,6 +14411,7 @@ mod tests {
                         cell_char_offset: None,
                         cell_char_limit: None,
                         max_rows: None,
+                        timeout_secs: None,
                     }))
                     .await
             })
@@ -14285,6 +14561,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result_text(&result), "ok");
@@ -14305,6 +14582,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&mismatch).contains("SESSION_DATABASE_MISMATCH"));
@@ -14324,6 +14602,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&missing).contains("SESSION_NOT_FOUND"));
@@ -14347,6 +14626,7 @@ mod tests {
                 cell_char_offset: Some(200),
                 cell_char_limit: Some(800),
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
 
@@ -14373,6 +14653,7 @@ mod tests {
                     cell_char_offset: None,
                     cell_char_limit: None,
                     max_rows,
+                    timeout_secs: None,
                 }))
                 .await;
             assert_eq!(result_text(&result), "ok");
@@ -14414,6 +14695,7 @@ mod tests {
                     cell_char_offset: None,
                     cell_char_limit: None,
                     max_rows: None,
+                    timeout_secs: None,
                 }))
                 .await;
             assert_eq!(result_text(&result), "ok");
@@ -14624,6 +14906,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result_text(&query), "ok");
@@ -14641,6 +14924,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result_text(&retry_query), "ok");
@@ -14678,6 +14962,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&missing).contains("SESSION_NOT_FOUND"));
@@ -14698,6 +14983,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
 
@@ -14746,6 +15032,7 @@ mod tests {
                 session_id: Some(session_id.clone()),
                 continue_on_error: Some(false),
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("Statement 1"), "got: {}", result_text(&result));
@@ -14770,6 +15057,7 @@ mod tests {
                     session_id: None,
                     continue_on_error: None,
                     use_transaction: None,
+                    timeout_secs: None,
                 }))
                 .await;
             assert!(result_text(&result).contains("DBX_BATCH_UNSUPPORTED"));
@@ -14795,6 +15083,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("Statement 1"));
@@ -14821,6 +15110,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("SQL_BATCH_EMPTY"));
@@ -14840,6 +15130,7 @@ mod tests {
             max_rows: None,
             cell_char_offset: None,
             cell_char_limit: None,
+            timeout_secs: None,
         };
         let success = server.execute_query(Parameters(query("SELECT 1"))).await;
         let failure = server.execute_query(Parameters(query("SELECT 1 /* FAIL_MCP_TEST */"))).await;
@@ -14878,6 +15169,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("failed"));
@@ -14902,6 +15194,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("failed"));
@@ -14925,6 +15218,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result.is_error, Some(true));
@@ -14992,6 +15286,7 @@ mod tests {
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("TRANSACTION_WITH_SESSION_UNSUPPORTED"));
@@ -15016,6 +15311,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("TRANSACTION_WITH_CONTINUE_UNSUPPORTED"));
@@ -15042,6 +15338,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&ddl).contains("TRANSACTION_WITH_DDL_UNSUPPORTED"));
@@ -15061,6 +15358,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&goldendb_ddl).contains("TRANSACTION_WITH_DDL_UNSUPPORTED"));
@@ -15075,6 +15373,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&dml).contains("Transaction outcome"));
@@ -15096,6 +15395,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&pg_ddl).contains("Transaction outcome"));
@@ -15120,6 +15420,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&ddl).contains("TRANSACTION_WITH_DDL_UNSUPPORTED"));
@@ -15148,6 +15449,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(
@@ -15175,6 +15477,7 @@ mod tests {
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(
@@ -15198,6 +15501,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
+                timeout_secs: None,
             }))
             .await;
         // The human-readable block stays in content…
@@ -15233,6 +15537,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         // The markdown text stays in content…
@@ -15271,6 +15576,7 @@ mod tests {
                 sql: "SELECT 1 AS i".to_string(),
                 cell_window: CellWindowArgs::default(),
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_ne!(result.is_error, Some(true), "read-only SELECT should succeed");
@@ -15300,6 +15606,7 @@ mod tests {
                     sql: sql.to_string(),
                     cell_window: CellWindowArgs::default(),
                     max_rows: None,
+                    timeout_secs: None,
                 }))
                 .await;
             assert_eq!(rejected.is_error, Some(true), "{sql} must be rejected: {}", result_text(&rejected));
@@ -15316,6 +15623,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_ne!(written.is_error, Some(true), "generic tool must still run writes: {}", result_text(&written));
@@ -15343,6 +15651,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert_eq!(result.is_error, Some(true));
@@ -15546,6 +15855,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         // The merged transaction outcome is labelled distinctly and does not
@@ -15576,6 +15886,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("Statement 1"));
@@ -15603,6 +15914,7 @@ mod tests {
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&result).contains("Transaction outcome"));
@@ -15987,6 +16299,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&blocked).contains("SALESFORCE_DML_REQUIRES_CONFIRMATION"), "{blocked:?}");
@@ -16004,6 +16317,7 @@ mod tests {
                     cell_char_offset: None,
                     cell_char_limit: None,
                     max_rows: None,
+                    timeout_secs: None,
                 }))
                 .await;
             assert_ne!(queried.is_error, Some(true), "{soql}: {queried:?}");
@@ -16031,6 +16345,7 @@ mod tests {
                     cell_char_offset: None,
                     cell_char_limit: None,
                     max_rows: None,
+                    timeout_secs: None,
                 }))
                 .await;
             assert_ne!(probed.is_error, Some(true), "{probe}: {probed:?}");
@@ -16050,6 +16365,7 @@ mod tests {
                 cell_char_offset: None,
                 cell_char_limit: None,
                 max_rows: None,
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&smuggled).contains("SALESFORCE_DML_REQUIRES_CONFIRMATION"), "{smuggled:?}");
@@ -16068,6 +16384,7 @@ mod tests {
                 continue_on_error: None,
                 use_transaction: None,
                 cell_window: CellWindowArgs::default(),
+                timeout_secs: None,
             }))
             .await;
         assert!(result_text(&batch).contains("DBX_BATCH_UNSUPPORTED"), "{batch:?}");
@@ -16139,5 +16456,520 @@ mod tests {
             .await;
         assert!(result_text(&prepared).contains("NOT_SALESFORCE_CONNECTION"), "{prepared:?}");
         assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn codex_scoped_ssh_session_exposes_readonly_sftp_tools_and_blocks_writes_and_other_connections() {
+        let ssh_manifest: dbx_core::plugins::PluginManifest = serde_json::from_value(json!({
+            "manifest_version": 1,
+            "id": "io.dbx.ssh",
+            "name": "SSH Terminal",
+            "version": "1.2.0",
+            "publisher": "dbx",
+            "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+            "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+            "contributions": [{
+                "type": "mcp",
+                "id": "io.dbx.ssh.mcp",
+                "external_tools": true,
+                "toolsets": [
+                    { "id": "files", "title": "SFTP" },
+                    { "id": "terminal", "title": "Terminal" }
+                ],
+                "tools": {
+                    "sftp_stat": { "toolset": "files", "access": "read" },
+                    "sftp_list_dir": { "toolset": "files", "access": "read" },
+                    "sftp_write_file": { "toolset": "files", "access": "write" },
+                    "ssh_exec": { "toolset": "terminal", "access": "full" }
+                }
+            }]
+        }))
+        .unwrap();
+        let full_grant = dbx_core::storage::PluginMcpGrant {
+            external: true,
+            ceiling: dbx_core::storage::PluginMcpAccessLevel::Full,
+            approved_tools: [
+                ("sftp_stat".to_string(), dbx_core::storage::PluginMcpAccessLevel::Read),
+                ("sftp_list_dir".to_string(), dbx_core::storage::PluginMcpAccessLevel::Read),
+                ("sftp_write_file".to_string(), dbx_core::storage::PluginMcpAccessLevel::Write),
+                ("ssh_exec".to_string(), dbx_core::storage::PluginMcpAccessLevel::Full),
+            ]
+            .into(),
+            disabled_tools: Vec::new(),
+        };
+        let raw_tools = dbx_core::ai::plugin_tools::parse_tool_list(&json!({
+            "tools": [
+                {
+                    "name": "sftp_stat",
+                    "description": "Inspect remote path metadata",
+                    "annotations": { "readOnlyHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "sftp_list_dir",
+                    "description": "List remote directory",
+                    "annotations": { "readOnlyHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "sftp_write_file",
+                    "description": "Write remote file",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["connectionId", "path"]
+                    }
+                },
+                {
+                    "name": "ssh_exec",
+                    "description": "Run shell command",
+                    "annotations": { "destructiveHint": true },
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "command": { "type": "string" }
+                        },
+                        "required": ["connectionId", "command"]
+                    }
+                }
+            ]
+        }));
+        let exposed = dbx_core::plugin_mcp::exposed_tools(&ssh_manifest, Some(&full_grant), raw_tools);
+        let provider = crate::plugin_tools::PluginToolProvider {
+            plugin_id: "io.dbx.ssh".to_string(),
+            plugin_name: "SSH Terminal".to_string(),
+            tools: exposed,
+            scope: None,
+            scope_list_method: None,
+            toolsets: [
+                ("sftp_stat".to_string(), "files".to_string()),
+                ("sftp_list_dir".to_string(), "files".to_string()),
+                ("sftp_write_file".to_string(), "files".to_string()),
+                ("ssh_exec".to_string(), "terminal".to_string()),
+            ]
+            .into(),
+        };
+
+        let policy = McpGlobalPolicy { read_only: true, allow_dangerous_sql: false, ..Default::default() };
+        let access = dbx_core::mcp_access::McpAccessPolicy::from_v1(&policy);
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                plugin_connection("ssh-1", "Prod SSH", "io.dbx.ssh"),
+                plugin_connection("ssh-2", "Other SSH", "io.dbx.ssh"),
+            ],
+            policy: policy.clone(),
+            access_policy: Some(access.clone()),
+            plugin_providers: vec![provider],
+            // Matches DBX_MCP_ALLOW_WRITES=0 forcing effective_mcp_policy_configured = true.
+            mcp_policy_configured: true,
+            ..Default::default()
+        });
+        let scope = McpScope { connection_ids: vec!["ssh-1".to_string()], ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        let advertised: Vec<String> =
+            server.policy_filtered_tools().await.into_iter().map(|tool| tool.name.to_string()).collect();
+
+        // Regression proof: static Codex allowlist alone drops every SFTP tool while keeping dbx_list_connections.
+        let static_codex_allowlist = dbx_core::ai_codex_cli::codex_enabled_tools(true);
+        let before_fix: Vec<&String> =
+            advertised.iter().filter(|name| static_codex_allowlist.contains(&name.as_str())).collect();
+        assert!(before_fix.iter().any(|name| name.as_str() == "dbx_list_connections"));
+        assert!(!before_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_stat"));
+        assert!(!before_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_list_dir"));
+
+        // After fix: Codex allowlist includes authorized read-only plugin tools resolved for ssh-1.
+        let plugin_enabled_tools = dbx_core::plugin_mcp::cli_readonly_external_tool_names_for_policy(
+            &ssh_manifest,
+            &["io.dbx.ssh"],
+            Some(&full_grant),
+            "ssh-1",
+            None,
+            &policy,
+            &access,
+        );
+        let codex_options = dbx_core::ai_cli_agent::CliAgentRunOptions {
+            connection_id: "ssh-1".to_string(),
+            connection_name: "Prod SSH".to_string(),
+            database: String::new(),
+            selected_databases: Vec::new(),
+            schema: None,
+            agent_mode: true,
+            allow_writes: false,
+            allow_dangerous: false,
+            confirmed_write_sql: None,
+            mcp_server_command: None,
+            plugin_enabled_tools,
+        };
+        let fixed_codex_allowlist = dbx_core::ai_codex_cli::codex_enabled_tools_for_options(&codex_options);
+        let after_fix: Vec<&String> =
+            advertised.iter().filter(|name| fixed_codex_allowlist.iter().any(|allowed| allowed == *name)).collect();
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_list_connections"));
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_stat"));
+        assert!(after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_list_dir"));
+        assert!(!after_fix.iter().any(|name| name.as_str() == "dbx_ssh__sftp_write_file"));
+        assert!(!after_fix.iter().any(|name| name.as_str() == "dbx_ssh__ssh_exec"));
+
+        // Read-only SFTP dispatch succeeds on the scoped connection.
+        let stat_ok =
+            server.call_plugin_tool_dispatch("dbx_ssh__sftp_stat", json!({ "path": "/etc/hosts" })).await.unwrap();
+        assert_ne!(stat_ok.is_error, Some(true), "{}", result_text(&stat_ok));
+        let recorded = backend.plugin_tool_calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].1, "sftp_stat");
+        assert_eq!(recorded[0].2.as_deref(), Some("ssh-1"));
+
+        // Out-of-scope SSH connection and write/full plugin tools remain blocked.
+        let out_of_scope = server
+            .call_plugin_tool_dispatch("dbx_ssh__sftp_stat", json!({ "dbx_connection": "ssh-2", "path": "/etc/hosts" }))
+            .await
+            .unwrap();
+        assert_eq!(out_of_scope.is_error, Some(true));
+
+        let write_blocked =
+            server.call_plugin_tool_dispatch("dbx_ssh__sftp_write_file", json!({ "path": "/tmp/a" })).await.unwrap();
+        assert_eq!(write_blocked.is_error, Some(true));
+        assert!(result_text(&write_blocked).contains("MCP_READ_ONLY"), "{}", result_text(&write_blocked));
+
+        let exec_blocked =
+            server.call_plugin_tool_dispatch("dbx_ssh__ssh_exec", json!({ "command": "id" })).await.unwrap();
+        assert_eq!(exec_blocked.is_error, Some(true));
+        assert!(result_text(&exec_blocked).contains("MCP_READ_ONLY"), "{}", result_text(&exec_blocked));
+        assert_eq!(backend.plugin_tool_calls.lock().unwrap().len(), 1, "blocked calls must never reach plugin");
+    }
+
+    #[tokio::test]
+    async fn explain_query_returns_structured_summary_and_raw_plan() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("pg", "Postgres", "postgres", "app")],
+            policy: McpGlobalPolicy { read_only: true, query_timeout_secs: Some(15), ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let result = server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                schema: Some("public".to_string()),
+                sql: "SELECT id FROM users WHERE id = 1".to_string(),
+                timeout_secs: Some(10),
+            }))
+            .await;
+
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let text = result_text(&result);
+        assert!(text.contains("Execution plan (estimated, postgres"), "{text}");
+        assert!(text.contains("full_scan=no"), "{text}");
+        let structured = result.structured_content.as_ref().expect("structuredContent");
+        assert_eq!(structured["mode"], json!("estimated"));
+        assert_eq!(structured["db_type"], json!("postgres"));
+        assert_eq!(structured["database"], json!("app"));
+        assert_eq!(structured["schema"], json!("public"));
+        assert_eq!(structured["format"], json!("json"));
+        assert_eq!(structured["summary"]["has_full_scan"], json!(false));
+        assert_eq!(structured["summary"]["tables"], json!(["users"]));
+        assert_eq!(structured["summary"]["indexes"], json!(["users_pkey"]));
+        assert!(structured["raw_plan"].is_array());
+
+        let recorded = backend.recorded_arguments.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "explain_query");
+        assert_eq!(recorded[0].1["timeout_secs"], json!(10));
+        assert_eq!(recorded[0].1["schema"], json!("public"));
+    }
+
+    #[tokio::test]
+    async fn explain_query_enforces_policy_unsupported_dialect_safety_and_timeout_bounds() {
+        let mut policy = McpGlobalPolicy {
+            read_only: false,
+            allow_dangerous_sql: true,
+            allowed_connection_ids: Some(vec!["pg".to_string(), "redis".to_string(), "clickhouse".to_string()]),
+            allowed_tool_names: Some(vec!["dbx_explain_query".to_string()]),
+            connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                connection_id: "pg".to_string(),
+                read_only: false,
+                allow_dangerous_sql: true,
+                execution_mode_configured: true,
+                execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                allowed_databases: vec!["app".to_string()],
+                database_policies: Vec::new(),
+                allow_salesforce_dml: false,
+            }],
+            ..Default::default()
+        };
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                connection("pg", "Postgres", "postgres", "app"),
+                connection("hidden", "Hidden", "postgres", "secret"),
+                connection("redis", "Redis", "redis", "0"),
+                connection("clickhouse", "ClickHouse", "clickhouse", "default"),
+            ],
+            policy: policy.clone(),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        // Unsupported dialects return clear EXPLAIN_UNSUPPORTED errors.
+        for conn_id in ["redis", "clickhouse"] {
+            let unsupported = server
+                .explain_query(Parameters(ExplainQueryRequest {
+                    selector: selector(conn_id),
+                    database: None,
+                    schema: None,
+                    sql: "SELECT 1".to_string(),
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_eq!(unsupported.is_error, Some(true));
+            assert!(result_text(&unsupported).contains("EXPLAIN_UNSUPPORTED"), "{}", result_text(&unsupported));
+        }
+
+        // Out-of-scope connection and database are blocked.
+        let hidden = server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("hidden"),
+                database: None,
+                schema: None,
+                sql: "SELECT 1".to_string(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert!(result_text(&hidden).contains("CONNECTION_OUT_OF_SCOPE"), "{}", result_text(&hidden));
+
+        let disallowed_db = server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("pg"),
+                database: Some("other_db".to_string()),
+                schema: None,
+                sql: "SELECT 1".to_string(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert!(result_text(&disallowed_db).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&disallowed_db));
+
+        // Writes, DDL, EXPLAIN ANALYZE, EXPLAIN prefix, locking reads, and multi-statement
+        // scripts are rejected even when MCP policy allows writes/dangerous SQL.
+        for bad_sql in [
+            "   ",
+            "UPDATE users SET active = false",
+            "DELETE FROM users",
+            "DROP TABLE users",
+            "SELECT * FROM users FOR UPDATE",
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN SELECT 1",
+            "SELECT 1; SELECT 2",
+        ] {
+            let rejected = server
+                .explain_query(Parameters(ExplainQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    schema: None,
+                    sql: bad_sql.to_string(),
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_eq!(rejected.is_error, Some(true), "expected rejection for {bad_sql}");
+            assert!(result_text(&rejected).contains("EXPLAIN_QUERY_REJECTED"), "{bad_sql}: {}", result_text(&rejected));
+        }
+
+        // Timeout boundaries: 0 and > 60 are rejected.
+        for bad_timeout in [0_u64, MAX_MCP_EXPLAIN_TIMEOUT_SECS + 1] {
+            let invalid = server
+                .explain_query(Parameters(ExplainQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    schema: None,
+                    sql: "SELECT 1".to_string(),
+                    timeout_secs: Some(bad_timeout),
+                }))
+                .await;
+            assert_eq!(invalid.is_error, Some(true));
+            assert!(result_text(&invalid).contains("INVALID_TIMEOUT"), "{}", result_text(&invalid));
+        }
+
+        // Tool allowlist blocks dbx_explain_query when omitted.
+        policy.allowed_tool_names = Some(vec!["dbx_query".to_string()]);
+        *backend.policy_override.lock().unwrap() = Some(policy);
+        let disallowed_tool = server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                schema: None,
+                sql: "SELECT 1".to_string(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert!(result_text(&disallowed_tool).contains("TOOL_OUT_OF_SCOPE"), "{}", result_text(&disallowed_tool));
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty(), "blocked calls must never reach backend");
+    }
+
+    #[tokio::test]
+    async fn execute_query_query_and_batch_validate_and_forward_per_call_timeout_secs() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("pg", "Postgres", "postgres", "app")],
+            policy: McpGlobalPolicy { read_only: false, query_timeout_secs: Some(45), ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        // Reject 0 and > MAX_MCP_QUERY_TIMEOUT_SECS across all three tools.
+        for bad_timeout in [0_u64, MAX_MCP_QUERY_TIMEOUT_SECS + 1] {
+            let err_query = server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql: "SELECT 1".to_string(),
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: Some(bad_timeout),
+                }))
+                .await;
+            assert!(result_text(&err_query).contains("INVALID_TIMEOUT"), "{}", result_text(&err_query));
+
+            let err_ro = server
+                .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql: "SELECT 1".to_string(),
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: None,
+                    timeout_secs: Some(bad_timeout),
+                }))
+                .await;
+            assert!(result_text(&err_ro).contains("INVALID_TIMEOUT"), "{}", result_text(&err_ro));
+
+            let err_batch = server
+                .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                    selector: selector("pg"),
+                    cell_window: CellWindowArgs::default(),
+                    database: None,
+                    sql: "SELECT 1; SELECT 2".to_string(),
+                    session_id: None,
+                    continue_on_error: None,
+                    use_transaction: None,
+                    timeout_secs: Some(bad_timeout),
+                }))
+                .await;
+            assert!(result_text(&err_batch).contains("INVALID_TIMEOUT"), "{}", result_text(&err_batch));
+        }
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+
+        // Per-call timeout overrides policy (45s) on execute_query, dbx_query,
+        // execute_batch, and multi-statement execute_query routed to execute_batch.
+        let ok_query = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "SELECT 1".to_string(),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: Some(12),
+            }))
+            .await;
+        assert_ne!(ok_query.is_error, Some(true), "{}", result_text(&ok_query));
+
+        let ok_ro = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "SELECT 2".to_string(),
+                cell_window: CellWindowArgs::default(),
+                max_rows: None,
+                timeout_secs: Some(7),
+            }))
+            .await;
+        assert_ne!(ok_ro.is_error, Some(true), "{}", result_text(&ok_ro));
+
+        let ok_batch = server
+            .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                selector: selector("pg"),
+                cell_window: CellWindowArgs::default(),
+                database: None,
+                sql: "SELECT 1; SELECT 2".to_string(),
+                session_id: None,
+                continue_on_error: None,
+                use_transaction: None,
+                timeout_secs: Some(19),
+            }))
+            .await;
+        assert_ne!(ok_batch.is_error, Some(true), "{}", result_text(&ok_batch));
+
+        let ok_routed_batch = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "SELECT 3; SELECT 4".to_string(),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: Some(23),
+            }))
+            .await;
+        assert_ne!(ok_routed_batch.is_error, Some(true), "{}", result_text(&ok_routed_batch));
+
+        let recorded = backend.recorded_arguments.lock().unwrap();
+        assert_eq!(recorded.len(), 4);
+        assert_eq!(recorded[0].1["timeout_secs"], json!(12));
+        assert_eq!(recorded[1].1["timeout_secs"], json!(7));
+        assert_eq!(recorded[2].1["timeout_secs"], json!(19));
+        assert_eq!(recorded[3].1["timeout_secs"], json!(23));
+    }
+
+    #[tokio::test]
+    async fn tools_list_advertises_explain_query_only_for_explain_capable_workspaces() {
+        let pg_server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend {
+                connections: vec![connection("pg", "Postgres", "postgres", "app")],
+                ..Default::default()
+            }),
+            McpScope::default(),
+            false,
+        );
+        let pg_names = pg_server
+            .policy_filtered_tools()
+            .await
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<HashSet<_>>();
+        assert!(pg_names.contains("dbx_explain_query"));
+
+        let redis_server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend {
+                connections: vec![connection("redis", "Redis", "redis", "0")],
+                ..Default::default()
+            }),
+            McpScope::default(),
+            false,
+        );
+        let redis_names = redis_server
+            .policy_filtered_tools()
+            .await
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<HashSet<_>>();
+        assert!(!redis_names.contains("dbx_explain_query"));
     }
 }

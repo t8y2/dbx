@@ -66,6 +66,9 @@ pub struct SqlFileRequest {
     /// Reuse a held manual transaction instead of committing through ordinary query execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn_session_id: Option<String>,
+    /// Disable autocommit on the native MySQL import session until its final COMMIT.
+    #[serde(default)]
+    pub mysql_disable_autocommit: bool,
     #[serde(default)]
     pub selected_tables: Option<Vec<dbx_types::sql_file::SqlFileTable>>,
     #[serde(default)]

@@ -89,10 +89,12 @@ export function queryTableNavigationTargetAtSqlPosition(input: QueryTableCandida
   const candidate = queryTableCandidateAtSqlPosition(input);
   if (!candidate) return sqlObjectNavigationTarget(target);
 
+  // Preserve authoritative metadata casing when the resolved target already names the same schema.
+  const schema = target.schema && candidate.schema && sameIdentifier(target.schema, candidate.schema) ? target.schema : candidate.schema;
   return sqlObjectNavigationTarget({
     ...target,
     database: candidate.database,
-    schema: candidate.schema,
+    schema,
   });
 }
 

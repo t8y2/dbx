@@ -117,6 +117,7 @@ async function createAutoKeepTab() {
 describe("useDataGridActions refreshActiveResultRun integration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.executeMulti.mockReset();
     vi.unstubAllGlobals();
     mocks.tabResultSnapshots.clear();
     installLocalStorage();
@@ -210,5 +211,28 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
     await actions.onExecuteSql(tabId, "SELECT value FROM t");
     expect(tab().resultRuns).toHaveLength(3);
     expect(tab().result?.rows).toEqual([[7]]);
+  });
+
+  it("clears cached pending snapshots for every replaced result set when refreshing a multi-result query (#16677)", async () => {
+    mocks.executeMulti.mockResolvedValueOnce([resultOf([[1]]), resultOf([[2]])]).mockResolvedValueOnce([resultOf([[10]]), resultOf([[20]])]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useDataGridActions } = await import("@/composables/useDataGridActions");
+    const { resultGridInstanceKey } = await import("@/lib/tabs/tabPresentation");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = () => store.tabs.find((item) => item.id === tabId)!;
+    const actions = useDataGridActions(computed(() => tab()));
+
+    await store.executeCurrentSql("SELECT 1; SELECT 2");
+    expect(tab().results).toHaveLength(2);
+    store.setActiveResultIndex(tabId, 1);
+    const firstResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 0 });
+    const secondResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 1 });
+    mocks.clearDataGridPendingSnapshot.mockClear();
+
+    await actions.onReloadData(tabId, "SELECT 2", "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(firstResultKey);
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(secondResultKey);
   });
 });

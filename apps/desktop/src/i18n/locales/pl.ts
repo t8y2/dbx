@@ -1859,6 +1859,19 @@ export default withEnglishFallback({
     connectCancelled: "Anulowano połączenie",
     sshTotpCancelled: "Anulowano wprowadzanie kodu jednorazowego",
     sshLocalPortBindFailed: "Port lokalny {port} jest zajęty lub niedostępny ({error}). Zamknij program, który go używa, lub wybierz inny port lokalny.",
+    mysqlPasswordExpiredHint: "Hasło tego konta MySQL wygasło. Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
+    expiredPasswordTitle: "Hasło wygasło",
+    expiredPasswordMessage: "Hasło do bazy danych połączenia „{connection}” wygasło. Ustaw nowe hasło, aby kontynuować.",
+    expiredPasswordMessageWithUser: "Hasło konta „{username}” w połączeniu „{connection}” wygasło. Ustaw nowe hasło, aby kontynuować.",
+    expiredPasswordNewLabel: "Nowe hasło",
+    expiredPasswordNewPlaceholder: "Wprowadź nowe hasło",
+    expiredPasswordConfirmLabel: "Potwierdź nowe hasło",
+    expiredPasswordConfirmPlaceholder: "Wprowadź ponownie nowe hasło",
+    expiredPasswordUpdateSaved: "Zaktualizuj również zapisane hasło połączenia",
+    expiredPasswordRequired: "Wprowadź nowe hasło.",
+    expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
+    expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
+    expiredPasswordSubmitting: "Aktualizowanie hasła...",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -3765,6 +3778,9 @@ export default withEnglishFallback({
     hualongSponsored: "2 $ darmowego kredytu",
     hualongDescription:
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
+    apinebulaSponsored: "10% zniżki na doładowanie",
+    apinebulaDescription:
+      "APINebula to korporacyjna platforma agregująca AI od Galaxy Recording Bureau: Claude, GPT, Gemini i inne modele w pełnej mocy przez jedno API, stabilnie i korzystnie cenowo, od 60% ceny katalogowej, z wysoką współbieżnością, formalną umową, płatnością firmową i fakturami.\n🎁 Zarejestruj się przez ten link i wpisz kod promocyjny DBX przy doładowaniu, aby uzyskać 10% zniżki.",
     x6aiSponsored: "kupon -20%",
     x6aiDescription:
       "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%. Napisz „dbx” prywatnie do obsługi klienta, aby odebrać 1 USD.",
@@ -7579,6 +7595,7 @@ export default withEnglishFallback({
       saveFailed: "Nie udało się zapisać: {message}",
       deleteFailed: "Usuwanie nie powiodło się: {message}",
     },
+    batchSizeAuto: "Automatycznie",
   },
   tableImport: {
     title: "Aktualizacja zabezpieczeń danych",
@@ -10498,6 +10515,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Kod źródłowy procedury/funkcji",
     mcpToolGetSchemaContext: "Kontekst schematu",
     mcpToolSearchSchema: "Szukaj w metadanych schematu",
+    mcpToolExplainQuery: "Wyświetl plan wykonania zapytania SQL",
     mcpToolExecuteQuery: "Wykonaj SQL / polecenia Mongo",
     mcpToolExecuteBatch: "Wykonaj partię SQL",
     mcpToolOpenSession: "Otwórz sesję zapytania",

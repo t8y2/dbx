@@ -452,6 +452,7 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const testimonialItems = localizedTestimonials[l];
   const softwareStructuredData = buildSoftwareApplicationStructuredData(l, initialDownloadVersion);
   const sponsorItems = [
+    { name: "APINebula", href: "https://apinebula.ai/ref/8b5a4897ead99fda", logo: "/sponsors/apinebula-tight.png" },
     { name: "JumpServer", href: "https://www.jumpserver.org/", logo: "/sponsors/jumpserver-tight.png" },
     { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "HuaLongAI", href: "https://dbx.hualong.online/", logo: "/sponsors/hualong-tight.png" },

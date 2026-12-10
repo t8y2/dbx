@@ -1567,6 +1567,19 @@ export default withEnglishFallback({
     connectCancelled: "Əlaqə qurulması ləğv edildi",
     sshTotpCancelled: "Birdəfəlik kodun daxil edilməsi ləğv edildi",
     sshLocalPortBindFailed: "{port} lokal portu istifadədədir və ya əlçatan deyil ({error}). Onu istifadə edən proqramı bağlayın və ya başqa lokal port seçin.",
+    mysqlPasswordExpiredHint: "Bu MySQL hesabının parolunun vaxtı keçib. Zəhmət olmasa açılan pəncərədə yeni parol təyin edin və ya server tərəfində parolu sıfırlayıb yenidən cəhd edin.",
+    expiredPasswordTitle: "Parolun vaxtı keçib",
+    expiredPasswordMessage: "“{connection}” bağlantısının verilənlər bazası parolunun vaxtı keçib, davam etmək üçün yeni parol təyin edin.",
+    expiredPasswordMessageWithUser: "“{connection}” bağlantısındakı “{username}” hesabının parolunun vaxtı keçib, davam etmək üçün yeni parol təyin edin.",
+    expiredPasswordNewLabel: "Yeni parol",
+    expiredPasswordNewPlaceholder: "Yeni parolu daxil edin",
+    expiredPasswordConfirmLabel: "Yeni parolu təsdiqləyin",
+    expiredPasswordConfirmPlaceholder: "Yeni parolu yenidən daxil edin",
+    expiredPasswordUpdateSaved: "Yadda saxlanmış bağlantı parolunu da yenilə",
+    expiredPasswordRequired: "Yeni parolu daxil edin.",
+    expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
+    expiredPasswordSubmit: "Parolu yenilə və qoşul",
+    expiredPasswordSubmitting: "Parol yenilənir...",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -3392,6 +3405,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 pulsuz kredit",
     hualongDescription:
       "🐉 AI ilə intensiv işləyən tərtibatçılar üçün rəsmi mənbəli model vasitəçisi! Yoxlanıla bilən token səviyyəli hesablaşma, müəssisə müqavilələri və hesab-fakturalarla 100% orijinal Codex və Claude seriyaları.\n🎉$2 pulsuz kredit üçün DBX&HUALONG promo kodu ilə qeydiyyatdan keçin!",
+    apinebulaSponsored: "Balans artımında 10% endirim",
+    apinebulaDescription:
+      "APINebula, Galaxy Recording Bureau-nun korporativ AI birləşdirmə platformasıdır: Claude, GPT, Gemini və digər tam gücdə modellərə tək API ilə sabit və sərfəli qiymətə (siyahı qiymətinin 60%-dən başlayaraq) çıxış verir; yüksək paralellik, rəsmi müqavilə, korporativ ödəniş və qaimə-faktura dəstəklənir.\n🎁 Bu keçidlə qeydiyyatdan keçin və balansı artırarkən DBX promo kodunu daxil edib 10% endirim qazanın.",
     x6aiSponsored: "20% endirim kuponu",
     x6aiDescription:
       'x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın. Müştəri xidmətinə şəxsi mesajla "dbx" yazın və 1 $ əldə edin.',
@@ -6872,6 +6888,7 @@ export default withEnglishFallback({
       saveFailed: "Yadda saxlamaq alınmadı: {message}",
       deleteFailed: "Silmək alınmadı: {message}",
     },
+    batchSizeAuto: "Avtomatik",
   },
   tableImport: {
     title: "Cədvəl məlumatlarını idxal et",
@@ -9608,6 +9625,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Alt proqramın mənbə kodu",
     mcpToolGetSchemaContext: "Sxem konteksti",
     mcpToolSearchSchema: "Sxem metadatasını axtar",
+    mcpToolExplainQuery: "SQL sorğusunun icra planını göstər",
     mcpToolExecuteQuery: "SQL / Mongo əmrlərini icra et",
     mcpToolExecuteBatch: "SQL əmrlərini toplu icra et",
     mcpToolOpenSession: "Sorğu sessiyasını aç",

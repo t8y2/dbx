@@ -14,9 +14,18 @@ const calls = vi.hoisted(() => ({
   queryStore: { tabs: [] as any[], createTab: vi.fn(), loadDdlViewerTab: vi.fn() },
   realQueryStore: undefined as ReturnType<(typeof import("@/stores/queryStore"))["useQueryStore"]> | undefined,
   settings: { ddlOpenMode: "dialog", refreshDdlOnOpen: false, includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+  updateSettings: vi.fn(),
 }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: reactive(calls.settings), updateEditorSettings: (patch: object) => Object.assign(reactive(calls.settings), patch) }) }));
+vi.mock("@/stores/settingsStore", () => ({
+  useSettingsStore: () => ({
+    editorSettings: reactive(calls.settings),
+    updateEditorSettings: (patch: object) => {
+      calls.updateSettings(patch);
+      Object.assign(reactive(calls.settings), patch);
+    },
+  }),
+}));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig: () => ({ query_timeout_secs: 20 }) }) }));
 vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => calls.realQueryStore ?? calls.queryStore }));
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
@@ -104,6 +113,13 @@ async function copyDdl() {
   button!.click();
   await nextTick();
 }
+async function setSeparateIndexes(enabled: boolean) {
+  await vi.waitFor(() => expect(document.querySelector('button[id$="-separateDdlIndexes"]'), "the dialog renders its own DDL switches").not.toBeNull());
+  const button = document.querySelector<HTMLButtonElement>('button[id$="-separateDdlIndexes"]')!;
+  if (button.getAttribute("data-state") !== (enabled ? "checked" : "unchecked")) button.click();
+  await nextTick();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   calls.settings = { ...defaultSettings };
@@ -141,22 +157,27 @@ it("loads independent indexes only when selected, and copies the selected result
   mountDialog();
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE TABLE"));
   expect(calls.load.mock.calls[0][0]).toMatchObject({ schema: "Owner", explicitOwner: "Owner", tableName: "First", separateIndexes: false });
-  reactive(calls.settings).separateDdlIndexes = true;
+  await setSeparateIndexes(true);
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE INDEX"));
   expect(calls.load.mock.calls[1][0]).toMatchObject({ separateIndexes: true });
   await copyDdl();
   expect(calls.copy).toHaveBeenLastCalledWith("CREATE TABLE First (id NUMBER);\nCREATE INDEX ix ON First(id);");
 });
 
-it("ignores an older option response after the newer result is shown", async () => {
-  const old = deferred<{ ddl: string }>();
-  calls.load.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ ddl: "CREATE INDEX current_index ON First(id);" });
+it("keeps the switches disabled while a request runs, then reloads with the toggled value", async () => {
+  const first = deferred<{ ddl: string }>();
+  calls.load.mockReturnValueOnce(first.promise).mockResolvedValue({ ddl: "CREATE INDEX current_index ON First(id);" });
   mountDialog();
-  reactive(calls.settings).separateDdlIndexes = true;
+  await nextTick();
+  const button = document.querySelector<HTMLButtonElement>('button[id$="-separateDdlIndexes"]');
+  expect(button, "the dialog renders its own DDL switches").not.toBeNull();
+  expect(button!.disabled).toBe(true);
+  first.resolve({ ddl: "CREATE TABLE First (id NUMBER);" });
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE TABLE"));
+  expect(button!.disabled).toBe(false);
+  await setSeparateIndexes(true);
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("current_index"));
-  old.resolve({ ddl: "STALE" });
-  await nextTick();
-  await nextTick();
+  expect(calls.load.mock.calls.at(-1)![0]).toMatchObject({ separateIndexes: true });
   await copyDdl();
   expect(calls.copy).toHaveBeenLastCalledWith("CREATE INDEX current_index ON First(id);");
 });
@@ -196,7 +217,7 @@ it("blocks stale copying on failure and lets the user turn independent indexes o
   calls.load.mockResolvedValueOnce({ ddl: "ORIGINAL" }).mockReturnValueOnce(failed.promise).mockResolvedValueOnce({ ddl: "RECOVERED" });
   mountDialog();
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("ORIGINAL"));
-  reactive(calls.settings).separateDdlIndexes = true;
+  await setSeparateIndexes(true);
   await nextTick();
   await copyDdl();
   expect(calls.copy).not.toHaveBeenCalled();
@@ -212,6 +233,21 @@ it("blocks stale copying on failure and lets the user turn independent indexes o
   expect(calls.load.mock.calls[2][0].separateIndexes).toBe(false);
   await copyDdl();
   expect(calls.copy).toHaveBeenLastCalledWith("RECOVERED");
+});
+
+it("keeps the DDL switches local to the dialog instead of rewriting the editor settings (#16698)", async () => {
+  calls.load.mockResolvedValue({ ddl: "CREATE TABLE First (id NUMBER);" });
+  mountDialog();
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE TABLE"));
+  const before = { includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes };
+  for (const option of ["compactDdlSql", "includeDdlStorage", "separateDdlIndexes"]) {
+    const button = document.querySelector<HTMLButtonElement>(`button[id$="-${option}"]`);
+    expect(button, `${option} switch`).not.toBeNull();
+    button!.click();
+    await nextTick();
+  }
+  expect(calls.updateSettings).not.toHaveBeenCalled();
+  expect({ includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes }).toEqual(before);
 });
 
 it.each(["service", ""])("keeps explicit owner provenance when opening schema '%s' in a new tab", async (schema) => {

@@ -10,6 +10,7 @@ import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -404,13 +405,17 @@ const ddlDraft = ref<string | null>(null);
  */
 const ddlEditingEnabled = computed(() => !isCreateMode.value && !ddlLoading.value && !ddlLoadError.value && !!ddlContent.value.trim());
 const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim() !== ddlContent.value.trim());
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, ddlDirty], ([include, compact, separate, dirty]) => {
-  if (!dirty && (ddlStorageIncluded.value !== include || ddlCompacted.value !== compact || ddlIndexesSeparated.value !== separate)) {
-    const indexesChanged = ddlIndexesSeparated.value !== separate;
-    ddlDraft.value = null;
-    ddlStorageIncluded.value = include;
-    ddlCompacted.value = compact;
-    ddlIndexesSeparated.value = separate;
+// #16698: the DDL tab owns the three switches. They used to mirror the global
+// editor settings, so flipping a switch in another DDL surface (dialog, sidebar
+// panel, data grid) silently changed this tab, and the other way round.
+const ddlPreferences = computed<DdlTextPreferences>({
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  set: (next) => {
+    const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
+    if (!ddlDirty.value) ddlDraft.value = null;
+    ddlStorageIncluded.value = next.includeDdlStorage;
+    ddlCompacted.value = next.compactDdlSql;
+    ddlIndexesSeparated.value = next.separateDdlIndexes;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -419,7 +424,7 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
       ddlFetched.value = false;
       if (structureEditorReady && activeTab.value === "ddl") void fetchDdl();
     }
-  }
+  },
 });
 
 function ddlEditorDocument(): string {
@@ -10889,7 +10894,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="{ includeDdlStorage: ddlStorageIncluded, compactDdlSql: ddlCompacted, separateDdlIndexes: ddlIndexesSeparated }" />
+                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}

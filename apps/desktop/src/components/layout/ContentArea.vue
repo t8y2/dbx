@@ -234,6 +234,7 @@ import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
 import { loadQueryResultTransferSourceDdl } from "@/components/transfer/queryResultTransferSource";
 import { sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
@@ -1789,8 +1790,21 @@ async function loadActiveDdlViewer(force: boolean) {
   }
 }
 
+// #16698: a DDL tab keeps its own switches, so two DDL tabs -- or a tab and the
+// dialog that opened it -- no longer drag each other along. The editor settings
+// only supply the initial value.
+const ddlViewerPreferences = computed<DdlTextPreferences>(() => props.activeTab.ddlViewer?.preferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+function effectiveSeparateDdlIndexes(preferences: DdlTextPreferences | undefined): boolean {
+  return preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes;
+}
+function setDdlViewerPreferences(preferences: DdlTextPreferences) {
+  const viewer = props.activeTab.ddlViewer;
+  if (!viewer) return;
+  viewer.preferences = preferences;
+}
+
 watch(
-  [() => props.activeTab.id, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes],
+  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences],
   (current, previous) => {
     if (previous && current[0] !== previous[0]) {
       ddlRefreshGeneration++;
@@ -1798,17 +1812,21 @@ watch(
     }
     const tab = props.activeTab;
     const viewer = tab.ddlViewer;
+    // A tab restored from an older session carries no copy yet: take one now, so
+    // the switches on screen and the SQL they describe cannot drift apart.
+    if (viewer && !viewer.preferences) viewer.preferences = ddlTextPreferencesFrom(settingsStore.editorSettings);
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId) ?? props.activeConnection);
     if (!viewer || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return;
-    const indexChanged = previous && current[0] === previous[0] && current[3] !== previous[3];
+    const preferences = ddlViewerPreferences.value;
+    const indexChanged = !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
     if (tab.ddlLoad && !tab.ddlLoad.error && !indexChanged) return;
-    if (viewer.displaySource !== undefined && viewer.separateIndexes === settingsStore.editorSettings.separateDdlIndexes && !tab.ddlLoad?.error) {
+    if (viewer.displaySource !== undefined && viewer.separateIndexes === preferences.separateDdlIndexes && !tab.ddlLoad?.error) {
       if (indexChanged) {
         tab.ddlLoad = undefined;
         ddlRefreshGeneration++;
         ddlRefreshInProgress.value = false;
       }
-      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, settingsStore.editorSettings);
+      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, preferences);
       queryStore.updateSql(tab.id, displayed);
       tab.originalSql = displayed;
       return;
@@ -2462,7 +2480,7 @@ defineExpose({
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
             <div v-if="activeTab.ddlViewer" class="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
-              <DdlStorageToggle :database-type="activeEffectiveDatabaseType" class="mr-auto" />
+              <DdlStorageToggle :database-type="activeEffectiveDatabaseType" class="mr-auto" :preferences="ddlViewerPreferences" @update:preferences="setDdlViewerPreferences" />
               <Button variant="outline" size="sm" :disabled="ddlRefreshInProgress" @click="refreshDdlViewer">
                 <RefreshCcw class="h-4 w-4" :class="ddlRefreshInProgress ? 'animate-spin' : ''" />
                 {{ t("structureEditor.refresh") }}

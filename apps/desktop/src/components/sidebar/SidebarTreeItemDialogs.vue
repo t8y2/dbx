@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { useSettingsStore } from "@/stores/settingsStore";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
 import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRenamePreview.vue";
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
@@ -17,6 +19,15 @@ import { SidebarMongoIndexManagerDialog } from "./sidebarAsyncDialogs";
 
 const props = defineProps<{ controller: Record<string, any> }>();
 const emit = defineEmits<{ closed: [] }>();
+
+// #16698: the structure preview body is rendered by the sidebar host runtime,
+// which reads the editor settings; keep these switches on the same source so the
+// picture and the switches describe the same thing.
+const settingsStore = useSettingsStore();
+const previewDdlPreferences = computed<DdlTextPreferences>(() => ddlTextPreferencesFrom(settingsStore.editorSettings));
+function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
+  settingsStore.updateEditorSettings({ ...preferences });
+}
 const {
   node,
   t,
@@ -590,7 +601,7 @@ watch(
         <pre v-else class="max-h-[56vh] min-h-64 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
       </div>
       <DialogFooter>
-        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" class="mr-auto" />
+        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" :preferences="previewDdlPreferences" @update:preferences="updatePreviewDdlPreferences" class="mr-auto" />
         <Button variant="outline" @click="showStructurePreviewDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button variant="outline" :disabled="isLoadingStructurePreview || !structurePreviewSql" @click="copyStructurePreview">
           <Clipboard class="h-4 w-4" />

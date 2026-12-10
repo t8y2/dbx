@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -14715,19 +14716,23 @@ function clampCellDetailPanelSize(value: number, layout = cellDetailPanelLayout.
   const max = layout === "bottom" ? CELL_DETAIL_PANEL_MAX_HEIGHT : DRAWER_MAX_WIDTH;
   return Math.min(Math.max(value, min), max);
 }
-const tableInfoState = useTabUiState<{ open?: boolean; tab?: TableInfoTab }>({}, "tableInfoDrawer");
+const tableInfoState = useTabUiState<{ open?: boolean; tab?: TableInfoTab; ddlPreferences?: DdlTextPreferences }>({}, "tableInfoDrawer");
 const restoreTableInfo = props.context === "table-data" && tableInfoState.initialState.open === true;
 const showTableInfo = ref(restoreTableInfo);
 const { tableInfoHeaderRef, tableInfoActionLabelsCompact, observeTableInfoHeader, disconnectTableInfoHeader } = useTableInfoHeaderLayout();
 void tableInfoHeaderRef;
 const activeTableInfoTab = ref<TableInfoTab>((restoreTableInfo ? tableInfoState.initialState.tab : undefined) ?? settingsStore.editorSettings.tableInfoActiveTab);
-if (props.context === "table-data") {
-  tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined }));
-}
 const canPinTableInfo = computed(() => props.context === "table-data");
 const tableInfoDrawerPinned = computed(() => settingsStore.editorSettings.tableInfoDrawerPinned);
 const rawDdlContent = ref("");
-const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, settingsStore.editorSettings));
+// #16698: the table-info DDL page owns its switches; the editor settings only seed them.
+// The grid is remounted when the user leaves the tab, so the choice rides along in
+// the drawer's own UI state instead of the shared editor settings.
+const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+if (props.context === "table-data") {
+  tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
+}
+const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);
@@ -15040,6 +15045,7 @@ async function probeTablePartitionStatus() {
 
 const metadataLoaders = useDataGridTableMetadataLoaders({
   props,
+  ddlPreferences,
   state: {
     ddlContent: rawDdlContent,
     ddlLoading,
@@ -15088,7 +15094,7 @@ const metadataLoaders = useDataGridTableMetadataLoaders({
 const { ddlError, fetchDdl, fetchTableInfoColumns, fetchTableOwner, currentIndexTableIdentity, fetchIndexes, refreshMongoIndexMetadataAfterMutation, currentForeignKeyTableIdentity, fetchForeignKeys: fetchForeignKeysMetadata, fetchTriggers, fetchConstraints, fetchPartitions } = metadataLoaders;
 
 watch(
-  () => settingsStore.editorSettings.separateDdlIndexes,
+  () => ddlPreferences.value.separateDdlIndexes,
   () => {
     if ((resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") && showTableInfo.value && activeTableInfoTab.value === "ddl") void fetchDdl(false);
   },
@@ -18950,7 +18956,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             />
 
             <template v-else-if="activeTableInfoTab === 'ddl' && !ddlLoading">
-              <DdlStorageToggle :database-type="resolvedDatabaseType" class="border-b px-3 py-2" />
+              <DdlStorageToggle :database-type="resolvedDatabaseType" class="border-b px-3 py-2" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
               <pre
                 ref="ddlPreRef"
                 data-native-clipboard

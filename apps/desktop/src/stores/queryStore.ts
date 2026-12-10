@@ -4101,7 +4101,8 @@ export const useQueryStore = defineStore("query", () => {
     };
     const currentSeparateIndexes = () => {
       const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && settingsStore.editorSettings.separateDdlIndexes;
+      // #16698: the surface that opened the tab seeds its own switches; the editor settings are the fallback.
+      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && (ddlViewer.preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes);
     };
     let refresh = force ?? settingsStore.editorSettings.refreshDdlOnOpen;
     while (isCurrent()) {
@@ -4144,7 +4145,7 @@ export const useQueryStore = defineStore("query", () => {
           refresh = false;
           continue;
         }
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
         ddlViewer.displaySource = displaySource;
         ddlViewer.separateIndexes = separateIndexes;
         updateSql(id, displayed);

@@ -215,6 +215,10 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridCellDetailDialogDefault");
   });
 
+  it("includes dataGridCellHoverPreview", () => {
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridCellHoverPreview");
+  });
+
   it("includes completionTriggerMode", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("completionTriggerMode");
   });
@@ -462,6 +466,15 @@ describe("editorSettingsPatchFromDraft", () => {
     expect(editorSettingsPatchFromDraft(enabled, disabled)).toEqual({ dataGridCellDetailDialogDefault: true });
     expect(editorSettingsPatchFromDraft(enabled, enabled)).toEqual({});
     expect(editorSettingsPatchFromDraft(disabled, enabled)).toEqual({ dataGridCellDetailDialogDefault: false });
+  });
+
+  it("applies, cancels, and re-enables cell hover preview", () => {
+    const enabled = editorSettingsDraftFromSettings(makeSettings({ dataGridCellHoverPreview: true }));
+    const disabled = editorSettingsDraftFromSettings(makeSettings({ dataGridCellHoverPreview: false }));
+
+    expect(editorSettingsPatchFromDraft(enabled, disabled)).toEqual({ dataGridCellHoverPreview: true });
+    expect(editorSettingsPatchFromDraft(enabled, enabled)).toEqual({});
+    expect(editorSettingsPatchFromDraft(disabled, enabled)).toEqual({ dataGridCellHoverPreview: false });
   });
 
   it("includes the multi-statement default view when changed", () => {

@@ -995,6 +995,16 @@ describe("normalizeEditorSettings", () => {
     }
   });
 
+  it("defaults cell hover preview off and preserves only boolean values", () => {
+    expect(normalizeEditorSettings({}).dataGridCellHoverPreview).toBe(false);
+    expect(normalizeEditorSettings({ dataGridCellHoverPreview: true }).dataGridCellHoverPreview).toBe(true);
+    expect(normalizeEditorSettings({ dataGridCellHoverPreview: false }).dataGridCellHoverPreview).toBe(false);
+
+    for (const invalidValue of [0, 1, "true", null]) {
+      expect(normalizeEditorSettings({ dataGridCellHoverPreview: invalidValue as never }).dataGridCellHoverPreview).toBe(false);
+    }
+  });
+
   it("defaults the crosshair highlight off and preserves only boolean values", () => {
     expect(normalizeEditorSettings({}).dataGridCrosshairHighlight).toBe(false);
     expect(normalizeEditorSettings({ dataGridCrosshairHighlight: true }).dataGridCrosshairHighlight).toBe(true);
@@ -2378,6 +2388,28 @@ describe("settingsStore persisted settings initialization", () => {
     const restartedStore = useSettingsStore();
     await restartedStore.initEditorSettings();
     expect(restartedStore.editorSettings.dataGridCellDetailDialogDefault).toBe(false);
+  });
+
+  it("defaults cell hover preview to off, persists an opt-in, and reloads it", async () => {
+    let persistedSettings: Record<string, unknown> = {};
+    const loadEditorSettings = vi.fn(async () => JSON.parse(JSON.stringify(persistedSettings)));
+    const saveEditorSettings = vi.fn(async (settings: Record<string, unknown>) => {
+      persistedSettings = JSON.parse(JSON.stringify(settings));
+    });
+    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
+
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    expect(store.editorSettings.dataGridCellHoverPreview).toBe(false);
+    await store.updateEditorSettingsAndPersist({ dataGridCellHoverPreview: true });
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ dataGridCellHoverPreview: true }));
+
+    setActivePinia(createPinia());
+    const restartedStore = useSettingsStore();
+    await restartedStore.initEditorSettings();
+    expect(restartedStore.editorSettings.dataGridCellHoverPreview).toBe(true);
   });
 
   it("defaults the crosshair highlight to off, persists an opt-in, and reloads it", async () => {

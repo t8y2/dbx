@@ -65,6 +65,11 @@ export function isBinaryColumnFormat(value: unknown): value is BinaryColumnForma
   return BINARY_COLUMN_FORMATS.some((format) => format === value);
 }
 
+export function isBinaryFormattableColumnType(columnType?: string | null): boolean {
+  const type = (columnType ?? "").trim();
+  return !!type && (BINARY_STRING_TYPE_RE.test(type) || ORACLE_RAW_TYPE_RE.test(type));
+}
+
 export function formatBinaryColumnValue(value: CellValue, format: BinaryColumnFormat): string | undefined {
   const bytes = parseBinaryCellBytes(value, "binary");
   if (!bytes) return undefined;

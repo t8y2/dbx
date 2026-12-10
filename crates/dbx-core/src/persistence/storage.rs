@@ -1645,6 +1645,15 @@ impl Storage {
     /// desktop and web applications use this entry point so the migration
     /// wizard can inspect and execute the upgrade visibly.
     pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
+        if !corruption_recovery::is_memory_db_path(db_path) {
+            let path_for_orphan = db_path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                corruption_recovery::restore_orphaned_pre_recover_if_needed(&path_for_orphan)
+            })
+            .await
+            .map_err(|e| format!("SQLite orphan staging check failed: {e}"))??;
+        }
+
         let (storage, schema) = Self::open_unmigrated_raw(db_path).await?;
         if corruption_recovery::is_memory_db_path(&storage.path) {
             schema?;
@@ -1713,9 +1722,18 @@ impl Storage {
                     report.salvaged_app_state_keys.len(),
                     report.dropped_app_state_keys.len(),
                 );
-                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
-                reopened_schema?;
-                Ok(reopened)
+                let reopen_result = match Self::open_unmigrated_raw(db_path).await {
+                    Ok((reopened, Ok(()))) => Ok(reopened),
+                    Ok((_, Err(schema_err))) => Err(schema_err),
+                    Err(open_err) => Err(open_err),
+                };
+                let check_status = reopen_result.as_ref().map(|_| ()).map_err(Clone::clone);
+                corruption_recovery::finalize_recovery_staging(
+                    db_path,
+                    report.staging_old_path.as_deref(),
+                    &check_status,
+                );
+                reopen_result
             }
             corruption_recovery::StorageRecoveryOutcome::AlreadyHealthy => {
                 let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;

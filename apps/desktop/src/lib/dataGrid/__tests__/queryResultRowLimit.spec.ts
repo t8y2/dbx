@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { MAX_QUERY_RESULT_MAX_ROWS, agentProtocolQueryResultMaxRows, capQueryResultTotal, continuousQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "../queryResultRowLimit";
+import {
+  MAX_QUERY_RESULT_MAX_ROWS,
+  agentProtocolQueryResultMaxRows,
+  capQueryResultTotal,
+  continuousQueryResultMaxRows,
+  effectivePageQueryResultMaxRows,
+  effectiveQueryResultMaxRows,
+  limitQueryPagination,
+  normalizeQueryResultMaxRows,
+  queryResultLimitReached,
+  resolveDiscreteQueryPaginationMaxRows,
+} from "../queryResultRowLimit";
 
 describe("query result row limits", () => {
   it("preserves the legacy 100,000-row default", () => {
@@ -38,5 +49,15 @@ describe("query result row limits", () => {
     expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: undefined, hasServerSqlPagination: false })).toBeUndefined();
     // Cumulative Agent cursor sessions without server-side SQL paging stay capped.
     expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: 100_000, hasServerSqlPagination: false })).toBe(100_000);
+  });
+
+  it("raises an enabled row cap to cover an explicitly larger single page (#16273)", () => {
+    expect(effectivePageQueryResultMaxRows(100_000, 200_000)).toBe(200_000);
+    expect(effectivePageQueryResultMaxRows(100_000, 100_000)).toBe(100_000);
+    expect(effectivePageQueryResultMaxRows(100_000, 1_000)).toBe(100_000);
+    expect(effectivePageQueryResultMaxRows(100_000, undefined)).toBe(100_000);
+    expect(effectivePageQueryResultMaxRows(100_000, 0)).toBe(100_000);
+    expect(effectivePageQueryResultMaxRows(undefined, 200_000)).toBeUndefined();
+    expect(effectivePageQueryResultMaxRows(100_000, MAX_QUERY_RESULT_MAX_ROWS + 10)).toBe(MAX_QUERY_RESULT_MAX_ROWS);
   });
 });

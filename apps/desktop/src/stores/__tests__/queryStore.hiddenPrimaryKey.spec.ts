@@ -5,6 +5,7 @@ import { saveVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 const apiMocks = vi.hoisted(() => ({
   localStorageValues: new Map<string, string>(),
   executeMulti: vi.fn(),
+  executeMultiWithProgress: vi.fn(),
   executeQuery: vi.fn(),
   beginManualTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
@@ -38,6 +39,7 @@ const apiMocks = vi.hoisted(() => ({
 const {
   localStorageValues,
   executeMulti,
+  executeMultiWithProgress,
   executeQuery,
   beginManualTransaction,
   executeInManualTransaction,
@@ -80,6 +82,7 @@ vi.mock("@/lib/backend/api", () => ({
   cancelQuery: apiMocks.cancelQuery,
   executeInManualTransaction: apiMocks.executeInManualTransaction,
   executeMulti: apiMocks.executeMulti,
+  executeMultiWithProgress: apiMocks.executeMultiWithProgress,
   executeQuery: apiMocks.executeQuery,
   getColumns: apiMocks.getColumns,
   listIndexes: apiMocks.listIndexes,
@@ -3446,5 +3449,87 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.result?.truncated).toBe(true);
     expect(tab.result?.has_more).toBe(false);
     expect(tab.resultTotalRowCount).toBe(50);
+  });
+
+  it.each([true, false])("honors a 200,000-row page on KingbaseES Agent cursors even when default queryResultMaxRows is 100,000 (autoCommit=%s, #16273)", async (autoCommit) => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 100_000;
+    editorSettings.pageSize = 200_000;
+    getConnectionConfig.mockReturnValue({ id: "kb-1", name: "KingbaseES", db_type: "kingbase", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => ({
+      sqlToExecute: options.sql,
+      pageSql: undefined,
+      pageLimit: options.pagination.limit,
+      pageOffset: options.pagination.offset,
+      countSql: undefined,
+      useAgentResultSession: true,
+    }));
+    const returnedRows = Array.from({ length: 150_000 }, (_, index) => [index + 1]);
+    if (autoCommit) {
+      executeMulti.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: false, has_more: false }]);
+    } else {
+      beginManualTransaction.mockResolvedValue("txn-kb-1");
+      executeInManualTransaction.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: false, has_more: false }]);
+    }
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("kb-1", "app", "Query");
+    store.setAutoCommit(tabId, autoCommit);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    await store.executeTabSql(tabId, "SELECT * FROM large_table");
+
+    if (autoCommit) {
+      expect(executeMulti).toHaveBeenLastCalledWith("kb-1", "app", "SELECT * FROM large_table", undefined, expect.any(String), expect.objectContaining({ maxRows: 200_000, pageSize: 200_000, fetchSize: 200_000 }));
+    } else {
+      expect(executeInManualTransaction).toHaveBeenLastCalledWith("txn-kb-1", "SELECT * FROM large_table", "app", undefined, 200_000, false, 200_000, undefined, "SELECT * FROM large_table");
+    }
+    expect(tab.result?.rows).toHaveLength(150_000);
+    expect(tab.result?.truncated).toBe(false);
+    expect(tab.resultPageLimit).toBe(200_000);
+    expect(tab.resultTotalRowCount).toBe(150_000);
+  });
+
+  it("raises driver maxRows for batchPagination statements when pageSize exceeds default queryResultMaxRows (#16273)", async () => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 100_000;
+    editorSettings.pageSize = 200_000;
+    getConnectionConfig.mockReturnValue({ id: "pg-1", name: "Postgres", db_type: "postgres", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => {
+      if (options.sql.includes(";")) {
+        return {
+          sqlToExecute: options.sql,
+          pageSql: undefined,
+          pageLimit: undefined,
+          pageOffset: undefined,
+          countSql: undefined,
+          useAgentResultSession: false,
+        };
+      }
+      const pageSql = `${options.sql} LIMIT ${options.pagination.limit} OFFSET ${options.pagination.offset}`;
+      return {
+        sqlToExecute: pageSql,
+        pageSql,
+        pageLimit: options.pagination.limit,
+        pageOffset: options.pagination.offset,
+        countSql: undefined,
+        useAgentResultSession: false,
+      };
+    });
+    executeMultiWithProgress.mockResolvedValue([
+      { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("pg-1", "app", "Query");
+
+    await store.executeTabSql(tabId, "SELECT id FROM a; SELECT id FROM b");
+
+    expect(executeMultiWithProgress).toHaveBeenLastCalledWith("pg-1", "app", expect.stringContaining("LIMIT 200000"), expect.any(Function), undefined, expect.objectContaining({ maxRows: 200_000, fetchSize: 200_000 }));
   });
 });

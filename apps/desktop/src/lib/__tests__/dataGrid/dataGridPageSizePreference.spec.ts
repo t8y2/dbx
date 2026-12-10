@@ -27,4 +27,20 @@ describe("DataGrid page-size preference", () => {
     expect(dataGridPageSizeSettingsPatch("table-open", 750.9)).toEqual({ tableOpenPageSize: 750 });
     expect(dataGridPageSizeSettingsPatch("table-open", 0)).toEqual({ tableOpenPageSize: 100 });
   });
+
+  it("raises queryResultMaxRows when a results default page size exceeds the active cap (#16273)", () => {
+    expect(dataGridPageSizeSettingsPatch("results", 200_000, { queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000 })).toEqual({
+      pageSize: 200_000,
+      queryResultMaxRows: 200_000,
+    });
+    expect(dataGridPageSizeSettingsPatch("results", 250, { queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000 })).toEqual({
+      pageSize: 250,
+    });
+    expect(dataGridPageSizeSettingsPatch("results", 200_000, { queryResultMaxRowsEnabled: false, queryResultMaxRows: 100_000 })).toEqual({
+      pageSize: 200_000,
+    });
+    expect(dataGridPageSizeSettingsPatch("table-open", 200_000, { queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000 })).toEqual({
+      tableOpenPageSize: 200_000,
+    });
+  });
 });

@@ -5673,8 +5673,8 @@ test("jdbc query pagination sends the Agent-safe unlimited row boundary when the
   }
 });
 
-for (const pageSize of [1_000, 25_000, 100_000]) {
-  test(`oracle agent pagination keeps ${pageSize} rows within the bounded cursor limit`, async () => {
+for (const pageSize of [1_000, 25_000, 100_000, 200_000]) {
+  test(`oracle agent pagination keeps ${pageSize} rows within the effective cursor limit`, async () => {
     const restoreStorage = installMemoryStorage();
     setActivePinia(createPinia());
     const connectionStore = useConnectionStore();
@@ -5731,7 +5731,7 @@ for (const pageSize of [1_000, 25_000, 100_000]) {
 
       assert.equal(executeBody.pageSize, pageSize);
       assert.equal(executeBody.fetchSize, pageSize);
-      assert.equal(executeBody.maxRows, 100000);
+      assert.equal(executeBody.maxRows, Math.max(100_000, pageSize));
     } finally {
       globalThis.fetch = originalFetch;
       restoreStorage();

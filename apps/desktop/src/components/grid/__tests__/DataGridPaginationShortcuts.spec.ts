@@ -442,6 +442,28 @@ describe("DataGrid custom page size persistence", () => {
     expect(settingsStore.editorSettings.pageSize).toBe(250);
     expect(settingsStore.editorSettings.tableOpenPageSize).toBe(100);
   });
+
+  it("raises queryResultMaxRows before paginating when set-as-default exceeds the active cap (#16273)", async () => {
+    const { host, paginate, settingsStore } = mountGrid({ pageSizePreference: "results" });
+    await settle();
+    const callOrder: string[] = [];
+    const updateEditorSettings = vi.spyOn(settingsStore, "updateEditorSettings").mockImplementation((patch) => {
+      callOrder.push("settings");
+      Object.assign(settingsStore.editorSettings, patch);
+    });
+    paginate.mockImplementation(() => {
+      callOrder.push(`paginate:${settingsStore.editorSettings.queryResultMaxRows}`);
+    });
+
+    await enterCustomPageSize(host, "200000");
+    menuActionButton(i18n.global.t("grid.applyAndSetDefault")).click();
+    await settle();
+
+    expect(updateEditorSettings).toHaveBeenCalledWith({ pageSize: 200_000, queryResultMaxRows: 200_000 });
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 200_000]);
+    expect(callOrder).toEqual(["settings", "paginate:200000"]);
+  });
 });
 
 describe("DataGrid SQL load-all exhaustion", () => {
@@ -1001,5 +1023,23 @@ describe("SQL query result pagination past page 100 (#16521)", () => {
     await settle();
     expect(input.value).toBe("100");
     expect(paginate).not.toHaveBeenCalled();
+  });
+
+  it("does not clamp pagination totals below an explicit 200,000-row Agent cursor page (#16273)", async () => {
+    const { host, settingsStore, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 250_000 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 200_000 });
+    gridState.value = {
+      context: "results",
+      databaseType: "kingbase",
+      pageSql: undefined,
+      pageLimit: 200_000,
+      pageOffset: 0,
+      totalRowCount: 250_000,
+      result: markRaw({ columns: ["id"], rows: [[1], [2]], has_more: false, affected_rows: 0, execution_time_ms: 1 }),
+    };
+    await settle();
+
+    expect(host.querySelector("[data-pagination-total-pages]")?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 1 }));
+    expect(host.textContent).not.toContain("100,000");
   });
 });

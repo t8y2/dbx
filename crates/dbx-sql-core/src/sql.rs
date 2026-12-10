@@ -230,6 +230,7 @@ struct SqlDialectProfile {
     preserves_tdsql_leading_directives: bool,
     requires_whitespace_after_line_comment_dashes: bool,
     supports_psql_control_commands: bool,
+    supports_oracle_prompt_directive: bool,
 }
 
 impl Default for SqlDialectProfile {
@@ -259,6 +260,7 @@ impl Default for SqlDialectProfile {
             preserves_tdsql_leading_directives: false,
             requires_whitespace_after_line_comment_dashes: false,
             supports_psql_control_commands: false,
+            supports_oracle_prompt_directive: false,
         }
     }
 }
@@ -393,6 +395,7 @@ impl SqlDialectProfile {
             supports_oracle_plsql_blocks: true,
             supports_oracle_q_quotes: true,
             supports_slash_line_block_delimiter: true,
+            supports_oracle_prompt_directive: true,
             ..Self::default()
         }
     }
@@ -733,6 +736,16 @@ impl OracleQQuoteState {
     }
 }
 
+/// Streaming state for a standalone Oracle SQL*Plus `PROMPT [text]` directive line.
+enum OraclePromptLineState {
+    /// Accumulating a prefix of `"prompt"` (up to 6 ASCII characters) until
+    /// whitespace, newline, or EOF confirms the directive — or another character
+    /// proves this line is ordinary SQL and replays the prefix.
+    MatchingPrefix(String),
+    /// Confirmed `PROMPT` directive line: discarding display text until `\n`.
+    SkippingLine,
+}
+
 #[derive(Default)]
 pub struct SqlStatementSplitter {
     buffer: String,
@@ -760,6 +773,14 @@ pub struct SqlStatementSplitter {
     custom_delimiter: Option<String>,
     stop_on_error: bool,
     pending_psql_command: Option<String>,
+    oracle_prompt_state: Option<OraclePromptLineState>,
+    /// Whether any non-horizontal-whitespace character has been seen on the
+    /// current physical line (survives mid-line buffer clears after `;`).
+    line_has_content: bool,
+    /// Cached executable-SQL prefix check for `buffer` so line-start directives
+    /// stay O(N) across large PL/SQL package bodies and long comment preambles.
+    buffer_has_executable_sql: bool,
+    buffer_checked_len: usize,
     options: SqlParsingOptions,
 }
 
@@ -784,6 +805,7 @@ impl SqlStatementSplitter {
             && self.dollar_quote_tag.is_none()
             && !self.oracle_q_quote.is_open()
             && self.pending_psql_command.is_none()
+            && self.oracle_prompt_state.is_none()
     }
 
     pub fn is_at_file_directive_boundary(&self) -> bool {
@@ -807,12 +829,35 @@ impl SqlStatementSplitter {
         }
 
         while i < chars.len() {
+            if self.oracle_prompt_state.is_some() {
+                if self.step_oracle_prompt_state(chars[i], &mut statements) {
+                    i += 1;
+                }
+                continue;
+            }
             if let Some(command) = &mut self.pending_psql_command {
                 let ch = chars[i];
                 command.push(ch);
                 if ch == '\n' {
                     self.finish_psql_command(&mut statements);
+                    self.line_has_content = false;
                 }
+                i += 1;
+                continue;
+            }
+            // SQL*Plus `PROMPT [text]` is a client-side display directive valid only at
+            // the start of a line between SQL statements. Consume the whole line raw so
+            // quotes, semicolons, or comment markers inside display text never corrupt
+            // the SQL scanner state.
+            if self.options.profile.supports_oracle_prompt_directive
+                && !self.line_has_content
+                && self.custom_delimiter.is_none()
+                && matches!(chars[i], 'p' | 'P')
+                && self.can_start_file_directive()
+                && !self.current_buffer_has_executable_sql()
+            {
+                self.oracle_prompt_state = Some(OraclePromptLineState::MatchingPrefix(chars[i].to_string()));
+                self.line_has_content = true;
                 i += 1;
                 continue;
             }
@@ -827,9 +872,10 @@ impl SqlStatementSplitter {
                 && !self.in_line_comment
                 && self.block_comment_depth == 0
                 && self.dollar_quote_tag.is_none()
-                && self.buffer.rsplit('\n').next().unwrap_or("").trim().is_empty()
+                && !self.line_has_content
             {
                 self.pending_psql_command = Some(String::from("\\"));
+                self.line_has_content = true;
                 i += 1;
                 continue;
             }
@@ -840,6 +886,7 @@ impl SqlStatementSplitter {
                         self.buffer.push(*tag_ch);
                         self.previous = Some(*tag_ch);
                     }
+                    self.line_has_content = true;
                     i += tag_chars.len();
                     self.dollar_quote_tag = None;
                     continue;
@@ -848,6 +895,7 @@ impl SqlStatementSplitter {
                 let ch = chars[i];
                 self.buffer.push(ch);
                 self.previous = Some(ch);
+                self.update_line_start(ch);
                 i += 1;
                 continue;
             }
@@ -861,6 +909,7 @@ impl SqlStatementSplitter {
                     self.in_line_comment = false;
                 }
                 self.previous = Some(ch);
+                self.update_line_start(ch);
                 i += 1;
                 continue;
             }
@@ -871,6 +920,7 @@ impl SqlStatementSplitter {
                     self.block_comment_depth += 1;
                     // A nested opener's asterisk must not pair with a following slash as a close.
                     self.previous = None;
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 } else if self.previous == Some('*') && ch == '/' {
@@ -878,11 +928,13 @@ impl SqlStatementSplitter {
                     if self.block_comment_depth == 0 {
                         // The closing slash must not pair with a following `/` or `*`.
                         self.previous = None;
+                        self.update_line_start(ch);
                         i += 1;
                         continue;
                     }
                 }
                 self.previous = Some(ch);
+                self.update_line_start(ch);
                 i += 1;
                 continue;
             }
@@ -891,6 +943,7 @@ impl SqlStatementSplitter {
                 self.oracle_q_quote.consume(ch, self.previous);
                 self.buffer.push(ch);
                 self.previous = Some(ch);
+                self.update_line_start(ch);
                 i += 1;
                 continue;
             }
@@ -903,6 +956,7 @@ impl SqlStatementSplitter {
                     self.oracle_q_quote.awaiting_delimiter = true;
                     self.buffer.push(ch);
                     self.previous = Some(ch);
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 }
@@ -912,6 +966,7 @@ impl SqlStatementSplitter {
                     self.in_line_comment = true;
                     self.buffer.push(ch);
                     self.previous = Some(ch);
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 }
@@ -920,6 +975,7 @@ impl SqlStatementSplitter {
                         self.pending_mysql_line_comment_dashes = true;
                         self.buffer.push(ch);
                         self.previous = Some(ch);
+                        self.update_line_start(ch);
                         i += 1;
                         continue;
                     }
@@ -927,6 +983,7 @@ impl SqlStatementSplitter {
                         self.in_line_comment = true;
                         self.buffer.push(ch);
                         self.previous = Some(ch);
+                        self.update_line_start(ch);
                         i += 1;
                         continue;
                     }
@@ -936,6 +993,7 @@ impl SqlStatementSplitter {
                     self.buffer.push(ch);
                     // The opener's own asterisk must not read as a nested opener.
                     self.previous = None;
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 }
@@ -947,6 +1005,7 @@ impl SqlStatementSplitter {
                     self.in_line_comment = true;
                     self.buffer.push(ch);
                     self.previous = Some(ch);
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 }
@@ -955,6 +1014,7 @@ impl SqlStatementSplitter {
                     self.buffer.push(ch);
                     // The opener's own asterisk must not read as a nested opener.
                     self.previous = None;
+                    self.update_line_start(ch);
                     i += 1;
                     continue;
                 }
@@ -975,6 +1035,7 @@ impl SqlStatementSplitter {
                             self.buffer.push(tag_ch);
                             self.previous = Some(tag_ch);
                         }
+                        self.line_has_content = true;
                         i += tag.chars().count();
                         self.dollar_quote_tag = Some(tag);
                         continue;
@@ -1132,10 +1193,13 @@ impl SqlStatementSplitter {
                             });
                         }
                         self.buffer.clear();
+                        self.buffer_has_executable_sql = false;
+                        self.buffer_checked_len = 0;
                         self.oracle_block.reset();
                         self.db2_block.reset();
                         self.postgres_dollar_quoted_routine = false;
                         self.previous = None;
+                        self.line_has_content = false;
                         i += 1;
                         continue;
                     }
@@ -1161,10 +1225,13 @@ impl SqlStatementSplitter {
                             }
                         }
                         self.buffer.clear();
+                        self.buffer_has_executable_sql = false;
+                        self.buffer_checked_len = 0;
                         self.oracle_block.reset();
                         self.db2_block.reset();
                         self.postgres_dollar_quoted_routine = false;
                         self.previous = None;
+                        self.line_has_content = false;
                         i += 1;
                         continue;
                     }
@@ -1183,10 +1250,88 @@ impl SqlStatementSplitter {
             }
 
             self.previous = Some(ch);
+            self.update_line_start(ch);
             i += 1;
         }
 
         statements
+    }
+
+    fn update_line_start(&mut self, ch: char) {
+        if ch == '\n' {
+            self.line_has_content = false;
+        } else if !matches!(ch, ' ' | '\t' | '\r') {
+            self.line_has_content = true;
+        }
+    }
+
+    fn current_buffer_has_executable_sql(&mut self) -> bool {
+        if self.buffer_has_executable_sql {
+            return true;
+        }
+        let checked = self.buffer_checked_len.min(self.buffer.len());
+        if has_executable_sql_with_options(&self.buffer[checked..], self.options) {
+            self.buffer_has_executable_sql = true;
+            return true;
+        }
+        self.buffer_checked_len = self.buffer.len();
+        false
+    }
+
+    fn trim_current_line_indentation(&mut self) {
+        let line_start = self.buffer.rfind('\n').map_or(0, |pos| pos + 1);
+        if self.buffer[line_start..].chars().all(|ch| matches!(ch, ' ' | '\t' | '\r')) {
+            self.buffer.truncate(line_start);
+            self.buffer_checked_len = self.buffer_checked_len.min(self.buffer.len());
+        }
+    }
+
+    fn replay_oracle_prompt_prefix(&mut self, prefix: &str, statements: &mut Vec<SqlStatementWithControl>) {
+        // `line_has_content` is already `true` and `prefix` contains no newlines,
+        // so replaying it cannot re-enter `OraclePromptLineState::MatchingPrefix`.
+        statements.extend(self.push_chunk_with_control(prefix));
+    }
+
+    fn step_oracle_prompt_state(&mut self, ch: char, statements: &mut Vec<SqlStatementWithControl>) -> bool {
+        let Some(state) = self.oracle_prompt_state.take() else {
+            return false;
+        };
+        match state {
+            OraclePromptLineState::SkippingLine => {
+                if ch == '\n' {
+                    self.line_has_content = false;
+                    self.previous = Some('\n');
+                } else {
+                    self.oracle_prompt_state = Some(OraclePromptLineState::SkippingLine);
+                }
+                true
+            }
+            OraclePromptLineState::MatchingPrefix(mut prefix) => {
+                const KEYWORD: &[u8] = b"prompt";
+                if prefix.len() < KEYWORD.len() {
+                    if ch.is_ascii() && (ch as u8).eq_ignore_ascii_case(&KEYWORD[prefix.len()]) {
+                        prefix.push(ch);
+                        self.oracle_prompt_state = Some(OraclePromptLineState::MatchingPrefix(prefix));
+                        return true;
+                    }
+                    self.replay_oracle_prompt_prefix(&prefix, statements);
+                    return false;
+                }
+                if ch == '\n' {
+                    self.trim_current_line_indentation();
+                    self.line_has_content = false;
+                    self.previous = Some('\n');
+                    return true;
+                }
+                if ch.is_whitespace() {
+                    self.trim_current_line_indentation();
+                    self.oracle_prompt_state = Some(OraclePromptLineState::SkippingLine);
+                    return true;
+                }
+                self.replay_oracle_prompt_prefix(&prefix, statements);
+                false
+            }
+        }
     }
 
     fn finish_psql_command(&mut self, statements: &mut Vec<SqlStatementWithControl>) {
@@ -1208,8 +1353,30 @@ impl SqlStatementSplitter {
 
     pub fn finish_with_control(mut self) -> Vec<SqlStatementWithControl> {
         let mut statements = Vec::new();
+        self.finish_into(&mut statements);
+        statements
+    }
+
+    fn finish_with_stop_on_error(mut self) -> (Vec<String>, bool) {
+        let mut statements = Vec::new();
+        self.finish_into(&mut statements);
+        (statements.into_iter().map(|statement| statement.sql).collect(), self.stop_on_error)
+    }
+
+    fn finish_into(&mut self, statements: &mut Vec<SqlStatementWithControl>) {
+        if let Some(state) = self.oracle_prompt_state.take() {
+            match state {
+                OraclePromptLineState::SkippingLine => {}
+                OraclePromptLineState::MatchingPrefix(prefix) if prefix.eq_ignore_ascii_case("prompt") => {
+                    self.trim_current_line_indentation();
+                }
+                OraclePromptLineState::MatchingPrefix(prefix) => {
+                    self.replay_oracle_prompt_prefix(&prefix, statements);
+                }
+            }
+        }
         if self.pending_psql_command.is_some() {
-            self.finish_psql_command(&mut statements);
+            self.finish_psql_command(statements);
         }
         if self.pending_mysql_line_comment_dashes {
             self.in_line_comment = true;
@@ -1238,8 +1405,7 @@ impl SqlStatementSplitter {
                 self.buffer.truncate(self.buffer.len() - delim.len());
             }
         }
-        self.push_current_statement(&mut statements);
-        statements
+        self.push_current_statement(statements);
     }
 
     pub fn stop_on_error(&self) -> bool {
@@ -1252,6 +1418,8 @@ impl SqlStatementSplitter {
             statements.push(SqlStatementWithControl { sql: statement.to_string(), stop_on_error: self.stop_on_error });
         }
         self.buffer.clear();
+        self.buffer_has_executable_sql = false;
+        self.buffer_checked_len = 0;
         self.oracle_block.reset();
         self.db2_block.reset();
         self.postgres_dollar_quoted_routine = false;
@@ -1442,14 +1610,11 @@ pub fn sql_execution_plan_for_database_with_compatibility(
 }
 
 fn sql_execution_plan_with_options(sql: &str, options: SqlParsingOptions) -> SqlExecutionPlan {
-    if !options.profile.supports_psql_control_commands {
-        return SqlExecutionPlan { statements: split_sql_statements_with_options(sql, options), stop_on_error: false };
-    }
-
-    let (sql, stop_on_error) = preprocess_psql_control_commands(sql, options.profile);
-    let mut parsing_options = options;
-    parsing_options.profile.supports_psql_control_commands = false;
-    SqlExecutionPlan { statements: split_sql_statements_with_options(&sql, parsing_options), stop_on_error }
+    let mut splitter = SqlStatementSplitter::with_options(options);
+    let mut statements = splitter.push_chunk(sql);
+    let (tail, stop_on_error) = splitter.finish_with_stop_on_error();
+    statements.extend(tail);
+    SqlExecutionPlan { statements, stop_on_error }
 }
 
 pub fn split_sql_statements_with_options(sql: &str, options: SqlParsingOptions) -> Vec<String> {
@@ -1684,6 +1849,9 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut oracle_block_start = 0;
     let mut db2_block = Db2RoutineBlockTracker::default();
     let mut db2_block_start = 0;
+    let mut statement_has_executable_sql = false;
+    let mut statement_checked_start = 0usize;
+    let mut statement_checked_end = 0usize;
 
     while i < sql.len() {
         if let Some(tag) = &dollar_quote_tag {
@@ -1721,6 +1889,32 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         }
 
         if !in_single_quote && !in_double_quote && !in_backtick {
+            if options.profile.supports_oracle_prompt_directive
+                && custom_delimiter.is_none()
+                && matches!(ch, 'p' | 'P')
+                && starts_with_oracle_prompt_command(&sql[i..])
+                && is_at_line_start(sql, i)
+            {
+                if statement_checked_start != start {
+                    statement_checked_start = start;
+                    statement_checked_end = start;
+                    statement_has_executable_sql = false;
+                }
+                if !statement_has_executable_sql {
+                    if has_executable_sql_with_options(&sql[statement_checked_end..i], options) {
+                        statement_has_executable_sql = true;
+                    } else {
+                        statement_checked_end = i;
+                    }
+                }
+                if !statement_has_executable_sql {
+                    let next_line_start = sql[i..].find('\n').map_or(sql.len(), |offset| i + offset + 1);
+                    start = next_line_start;
+                    i = next_line_start;
+                    postgres_dollar_quoted_routine = false;
+                    continue;
+                }
+            }
             if options.profile.supports_oracle_q_quotes && ch == '\'' && ends_with_oracle_q_quote_prefix(&sql[..i]) {
                 if let Some(end) = oracle_q_quote_end(sql, i) {
                     i = end;
@@ -2039,6 +2233,18 @@ fn next_char_at(sql: &str, index: usize) -> Option<char> {
 
 fn next_char_len(sql: &str, index: usize) -> usize {
     next_char(sql, index).len_utf8()
+}
+
+fn is_at_line_start(sql: &str, byte_index: usize) -> bool {
+    let line_start = sql[..byte_index].rfind('\n').map_or(0, |pos| pos + 1);
+    sql[line_start..byte_index].chars().all(|ch| matches!(ch, ' ' | '\t' | '\r'))
+}
+
+fn starts_with_oracle_prompt_command(rest: &str) -> bool {
+    let Some(prefix) = rest.get(..6) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case("prompt") && rest[6..].chars().next().is_none_or(char::is_whitespace)
 }
 
 fn is_on_delimiter_line(sql: &str, range_start: usize, index: usize, options: SqlParsingOptions) -> bool {

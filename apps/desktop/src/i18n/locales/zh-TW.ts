@@ -2725,6 +2725,7 @@ export default withEnglishFallback({
     pluginTabs: "外掛",
     expandTabBar: "展開分頁列",
     switcherTitle: "切換分頁",
+    recentTabsTitle: "最近分頁",
     recentClosedTitle: "最近關閉的分頁",
     recentClosedSearch: "搜尋標題、連線、資料庫或 SQL 預覽",
     recentTablesTitle: "近期開啟的表",

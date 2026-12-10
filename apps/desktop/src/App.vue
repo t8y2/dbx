@@ -157,6 +157,7 @@ import {
   isCloseOtherTabsShortcut,
   isCloseTabShortcut,
   isReopenClosedTabShortcut,
+  isOpenRecentTabsShortcut,
   isOpenRecentTablesShortcut,
   isCloseWindowShortcut,
   isCommitTransactionShortcut,
@@ -561,7 +562,12 @@ const isSpecialPageActive = computed(() => !isDetachedWindowContext && (driverSt
 const showQuickOpen = ref(false);
 const quickOpenForceContent = ref(false);
 const showTabSwitcher = ref(false);
-const showRecentTables = ref(false);
+const recentNavigationMode = ref<"tabs" | "tables">();
+const recentNavigationOpen = ref(false);
+function openRecentNavigation(mode: "tabs" | "tables") {
+  recentNavigationMode.value = mode;
+  recentNavigationOpen.value = true;
+}
 const tabSwitcherIndex = ref(0);
 const agentDriverUpdateCount = ref(0);
 const showHistory = ref(false);
@@ -1436,9 +1442,8 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
   saveRoutineToDatabase: (tabId: string) => void saveRoutineToDatabase(tabId),
   saveAllTabs: (tabIds?: string[]) => void handleSaveAllTabs(tabIds),
-  openRecentTables: () => {
-    showRecentTables.value = true;
-  },
+  openRecentTabs: () => openRecentNavigation("tabs"),
+  openRecentTables: () => openRecentNavigation("tables"),
   openSqlFile,
   importResultArchive,
   pasteSqlInCondition: pasteClipboardAsSqlInCondition,
@@ -5369,12 +5374,13 @@ async function handleKeydown(e: KeyboardEvent) {
     await closeActiveSurface();
     return;
   }
-  if (isOpenRecentTablesShortcut(e, shortcuts) && authenticated.value && !e.isComposing && !e.repeat && (workspaceRendered() || isZenMode.value)) {
+  const openRecentTabs = isOpenRecentTabsShortcut(e, shortcuts);
+  if ((openRecentTabs || isOpenRecentTablesShortcut(e, shortcuts)) && authenticated.value && !e.isComposing && !e.repeat && (workspaceRendered() || isZenMode.value)) {
     const target = e.target instanceof Element ? e.target : null;
     if (!target?.closest('[role="dialog"], [role="alertdialog"]')) {
       e.preventDefault();
       e.stopPropagation();
-      showRecentTables.value = true;
+      openRecentNavigation(openRecentTabs ? "tabs" : "tables");
       return;
     }
   }
@@ -6531,7 +6537,7 @@ onUnmounted(() => {
         <BackgroundTasksClosePromptDialog v-if="isDesktop && showBackgroundTasksClosePrompt" v-model:open="showBackgroundTasksClosePrompt" :count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveBackgroundTasks" />
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
-        <RecentClosedTabsDialog v-if="showRecentTables" v-model:open="showRecentTables" tables-only />
+        <RecentClosedTabsDialog v-if="recentNavigationMode" v-model:open="recentNavigationOpen" :include-open-tabs="recentNavigationMode === 'tabs'" :tables-only="recentNavigationMode === 'tables'" />
         <TabSwitcherDialog
           :open="showTabSwitcher"
           :tabs="tabSwitcherTabs"

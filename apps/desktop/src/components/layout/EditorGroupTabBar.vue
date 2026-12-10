@@ -2341,6 +2341,16 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onReopen: () => queryStore.reopenClosedTab(),
       }),
     ),
+    ...(toolbar?.openRecentTabs
+      ? [
+          {
+            tabActionId: "recentTabs" as const,
+            label: `${t("tabs.recentTabsTitle")}…`,
+            shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.openRecentTabs ?? ""),
+            action: toolbar.openRecentTabs,
+          },
+        ]
+      : []),
     ...(toolbar?.openRecentTables
       ? [
           {

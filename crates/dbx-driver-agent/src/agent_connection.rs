@@ -183,6 +183,7 @@ pub fn agent_connect_params_with_role(
         "informix_server": config.informix_server,
         "jdbc_driver_class": agent_jdbc_driver_class(config),
         "jdbc_driver_paths": agent_jdbc_driver_paths(config),
+        "jdbc_driver_properties": crate::models::connection::normalize_jdbc_driver_properties(&config.jdbc_driver_properties),
         "driver_profile": config.driver_profile.as_deref().unwrap_or(""),
         "sessionRole": session_role.as_str(),
         "database_type": config.db_type,
@@ -945,6 +946,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -1656,6 +1658,24 @@ mod tests {
         let params = agent_connect_params(&cfg, "jdbc.example.com", 1234, "test").unwrap();
 
         assert_eq!(params["jdbc_driver_class"], "com.example.CustomDriver");
+    }
+
+    #[test]
+    fn agent_connect_params_forwards_normalized_jdbc_driver_properties() {
+        let mut cfg = config(DatabaseType::Dameng, Some("MAIN"));
+        cfg.jdbc_driver_properties.insert("  cipherPath  ".to_string(), "/opt/dm/sm".to_string());
+        cfg.jdbc_driver_properties.insert("   ".to_string(), "ignored".to_string());
+        cfg.jdbc_driver_properties.insert("sm4Mode".to_string(), "CBC".to_string());
+
+        let params = agent_connect_params(&cfg, "127.0.0.1", 5236, "MAIN").unwrap();
+
+        assert_eq!(
+            params["jdbc_driver_properties"],
+            serde_json::json!({
+                "cipherPath": "/opt/dm/sm",
+                "sm4Mode": "CBC"
+            })
+        );
     }
 
     #[test]

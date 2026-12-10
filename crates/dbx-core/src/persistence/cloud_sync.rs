@@ -56,6 +56,7 @@ const SECRET_KEYS: &[&str] = &[
     "redis_sentinel_password",
     "connection_string",
     "url_params",
+    "jdbc_driver_properties",
     "init_script",
     MQ_AUTH_TOKEN_KEY,
     MQ_AUTH_PASSWORD_KEY,
@@ -2583,6 +2584,7 @@ fn scrub_connection_secrets(config: &mut ConnectionConfig) {
     }
     config.redis_sentinel_password.clear();
     config.url_params = config.url_params.as_deref().map(scrub_url_params);
+    scrub_jdbc_driver_properties(&mut config.jdbc_driver_properties);
     config.connection_string = None;
     config.init_script = None;
     scrub_mqtt_auth_secrets(config);
@@ -2601,6 +2603,25 @@ fn connection_has_inline_secrets(config: &ConnectionConfig) -> bool {
     scrubbed != *config
 }
 
+fn is_sensitive_parameter_key(key: &str) -> bool {
+    let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
+    normalized.contains("password")
+        || normalized.contains("passphrase")
+        || normalized.contains("secret")
+        || normalized.contains("token")
+        || normalized.contains("apikey")
+        || normalized.contains("privatekey")
+        || normalized.contains("clientsecret")
+}
+
+fn scrub_jdbc_driver_properties(properties: &mut std::collections::BTreeMap<String, String>) {
+    for (key, value) in properties.iter_mut() {
+        if is_sensitive_parameter_key(key) {
+            value.clear();
+        }
+    }
+}
+
 fn scrub_url_params(value: &str) -> String {
     value
         .split('&')
@@ -2608,15 +2629,7 @@ fn scrub_url_params(value: &str) -> String {
             let Some((key, _value)) = part.split_once('=') else {
                 return part.to_string();
             };
-            let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
-            if normalized.contains("password")
-                || normalized.contains("passphrase")
-                || normalized.contains("secret")
-                || normalized.contains("token")
-                || normalized.contains("apikey")
-                || normalized.contains("privatekey")
-                || normalized.contains("clientsecret")
-            {
+            if is_sensitive_parameter_key(key) {
                 format!("{key}=")
             } else {
                 part.to_string()
@@ -2673,6 +2686,10 @@ fn collect_connection_secrets(
     }
     push_secret(secrets, &config.id, "init_script", config.init_script.as_deref().unwrap_or(""));
     push_secret(secrets, &config.id, "url_params", config.url_params.as_deref().unwrap_or(""));
+    if !config.jdbc_driver_properties.is_empty() {
+        let encoded = serde_json::to_string(&config.jdbc_driver_properties).map_err(|e| e.to_string())?;
+        push_secret(secrets, &config.id, "jdbc_driver_properties", &encoded);
+    }
     for (index, layer) in config.transport_layers.iter().enumerate() {
         match layer {
             TransportLayerConfig::Ssh(ssh) => {
@@ -3872,6 +3889,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -4018,6 +4036,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -4391,6 +4410,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -4401,7 +4421,16 @@ mod tests {
             database_info: None,
         };
         config.connection_secrets.insert("api_token".to_string(), "plugin-secret".to_string());
+        config.jdbc_driver_properties.insert("cipherPath".to_string(), "/opt/sm".to_string());
+        config.jdbc_driver_properties.insert("keyStorePassword".to_string(), "sm-store-secret".to_string());
+        let mut collected = Vec::new();
+        super::collect_connection_secrets(&mut collected, &config, false).unwrap();
+        assert!(collected
+            .iter()
+            .any(|secret| { secret.key == "jdbc_driver_properties" && secret.secret.contains("sm-store-secret") }));
         scrub_connection_secrets(&mut config);
+        assert_eq!(config.jdbc_driver_properties.get("cipherPath").map(String::as_str), Some("/opt/sm"));
+        assert_eq!(config.jdbc_driver_properties.get("keyStorePassword").map(String::as_str), Some(""));
         assert!(config.password.is_empty());
         match &config.transport_layers[0] {
             TransportLayerConfig::Ssh(ssh) => {

@@ -60,6 +60,7 @@ pub use credential_reset::{CredentialResetFailure, CredentialResetPreparation, C
 const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
 const URL_PARAMS_SECRET_KEY: &str = "url_params";
+const JDBC_DRIVER_PROPERTIES_SECRET_KEY: &str = "jdbc_driver_properties";
 const AI_SECRET_NAMESPACE_PREFIX: &str = "ai_config.";
 const TUNNEL_SECRET_NAMESPACE_PREFIX: &str = "tunnel_profile.";
 const CONFIG_SECRET_BLOB_KEY: &str = "config";
@@ -3049,6 +3050,7 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
     let config = &normalized;
     if !config.password.is_empty()
         || config.url_params.as_deref().is_some_and(|value| !value.is_empty())
+        || !config.jdbc_driver_properties.is_empty()
         || config.init_script.as_deref().is_some_and(|value| !value.is_empty())
         || config.connection_string.as_deref().is_some_and(|value| !value.is_empty())
         || !config.redis_sentinel_password.is_empty()
@@ -7501,6 +7503,7 @@ pub fn sanitized_connection_config(config: &ConnectionConfig) -> ConnectionConfi
     normalize_rocketmq_credentials(&mut sanitized);
     sanitized.password = String::new();
     sanitized.url_params = None;
+    sanitized.jdbc_driver_properties.clear();
     scrub_transport_layer_secrets(&mut sanitized);
     sanitized.redis_sentinel_password = String::new();
     sanitized.connection_string = None;
@@ -7608,6 +7611,12 @@ fn persist_connection_in_tx(
         persist_secret_in_tx(tx, codec, &config.id, URL_PARAMS_SECRET_KEY, url_params)?;
     } else {
         persist_secret_in_tx(tx, codec, &config.id, URL_PARAMS_SECRET_KEY, "")?;
+    }
+    if !config.jdbc_driver_properties.is_empty() {
+        let encoded = serde_json::to_string(&config.jdbc_driver_properties).map_err(|e| e.to_string())?;
+        persist_secret_in_tx(tx, codec, &config.id, JDBC_DRIVER_PROPERTIES_SECRET_KEY, &encoded)?;
+    } else {
+        persist_secret_in_tx(tx, codec, &config.id, JDBC_DRIVER_PROPERTIES_SECRET_KEY, "")?;
     }
     persist_secret_in_tx(tx, codec, &config.id, "ssh_password", "")?;
     persist_secret_in_tx(tx, codec, &config.id, "ssh_key_passphrase", "")?;
@@ -8098,15 +8107,16 @@ fn delete_unreferenced_connection_secrets_in_tx(
 
 impl Storage {
     pub(crate) async fn apply_sync_import_transaction(&self, plan: SyncImportPlan) -> Result<(), String> {
-        let needs_key =
-            plan.connections.iter().any(|config| config.url_params.as_deref().is_some_and(|value| !value.is_empty()))
-                || plan
-                    .connection_secrets
-                    .as_ref()
-                    .is_some_and(|secrets| secrets.iter().any(|secret| !secret.secret.is_empty()))
-                || plan.sync_credentials.as_ref().is_some_and(|credentials| !credentials.is_empty())
-                || plan.tunnel_secret_profiles.is_some()
-                || plan.ai_configs.is_some();
+        let needs_key = plan.connections.iter().any(|config| {
+            config.url_params.as_deref().is_some_and(|value| !value.is_empty())
+                || !config.jdbc_driver_properties.is_empty()
+        }) || plan
+            .connection_secrets
+            .as_ref()
+            .is_some_and(|secrets| secrets.iter().any(|secret| !secret.secret.is_empty()))
+            || plan.sync_credentials.as_ref().is_some_and(|credentials| !credentials.is_empty())
+            || plan.tunnel_secret_profiles.is_some()
+            || plan.ai_configs.is_some();
         let codec = self.secret_codec_for_write(needs_key).await?;
         self.with_conn(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
@@ -8832,6 +8842,17 @@ impl Storage {
             };
             config.password = self.get_secret(&id, "password").await?.unwrap_or_default();
             config.url_params = self.get_secret(&id, URL_PARAMS_SECRET_KEY).await?.or(config.url_params);
+            if let Some(encoded) = self.get_secret(&id, JDBC_DRIVER_PROPERTIES_SECRET_KEY).await? {
+                match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&encoded) {
+                    Ok(properties) => {
+                        config.jdbc_driver_properties =
+                            crate::models::connection::normalize_jdbc_driver_properties(&properties);
+                    }
+                    Err(error) => {
+                        warn!("Ignoring unreadable saved JDBC driver properties for '{}': {}", id, error);
+                    }
+                }
+            }
             for index in 0..config.transport_layers.len() {
                 let layer_for_key = config.transport_layers[index].clone();
                 match &mut config.transport_layers[index] {
@@ -10455,6 +10476,12 @@ fn apply_sync_connections_in_tx(
             if !connection_secret_in_tx_exists(tx, &config.id, URL_PARAMS_SECRET_KEY)? {
                 persist_secret_in_tx(tx, codec, &config.id, URL_PARAMS_SECRET_KEY, url_params)?;
             }
+        }
+        if !config.jdbc_driver_properties.is_empty()
+            && !connection_secret_in_tx_exists(tx, &config.id, JDBC_DRIVER_PROPERTIES_SECRET_KEY)?
+        {
+            let encoded = serde_json::to_string(&config.jdbc_driver_properties).map_err(|e| e.to_string())?;
+            persist_secret_in_tx(tx, codec, &config.id, JDBC_DRIVER_PROPERTIES_SECRET_KEY, &encoded)?;
         }
         let sanitized = sanitized_connection_config(&config);
         let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
@@ -14149,6 +14176,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -14236,6 +14264,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -17667,6 +17696,40 @@ mod tests {
             .unwrap();
         assert!(url_secret.0.is_empty());
         assert!(url_secret.1.as_deref().is_some_and(|value| value.starts_with("dbxenc1.")));
+
+        // Custom JDBC driver properties also stay out of plaintext config_json and round-trip encrypted.
+        let mut jdbc_props_config = plain_connection("jdbc-props", "db-pass");
+        jdbc_props_config.db_type = DatabaseType::Jdbc;
+        jdbc_props_config.jdbc_driver_properties.insert("cipherPath".to_string(), "/opt/sm/certs".to_string());
+        jdbc_props_config.jdbc_driver_properties.insert("keyStorePassword".to_string(), "sm4-store-secret".to_string());
+        storage.save_connections(std::slice::from_ref(&jdbc_props_config)).await.unwrap();
+        let raw_jdbc_config = raw_connection_json(&storage, "jdbc-props").await;
+        assert!(!raw_jdbc_config.contains("sm4-store-secret"));
+        assert!(!raw_jdbc_config.contains("cipherPath"));
+        let loaded_props = storage
+            .load_connections()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|config| config.id == "jdbc-props")
+            .unwrap()
+            .jdbc_driver_properties;
+        assert_eq!(loaded_props.get("cipherPath").map(String::as_str), Some("/opt/sm/certs"));
+        assert_eq!(loaded_props.get("keyStorePassword").map(String::as_str), Some("sm4-store-secret"));
+        let props_secret = storage
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT secret, secret_enc FROM connection_secrets WHERE connection_id = 'jdbc-props' AND key = 'jdbc_driver_properties'",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(props_secret.0.is_empty());
+        assert!(props_secret.1.as_deref().is_some_and(|value| value.starts_with("dbxenc1.")));
+
         storage.set_secret("connection-1", "password", "super-secret").await.unwrap();
         assert_eq!(storage.get_secret("connection-1", "password").await.unwrap().as_deref(), Some("super-secret"));
         let row = storage

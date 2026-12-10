@@ -11069,16 +11069,23 @@ export const useConnectionStore = defineStore("connection", () => {
     });
   }
 
-  async function listElasticsearchCompletionIndices(connectionId: string, database: string): Promise<string[]> {
+  async function listElasticsearchCompletionIndices(connectionId: string, database: string, options: { activateConnection?: boolean; allowConnection?: boolean } = {}): Promise<string[]> {
     const cacheKey = `${connectionId}:${database}`;
-    if (elasticsearchCompletionIndicesCache.value[cacheKey]) {
-      return elasticsearchCompletionIndicesCache.value[cacheKey];
+    const cached = elasticsearchCompletionIndicesCache.value[cacheKey];
+    if (cached) return cached;
+    if (options.allowConnection !== false) {
+      await ensureConnected(connectionId, { activate: options.activateConnection !== false });
+    } else if (!connectedIds.value.has(connectionId)) {
+      return [];
     }
-    await ensureConnected(connectionId);
-    const indices = await api.elasticsearchListIndices(connectionId);
-    elasticsearchCompletionIndicesCache.value[cacheKey] = indices;
-    evictOldestCacheEntries(elasticsearchCompletionIndicesCache.value, COMPLETION_CACHE_MAX);
-    return elasticsearchCompletionIndicesCache.value[cacheKey];
+    const revision = completionCacheRevision(connectionId, database);
+    return withCompletionInFlight(`${cacheKey}:es-indices:${revision}`, async () => {
+      const indices = await api.elasticsearchListIndices(connectionId);
+      if (revision !== completionCacheRevision(connectionId, database)) return listElasticsearchCompletionIndices(connectionId, database, options);
+      elasticsearchCompletionIndicesCache.value[cacheKey] = indices;
+      evictOldestCacheEntries(elasticsearchCompletionIndicesCache.value, COMPLETION_CACHE_MAX);
+      return indices;
+    });
   }
 
   async function listElasticsearchCompletionFields(connectionId: string, index: string): Promise<ElasticsearchCompletionField[]> {
@@ -11355,6 +11362,14 @@ export const useConnectionStore = defineStore("connection", () => {
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
     const config = getConfig(connectionId);
+    if (config?.db_type === "elasticsearch") {
+      // The completion list includes aliases, which Elasticsearch SQL accepts as index names.
+      const names = await listElasticsearchCompletionIndices(connectionId, database, options);
+      const tables = tableInfosToCompletionTables(names.map((name) => ({ name, table_type: "INDEX" })));
+      const matches = rankCompletionTables(tables, trimmedFilter, limit ?? tables.length);
+      indexCompletionTables(connectionId, database, schema, matches, catalog);
+      return matches;
+    }
     if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }

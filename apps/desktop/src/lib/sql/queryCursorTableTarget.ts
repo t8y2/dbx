@@ -23,14 +23,19 @@ export interface QueryTableCandidateAtPositionInput {
   position: number;
 }
 
-export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "edit-view" | "view-source" | "view-ddl";
+export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "import-data" | "edit-view" | "view-source" | "view-ddl";
 
 export type QueryContextObjectRoute =
   | { event: "viewTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "peekTableStructure"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "editTableStructure"; payload: [target: SqlObjectNavigationTarget] }
+  | { event: "importTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "openObjectSource"; payload: [target: SqlObjectNavigationTarget, initialEditing: boolean] }
   | { event: "viewTableDdl"; payload: [target: SqlObjectNavigationTarget] };
+
+export interface QueryContextObjectActionsOptions {
+  canImportData?: boolean;
+}
 
 export function extractQualifiedIdentifierPartsAt(sql: string, pos: number) {
   let parts = extractIdentifierPartsAt(sql, pos);
@@ -125,12 +130,13 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
   });
 }
 
-export function queryContextObjectActions(type?: SqlObjectNavigationType): QueryContextObjectAction[] {
+export function queryContextObjectActions(type?: SqlObjectNavigationType, options?: QueryContextObjectActionsOptions): QueryContextObjectAction[] {
   if (type === "view" || type === "materialized_view") {
     return ["view-data", "peek-table-structure", "edit-view", "view-source", "view-ddl"];
   }
-  // Unknown metadata preserves the historical table actions instead of disabling existing entry points.
-  return ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"];
+  // Unknown metadata preserves the historical table actions instead of disabling existing entry points,
+  // while Data Import requires a confirmed table target and writable import capability.
+  return ["view-data", "peek-table-structure", "edit-table-structure", ...(type === "table" && options?.canImportData ? (["import-data"] as const) : []), "view-ddl"];
 }
 
 export function queryContextObjectRoute(action: QueryContextObjectAction, target: SqlObjectNavigationTarget): QueryContextObjectRoute {
@@ -141,6 +147,8 @@ export function queryContextObjectRoute(action: QueryContextObjectAction, target
       return { event: "peekTableStructure", payload: [target] };
     case "edit-table-structure":
       return { event: "editTableStructure", payload: [target] };
+    case "import-data":
+      return { event: "importTableData", payload: [target] };
     case "edit-view":
       return { event: "openObjectSource", payload: [target, true] };
     case "view-source":

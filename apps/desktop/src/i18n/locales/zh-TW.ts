@@ -3634,6 +3634,7 @@ export default withEnglishFallback({
     pinTableInfo: "固定資料表屬性面板",
     unpinTableInfo: "取消固定資料表屬性面板",
     tableInfoColumns: "欄位",
+    tableInfoInlineColumnComments: "欄名與註解同行顯示",
     tableInfoIndexes: "索引",
     columnPrimaryIndex: "主鍵索引",
     columnUniqueIndex: "唯一索引",

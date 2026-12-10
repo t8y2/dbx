@@ -4208,6 +4208,7 @@ export default withEnglishFallback({
     pinTableInfo: "固定表属性面板",
     unpinTableInfo: "取消固定表属性面板",
     tableInfoColumns: "字段",
+    tableInfoInlineColumnComments: "列名与注释同行显示",
     tableInfoIndexes: "索引",
     columnPrimaryIndex: "主键索引",
     columnUniqueIndex: "唯一索引",

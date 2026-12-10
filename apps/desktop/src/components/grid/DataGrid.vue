@@ -18892,6 +18892,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     <X class="w-3 h-3" />
                   </button>
                 </div>
+                <Button
+                  v-if="activeTableInfoTab === 'columns'"
+                  variant="ghost"
+                  size="icon"
+                  class="h-7 w-7 shrink-0"
+                  :class="{ 'bg-accent text-accent-foreground': settingsStore.editorSettings.tableInfoInlineColumnComments }"
+                  :title="t('grid.tableInfoInlineColumnComments')"
+                  :aria-label="t('grid.tableInfoInlineColumnComments')"
+                  :aria-pressed="settingsStore.editorSettings.tableInfoInlineColumnComments"
+                  @click="settingsStore.updateEditorSettings({ tableInfoInlineColumnComments: !settingsStore.editorSettings.tableInfoInlineColumnComments })"
+                >
+                  <Columns3 class="h-3.5 w-3.5" />
+                </Button>
                 <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="activeTableInfoLoading" :title="t('structureEditor.refresh')" :aria-label="t('structureEditor.refresh')" @click="refreshActiveTableInfo">
                   <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': activeTableInfoLoading }" />
                 </Button>
@@ -18922,6 +18935,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               :overview-comment="tableOverviewComment"
               :overview-loading="tableOverviewLoading"
               :columns="filteredColumns"
+              :inline-column-comments="settingsStore.editorSettings.tableInfoInlineColumnComments"
               :columns-loading="tableInfoColumnsLoading"
               :indexes="filteredIndexes"
               :indexes-loading="indexesLoading"

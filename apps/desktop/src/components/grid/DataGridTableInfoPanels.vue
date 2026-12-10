@@ -21,6 +21,7 @@ interface DataGridTableInfoPanelsProps {
   overviewComment: string | null;
   overviewLoading: boolean;
   columns: ColumnInfo[];
+  inlineColumnComments?: boolean;
   columnsLoading: boolean;
   indexes: IndexInfo[];
   indexesLoading: boolean;
@@ -155,12 +156,14 @@ const overviewRows = computed(() => {
             {{ index + 1 }}
           </td>
           <td class="cursor-text select-text px-3 py-2 font-medium">
-            <span class="inline-flex items-center gap-1.5">
-              <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-              {{ column.name }}
-            </span>
-            <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-              {{ column.comment }}
+            <div :class="{ 'flex items-center gap-2': props.inlineColumnComments }">
+              <span class="inline-flex shrink-0 items-center gap-1.5">
+                <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
+                {{ column.name }}
+              </span>
+              <div v-if="column.comment" class="truncate text-[11px] text-muted-foreground" :class="props.inlineColumnComments ? 'min-w-0 max-w-36' : 'mt-0.5'" :title="props.inlineColumnComments ? column.comment : undefined">
+                {{ column.comment }}
+              </div>
             </div>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">

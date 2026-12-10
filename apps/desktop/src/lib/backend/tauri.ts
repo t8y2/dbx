@@ -22,6 +22,7 @@ import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWir
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
+import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
@@ -168,6 +169,8 @@ import type {
   EventTriggerInfo,
   QueryResult,
   SqlReferenceAnalysis,
+  SqlSyntaxDiagnostic,
+  SqlEditorAnalysis,
   DatabaseType,
   InstalledPlugin,
   JdbcDriverInfo,
@@ -1873,6 +1876,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   }
 }
 
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  return invokeBackend("change_expired_password", { config, newPassword });
+}
+
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------
@@ -2602,8 +2609,16 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return invoke("analyze_sql_references", { sql, dialect });
 }
 
-export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType): Promise<string> {
-  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType });
+export async function analyzeSqlSyntax(sql: string, dialect?: string): Promise<SqlSyntaxDiagnostic[]> {
+  return invoke("analyze_sql_syntax", { sql, dialect });
+}
+
+export async function analyzeSqlEditor(sql: string, dialect?: string): Promise<SqlEditorAnalysis> {
+  return invoke("analyze_sql_editor", { sql, dialect });
+}
+
+export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
+  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType, syntaxDialect });
 }
 
 export async function prepareQueryPaginationExecutionPlan(options: QueryPaginationExecutionPlanOptions): Promise<QueryPaginationExecutionPlan> {
@@ -3104,6 +3119,16 @@ export async function getTablePartitioning(connectionId: string, database: strin
     database,
     schema,
     table,
+  });
+}
+
+export async function listDorisPartitions(connectionId: string, database: string, schema: string, table: string, catalog?: string): Promise<import("@/types/database").DorisPartitionsResult> {
+  return invoke("list_doris_partitions", {
+    connectionId,
+    database,
+    schema,
+    table,
+    catalog,
   });
 }
 
@@ -6246,6 +6271,7 @@ export interface SqlFileRequest {
   filePath: string;
   continueOnError: boolean;
   txnSessionId?: string;
+  mysqlDisableAutocommit?: boolean;
   selectedTables?: SqlFileTable[];
   partCooldownMs?: number;
   skipRelationalConstraints?: boolean;

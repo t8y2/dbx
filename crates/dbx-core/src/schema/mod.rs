@@ -2155,10 +2155,6 @@ fn object_statistics_owner_filter(schema: &str, exact_identity: bool) -> String 
     }
 }
 
-fn oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS", exact_identity)
-}
-
 fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool) -> String {
     oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS", exact_identity)
 }
@@ -2284,8 +2280,9 @@ fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
 type ObjectStatisticsAttempt = (&'static str, String, bool);
 
 fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
+    // Oracle ships no ALL_SEGMENTS view — the dictionary only has USER_SEGMENTS
+    // and DBA_SEGMENTS — so the former first attempt raised ORA-00942 everywhere.
     vec![
-        ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
         ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
         ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
         ("rows-and-timestamps", oracle_object_statistics_rows_and_timestamps_sql(schema, exact_identity), true),
@@ -3803,12 +3800,12 @@ mod tests {
         oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
         oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
         oracle_object_statistics_from_query_result, oracle_object_statistics_rows_only_sql,
-        oracle_object_statistics_sql, oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result,
-        oracle_object_type_sql, oracle_synonym_target_from_query_result, oracle_synonym_target_sql,
-        oracle_table_comment_sql, oracle_table_comments_sql, presto_like_columns_from_query_result,
-        presto_like_information_schema_columns_sql, presto_like_information_schema_tables_sql,
-        presto_like_tables_from_query_result, reference_key_columns_from_indexes, reference_keys_from_indexes,
-        replace_metadata_runtime, should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
+        oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result, oracle_object_type_sql,
+        oracle_synonym_target_from_query_result, oracle_synonym_target_sql, oracle_table_comment_sql,
+        oracle_table_comments_sql, presto_like_columns_from_query_result, presto_like_information_schema_columns_sql,
+        presto_like_information_schema_tables_sql, presto_like_tables_from_query_result,
+        reference_key_columns_from_indexes, reference_keys_from_indexes, replace_metadata_runtime,
+        should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
         single_table_comment_from_query_result, split_oracle_database_link, table_comments_from_query_result,
         table_name_filter_matches, tdengine_table_comment_like_pattern, tdengine_table_comment_sql,
         tdengine_table_comments_sql, uses_mongodb_agent_collection_listing, visible_schema_filter,
@@ -4949,10 +4946,12 @@ done
         let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["all-segments", "dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
+            vec!["dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
         );
-        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
+        assert_eq!(oracle[0].1, oracle_object_statistics_dba_segments_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
+        // Oracle has no ALL_SEGMENTS view, so no attempt may reference one.
+        assert!(oracle.iter().all(|(_, sql, _)| !sql.contains("ALL_SEGMENTS")));
 
         let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
@@ -7902,24 +7901,20 @@ done
 
     #[test]
     fn oracle_object_statistics_sql_reads_rows_and_segment_bytes() {
-        let sql = oracle_object_statistics_sql("app's", false);
-
-        assert!(sql.contains("ALL_TABLES"));
-        assert!(sql.contains("ALL_OBJECTS"));
-        assert!(sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
-        assert!(sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
-        assert!(sql.contains("o.OWNER = 'APP''S'"));
-        assert!(sql.contains("o.SUBOBJECT_NAME IS NULL"));
-        assert!(sql.contains("ALL_SEGMENTS"));
-        assert!(sql.contains("ALL_INDEXES"));
-        assert!(sql.contains("ALL_LOBS"));
-        assert!(sql.contains("t.NUM_ROWS"));
-        assert!(sql.contains("OWNER = 'APP''S'"));
-        assert!(sql.contains("t.NESTED = 'NO'"));
-
         let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
-        assert!(dba_sql.contains("DBA_SEGMENTS"));
+
+        assert!(dba_sql.contains("ALL_TABLES"));
         assert!(dba_sql.contains("ALL_OBJECTS"));
+        assert!(dba_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(dba_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(dba_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("o.SUBOBJECT_NAME IS NULL"));
+        assert!(dba_sql.contains("DBA_SEGMENTS"));
+        assert!(dba_sql.contains("ALL_INDEXES"));
+        assert!(dba_sql.contains("ALL_LOBS"));
+        assert!(dba_sql.contains("t.NUM_ROWS"));
+        assert!(dba_sql.contains("OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("t.NESTED = 'NO'"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
         let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
@@ -11505,6 +11500,45 @@ fn goldendb_table_partitioning_from_query_result(
     }
 }
 
+/// Read-only Doris partition listing used by the "Partitions & Buckets" tab.
+///
+/// Doris `SHOW PARTITIONS` works for internal-catalog tables. External catalogs
+/// need a session-level `SET CATALOG`, which must not leak into a pooled
+/// connection, so they are reported as unsupported instead of returning an
+/// empty list that would look like "no partitions".
+pub async fn list_doris_partitions_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    catalog: Option<&str>,
+) -> Result<db::DorisPartitionsResult, String> {
+    if catalog.is_some_and(|value| !value.trim().is_empty() && !value.eq_ignore_ascii_case("internal")) {
+        return Ok(db::doris::unsupported_partitions("external_catalog"));
+    }
+    let config = connection_config(state, connection_id).await;
+    if !config.as_ref().is_some_and(db::doris::is_config) {
+        return Ok(db::doris::unsupported_partitions("not_doris"));
+    }
+    // MySQL-family connections carry the database in either field depending on
+    // the caller; Doris has no separate schema namespace.
+    let effective_database = if schema.trim().is_empty() { database } else { schema };
+    retry_metadata_connection(state, connection_id, Some(effective_database), || async {
+        let pool_key =
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(effective_database), None).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        match pool_handle.as_ref() {
+            Some(PoolKind::Mysql(pool, _)) => {
+                let partitions = db::doris::list_table_partitions(pool, effective_database, table).await?;
+                Ok(db::DorisPartitionsResult { supported: true, reason: None, partitions })
+            }
+            _ => Ok(db::doris::unsupported_partitions("not_doris")),
+        }
+    })
+    .await
+}
+
 /// Same-table index names whose `pg_index.indisvalid` is `false` (left behind
 /// by a cancelled `CREATE INDEX CONCURRENTLY`). Empty for non-PostgreSQL pools.
 pub async fn list_invalid_indexes_core(
@@ -12924,6 +12958,105 @@ pub(crate) fn is_oracle_external_driver_config(config: &ConnectionConfig) -> boo
         (None, Some(driver_matches)) => driver_matches,
         (None, None) => false,
     }
+}
+
+/// ClickHouse over a generic JDBC connection uses the ClickHouse statement
+/// profile so line comments and nested block comments are preserved while
+/// splitting scripts.
+pub(crate) fn is_clickhouse_external_driver_config(config: &ConnectionConfig) -> bool {
+    if config.db_type != DatabaseType::Jdbc {
+        return false;
+    }
+
+    let identity = [
+        config.driver_profile.as_deref(),
+        config.driver_label.as_deref(),
+        config.connection_string.as_deref(),
+        config.jdbc_driver_class.as_deref(),
+        config.database_info.as_ref().and_then(|info| info.product_name.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.server_comment.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.driver_name.as_deref()),
+    ];
+    identity.into_iter().flatten().any(|value| value.to_ascii_lowercase().contains("clickhouse"))
+        || config.jdbc_driver_paths.iter().any(|path| path.to_ascii_lowercase().contains("clickhouse"))
+}
+
+/// Maps common generic JDBC connections to the SQL splitter profile that matches
+/// the vendor lexer using standard JDBC URL prefixes and driver classes.
+/// Vendor-specific profiles (e.g. Doris, StarRocks, GaussDB, openGauss, Kingbase)
+/// keep their own handling instead of being forced into generic MySQL/PostgreSQL.
+/// The transport remains `DatabaseType::Jdbc`.
+pub(crate) fn jdbc_common_external_driver_database_type(config: &ConnectionConfig) -> Option<DatabaseType> {
+    if config.db_type != DatabaseType::Jdbc {
+        return None;
+    }
+
+    let profile = config.driver_profile.as_deref().map(|value| value.trim().to_ascii_lowercase());
+    if let Some(profile) = profile.as_deref() {
+        if matches!(
+            profile,
+            "doris"
+                | "starrocks"
+                | "gaussdb"
+                | "gaussdb-m"
+                | "opengauss"
+                | "kingbase"
+                | "dameng"
+                | "databend"
+                | "gbase"
+                | "gbase8s"
+                | "gbase8c"
+                | "goldendb"
+                | "hive"
+                | "kyuubi"
+                | "tdengine"
+                | "impala"
+                | "spark"
+        ) {
+            return None;
+        }
+    }
+
+    let url = config
+        .connection_string
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+        .map(str::to_ascii_lowercase);
+    let driver = config
+        .jdbc_driver_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let matches_vendor = |url_prefixes: &[&str], driver_classes: &[&str]| -> bool {
+        let url_match = url.as_deref().map(|value| url_prefixes.iter().any(|prefix| value.starts_with(prefix)));
+        let driver_match = driver.as_deref().map(|value| driver_classes.contains(&value));
+        match (url_match, driver_match) {
+            (Some(u), Some(d)) => u && d,
+            (Some(u), None) => u,
+            (None, Some(d)) => d,
+            (None, None) => false,
+        }
+    };
+
+    if matches_vendor(&["jdbc:postgresql:"], &["org.postgresql.driver"]) {
+        return Some(DatabaseType::Postgres);
+    }
+    if matches_vendor(
+        &["jdbc:mysql:", "jdbc:mariadb:"],
+        &["com.mysql.cj.jdbc.driver", "com.mysql.jdbc.driver", "org.mariadb.jdbc.driver"],
+    ) {
+        return Some(DatabaseType::Mysql);
+    }
+    if matches_vendor(&["jdbc:db2:"], &["com.ibm.db2.jcc.db2driver"]) {
+        return Some(DatabaseType::Db2);
+    }
+    if matches_vendor(&["jdbc:firebird:", "jdbc:firebirdsql:"], &["org.firebirdsql.jdbc.fbdriver"]) {
+        return Some(DatabaseType::Firebird);
+    }
+    None
 }
 
 /// SQL Server over a generic JDBC connection runs T-SQL through the JDBC

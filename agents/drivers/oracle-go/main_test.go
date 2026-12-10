@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/configurations"
@@ -4117,6 +4118,68 @@ func TestGetObjectSourceReturnsEmptyWhenAggregatedSourceIsNull(t *testing.T) {
 	}
 }
 
+func TestGetObjectSourceFallsBackWhenOracleAggregationDropsWhitespace(t *testing.T) {
+	// XMLAGG discards text nodes that are only whitespace, so a blank line inside a
+	// large body disappears from the aggregate without any SQL error. The dictionary's
+	// SUM(LENGTH4(TEXT)) still counts it, and that difference must send the read back
+	// through the row-by-row path instead of returning a shortened definition.
+	const firstLine = "PROCEDURE DBX_SOURCE_BLANK AS\n"
+	const blankLine = "\n"
+	const lastLine = "BEGIN NULL; END;"
+	const full = firstLine + blankLine + lastLine
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{firstLine + lastLine, int64(utf8.RuneCountInString(full))}},
+		},
+		{
+			queryContains: "SELECT TEXT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			rows:          [][]driver.Value{{firstLine}, {blankLine}, {lastLine}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != full {
+		t.Fatalf("blank line was not restored: %q", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceKeepsAggregateWhenCharacterCountsAgree(t *testing.T) {
+	const source = "PROCEDURE DBX_SOURCE_EXACT AS\nBEGIN NULL; END;"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{source, int64(utf8.RuneCountInString(source))}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != source {
+		t.Fatalf("unexpected aggregated source: %#v", result)
+	}
+	if scripted.next != 1 {
+		t.Fatalf("matching counts must not trigger the row fallback; got %d queries", scripted.next)
+	}
+}
+
 func TestGetObjectSourceFallsBackWhenOracleAggregationFails(t *testing.T) {
 	const firstLine = "PROCEDURE DBX_SOURCE_FALLBACK AS\n"
 	const secondLine = "BEGIN NULL; END;"
@@ -4324,9 +4387,30 @@ func (c *oracleViewSourceConn) QueryContext(
 	if len(columns) == 0 {
 		columns = []string{"SOURCE"}
 	}
+	rows := step.rows
+	if strings.Contains(query, "DBMS_XMLGEN.CONVERT") && len(columns) == 1 {
+		// The aggregate reader also asks for the dictionary's own character count so
+		// it can detect XML whitespace loss. Scripted sources are trusted by default;
+		// a step that wants the mismatch path declares SOURCE_CHARS itself.
+		columns = []string{"SOURCE", "SOURCE_CHARS"}
+		rows = make([][]driver.Value, len(step.rows))
+		for index, row := range step.rows {
+			expanded := append([]driver.Value{}, row...)
+			if len(expanded) == 0 {
+				rows[index] = expanded
+				continue
+			}
+			if text, ok := expanded[0].(string); ok {
+				expanded = append(expanded, int64(utf8.RuneCountInString(text)))
+			} else {
+				expanded = append(expanded, nil)
+			}
+			rows[index] = expanded
+		}
+	}
 	return &oracleViewSourceRows{
 		columns:          columns,
-		values:           step.rows,
+		values:           rows,
 		nextErr:          step.nextErr,
 		nextPanicText:    step.nextPanicText,
 		columnsPanicText: step.columnsPanicText,

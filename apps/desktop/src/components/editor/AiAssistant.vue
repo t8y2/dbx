@@ -8924,11 +8924,14 @@ async function openExternalUrl(url: string) {
   padding: 0.5em 0.75em;
   margin: 0.3em 0;
   overflow-x: auto;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-ai-code-font-size, 0.75rem);
 }
 .ai-markdown :deep(pre code) {
   background: none;
   padding: 0;
-  font-family: ui-monospace, monospace;
+  font-family: inherit;
+  font-size: inherit;
 }
 .ai-markdown :deep(table) {
   border-collapse: collapse;
@@ -8999,8 +9002,13 @@ html.dbx-legacy-webview.dark .ai-markdown :deep(.ai-markdown-table-wrap:hover::-
 }
 
 .ai-code-block {
-  font-family: ui-monospace, monospace;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
   font-size: var(--dbx-ai-code-font-size, 0.75rem);
+}
+
+.ai-code-block :deep(code) {
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .ai-message-scroll :deep([data-slot="scroll-area-viewport"]) {

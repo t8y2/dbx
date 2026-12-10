@@ -1853,6 +1853,8 @@ export interface SqlCompletionContext {
   insertTableQuoted?: boolean;
   insertSchemaQuoted?: boolean;
   statementKind: SqlStatementKind;
+  /** Whether the active query block at the cursor is a SELECT query (including embedded SELECTs). */
+  inSelectQuery?: boolean;
   tableTriggerWord?: string;
   isGroupBy: boolean;
   isEmptyGroupBy: boolean;
@@ -2185,13 +2187,13 @@ class SqlCompletionProvider {
       const selectAliasItems = buildSelectAliasItems(context, this.matchMode);
       this.items.push(...selectAliasItems);
       if (context.isEmptyGroupBy && !context.prefix) {
-        const allSelectAliasesItem = buildGroupByAllSelectAliasItem(context, selectAliasItems, this.columnsByTable, this.dialect);
+        const allSelectAliasesItem = buildGroupByAllSelectAliasItem(context, selectAliasItems, this.columnsByTable, this.dialect, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables);
         if (allSelectAliasesItem) this.items.push(allSelectAliasesItem);
       }
     }
 
     if (!context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions && context.isGroupBy && context.nonAggregatedSelectColumns.length > 0) {
-      this.items.push(...buildNonAggregatedColumnItems(context, this.columnsByTable, this.dialect));
+      this.items.push(...buildNonAggregatedColumnItems(context, this.columnsByTable, this.dialect, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
     }
 
     if (!context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions && context.suggestJoinConditions) {
@@ -2287,7 +2289,10 @@ class SqlCompletionProvider {
     }
 
     if (context.onStar) {
-      const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType);
+      const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType, {
+        autoAliasTables: this.input.autoAliasTables,
+        qualifyColumnCompletions: this.input.qualifyColumnCompletions,
+      });
       if (starItem) this.items.push(starItem);
     }
 
@@ -3072,6 +3077,42 @@ function detectStatementKind(previousStatements: string): SqlStatementKind {
   return kindMap[firstWord] ?? "unknown";
 }
 
+const STATEMENT_VERB_KEYWORDS = new Set(["select", "insert", "update", "delete", "merge"]);
+
+function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType): boolean {
+  const tokens = tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId({ databaseType }), {
+    mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
+    mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
+  }).filter((token) => token.kind !== "comment");
+  const verbByDepth = new Map<number, string>();
+  let currentDepth = 0;
+  let previous: (typeof tokens)[number] | undefined;
+
+  for (const token of tokens) {
+    if (token.kind === "punctuation" && (token.text === "(" || token.text === "\uFF08")) {
+      currentDepth = token.depth + 1;
+    } else if (token.kind === "punctuation" && (token.text === ")" || token.text === "\uFF09")) {
+      currentDepth = token.depth;
+      for (const depth of verbByDepth.keys()) {
+        if (depth > currentDepth) verbByDepth.delete(depth);
+      }
+    } else {
+      currentDepth = token.depth;
+      const isForUpdateLockClause = token.normalized === "update" && previous?.kind === "word" && previous.normalized === "for";
+      if (token.kind === "word" && previous?.text !== "." && !isForUpdateLockClause && STATEMENT_VERB_KEYWORDS.has(token.normalized)) {
+        verbByDepth.set(token.depth, token.normalized);
+      }
+    }
+    previous = token;
+  }
+
+  for (let depth = currentDepth; depth >= 0; depth--) {
+    const verb = verbByDepth.get(depth);
+    if (verb) return verb === "select";
+  }
+  return false;
+}
+
 function isCallRoutineContext(beforeToken: string): boolean {
   return /\bcall\s+(?:[A-Za-z_][\w$]*\.)?$/i.test(beforeToken) || /\bcall\s+(?:[A-Za-z_][\w$]*\.)?[A-Za-z_][\w$]*$/i.test(beforeToken);
 }
@@ -3434,6 +3475,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const statementKind = detectStatementKind(beforeCursor || fullStatement);
+  const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType);
   const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options));
   const preferredValueKeywords = sqlServerDatepartCompletionValues(beforeCursor, options.databaseType);
   const mysqlVariablesAllowed = (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) && !prefix.startsWith("@") && !qualifier && !dataTypeContext && !afterTableTrigger && !insertInfo && !inCallRoutineContext;
@@ -3482,6 +3524,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     insertTableQuoted: insertInfo?.nameQuoted,
     insertSchemaQuoted: insertInfo?.schemaQuoted,
     statementKind,
+    inSelectQuery,
     tableTriggerWord: lastWord || undefined,
     isGroupBy: isInGroupByContext(beforeCursor),
     isEmptyGroupBy: isEmptyGroupByContext(beforeCursor),
@@ -4395,20 +4438,34 @@ const TABLE_REF_INTRODUCER_KEYWORDS = ["from", "join", "straight_join", "update"
 
 function buildTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
   const identifier = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${unquotedIdentifier})`;
+  const alias = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${aliasIdentifier})`;
   const qualifiedSeparator = allowSqlServerDoubleDot ? `\\.(?:${identifier}|\\.${identifier})` : `\\.${identifier}`;
-  return new RegExp(`\\b(?:${TABLE_REF_INTRODUCER_KEYWORDS.join("|")})\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${aliasIdentifier}))?`, "giu");
+  return new RegExp(`\\b(?:${TABLE_REF_INTRODUCER_KEYWORDS.join("|")})\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giu");
 }
+
+function buildCommaTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
+  const identifier = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${unquotedIdentifier})`;
+  const alias = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${aliasIdentifier})`;
+  const qualifiedSeparator = allowSqlServerDoubleDot ? `\\.(?:${identifier}|\\.${identifier})` : `\\.${identifier}`;
+  return new RegExp(`\\s*,\\s*(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giuy");
+}
+
+const TABLE_REF_MYSQL_IDENTIFIER = `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][@#${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`;
+const TABLE_REF_MYSQL_ALIAS = `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`;
 
 // Precompiled once at module load (not per extractReferencedTables call) since this runs on
 // effectively every keystroke through the SQL editor's completion pipeline.
 const TABLE_REF_PATTERN_ASCII = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_ASCII, TABLE_REF_ALIAS_ASCII, false);
 const TABLE_REF_PATTERN_UNICODE_DEFAULT = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, false);
 const TABLE_REF_PATTERN_UNICODE_SQLSERVER = buildTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, true);
-const TABLE_REF_PATTERN_MYSQL = buildTableRefPattern(
-  `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][@#${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`,
-  `[_\\p{ID_Start}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}][${SQL_IDENTIFIER_CONTINUE_CHAR.source.slice(1, -1)}${MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS}]*`,
-  false,
-);
+const TABLE_REF_PATTERN_MYSQL = buildTableRefPattern(TABLE_REF_MYSQL_IDENTIFIER, TABLE_REF_MYSQL_ALIAS, false);
+
+const COMMA_TABLE_REF_PATTERN_ASCII = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_ASCII, TABLE_REF_ALIAS_ASCII, false);
+const COMMA_TABLE_REF_PATTERN_UNICODE_DEFAULT = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, false);
+const COMMA_TABLE_REF_PATTERN_UNICODE_SQLSERVER = buildCommaTableRefPattern(TABLE_REF_UNQUOTED_IDENTIFIER_UNICODE, TABLE_REF_ALIAS_UNICODE, true);
+const COMMA_TABLE_REF_PATTERN_MYSQL = buildCommaTableRefPattern(TABLE_REF_MYSQL_IDENTIFIER, TABLE_REF_MYSQL_ALIAS, false);
+
+const FUNCTION_FROM_CLAUSE_PREFIX_PATTERN = /\b(?:substring|trim|extract|overlay)\s*\([^()]*$/i;
 
 /**
  * Masks string literals and comments so keyword/table-reference scanning never mistakes text
@@ -4625,6 +4682,8 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   // An unresolved databaseType (e.g. a scratch editor before a connection is picked) also defaults
   // to ASCII-only, matching this function's behavior before dialect-aware Unicode matching existed.
   const pattern = !databaseType || ASCII_ONLY_UNQUOTED_IDENTIFIER_DATABASES.has(databaseType) ? TABLE_REF_PATTERN_ASCII : databaseType === "mysql" ? TABLE_REF_PATTERN_MYSQL : databaseType === "sqlserver" ? TABLE_REF_PATTERN_UNICODE_SQLSERVER : TABLE_REF_PATTERN_UNICODE_DEFAULT;
+  const commaPattern =
+    !databaseType || ASCII_ONLY_UNQUOTED_IDENTIFIER_DATABASES.has(databaseType) ? COMMA_TABLE_REF_PATTERN_ASCII : databaseType === "mysql" ? COMMA_TABLE_REF_PATTERN_MYSQL : databaseType === "sqlserver" ? COMMA_TABLE_REF_PATTERN_UNICODE_SQLSERVER : COMMA_TABLE_REF_PATTERN_UNICODE_DEFAULT;
   // These are shared module-level RegExp objects (built once for performance), so reset
   // lastIndex before each scan rather than relying on a fresh object per call.
   pattern.lastIndex = 0;
@@ -4634,36 +4693,36 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   const scanSql = maskSqlLiteralsAndComments(sql, databaseType);
   const postgresIdentifiers = !!databaseType && POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType);
   const referenced: SqlCompletionReferencedTable[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(scanSql)) !== null) {
-    const rawName = match[1];
-    const alias = match[2];
-    if (alias && ALIAS_BLACKLIST.has(alias.toLowerCase())) {
-      pattern.lastIndex = match.index + match[0].length - alias.length;
+
+  const pushMatchedTableReference = (matched: RegExpExecArray, activeRegex: RegExp): boolean => {
+    const rawName = matched[1];
+    const rawAlias = matched[2];
+    const aliasQuoted = !!rawAlias && isQuotedIdentifier(rawAlias);
+    if (rawAlias && !aliasQuoted && ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) {
+      activeRegex.lastIndex = matched.index + matched[0].length - rawAlias.length;
     }
-    const quotedName = !!rawName && (rawName.startsWith('"') || rawName.startsWith("`") || rawName.startsWith("["));
+    const quotedName = !!rawName && isQuotedIdentifier(rawName);
     // Alias/clause words can still be legal unquoted PostgreSQL table names (#13742).
     if (!quotedName && rawName && ALIAS_BLACKLIST.has(rawName.toLowerCase()) && (!postgresIdentifiers || requiresPostgresIdentifierQuote(rawName.toLowerCase()))) {
-      // A keyword-like projection (SELECT apply FROM ...) must not consume the real FROM.
-      pattern.lastIndex = match.index + match[0].search(/\s/) + 1;
-      continue;
+      return false;
     }
-    // Filter out SQL keywords that accidentally matched as aliases
-    const cleanAlias = alias && !ALIAS_BLACKLIST.has(alias.toLowerCase()) ? alias : undefined;
-    if (cleanAlias && onAlias) {
-      const end = match.index + match[0].length;
-      onAlias({ start: end - cleanAlias.length, end });
+    // Filter out SQL keywords that accidentally matched as unquoted aliases
+    const cleanAlias = rawAlias && (aliasQuoted || !ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) ? (aliasQuoted ? unquoteIdentifier(rawAlias) : rawAlias) : undefined;
+    const aliasSql = cleanAlias ? rawAlias : undefined;
+    if (cleanAlias && rawAlias && onAlias) {
+      const end = matched.index + matched[0].length;
+      onAlias({ start: end - rawAlias.length, end });
     }
     if (isElasticsearchStyleIndexName(rawName)) {
-      referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias });
-      continue;
+      referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias, aliasSql });
+      return true;
     }
     const rawParts = splitQualifiedNameRawParts(rawName);
     const omittedSqlServerSchema = databaseType === "sqlserver" && rawParts.length >= 3 && rawParts[rawParts.length - 2] === "";
     const unquotedRawParts = rawParts.map((part) => completionLookupIdentifier(part, databaseType));
     const parts = unquotedRawParts.filter(Boolean);
     const name = unquotedRawParts[unquotedRawParts.length - 1];
-    if (!name) continue;
+    if (!name) return false;
     const table: SqlCompletionReferencedTable = {
       name,
       nameQuoted: isQuotedIdentifier(rawParts[rawParts.length - 1]),
@@ -4671,8 +4730,32 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
       schema: omittedSqlServerSchema ? SQLSERVER_DEFAULT_SCHEMA : parts.length >= 2 ? parts[parts.length - 2] : undefined,
       schemaQuoted: omittedSqlServerSchema ? undefined : parts.length >= 2 ? isQuotedIdentifier(rawParts[rawParts.length - 2]) : undefined,
       alias: cleanAlias,
+      aliasSql,
     };
     referenced.push(table);
+    return true;
+  };
+
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(scanSql)) !== null) {
+    if (!pushMatchedTableReference(match, pattern)) {
+      // A keyword-like projection (SELECT apply FROM ...) must not consume the real FROM.
+      pattern.lastIndex = match.index + match[0].search(/\s/) + 1;
+      continue;
+    }
+    if (/^from\b/i.test(match[0]) && !FUNCTION_FROM_CLAUSE_PREFIX_PATTERN.test(scanSql.slice(0, match.index))) {
+      commaPattern.lastIndex = pattern.lastIndex;
+      let commaMatch: RegExpExecArray | null;
+      while ((commaMatch = commaPattern.exec(scanSql)) !== null) {
+        if (!pushMatchedTableReference(commaMatch, commaPattern)) {
+          // Stop comma-list scanning before a clause keyword (e.g. `FROM a, WHERE ...`).
+          const keywordStart = commaMatch.index + commaMatch[0].indexOf(commaMatch[1]);
+          pattern.lastIndex = keywordStart;
+          break;
+        }
+        pattern.lastIndex = commaPattern.lastIndex;
+      }
+    }
   }
   return referenced;
 }
@@ -5534,14 +5617,16 @@ function extractSubqueryReferences(sql: string, knownCtes?: readonly ScannedCteD
     }
     const aliasMatch = CTE_NAME_PATTERN.exec(sql.slice(pos));
     if (!aliasMatch) continue;
-    const alias = unquoteIdentifier(aliasMatch[1]);
-    if (ALIAS_BLACKLIST_FOR_REF.has(alias.toLowerCase())) continue;
+    const rawAlias = aliasMatch[1];
+    const aliasQuoted = isQuotedIdentifier(rawAlias);
+    const alias = unquoteIdentifier(rawAlias);
+    if (!aliasQuoted && ALIAS_BLACKLIST_FOR_REF.has(alias.toLowerCase())) continue;
 
     // Extract SELECT columns from subquery body
     const body = sql.slice(openParen + 1, closeParen);
     const columns = extractSelectColumnNames(body, knownCtes, databaseType, undefined, undefined, depth + 1);
 
-    refs.push({ name: alias, alias, columns });
+    refs.push({ name: alias, alias, aliasSql: rawAlias, columns });
   }
 
   return refs;
@@ -6493,7 +6578,16 @@ function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTabl
   if (context.qualifier || references.length > 1) {
     return references.flatMap((reference) => uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)));
   }
+  if (references.length === 1) {
+    const matched = uniqueColumnsByName(columnsForSelectAllReferencedTable(references[0]!, columnsByTable));
+    if (matched.length > 0) return matched;
+  }
   return uniqueColumnsByName([...columnsByTable.values()].flat());
+}
+
+export interface SqlSelectStarExpansionOptions {
+  autoAliasTables?: boolean;
+  qualifyColumnCompletions?: boolean;
 }
 
 export function selectStarResultColumnsMatch(options: { currentSql: string; targetFrom: number; targetTo: number; statementSql: string; sourceStatement?: string; sourceFrom?: number; sourceTo?: number }): boolean {
@@ -6508,14 +6602,22 @@ export function selectStarResultColumnsMatch(options: { currentSql: string; targ
   return options.targetFrom >= options.sourceFrom! && options.targetTo <= options.sourceTo! && sourceToAtBoundary && options.currentSql.slice(options.sourceFrom, options.sourceTo) === options.sourceStatement;
 }
 
-export function buildSelectStarExpansion(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, qualifierSql = context.qualifier, databaseType?: DatabaseType): string | null {
+export function buildSelectStarExpansion(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, qualifierSql = context.qualifier, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): string | null {
   const columns = selectStarExpansionColumns(context, columnsByTable);
   if (columns.length === 0) return null;
   // `alias.*` replaces only the `*`, so the first column must continue the already typed `alias.`.
   if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType);
 
   const references = referencedTablesForSelectAllColumns(context);
-  if (references.length <= 1) return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+  if (references.length <= 1) {
+    const singleReference = references.length === 1 ? references[0] : undefined;
+    const shouldQualifySingleAlias = !!singleReference?.alias && !!options?.autoAliasTables && options?.qualifyColumnCompletions !== false;
+    if (shouldQualifySingleAlias) {
+      const qualifier = referencedTableQualifierApplySql(singleReference, dialect);
+      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`).join(", ");
+    }
+    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+  }
 
   return references
     .flatMap((reference) => {
@@ -6525,8 +6627,8 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
     .join(", ");
 }
 
-function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): SqlCompletionItem | null {
-  const expansion = buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType);
+function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): SqlCompletionItem | null {
+  const expansion = buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType, options);
   if (!expansion) return null;
   const columnCount = selectStarExpansionColumns(context, columnsByTable).length;
   return {
@@ -7012,6 +7114,13 @@ function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: M
   });
 }
 
+function shouldQualifyAllCompletionColumns(context: SqlCompletionContext, qualifyColumns: boolean, autoAliasTables: boolean): boolean {
+  const references = context.referencedTables;
+  const inSelectQuery = context.inSelectQuery ?? context.statementKind === "select";
+  const hasSingleSelectAlias = autoAliasTables && inSelectQuery && references.length === 1 && !!references[0]?.alias;
+  return qualifyColumns && !context.qualifier && !context.insertTable && (references.length > 1 || hasSingleSelectAlias);
+}
+
 function buildColumnItems(
   context: SqlCompletionContext,
   columnsByTable: Map<string, SqlCompletionColumn[]>,
@@ -7050,9 +7159,7 @@ function buildColumnItems(
   }
 
   // Keep ambiguous names qualified even when optional table prefixes are disabled.
-  const references = context.referencedTables;
-  const hasSingleSelectAlias = autoAliasTables && context.statementKind === "select" && references.length === 1 && !!references[0].alias;
-  const qualifyAllColumns = qualifyColumns && !context.qualifier && !context.insertTable && (references.length > 1 || hasSingleSelectAlias);
+  const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
   const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
   for (const c of relevantCols) {
@@ -7840,9 +7947,26 @@ function buildSelectAliasItems(context: SqlCompletionContext, matchMode: SqlComp
     }));
 }
 
-function buildGroupByAllSelectAliasItem(context: SqlCompletionContext, selectAliasItems: SqlCompletionItem[], columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect): SqlCompletionItem | null {
+function buildGroupByAllSelectAliasItem(
+  context: SqlCompletionContext,
+  selectAliasItems: SqlCompletionItem[],
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  dialect?: SqlCompletionApplyDialect,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+  qualifyColumns = true,
+  autoAliasTables = false,
+): SqlCompletionItem | null {
   const nonAggregatedAliases = new Set(context.nonAggregatedSelectColumns.map((column) => column.toLowerCase()));
-  const columnApplyByName = new Map(buildNonAggregatedColumnItems(context, columnsByTable, dialect).map((item) => [item.label.toLowerCase(), item.apply ?? item.label]));
+  const nonAggregatedItems = buildNonAggregatedColumnItems(context, columnsByTable, dialect, matchMode, qualifyColumns, autoAliasTables);
+  const columnApplyCounts = new Map<string, number>();
+  const columnApplyByName = new Map<string, string>();
+  for (const item of nonAggregatedItems) {
+    const bareName = (item.filterText ?? item.label).toLowerCase();
+    const count = (columnApplyCounts.get(bareName) ?? 0) + 1;
+    columnApplyCounts.set(bareName, count);
+    if (count === 1) columnApplyByName.set(bareName, item.apply ?? item.label);
+    else columnApplyByName.delete(bareName);
+  }
   const seen = new Set<string>();
   const safeAliasItems = selectAliasItems.filter((item) => {
     const key = item.label.toLowerCase();
@@ -7862,26 +7986,43 @@ function buildGroupByAllSelectAliasItem(context: SqlCompletionContext, selectAli
   };
 }
 
-function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, matchMode: SqlCompletionMatchMode = "fuzzy", qualifyColumns = true, autoAliasTables = false): SqlCompletionItem[] {
   const nonAggSet = new Set(context.nonAggregatedSelectColumns.map((c) => c.toLowerCase()));
-  const seen = new Set<string>();
+  const allColumns = collectCompletionColumns(columnsByTable, context.prefix, matchMode);
+  const relevantCols: Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> =
+    context.referencedTables.length > 0 ? context.referencedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns)) : allColumns;
 
+  const nameCount = new Map<string, number>();
+  for (const col of relevantCols) {
+    const nameKey = normalizeIdentifierPart(col.name);
+    nameCount.set(nameKey, (nameCount.get(nameKey) || 0) + 1);
+  }
+
+  const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
+  const seen = new Set<string>();
   const items: SqlCompletionItem[] = [];
-  for (const [, cols] of columnsByTable) {
-    for (const col of completionColumnPrefixCandidates(cols, context.prefix, 256)) {
-      const key = col.name.toLowerCase();
-      if (!nonAggSet.has(key) || seen.has(key)) continue;
-      if (context.prefix && !matchesColumnSearch(col, context.prefix)) continue;
-      seen.add(key);
-      items.push({
-        label: col.name,
-        type: "column" as const,
-        detail: "non-aggregated column — required in GROUP BY",
-        apply: quoteCompletionApplyIdentifier(col.name, dialect),
-        boost: 2800 - items.length,
-        comment: col.comment?.trim() || undefined,
-      });
-    }
+
+  for (const col of relevantCols) {
+    const key = col.name.toLowerCase();
+    if (!nonAggSet.has(key)) continue;
+    const count = nameCount.get(normalizeIdentifierPart(col.name)) || 0;
+    const qualify = count > 1 || qualifyAllColumns;
+    const qualifier = qualify ? (col.sourceQualifierSql ?? col.sourceAlias ?? col.table) : undefined;
+    const displayLabel = qualifier ? `${qualifier}.${col.name}` : col.name;
+    const dedupeKey = qualifier ? normalizeCompletionKey(displayLabel) : normalizeIdentifierPart(col.name);
+    if (seen.has(dedupeKey)) continue;
+    if (context.prefix && !matchesColumnSearch(col, context.prefix, matchMode) && !matchesIdentifierSearch(displayLabel, context.prefix, matchMode)) continue;
+    seen.add(dedupeKey);
+    const columnWithLabel = { ...col, displayLabel };
+    items.push({
+      label: displayLabel,
+      filterText: displayLabel !== col.name ? col.name : undefined,
+      type: "column" as const,
+      detail: "non-aggregated column — required in GROUP BY",
+      apply: qualify ? buildColumnApply(columnWithLabel, context, dialect) : quoteCompletionApplyIdentifier(col.name, dialect),
+      boost: 2800 - items.length,
+      comment: col.comment?.trim() || undefined,
+    });
   }
 
   return items;

@@ -151,7 +151,6 @@ impl Fixture {
             mysql_disable_autocommit: false,
             failure_log_enabled: true,
             resolve_includes: false,
-            mysql_disable_autocommit: false,
             encoding: Default::default(),
         }
     }

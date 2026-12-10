@@ -380,6 +380,7 @@ fn redact_connection_debug_value(value: &mut serde_json::Value) {
                     || key.contains("token")
                     || key.contains("secret")
                     || key.contains("apikey")
+                    || key == "privatekey"
                     || key == "connectionstring"
                     || key == "initscript"
                 {
@@ -464,6 +465,7 @@ impl TransportLayerConfig {
         match self {
             TransportLayerConfig::Ssh(layer) => {
                 layer.password = String::new();
+                layer.private_key = String::new();
                 layer.key_passphrase = String::new();
             }
             TransportLayerConfig::Proxy(layer) => {
@@ -502,7 +504,7 @@ impl TransportLayerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshTunnelConfig {
     #[serde(default)]
     pub id: String,
@@ -520,6 +522,12 @@ pub struct SshTunnelConfig {
     pub password: String,
     #[serde(default)]
     pub key_path: String,
+    /// Inline SSH private key content (PEM / OpenSSH format). Stored in the
+    /// encrypted secret store rather than plaintext `config_json` so tunnel
+    /// configurations remain portable across machines during sync and backup.
+    /// Takes precedence over `key_path` when non-empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub private_key: String,
     #[serde(default)]
     pub key_passphrase: String,
     #[serde(default = "default_ssh_connect_timeout_secs")]
@@ -573,6 +581,34 @@ pub struct SshTunnelConfig {
     /// kept from the referencing layer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile_id: String,
+}
+
+impl fmt::Debug for SshTunnelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |value: &str| if value.is_empty() { "" } else { "[REDACTED]" };
+        f.debug_struct("SshTunnelConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &redact(&self.password))
+            .field("key_path", &self.key_path)
+            .field("private_key", &redact(&self.private_key))
+            .field("key_passphrase", &redact(&self.key_passphrase))
+            .field("connect_timeout_secs", &self.connect_timeout_secs)
+            .field("expose_lan", &self.expose_lan)
+            .field("local_port", &self.local_port)
+            .field("use_ssh_agent", &self.use_ssh_agent)
+            .field("ssh_agent_sock_path", &self.ssh_agent_sock_path)
+            .field("ssh_agent_key_fingerprint", &self.ssh_agent_key_fingerprint)
+            .field("auth_method", &self.auth_method)
+            .field("allow_exec_channel_proxy", &self.allow_exec_channel_proxy)
+            .field("proxy_command", &self.proxy_command)
+            .field("profile_id", &self.profile_id)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

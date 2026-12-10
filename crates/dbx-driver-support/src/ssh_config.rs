@@ -94,7 +94,7 @@ fn apply_default_identity_file(ssh: SshTunnelConfig) -> SshTunnelConfig {
 /// Same as [`apply_default_identity_file`] with an injectable existence probe,
 /// so tests do not depend on the developer's real `~/.ssh`.
 fn apply_default_identity_file_with(mut ssh: SshTunnelConfig, exists: impl Fn(&str) -> bool) -> SshTunnelConfig {
-    if !ssh.key_path.trim().is_empty() {
+    if !ssh.key_path.trim().is_empty() || !ssh.private_key.trim().is_empty() {
         return ssh;
     }
     if ssh.auth_method != "key" && ssh.auth_method != "key+password" {
@@ -168,6 +168,10 @@ fn jump_hop_from_entry(leaf: &SshTunnelConfig, entry: SshConfigHostEntry) -> Ssh
     } else {
         leaf.ssh_agent_key_fingerprint.clone()
     };
+    let (key_path, private_key) = match entry.identity_file {
+        Some(identity_file) => (identity_file, String::new()),
+        None => (leaf.key_path.clone(), leaf.private_key.clone()),
+    };
     SshTunnelConfig {
         id: format!("{}::proxyjump::{}", leaf.id, entry.alias),
         name: entry.alias.clone(),
@@ -176,7 +180,8 @@ fn jump_hop_from_entry(leaf: &SshTunnelConfig, entry: SshConfigHostEntry) -> Ssh
         port: entry.port.unwrap_or(DEFAULT_PORT_SENTINEL),
         user: entry.user.unwrap_or_else(|| leaf.user.clone()),
         password: leaf.password.clone(),
-        key_path: entry.identity_file.unwrap_or_else(|| leaf.key_path.clone()),
+        key_path,
+        private_key,
         key_passphrase: leaf.key_passphrase.clone(),
         connect_timeout_secs: leaf.connect_timeout_secs,
         expose_lan: false,
@@ -216,7 +221,7 @@ fn apply_host_entry(ssh: &SshTunnelConfig, entry: SshConfigHostEntry) -> SshTunn
     // host to the listed identities.
     let config_agent_fingerprint =
         if entry.identities_only { single_agent_fingerprint(&entry.identity_files) } else { None };
-    if resolved.key_path.is_empty() {
+    if resolved.key_path.is_empty() && resolved.private_key.trim().is_empty() {
         if let Some(identity_file) = entry.identity_file {
             resolved.key_path = identity_file;
             // If the SSH config supplied the only usable credential, make the
@@ -577,6 +582,7 @@ mod tests {
             user: DEFAULT_USER_SENTINEL.to_string(),
             password: String::new(),
             key_path: String::new(),
+            private_key: String::new(),
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,

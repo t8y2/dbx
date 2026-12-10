@@ -1186,6 +1186,7 @@ mod tests {
             user: "user".to_string(),
             password: password.to_string(),
             key_path: "~/.ssh/id_ed25519".to_string(),
+            private_key: String::new(),
             key_passphrase: passphrase.to_string(),
             connect_timeout_secs: 5,
             expose_lan: false,

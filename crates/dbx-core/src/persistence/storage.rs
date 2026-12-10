@@ -13669,6 +13669,7 @@ mod tests {
             user: "deploy".to_string(),
             password: password.to_string(),
             key_path: String::new(),
+            private_key: String::new(),
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,

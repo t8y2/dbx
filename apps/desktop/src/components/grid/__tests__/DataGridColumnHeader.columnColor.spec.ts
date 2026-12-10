@@ -58,6 +58,26 @@ describe("DataGridColumnHeader column color tint", () => {
     expect(tint?.nextElementSibling?.textContent).toContain("test_col");
   });
 
+  it("keeps the type and comment lines above the tint", async () => {
+    const host = mountHeader({
+      columnColor: "rgb(219, 234, 254)",
+      columnType: "varchar(255)",
+      columnComment: "Current status",
+      showTypeLine: true,
+      showCommentLine: true,
+    });
+    await nextTick();
+    expect(host.querySelector("[data-column-color-tint]")).not.toBeNull();
+    const typeLine = host.querySelector<HTMLElement>("[data-grid-header-type-line]");
+    const commentLine = host.querySelector<HTMLElement>("[data-grid-header-comment-line]");
+    expect(typeLine?.textContent).toBe("varchar(255)");
+    expect(commentLine?.textContent).toBe("Current status");
+    // happy-dom computes no z-order, so pin the structural guarantee instead: the tint is a
+    // positioned overlay that paints above unpositioned blocks, so both lines must be positioned too.
+    expect(typeLine?.classList.contains("relative")).toBe(true);
+    expect(commentLine?.classList.contains("relative")).toBe(true);
+  });
+
   it("steps aside for the selected and search-match states", async () => {
     const selected = mountHeader({ columnColor: "rgb(219, 234, 254)", selected: true });
     const searched = mountHeader({ columnColor: "rgb(219, 234, 254)", searchMatch: true });

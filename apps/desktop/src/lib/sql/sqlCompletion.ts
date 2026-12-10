@@ -2366,7 +2366,9 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
   const windowSql = sql.slice(window.from, window.to);
   const tokens = tokenizeSqlSemantic(windowSql, dialectId, {
     mysqlDashCommentRequiresWhitespace: !!options.databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(options.databaseType),
-    mysqlBackslashEscape: dialectId === "mysql",
+    // Backslash escaping is a database-type trait, not a dialect-id one (Doris/StarRocks/ClickHouse do not resolve to "mysql");
+    // the dialect fallback only preserves the no-databaseType default.
+    mysqlBackslashEscape: (!!options.databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(options.databaseType)) || dialectId === "mysql",
   }).filter((token) => token.kind !== "comment" && token.span.end <= safeCursor - window.from);
   if (tokens.length === 0) return null;
   if (tokens[tokens.length - 1]!.kind === "string") return null;

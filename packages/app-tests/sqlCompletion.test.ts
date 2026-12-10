@@ -2300,6 +2300,10 @@ test("whitespace completion context is limited to projection and SET column slot
   assert.equal(sqlWhitespaceCompletionContext("SELECT id FROM users EXCEPT SELECT | FROM teams", "SELECT id FROM users EXCEPT SELECT".length + 1, { databaseType: "clickhouse" }), "select-list");
   assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT ALL  (SELECT id FROM users)", "SELECT 1 EXCEPT ALL".length + 1, { databaseType: "clickhouse" }), null);
   assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT DISTINCT  (SELECT id FROM users)", "SELECT 1 EXCEPT DISTINCT".length + 1, { databaseType: "clickhouse" }), null);
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "mysql" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "doris" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "starrocks" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "clickhouse" }), "select-list");
 });
 
 test("does not auto-open column completion immediately after comparison operators", () => {

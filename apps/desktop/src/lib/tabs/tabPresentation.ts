@@ -788,10 +788,13 @@ export function isSettledBatchStatement(status: ExecutionSummaryStatus): boolean
 
 /**
  * Live elapsed time for the statement currently running inside a batch.
- * Settled statements contribute their reported duration, so statement N counts
- * from the moment it started rather than from the batch start.
+ * It counts from the moment the statement itself started (`startedAt`, stamped
+ * when it switches to running). An item without one falls back to the batch
+ * start minus the durations of the settled statements before it.
  */
 export function runningStatementElapsedMs(batch: Pick<BatchSqlExecution, "startedAt" | "items">, statementIndex: number, now: number): number {
+  const startedAt = batch.items[statementIndex]?.startedAt;
+  if (startedAt !== undefined) return Math.max(0, now - startedAt);
   let settledMs = 0;
   for (const item of batch.items) {
     if (item.statementIndex >= statementIndex) break;

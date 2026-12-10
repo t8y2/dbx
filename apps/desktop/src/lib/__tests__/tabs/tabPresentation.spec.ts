@@ -1116,6 +1116,8 @@ describe("execution summary", () => {
 });
 
 describe("running statement elapsed", () => {
+  // No statement records its own `startedAt` here, so these cases pin the
+  // batch-start fallback for state from before statements carried one.
   const batch = {
     startedAt: 1_000,
     items: [
@@ -1134,6 +1136,35 @@ describe("running statement elapsed", () => {
 
   it("never reports a negative duration", () => {
     expect(runningStatementElapsedMs(batch, 1, 900)).toBe(0);
+  });
+
+  it("counts a resumed statement from its own start, not from the first run", () => {
+    // prepareBatchSqlRecovery keeps the batch-level `startedAt` of the run that
+    // stopped, so deriving from it would add the first run to the retried statement.
+    const resumed = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const, executionTimeMs: 200 },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(resumed, 1, 10_100)).toBe(100);
+    expect(runningStatementElapsedMs(resumed, 1, 9_900)).toBe(0);
+  });
+
+  it("keeps the time of statements settled without a duration off the running one", () => {
+    // The backend coalesces consecutive successes, so such a statement carries no
+    // `executionTimeMs`; counted as zero, its time used to land on the next one.
+    const coalesced = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(coalesced, 1, 10_100)).toBe(100);
   });
 });
 

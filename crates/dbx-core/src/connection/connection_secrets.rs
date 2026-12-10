@@ -292,6 +292,7 @@ fn persist_transport_layer_secrets(
     match layer {
         TransportLayerConfig::Ssh(ssh) => {
             persist_secret(store, connection_id, &transport_layer_ssh_password_key(index, layer), &ssh.password)?;
+            persist_secret(store, connection_id, &transport_layer_ssh_private_key_key(index, layer), &ssh.private_key)?;
             persist_secret(
                 store,
                 connection_id,
@@ -330,6 +331,16 @@ fn hydrate_transport_layer_secrets(
                     }
                 } else {
                     store.set_secret(&config.id, &password_key, &ssh.password)?;
+                    *needs_rewrite = true;
+                }
+
+                let private_key_key = transport_layer_ssh_private_key_key(index, &layer_for_key);
+                if ssh.private_key.is_empty() {
+                    if let Some(secret) = store.get_secret(&config.id, &private_key_key)? {
+                        ssh.private_key = secret;
+                    }
+                } else {
+                    store.set_secret(&config.id, &private_key_key, &ssh.private_key)?;
                     *needs_rewrite = true;
                 }
 
@@ -959,6 +970,10 @@ fn transport_layer_ssh_password_key(index: usize, layer: &TransportLayerConfig) 
     format!("{}{}.ssh_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
+fn transport_layer_ssh_private_key_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_private_key", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
 fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.ssh_key_passphrase", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
@@ -993,6 +1008,7 @@ fn sanitize_connections(configs: &[ConnectionConfig]) -> Vec<ConnectionConfig> {
                 match layer {
                     TransportLayerConfig::Ssh(ssh) => {
                         ssh.password.clear();
+                        ssh.private_key.clear();
                         ssh.key_passphrase.clear();
                     }
                     TransportLayerConfig::Proxy(proxy) => {

@@ -3058,7 +3058,9 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
     }
     for layer in &config.transport_layers {
         match layer {
-            TransportLayerConfig::Ssh(layer) if !layer.password.is_empty() || !layer.key_passphrase.is_empty() => {
+            TransportLayerConfig::Ssh(layer)
+                if !layer.password.is_empty() || !layer.private_key.is_empty() || !layer.key_passphrase.is_empty() =>
+            {
                 return true;
             }
             TransportLayerConfig::Proxy(layer) if !layer.password.is_empty() => return true,
@@ -3727,6 +3729,10 @@ fn transport_layer_ssh_password_key(index: usize, layer: &TransportLayerConfig) 
     format!("{}{}.ssh_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
+fn transport_layer_ssh_private_key_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_private_key", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
 fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.ssh_key_passphrase", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
@@ -3744,6 +3750,7 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
         match layer {
             TransportLayerConfig::Ssh(ssh) => {
                 ssh.password.clear();
+                ssh.private_key.clear();
                 ssh.key_passphrase.clear();
             }
             TransportLayerConfig::Proxy(proxy) => {
@@ -5384,6 +5391,9 @@ fn merge_missing_tunnel_profile_secrets(profile: &mut TransportLayerConfig, prev
         (TransportLayerConfig::Ssh(current), TransportLayerConfig::Ssh(previous)) => {
             if current.password.is_empty() {
                 current.password = previous.password.clone();
+            }
+            if current.private_key.is_empty() {
+                current.private_key = previous.private_key.clone();
             }
             if current.key_passphrase.is_empty() {
                 current.key_passphrase = previous.key_passphrase.clone();
@@ -7579,6 +7589,13 @@ fn persist_connection_in_tx(
                     tx,
                     codec,
                     &config.id,
+                    &transport_layer_ssh_private_key_key(index, layer),
+                    &ssh.private_key,
+                )?;
+                persist_secret_in_tx(
+                    tx,
+                    codec,
+                    &config.id,
                     &transport_layer_ssh_key_passphrase_key(index, layer),
                     &ssh.key_passphrase,
                 )?;
@@ -8848,6 +8865,10 @@ impl Storage {
                                 }
                                 TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
                             })
+                            .unwrap_or_default();
+                        ssh.private_key = self
+                            .get_secret(&id, &transport_layer_ssh_private_key_key(index, &layer_for_key))
+                            .await?
                             .unwrap_or_default();
                         ssh.key_passphrase = self
                             .get_secret(&id, &transport_layer_ssh_key_passphrase_key(index, &layer_for_key))
@@ -10593,7 +10614,7 @@ fn apply_sync_tunnel_profiles_in_tx(
 
 fn preserve_tunnel_profile_local_paths(remote: &mut TransportLayerConfig, local: &TransportLayerConfig) {
     if let (TransportLayerConfig::Ssh(remote), TransportLayerConfig::Ssh(local)) = (remote, local) {
-        if remote.key_path.is_empty() {
+        if remote.key_path.is_empty() && remote.private_key.is_empty() {
             remote.key_path.clone_from(&local.key_path);
         }
         if remote.ssh_agent_sock_path.is_empty() {

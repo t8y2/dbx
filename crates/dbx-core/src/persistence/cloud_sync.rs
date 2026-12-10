@@ -1398,6 +1398,24 @@ pub async fn apply_sync_snapshot_with_selection(
         clear_device_local_connection_paths(config);
     }
     preserve_local_connection_paths(storage, &mut connections).await?;
+    if let Some(payload) = &sensitive_payload {
+        let synced_private_keys: HashSet<(&str, &str)> = payload
+            .connection_secrets
+            .iter()
+            .filter(|secret| !secret.secret.is_empty())
+            .map(|secret| (secret.connection_id.as_str(), secret.key.as_str()))
+            .collect();
+        for config in &mut connections {
+            for (index, layer) in config.transport_layers.iter_mut().enumerate() {
+                let key = transport_layer_ssh_private_key_key(index, layer);
+                if let TransportLayerConfig::Ssh(ssh) = layer {
+                    if synced_private_keys.contains(&(config.id.as_str(), key.as_str())) {
+                        ssh.key_path.clear();
+                    }
+                }
+            }
+        }
+    }
     let preserve_local_connection_strings = connections
         .iter()
         .filter(|config| config.db_type == DatabaseType::H2 && config.port == 0 && config.connection_string.is_some())
@@ -2571,6 +2589,7 @@ fn scrub_connection_secrets(config: &mut ConnectionConfig) {
         match layer {
             TransportLayerConfig::Ssh(ssh) => {
                 ssh.password.clear();
+                ssh.private_key.clear();
                 ssh.key_passphrase.clear();
             }
             TransportLayerConfig::Proxy(proxy) => {
@@ -2677,6 +2696,7 @@ fn collect_connection_secrets(
         match layer {
             TransportLayerConfig::Ssh(ssh) => {
                 push_secret(secrets, &config.id, &transport_layer_ssh_password_key(index, layer), &ssh.password);
+                push_secret(secrets, &config.id, &transport_layer_ssh_private_key_key(index, layer), &ssh.private_key);
                 push_secret(
                     secrets,
                     &config.id,
@@ -3074,6 +3094,10 @@ fn transport_layer_secret_segment(index: usize, layer: &TransportLayerConfig) ->
 
 fn transport_layer_ssh_password_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.ssh_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
+fn transport_layer_ssh_private_key_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_private_key", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
 fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerConfig) -> String {

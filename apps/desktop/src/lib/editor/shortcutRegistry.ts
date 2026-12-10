@@ -102,6 +102,7 @@ export type ShortcutActionId =
   | "find"
   | "gotoLine"
   | "goToLastEditLocation"
+  | "goToObjectDefinition"
   | "replace"
   | "refreshData"
   | "toggleResultsPane"
@@ -807,6 +808,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutGoToLastEditLocation",
     scope: "editor",
     defaultShortcut: "Shift+Mod+Backspace",
+  },
+  {
+    id: "goToObjectDefinition",
+    labelKey: "settings.shortcutGoToObjectDefinition",
+    scope: "editor",
+    defaultShortcut: "F12",
   },
   {
     id: "replace",

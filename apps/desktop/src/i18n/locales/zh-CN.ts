@@ -11850,6 +11850,7 @@ export default withEnglishFallback({
     shortcutFind: "查找",
     shortcutGotoLine: "跳转到行",
     shortcutGoToLastEditLocation: "跳转到上次编辑位置",
+    shortcutGoToObjectDefinition: "跳转到对象定义",
     shortcutReplace: "替换",
     shortcutSaveSql: "保存 SQL",
     shortcutAcceptCompletion: "接受补全",

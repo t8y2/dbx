@@ -11897,6 +11897,7 @@ export default {
     shortcutFind: "Find",
     shortcutGotoLine: "Go to Line",
     shortcutGoToLastEditLocation: "Go to Last Edit Location",
+    shortcutGoToObjectDefinition: "Go to Object Definition",
     shortcutReplace: "Replace",
     shortcutSaveSql: "Save SQL",
     shortcutAcceptCompletion: "Accept completion",

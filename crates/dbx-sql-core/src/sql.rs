@@ -9922,6 +9922,214 @@ delimiter ;";
         let cursor = sql.encode_utf16().count();
         assert_eq!(find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Mysql), "SELECT 1 # mysql comment");
     }
+
+    #[test]
+    fn oracle_mode_prompt_directives_are_ignored_before_plsql_and_dml_per_issue_16665() {
+        let plsql = "\
+declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function where id = 1;
+  if v_rowcount = 0 then
+    insert into rdata_query_function values (1, 'ok');
+  end if;
+end;";
+        let script = format!(
+            "prompt 表rdata_query_function数据变更...\n{plsql}\n/\n  PROMPT 🚀 Don't fail; /* unclosed comment & \\set ON_ERROR_STOP on\nSELECT 1 FROM dual;\nPROMPT"
+        );
+
+        for db_type in
+            [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Gaussdb, DatabaseType::Dameng]
+        {
+            let plan = super::sql_execution_plan_for_database(&script, db_type);
+            assert_eq!(plan.statements, vec![plsql, "SELECT 1 FROM dual"], "{db_type:?}");
+            assert!(!plan.stop_on_error, "{db_type:?}");
+
+            let ranges =
+                statement_ranges_for_database(&script, db_type).into_iter().map(|range| range.text).collect::<Vec<_>>();
+            assert_eq!(ranges, vec![plsql, "SELECT 1 FROM dual"], "{db_type:?}");
+
+            let plsql_cursor = script[..script.find("v_rowcount from").unwrap()].encode_utf16().count();
+            assert_eq!(find_statement_at_cursor_for_database(&script, plsql_cursor, db_type), plsql, "{db_type:?}");
+
+            let select_cursor = script[..script.find("FROM dual").unwrap()].encode_utf16().count();
+            assert_eq!(
+                find_statement_at_cursor_for_database(&script, select_cursor, db_type),
+                "SELECT 1 FROM dual",
+                "{db_type:?}"
+            );
+        }
+
+        for (db_type, mode) in [
+            (DatabaseType::OpenGauss, Some("A")),
+            (DatabaseType::OpenGauss, None),
+            (DatabaseType::Kingbase, Some("oracle")),
+            (DatabaseType::Kingbase, None),
+        ] {
+            let plan = super::sql_execution_plan_for_database_with_compatibility(&script, db_type, mode);
+            assert_eq!(plan.statements, vec![plsql, "SELECT 1 FROM dual"], "{db_type:?} mode={mode:?}");
+            assert!(!plan.stop_on_error, "{db_type:?} mode={mode:?}");
+        }
+
+        let jdbc_oracle = SqlParsingOptions::for_database_type_and_syntax_dialect(DatabaseType::Jdbc, Some("oracle"));
+        assert_eq!(super::split_sql_statements_with_options(&script, jdbc_oracle), vec![plsql, "SELECT 1 FROM dual"]);
+        let select_cursor = script[..script.find("FROM dual").unwrap()].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database_with_syntax_dialect(
+                &script,
+                select_cursor,
+                DatabaseType::Jdbc,
+                Some("oracle"),
+            ),
+            "SELECT 1 FROM dual"
+        );
+    }
+
+    #[test]
+    fn oracle_mode_streaming_prompt_matches_across_every_chunk_boundary() {
+        let sql = "PROMPT 开始\r\n  prompt Don't break; /* comment\r\nPURGE RECYCLEBIN;\r\nDECLARE\n  v NUMBER := 1;\nBEGIN\n  NULL;\nEND;\n/\nPROMPT   \nSELECT 1 FROM dual;\nPROMPT 结束 'unclosed";
+        let chars = sql.chars().collect::<Vec<_>>();
+
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Gaussdb] {
+            for chunk_size in 1..=chars.len() {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db_type));
+                let mut statements = Vec::new();
+                for chunk in chars.chunks(chunk_size) {
+                    statements.extend(splitter.push_chunk(&chunk.iter().collect::<String>()));
+                }
+                assert_eq!(
+                    splitter.incomplete_tail_reason(),
+                    None,
+                    "{db_type:?} chunk_size={chunk_size} must not treat apostrophe inside trailing PROMPT as unterminated literal"
+                );
+                statements.extend(splitter.finish());
+                assert_eq!(
+                    statements,
+                    vec!["PURGE RECYCLEBIN", "DECLARE\n  v NUMBER := 1;\nBEGIN\n  NULL;\nEND;", "SELECT 1 FROM dual",],
+                    "{db_type:?} chunk_size={chunk_size}"
+                );
+            }
+        }
+
+        // A real truncated SQL statement starting with `P` must still report its
+        // unterminated string literal before `finish()`.
+        let mut truncated =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Oracle));
+        truncated.push_chunk("PURGE TABLE 'unterminated");
+        assert_eq!(truncated.incomplete_tail_reason(), Some("unterminated string literal"));
+    }
+
+    #[test]
+    fn oracle_mode_prompt_preserves_sql_identifiers_plsql_variables_literals_comments_and_non_line_starts() {
+        let preserved_single_statements = [
+            "SELECT\n  id,\n  prompt\nFROM templates;",
+            "CREATE TABLE templates (\n  id NUMBER,\n  prompt VARCHAR2(200)\n);",
+            "INSERT INTO templates (\n  id,\n  prompt\n) VALUES (1, 'hello');",
+            "UPDATE templates\nSET\n  prompt = 'updated'\nWHERE id = 1;",
+            "SELECT 'line1\nprompt literal\nline3' FROM dual;",
+            "SELECT \"line1\nprompt ident\" FROM dual;",
+            "SELECT q'[line1\nprompt q-quote\nline3]' FROM dual;",
+            "/*\nprompt inside block comment\n*/\nSELECT 1 FROM dual;",
+            "-- prompt inside line comment\nSELECT 1 FROM dual;",
+            "/* note */ PROMPT same_line\nSELECT 1 FROM dual;",
+            "prompt_table;",
+            "prompt;",
+            "prompt中文;",
+        ];
+        for sql in preserved_single_statements {
+            let expected = sql.trim_end_matches(';');
+            assert_eq!(split_sql_statements_for_database(sql, DatabaseType::Oracle), vec![expected], "sql={sql:?}");
+            let range_texts = statement_ranges_for_database(sql, DatabaseType::Oracle)
+                .into_iter()
+                .map(|range| range.text)
+                .collect::<Vec<_>>();
+            if sql.starts_with("/*\n") || sql.starts_with("-- ") {
+                assert_eq!(range_texts, vec!["SELECT 1 FROM dual"], "sql={sql:?}");
+            } else if let Some(rest) = expected.strip_prefix("/* note */ ") {
+                assert_eq!(range_texts, vec![rest], "sql={sql:?}");
+            } else {
+                assert_eq!(range_texts, vec![expected], "sql={sql:?}");
+            }
+        }
+
+        let plsql_with_prompt_var = "DECLARE\n  prompt VARCHAR2(100);\nBEGIN\n  prompt := 'hello';\nEND;";
+        assert_eq!(
+            split_sql_statements_for_database(&format!("{plsql_with_prompt_var}\n/"), DatabaseType::Oracle),
+            vec![plsql_with_prompt_var]
+        );
+        assert_eq!(
+            statement_ranges_for_database(&format!("{plsql_with_prompt_var}\n/"), DatabaseType::Oracle)
+                .into_iter()
+                .map(|range| range.text)
+                .collect::<Vec<_>>(),
+            vec![plsql_with_prompt_var]
+        );
+
+        let same_line_after_semi = "SELECT 1 FROM dual; PROMPT same_line";
+        assert_eq!(
+            split_sql_statements_for_database(same_line_after_semi, DatabaseType::Oracle),
+            vec!["SELECT 1 FROM dual", "PROMPT same_line"]
+        );
+        assert_eq!(
+            statement_ranges_for_database(same_line_after_semi, DatabaseType::Oracle)
+                .into_iter()
+                .map(|range| range.text)
+                .collect::<Vec<_>>(),
+            vec!["SELECT 1 FROM dual", "PROMPT same_line"]
+        );
+    }
+
+    #[test]
+    fn non_oracle_dialects_do_not_strip_prompt_directives() {
+        let sql = "PROMPT hello\nSELECT 1;";
+        for db_type in [
+            DatabaseType::Mysql,
+            DatabaseType::Postgres,
+            DatabaseType::SqlServer,
+            DatabaseType::Sqlite,
+            DatabaseType::ClickHouse,
+            DatabaseType::Db2,
+        ] {
+            let statements = split_sql_statements_for_database(sql, db_type);
+            assert!(statements[0].starts_with("PROMPT hello"), "{db_type:?}: {statements:?}");
+        }
+
+        for (db_type, mode) in [
+            (DatabaseType::OpenGauss, Some("B")),
+            (DatabaseType::OpenGauss, Some("PG")),
+            (DatabaseType::Kingbase, Some("mysql")),
+            (DatabaseType::Kingbase, Some("pg")),
+            (DatabaseType::Kingbase, Some("sqlserver")),
+        ] {
+            let statements = super::split_sql_statements_for_database_with_compatibility(sql, db_type, mode);
+            assert!(statements[0].starts_with("PROMPT hello"), "{db_type:?} mode={mode:?}: {statements:?}");
+        }
+    }
+
+    #[test]
+    fn gaussdb_mixed_psql_and_oracle_prompt_directives_work_together() {
+        let sql =
+            "\\set ON_ERROR_STOP on\nPROMPT Don't worry; /* text\n\\echo step 1\nSELECT 1 FROM dual;\nPROMPT done";
+        let plan = super::sql_execution_plan_for_database(sql, DatabaseType::Gaussdb);
+        assert_eq!(plan.statements, vec!["SELECT 1 FROM dual"]);
+        assert!(plan.stop_on_error);
+
+        let chars = sql.chars().collect::<Vec<_>>();
+        for chunk_size in 1..=chars.len() {
+            let mut splitter =
+                SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Gaussdb));
+            let mut statements = Vec::new();
+            for chunk in chars.chunks(chunk_size) {
+                statements.extend(splitter.push_chunk_with_control(&chunk.iter().collect::<String>()));
+            }
+            statements.extend(splitter.finish_with_control());
+            assert_eq!(
+                statements,
+                vec![super::SqlStatementWithControl { sql: "SELECT 1 FROM dual".to_string(), stop_on_error: true }],
+                "chunk_size={chunk_size}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

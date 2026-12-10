@@ -2995,6 +2995,61 @@ fn generate_postgres_sequence_setval_sql(sequence: &PostgresExportSequence, sche
     }
 }
 
+fn generate_postgres_data_only_sequence_setval_sql(sequence: &PostgresExportSequence, schema: &str) -> Option<String> {
+    if sequence.cycle {
+        return None;
+    }
+    let owner_table =
+        crate::transfer::qualified_table(sequence.owner_table.as_deref()?, schema, &DatabaseType::Postgres, None);
+    let owner_column = sequence.owner_column.as_deref()?;
+    let column = quote_identifier(owner_column, &DatabaseType::Postgres);
+    let (aggregate, extreme, comparison) =
+        if sequence.increment.trim().starts_with('-') { ("MIN", "LEAST", "<") } else { ("MAX", "GREATEST", ">") };
+    let restored_value = match sequence.last_value.as_deref().and_then(|value| value.trim().parse::<i64>().ok()) {
+        Some(last_value) => format!("{extreme}({aggregate}(restored_row.{column}), {last_value})"),
+        None => format!("{aggregate}(restored_row.{column})"),
+    };
+    let table_literal = quote_postgres_string_literal(&owner_table);
+    let column_literal = quote_postgres_string_literal(owner_column);
+
+    // Restore into the sequence actually bound to the destination column. Data-only
+    // restores may run with insert-only permissions or against an independently created table.
+    let body = format!(
+        "DECLARE
+    target regclass := pg_catalog.pg_get_serial_sequence({table_literal}, {column_literal});
+    current_value bigint;
+    current_called boolean;
+    restored_value bigint;
+    parameters record;
+BEGIN
+    IF target IS NULL
+       OR NOT pg_catalog.has_column_privilege({table_literal}, {column_literal}, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'UPDATE') THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid = {table_literal}::regclass AND attname = {column_literal}
+          AND atttypid IN ('smallint'::regtype, 'integer'::regtype, 'bigint'::regtype)
+    ) THEN
+        RETURN;
+    END IF;
+    SELECT * INTO parameters FROM pg_catalog.pg_sequence_parameters(target);
+    IF parameters.cycle_option OR NOT (parameters.increment {comparison} 0) THEN
+        RETURN;
+    END IF;
+    EXECUTE pg_catalog.format('SELECT last_value, is_called FROM %s', target) INTO current_value, current_called;
+    SELECT {restored_value} INTO restored_value FROM {owner_table} AS restored_row;
+    IF restored_value BETWEEN parameters.minimum_value AND parameters.maximum_value
+       AND (restored_value {comparison} current_value OR (restored_value = current_value AND NOT current_called)) THEN
+        PERFORM pg_catalog.setval(target, restored_value, true);
+    END IF;
+END;"
+    );
+    Some(format!("DO {}", quote_postgres_string_literal(&body)))
+}
+
 fn generate_postgres_extension_ddl(extension: &PostgresExportExtension) -> String {
     // Match pg_dump: omit VERSION so the target installation selects its
     // default compatible version, while preserving the source schema.
@@ -5716,13 +5771,19 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
     }
-    // Table-owned sequences come with the table structure. An empty table list means
-    // the whole schema, so a selection without tables or views lists none of them.
-    // Standalone sequences picked in the object browser are objects of their own.
+    // Table data also needs the positions of its owned sequences, but only
+    // structure exports should create or alter the sequences themselves.
+    let restores_data_only_sequences = request.include_data && !request.include_structure;
     let selected_sequence_names = selection.sequence_names();
-    let sequence_owner_tables = if request.include_structure { selection.relation_names() } else { Vec::new() };
+    let sequence_owner_tables = if restores_data_only_sequences {
+        tables.iter().map(|table| table.name.clone()).collect()
+    } else if request.include_structure {
+        selection.relation_names()
+    } else {
+        Vec::new()
+    };
     let lists_table_sequences =
-        request.include_structure && (exports_whole_schema(request) || !sequence_owner_tables.is_empty());
+        (request.include_structure && exports_whole_schema(request)) || !sequence_owner_tables.is_empty();
     let lists_picked_sequences =
         request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
     let postgres_sequences =
@@ -5736,7 +5797,7 @@ async fn export_database_sql_core_inner_with_phases(
                     &sequence_owner_tables,
                     selected_sequence_names.as_ref(),
                     &request.excluded_tables,
-                    request.include_objects,
+                    request.include_objects && (!restores_data_only_sequences || lists_picked_sequences),
                     request.fail_on_error,
                 )),
             )
@@ -5903,7 +5964,12 @@ async fn export_database_sql_core_inner_with_phases(
         &DatabaseExportObjectCounts {
             tables: tables.len(),
             views: views.len(),
-            sequences: postgres_sequences.iter().filter(|sequence| !sequence.created_by_table).count(),
+            sequences: postgres_sequences
+                .iter()
+                .filter(|sequence| {
+                    !sequence.created_by_table && (request.include_structure || sequence.owner_table.is_none())
+                })
+                .count(),
             standalone_sequences: standalone_sequences.len(),
             extensions: postgres_extensions.len(),
             enums: postgres_enums.len(),
@@ -6716,17 +6782,21 @@ async fn export_database_sql_core_inner_with_phases(
     }
 
     file.begin_named_sql_part("postamble");
-    // Only listed for the table structure or for picked standalone sequences.
-    if !postgres_sequences.is_empty() {
+    if request.include_structure {
         for sequence in &postgres_sequences {
             if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
                 writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
-        for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_setval_sql(sequence, &request.schema) {
-                writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
-            }
+    }
+    for sequence in &postgres_sequences {
+        let sql = if restores_data_only_sequences && sequence.owner_table.is_some() {
+            generate_postgres_data_only_sequence_setval_sql(sequence, &request.schema)
+        } else {
+            generate_postgres_sequence_setval_sql(sequence, &request.schema)
+        };
+        if let Some(sql) = sql {
+            writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
         }
     }
 

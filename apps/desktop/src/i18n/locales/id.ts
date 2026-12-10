@@ -1828,6 +1828,19 @@ export default withEnglishFallback({
     connectCancelled: "Koneksi dibatalkan",
     sshTotpCancelled: "Entri kode sekali pakai dibatalkan",
     sshLocalPortBindFailed: "Port lokal {port} sedang digunakan atau tidak tersedia ({error}). Tutup program yang memakainya atau pilih port lokal lain.",
+    mysqlPasswordExpiredHint: "Kata sandi akun MySQL ini telah kedaluwarsa, silakan atur kata sandi baru di dialog atau reset kata sandi di server lalu coba lagi.",
+    expiredPasswordTitle: "Kata sandi telah kedaluwarsa",
+    expiredPasswordMessage: 'Kata sandi database untuk koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordMessageWithUser: 'Kata sandi akun "{username}" pada koneksi "{connection}" telah kedaluwarsa, silakan atur kata sandi baru untuk melanjutkan.',
+    expiredPasswordNewLabel: "Kata sandi baru",
+    expiredPasswordNewPlaceholder: "Masukkan kata sandi baru",
+    expiredPasswordConfirmLabel: "Konfirmasi kata sandi baru",
+    expiredPasswordConfirmPlaceholder: "Masukkan kembali kata sandi baru",
+    expiredPasswordUpdateSaved: "Perbarui juga kata sandi koneksi yang tersimpan",
+    expiredPasswordRequired: "Masukkan kata sandi baru.",
+    expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
+    expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
+    expiredPasswordSubmitting: "Memperbarui kata sandi...",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -3714,6 +3727,9 @@ export default withEnglishFallback({
     partnerProviders: "Sponsor premium",
     hualongSponsored: "Kredit gratis $2",
     hualongDescription: "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉Daftar dengan kode promo DBX&HUALONG untuk kredit gratis $2!",
+    apinebulaSponsored: "Diskon 10% untuk top-up",
+    apinebulaDescription:
+      "APINebula adalah platform agregasi AI tingkat perusahaan dari Galaxy Recording Bureau: Claude, GPT, Gemini, dan model berkapasitas penuh lainnya lewat satu API yang stabil dan hemat, mulai dari 60% harga resmi, dengan konkurensi tinggi, kontrak formal, pembayaran korporat, dan faktur.\n🎁 Daftar lewat tautan ini dan masukkan kode promo DBX saat top-up untuk diskon 10%.",
     x6aiSponsored: "kupon diskon 20%",
     x6aiDescription:
       'x6.ai menghubungkan Claude, GPT, Gemini, Grok, dan 100+ model populer termasuk model utama Tiongkok dengan satu kunci, dengan tingkat cache hit yang dijamin minimal 91%. Klien diunduh dan masuk dengan sekali klik tanpa konfigurasi; keanggotaan mulai $5/bulan dan mendukung Alipay, Visa, serta Mastercard.\n🎁 Daftar melalui tautan ini untuk mendapatkan kupon diskon 20% dan 10%. Kirim pesan pribadi "dbx" ke layanan pelanggan untuk mengklaim $1.',
@@ -7545,6 +7561,7 @@ export default withEnglishFallback({
       saveFailed: "Gagal menyimpan: {message}",
       deleteFailed: "Gagal menghapus: {message}",
     },
+    batchSizeAuto: "Otomatis",
   },
 
   tableImport: {
@@ -10437,6 +10454,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Sumber rutin",
     mcpToolGetSchemaContext: "Konteks skema",
     mcpToolSearchSchema: "Cari metadata skema",
+    mcpToolExplainQuery: "Lihat rencana eksekusi kueri SQL",
     mcpToolExecuteQuery: "Eksekusi SQL / perintah Mongo",
     mcpToolExecuteBatch: "Eksekusi batch SQL",
     mcpToolOpenSession: "Buka sesi kueri",

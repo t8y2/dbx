@@ -2373,6 +2373,19 @@ export default withEnglishFallback({
       apply: "Применить",
     },
     polarDbPostgresPickerHint: "Если вы используете PolarDB PostgreSQL, выберите PostgreSQL.",
+    mysqlPasswordExpiredHint: "Срок действия пароля этой учетной записи MySQL истек. Задайте новый пароль в диалоговом окне или сбросьте пароль на сервере, затем повторите попытку.",
+    expiredPasswordTitle: "Срок действия пароля истек",
+    expiredPasswordMessage: "Срок действия пароля к базе данных для подключения «{connection}» истек. Задайте новый пароль, чтобы продолжить.",
+    expiredPasswordMessageWithUser: "Срок действия пароля учетной записи «{username}» для подключения «{connection}» истек. Задайте новый пароль, чтобы продолжить.",
+    expiredPasswordNewLabel: "Новый пароль",
+    expiredPasswordNewPlaceholder: "Введите новый пароль",
+    expiredPasswordConfirmLabel: "Подтвердите новый пароль",
+    expiredPasswordConfirmPlaceholder: "Повторно введите новый пароль",
+    expiredPasswordUpdateSaved: "Обновить также сохраненный пароль подключения",
+    expiredPasswordRequired: "Введите новый пароль.",
+    expiredPasswordMismatch: "Введенные пароли не совпадают.",
+    expiredPasswordSubmit: "Обновить пароль и подключиться",
+    expiredPasswordSubmitting: "Обновление пароля...",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",
@@ -4535,6 +4548,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 бесплатного кредита",
     hualongDescription:
       "🐉 Официальный ретранслятор моделей для активных ИИ-разработчиков! 100% подлинные модели серий Codex и Claude с проверяемой токен-биллинговой детализацией, корпоративными контрактами и выставлением счетов.\n🎉Зарегистрируйтесь с промокодом DBX&HUALONG и получите $2 бесплатного кредита!",
+    apinebulaSponsored: "Скидка 10% на пополнение",
+    apinebulaDescription:
+      "APINebula — корпоративная платформа-агрегатор ИИ от Galaxy Recording Bureau: Claude, GPT, Gemini и другие модели в полной мощности через один API, стабильно и выгодно, от 60% прайсовой цены, с высокой параллельностью, официальным договором, безналичной оплатой и закрывающими документами.\n🎁 Зарегистрируйтесь по этой ссылке и введите промокод DBX при пополнении — скидка 10%.",
     x6aiSponsored: "скидка 20%",
     x6aiDescription:
       "x6.ai подключает Claude, GPT, Gemini, Grok и более 100 популярных моделей, включая ведущие китайские, по одному ключу с гарантированной долей попаданий в кэш не ниже 91%. Клиент скачивается и входит в один клик без настройки; подписка от $5 в месяц, поддерживаются Alipay, Visa и Mastercard.\n🎁 Зарегистрируйтесь по этой ссылке и получите купоны на скидку 20% и 10%. Напишите «dbx» в личные сообщения службе поддержки, чтобы получить $1.",
@@ -9754,6 +9770,7 @@ export default withEnglishFallback({
     tableRenameHint: "На целевом узле таблица будет создана и записана под этим именем. Если указать имя исходной таблицы, оно останется прежним.",
     tableRenameCollision: "Другая выбранная таблица уже использует это имя: «{table}».",
     tableRenameSave: "Сохранить",
+    batchSizeAuto: "Авто",
   },
   tableImport: {
     title: "Импорт данных таблицы",
@@ -12759,6 +12776,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "Исходный код процедуры",
     mcpToolGetSchemaContext: "Контекст схемы",
     mcpToolSearchSchema: "Поиск по метаданным схемы",
+    mcpToolExplainQuery: "Показать план выполнения SQL-запроса",
     mcpToolExecuteQuery: "Выполнить SQL / команды Mongo",
     mcpToolExecuteBatch: "Выполнить пакет SQL",
     mcpToolOpenSession: "Открыть сеанс запросов",

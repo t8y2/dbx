@@ -198,6 +198,18 @@ pub async fn mq_get_topic_stats_core(state: &AppState, conn_id: &str, topic: Top
     adapter.get_topic_stats(&topic).await
 }
 
+pub async fn mq_get_topic_message_counts_core(
+    state: &AppState,
+    conn_id: &str,
+    topic_names: Vec<String>,
+) -> Result<std::collections::HashMap<String, u64>, String> {
+    if topic_names.is_empty() || topic_names.len() > 100 {
+        return Err("Expected 1 to 100 topic names".to_string());
+    }
+    let adapter = get_adapter(state, conn_id).await?;
+    adapter.get_topic_message_counts(&topic_names).await
+}
+
 pub async fn mq_get_topic_internal_stats_core(
     state: &AppState,
     conn_id: &str,

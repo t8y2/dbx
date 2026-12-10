@@ -451,8 +451,11 @@ pub fn normalize_where_input(where_input: Option<&str>) -> String {
 /// earlier build produced. Built statements already carry the builder's own
 /// `WHERE ( ... )` wrapper, so feeding that text back in used to nest a second layer
 /// (`WHERE (( ... ))`) — visible in the data grid footer and in copied SQL (#16555).
-/// Parentheses that enclose the whole predicate mean nothing to the engine, and the
-/// builder adds exactly one layer back, so every redundant layer is dropped here.
+/// Parentheses that enclose the whole predicate mean nothing to the engine, so every
+/// redundant layer is dropped here. The predicate comes back bare: callers that want
+/// the `WHERE ( ... )` wrapper add it themselves, and a caller that combines the
+/// predicate with other conditions must group it first, since `AND` binds tighter
+/// than `OR`.
 fn strip_enclosing_parentheses(predicate: &str) -> &str {
     let mut current = predicate;
     while let Some(inner) = enclosing_parentheses_inner(current) {

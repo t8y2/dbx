@@ -1533,6 +1533,7 @@ async fn serve() -> Result<(), String> {
             )),
         )
         .route("/import/preview-source", post(routes::table_import::preview_uploaded_import))
+        .route("/import/preview-write-sql", post(routes::table_import::preview_import_write_sql))
         .route("/import/source/release", post(routes::table_import::release_import_source))
         .route("/import/execute", post(routes::table_import::execute_import))
         .route("/import/progress/{importId}", get(routes::table_import::import_progress))

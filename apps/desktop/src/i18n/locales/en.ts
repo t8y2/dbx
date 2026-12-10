@@ -9587,6 +9587,10 @@ export default {
     },
   },
   tableImport: {
+    previewImportWriteSql: "Preview import SQL",
+    copyImportWriteSql: "Copy SQL",
+    openImportWriteSql: "Open in a new query",
+    importWriteSqlSample: "Sample for the first {rows} rows. Generated values may differ during import. A clear-table statement appears as a comment.",
     title: "Import Table Data",
     titleDatabase: "Import Data",
     minimize: "Minimize import",

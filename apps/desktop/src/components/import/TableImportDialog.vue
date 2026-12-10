@@ -357,6 +357,34 @@ const canImport = computed(() => {
     return task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
   });
 });
+const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
+  const databaseType = structureDatabaseType.value;
+  if (wizardStep.value !== "review" || targetMode.value !== "existing" || !canImport.value || !preview.value) return;
+  if (databaseType !== "mysql" && databaseType !== "postgres" && databaseType !== "sqlite") return;
+  return {
+    databaseType,
+    schema: targetSchema.value,
+    table: targetTableName.value,
+    sourceColumns: preview.value.columns,
+    rows: preview.value.rows.slice(0, 10),
+    mappings: mappedColumns.value,
+    targetColumnTypes: targetColumns.value.map((column) => [column.name, column.data_type]),
+    primaryKeyColumns: primaryKeyColumns.value.map((column) => column.name),
+    mode: importMode.value,
+    conflictPolicy: conflictPolicy.value,
+    batchSize: Math.max(1, Number(batchSize.value) || 500),
+    dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+  };
+});
+const importWritePreviewSql = ref("");
+const importWritePreviewError = ref("");
+const importWritePreviewLoading = ref(false);
+watch(importWritePreviewRequest, () => {
+  importWritePreviewSql.value = "";
+  importWritePreviewError.value = "";
+  importWritePreviewLoading.value = false;
+});
+
 const canGoBack = computed(() => wizardStep.value !== "source" && wizardStep.value !== "execution" && !running.value);
 const canGoNext = computed(() => {
   if (wizardStep.value === "source") return !!selectedSource.value && !!sourceFormat.value;
@@ -1665,6 +1693,29 @@ async function importTableFileAndRefresh(request: api.TableImportRequest, onProg
   }
 }
 
+async function previewImportWriteSql() {
+  const request = importWritePreviewRequest.value;
+  if (!request || importWritePreviewLoading.value) return;
+  importWritePreviewLoading.value = true;
+  importWritePreviewError.value = "";
+  try {
+    const sql = await api.previewTableImportWriteSql(request);
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewSql.value = `-- ${t("tableImport.importWriteSqlSample", { rows: request.rows.length })}\n\n${sql}`;
+  } catch (error: unknown) {
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === importWritePreviewRequest.value) importWritePreviewLoading.value = false;
+  }
+}
+
+function openImportWriteSqlQuery() {
+  if (!importWritePreviewSql.value || !props.prefillConnectionId) return;
+  useQueryStore().createTab(props.prefillConnectionId, props.prefillDatabase || "", t("tableImport.previewImportWriteSql"), "query", targetSchema.value, importWritePreviewSql.value, undefined, { forceNew: true });
+  minimizeImport();
+}
+
 async function startImport() {
   saveActiveBatchTask();
   if (!canImport.value) return;
@@ -2768,6 +2819,21 @@ watch(rawProgressPercent, (percent) => {
           <div v-if="importMode === 'truncate'" class="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{{ t("tableImport.truncateWarning") }}</span>
+          </div>
+          <div v-if="importWritePreviewRequest" class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="importWritePreviewLoading" @click="previewImportWriteSql">
+                <Loader2 v-if="importWritePreviewLoading" class="h-3.5 w-3.5 animate-spin" />
+                <FileCode v-else class="h-3.5 w-3.5" />
+                {{ t("tableImport.previewImportWriteSql") }}
+              </Button>
+              <template v-if="importWritePreviewSql">
+                <Button variant="ghost" size="sm" @click="copyToClipboard(importWritePreviewSql)">{{ t("tableImport.copyImportWriteSql") }}</Button>
+                <Button variant="ghost" size="sm" @click="openImportWriteSqlQuery">{{ t("tableImport.openImportWriteSql") }}</Button>
+              </template>
+            </div>
+            <pre v-if="importWritePreviewSql" class="max-h-48 overflow-auto rounded-md border bg-muted/30 p-3 text-xs">{{ importWritePreviewSql }}</pre>
+            <p v-if="importWritePreviewError" class="text-xs text-destructive" role="alert">{{ importWritePreviewError }}</p>
           </div>
         </div>
 

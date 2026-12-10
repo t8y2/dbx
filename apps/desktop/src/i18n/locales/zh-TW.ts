@@ -7397,6 +7397,10 @@ export default withEnglishFallback({
     tableRenameSave: "儲存",
   },
   tableImport: {
+    previewImportWriteSql: "預覽匯入 SQL",
+    copyImportWriteSql: "複製 SQL",
+    openImportWriteSql: "在新查詢中開啟",
+    importWriteSqlSample: "僅顯示前 {rows} 列的範例。產生值可能與實際匯入不同，清空語句以註解顯示。",
     title: "匯入資料表資料",
     titleDatabase: "匯入資料",
     minimize: "最小化匯入視窗",

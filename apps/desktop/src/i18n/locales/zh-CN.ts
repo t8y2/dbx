@@ -9544,6 +9544,10 @@ export default withEnglishFallback({
     },
   },
   tableImport: {
+    previewImportWriteSql: "预览导入 SQL",
+    copyImportWriteSql: "复制 SQL",
+    openImportWriteSql: "在新查询中打开",
+    importWriteSqlSample: "仅示例前 {rows} 行。生成字段的值可能与实际导入不同。清空语句以注释展示。",
     title: "导入表数据",
     titleDatabase: "导入数据",
     minimize: "收起导入窗口",

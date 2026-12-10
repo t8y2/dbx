@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDdlTextPreferenceUpdate, areDdlTextPreferencesEqual, ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { DEFAULT_DDL_TEXT_PREFERENCES, applyDdlTextPreferenceUpdate, areDdlTextPreferencesEqual, ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 
 const base: DdlTextPreferences = { compactDdlSql: true, includeDdlStorage: false, separateDdlIndexes: false };
 
@@ -26,5 +26,9 @@ describe("DDL text preferences (#16698)", () => {
     expect(areDdlTextPreferencesEqual(base, { ...base, separateDdlIndexes: true })).toBe(false);
     expect(areDdlTextPreferencesEqual(base, { ...base, compactDdlSql: false })).toBe(false);
     expect(areDdlTextPreferencesEqual(base, { ...base, includeDdlStorage: true })).toBe(false);
+  });
+
+  it("falls back to the documented defaults when a surface seeds before the settings hydrate", () => {
+    expect(ddlTextPreferencesFrom({})).toEqual(DEFAULT_DDL_TEXT_PREFERENCES);
   });
 });

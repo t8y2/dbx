@@ -17,12 +17,19 @@ export interface DdlTextPreferences {
 
 export type DdlTextPreferenceKey = keyof DdlTextPreferences;
 
-/** Seeds a surface's own copy from the editor settings (the documented defaults live there). */
+/** The documented defaults; `DEFAULT_EDITOR_SETTINGS` seeds the editor settings with the same three values. */
+export const DEFAULT_DDL_TEXT_PREFERENCES: DdlTextPreferences = {
+  compactDdlSql: true,
+  includeDdlStorage: false,
+  separateDdlIndexes: false,
+};
+
+/** Seeds a surface's own copy from the editor settings, falling back to the defaults above. */
 export function ddlTextPreferencesFrom(options: Partial<DdlTextPreferences>): DdlTextPreferences {
   return {
-    compactDdlSql: options.compactDdlSql ?? true,
-    includeDdlStorage: options.includeDdlStorage ?? false,
-    separateDdlIndexes: options.separateDdlIndexes ?? false,
+    compactDdlSql: options.compactDdlSql ?? DEFAULT_DDL_TEXT_PREFERENCES.compactDdlSql,
+    includeDdlStorage: options.includeDdlStorage ?? DEFAULT_DDL_TEXT_PREFERENCES.includeDdlStorage,
+    separateDdlIndexes: options.separateDdlIndexes ?? DEFAULT_DDL_TEXT_PREFERENCES.separateDdlIndexes,
   };
 }
 

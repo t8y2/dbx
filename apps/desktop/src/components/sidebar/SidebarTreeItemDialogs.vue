@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
-import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
-import { useSettingsStore } from "@/stores/settingsStore";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
 import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRenamePreview.vue";
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
-import { structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
-import { computed, ref, toRefs, watch } from "vue";
+import { structurePreviewDdlPreferences, structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
+import { computed, toRefs, watch } from "vue";
 import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -20,15 +19,12 @@ import { SidebarMongoIndexManagerDialog } from "./sidebarAsyncDialogs";
 const props = defineProps<{ controller: Record<string, any> }>();
 const emit = defineEmits<{ closed: [] }>();
 
-// #16698: the structure preview body is rendered by the sidebar host runtime,
-// which reads the editor settings; keep these switches on the same source so the
-// picture and the switches describe the same thing.
-const settingsStore = useSettingsStore();
-// Local on purpose (#16698): the preview is generated when the dialog opens, so its
-// switches must not rewrite the editor defaults that every other DDL surface shares.
-const previewDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings ?? {}));
+// #16698: the preview body and these switches now share one local source, so flipping
+// a switch re-renders this preview without rewriting the editor defaults every other
+// DDL surface reads.
+const previewDdlPreferences = structurePreviewDdlPreferences;
 function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
-  previewDdlPreferences.value = preferences;
+  structurePreviewDdlPreferences.value = preferences;
 }
 const {
   node,
@@ -208,9 +204,6 @@ const {
   canEditDatabaseCharsetCollation,
   updateEditDatabaseCharset,
 } = toRefs(props.controller);
-watch(showStructurePreviewDialog, (open) => {
-  if (open) previewDdlPreferences.value = ddlTextPreferencesFrom(settingsStore.editorSettings ?? {});
-});
 
 function pasteTargetsMissing(entries: Array<{ targetName: string }>): boolean {
   return entries.every((entry) => !entry.targetName.trim());

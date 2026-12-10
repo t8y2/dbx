@@ -2666,6 +2666,13 @@ impl DbxBackend for WebBackend {
                     .map_err(|error| format!("Invalid MongoDB listDatabases response: {error}"))?;
                 dbx_core::mongo_ops::mongo_show_databases_query_result(result.documents, 100)
             }
+            MongoCommand::ShowCollections => {
+                let collections = self.list_tables(connection, database, "").await?;
+                Ok(dbx_core::mongo_ops::mongo_show_collections_query_result(
+                    collections.into_iter().map(|collection| collection.name),
+                    100,
+                ))
+            }
             MongoCommand::RunCommand { .. } => {
                 Err("MongoDB runCommand is not available through the DBX MCP backend".to_string())
             }

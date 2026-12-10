@@ -2131,7 +2131,7 @@ function matchSiblingCollectionPrefix(beforeCursor: string): boolean {
   return !!lastCodeMatch(new RegExp(String.raw`(?:^|[\s;(])${SIBLING_ROOT_PATTERN}\s*\.([A-Za-z_][\w$-]*(?:\.[\w$-]*)*)$`), beforeCursor);
 }
 
-const MONGO_COMMAND_LINE_START_PATTERN = /(?:use\b|show\s+(?:dbs|databases|collections|users|roles)\b|db(?:\s*\.|\b))/iy;
+const MONGO_COMMAND_LINE_START_PATTERN = /(?:use\b|show\s+(?:dbs|databases|collections|tables|users|roles)\b|db(?:\s*\.|\b))/iy;
 
 function isMongoCommandLineStart(text: string, index: number): boolean {
   MONGO_COMMAND_LINE_START_PATTERN.lastIndex = index;

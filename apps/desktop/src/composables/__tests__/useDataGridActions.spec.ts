@@ -1279,6 +1279,51 @@ describe("useDataGridActions", () => {
     );
   });
 
+  it("sorts MongoDB results without overwriting the editor script (#16040)", async () => {
+    mocks.getConfig.mockReturnValue({ id: "mongo-1", db_type: "mongodb", driver_profile: "mongodb-legacy" });
+    const script = ["db.users.find({})", 'db.orders.find({status: "paid"})', 'db.logs.find({level: "error"})'].join("\n\n");
+    const executed = 'db.logs.find({level: "error"})';
+    const tab = {
+      id: "tab-1",
+      connectionId: "mongo-1",
+      database: "app",
+      title: "Saved queries",
+      sql: script,
+      savedSqlId: "saved-1",
+      lastExecutedSql: executed,
+      resultBaseSql: executed,
+      result: {
+        columns: ["createTime"],
+        rows: [["2026-01-01"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+        sourceStatement: executed,
+      },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    const actions = useDataGridActions(computed(() => tab));
+    const sortedSql = 'db.logs.find({level: "error"}).sort({"createTime":-1})';
+
+    await actions.onSort(tab.id, "createTime", 0, "desc");
+
+    // 结果排序只更新结果集状态，编辑器中的多语句脚本必须原样保留。
+    expect(mocks.updateSql).not.toHaveBeenCalled();
+    expect(tab.sql).toBe(script);
+    expect(mocks.executeTabSql).toHaveBeenCalledWith(
+      tab.id,
+      sortedSql,
+      expect.objectContaining({
+        resultBaseSql: executed,
+        resultSortedSql: sortedSql,
+        replaceActiveResultInGroup: true,
+      }),
+    );
+  });
+
   it("advances Elasticsearch cursors when jumping across pages", async () => {
     mocks.infiniteScroll = false;
     mocks.getConfig.mockReturnValue({ id: "elasticsearch-1", db_type: "elasticsearch" });
@@ -1804,5 +1849,53 @@ describe("useDataGridActions", () => {
     mocks.buildTableSelectSql.mockClear();
     await actions.onSort(tab.id, "payload", 0, "asc");
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
+  });
+
+  it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {
+    mocks.infiniteScroll = false;
+    mocks.queryResultMaxRowsEnabled = true;
+    mocks.queryResultMaxRows = 100_000;
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const tab = {
+      id: "tab-sql",
+      connectionId: "mysql-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultBaseSql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultPageLimit: 1000,
+      resultPageOffset: 99_000,
+      result: { columns: ["id"], rows: Array.from({ length: 1000 }, (_, index) => [99_001 + index]), affected_rows: 0, execution_time_ms: 1 },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 100_000, 1000);
+    await actions.onPaginate(tab.id, 149_000, 1000);
+
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      1,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 100_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+        preserveResultDuringExecution: true,
+        preserveTotalRowCountDuringExecution: true,
+      }),
+    );
+    expect(mocks.executeTabSql.mock.calls[0]?.[2]).not.toHaveProperty("appendResult");
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      2,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 149_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+      }),
+    );
   });
 });

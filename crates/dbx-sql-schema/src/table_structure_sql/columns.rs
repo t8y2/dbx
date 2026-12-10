@@ -7,7 +7,7 @@ use super::column_alter::{
     build_mysql_existing_column_clause, build_oracle_like_existing_column_sql, build_oscar_existing_column_sql,
     build_postgres_existing_column_sql, build_questdb_existing_column_sql, build_saphana_existing_column_sql,
     build_sqlite_existing_column_sql, build_sqlserver_drop_default_constraint_sql, build_sqlserver_existing_column_sql,
-    build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
+    build_sundb_existing_column_sql, build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
     has_existing_column_attribute_change, validate_dameng_existing_identity_change,
 };
 use super::column_format::{
@@ -320,6 +320,9 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
         }
 
         match dialect {
+            StructureDialect::Spark => {
+                statements.extend(super::column_alter::build_spark_column_sql(&table, column, warnings))
+            }
             StructureDialect::Mysql => {
                 let rewritten;
                 let effective_column = if clears_orphaned_auto_increment {
@@ -342,6 +345,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                     statements.push(format!("ALTER TABLE {table} {clause};"));
                 }
             }
+            StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
             StructureDialect::Postgres => statements.extend(build_postgres_existing_column_sql(&table, column)),
             StructureDialect::Oracle => {
@@ -382,7 +386,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             #[cfg(feature = "duckdb-sidecar")]
             StructureDialect::DuckDb => statements.extend(build_duckdb_existing_column_sql(&table, column)),
             StructureDialect::Questdb => statements.extend(build_questdb_existing_column_sql(&table, column)),
-            StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, column)),
+            StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, column, true)),
             _ => warnings.push(format!("Editing existing columns is not supported for {database_label} yet.")),
         }
         if has_position_change {
@@ -673,7 +677,7 @@ fn drop_primary_key_statement(
             Some(format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, pk_name)))
         }
         // 神通 Oscar 实测支持 `ALTER TABLE ... DROP PRIMARY KEY`（与 Dameng/MySQL 一致）。
-        StructureDialect::Mysql | StructureDialect::Dameng | StructureDialect::Oscar => {
+        StructureDialect::Mysql | StructureDialect::Sundb | StructureDialect::Dameng | StructureDialect::Oscar => {
             Some(format!("ALTER TABLE {table} DROP PRIMARY KEY;"))
         }
         _ => None,
@@ -724,7 +728,7 @@ pub(super) fn build_add_column_sql(
     driver_profile: Option<&str>,
 ) -> Vec<String> {
     let definition = column_definition(dialect, column, database_type);
-    let mut statements = if database_type == Some(DatabaseType::Transwarp) {
+    let mut statements = if matches!(database_type, Some(DatabaseType::Transwarp | DatabaseType::Spark)) {
         vec![format!("ALTER TABLE {table} ADD COLUMNS ({definition});")]
     } else if is_oracle_like(dialect) || matches!(dialect, StructureDialect::Informix | StructureDialect::SapHana) {
         vec![format!("ALTER TABLE {table} ADD ({definition});")]
@@ -742,6 +746,7 @@ pub(super) fn build_add_column_sql(
         && matches!(
             dialect,
             StructureDialect::Postgres
+                | StructureDialect::Sundb
                 | StructureDialect::Oracle
                 | StructureDialect::Dameng
                 | StructureDialect::Oscar
@@ -777,6 +782,9 @@ pub(super) fn build_add_column_sql(
 
 pub(super) fn build_drop_column_sql(dialect: StructureDialect, table: &str, original: &ColumnInfo) -> Vec<String> {
     let column_name = &original.name;
+    if dialect == StructureDialect::Sundb {
+        return vec![format!("ALTER TABLE {table} SET UNUSED {};", quote_ident(dialect, column_name))];
+    }
     if matches!(dialect, StructureDialect::Informix | StructureDialect::SapHana) {
         return vec![format!("ALTER TABLE {table} DROP ({});", quote_ident(dialect, column_name))];
     }

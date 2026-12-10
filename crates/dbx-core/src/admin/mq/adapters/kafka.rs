@@ -61,6 +61,7 @@ const KAFKA_CAPABILITIES: MqCapabilities = MqCapabilities {
 
 pub struct KafkaAdmin {
     client: Arc<Mutex<Option<AgentDriverClient>>>,
+    message_count_client: Mutex<Option<AgentDriverClient>>,
     config: MqAdminConfig,
     launch: AgentLaunchSpec,
 }
@@ -70,15 +71,28 @@ impl KafkaAdmin {
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
         let client = Self::spawn_connected_client(&cfg, launch.clone()).await?;
         log::info!("Kafka admin connected via agent (bootstrap servers: {})", bootstrap_servers(&cfg));
-        Ok(Self { client: Arc::new(Mutex::new(Some(client))), config: cfg, launch })
+        Ok(Self {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config: cfg,
+            launch,
+        })
     }
 
     async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
-        let _: serde_json::Value =
+        let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
+        if use_bootstrap_for_brokers(cfg)
+            && !handshake.get("capabilities").and_then(serde_json::Value::as_array).is_some_and(|capabilities| {
+                capabilities.iter().any(|capability| capability.as_str() == Some("kafka_bootstrap_broker_routing"))
+            })
+        {
+            return Err("Update the Apache Kafka driver to use the bootstrap address for broker connections".into());
+        }
         let connect_params = serde_json::json!({ "connection": build_connection_params(cfg) });
-        let _: serde_json::Value = client.call_with_timeout("connect", connect_params, cfg.rpc_timeout()).await?;
+        let _: serde_json::Value =
+            client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
         Ok(client)
     }
 
@@ -110,7 +124,17 @@ impl KafkaAdmin {
         params: serde_json::Value,
         timeout: Option<Duration>,
     ) -> Result<T, String> {
-        let mut client = self.client.lock().await;
+        self.call_on_client(&self.client, method, params, timeout).await
+    }
+
+    async fn call_on_client<T: DeserializeOwned + Send + 'static>(
+        &self,
+        client: &Mutex<Option<AgentDriverClient>>,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<T, String> {
+        let mut client = client.lock().await;
         if client.is_none() {
             *client = Some(Self::spawn_connected_client(&self.config, self.launch.clone()).await?);
         }
@@ -265,6 +289,18 @@ impl MessageQueueAdmin for KafkaAdmin {
                 "name": topic.topic,
                 "totalPartitions": partitions,
             }),
+        )
+        .await
+    }
+
+    async fn get_topic_message_counts(&self, topic_names: &[String]) -> Result<HashMap<String, u64>, String> {
+        // The agent handles requests serially. Counts must not delay basic topic operations.
+        let timeout_ms = self.config.request_timeout_ms().min(2_000);
+        self.call_on_client(
+            &self.message_count_client,
+            "mq_get_topic_message_counts",
+            serde_json::json!({ "topicNames": topic_names, "timeout_ms": timeout_ms }),
+            Some(Duration::from_millis(timeout_ms) + Duration::from_secs(1)),
         )
         .await
     }
@@ -653,6 +689,21 @@ impl MessageQueueAdmin for KafkaAdmin {
 // Helpers
 // ---------------------------------------------------------------------------
 
+pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
+    if let Some(addresses) = extra_str(&cfg.extra, "bootstrapServers") {
+        return format!("Kafka bootstrap servers: {addresses}");
+    }
+    if let Some(addresses) = extra_str(&cfg.extra, "zookeeperServers") {
+        return format!("Kafka ZooKeeper servers: {addresses}");
+    }
+    "Kafka driver startup".into()
+}
+
+fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    !bootstrap_servers(cfg).trim().is_empty()
+        && cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// Extract Kafka bootstrap servers from MqAdminConfig.extra.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
     cfg.extra.get("bootstrapServers").and_then(|v| v.as_str()).unwrap_or("").to_string()
@@ -714,6 +765,8 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
         "tls": tls,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
+        "connect_timeout_ms": cfg.connect_timeout_ms(),
+        "use_bootstrap_for_brokers": use_bootstrap_for_brokers(cfg),
     })
 }
 
@@ -780,6 +833,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
                 key: m.get("key").and_then(|v| v.as_str()).map(String::from),
                 publish_time: m.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
                 event_time: None,
+                exchange: None,
+                redelivered: None,
                 properties,
                 headers: m
                     .get("headers")
@@ -1120,6 +1175,20 @@ mod tests {
 
         assert!(params.get("startPosition").is_none());
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+    }
+
+    #[test]
+    fn connection_params_enable_bootstrap_broker_routing_only_for_bootstrap_connections() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "mapped:19092" }), false),
+            (serde_json::json!({ "bootstrapServers": "mapped:19092", "useBootstrapForBrokers": true }), true),
+            (serde_json::json!({ "zookeeperServers": "zk:2181", "useBootstrapForBrokers": true }), false),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(expected));
+            assert_eq!(params["connect_timeout_ms"].as_u64(), Some(cfg.connect_timeout_ms()));
+        }
     }
 
     #[test]
@@ -1655,7 +1724,15 @@ for line in sys.stdin:
         let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
-        (KafkaAdmin { client: Arc::new(Mutex::new(Some(client))), config, launch }, script_path)
+        (
+            KafkaAdmin {
+                client: Arc::new(Mutex::new(Some(client))),
+                message_count_client: Mutex::new(None),
+                config,
+                launch,
+            },
+            script_path,
+        )
     }
 
     #[tokio::test]
@@ -1724,7 +1801,12 @@ for line in sys.stdin:
         // The delayed response models the Kafka agent returning its fallback after metadata timeout.
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
-        let admin = KafkaAdmin { client: Arc::new(Mutex::new(Some(client))), config, launch };
+        let admin = KafkaAdmin {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config,
+            launch,
+        };
 
         let result = admin
             .list_topics(

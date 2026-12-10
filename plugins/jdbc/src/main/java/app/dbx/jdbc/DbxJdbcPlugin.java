@@ -2546,9 +2546,7 @@ public final class DbxJdbcPlugin {
 
             try {
                 try (Statement stmt = conn.createStatement()) {
-                    if (timeoutSecs >= 0) {
-                        try { stmt.setQueryTimeout(timeoutSecs); } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
-                    }
+                    applyQueryTimeout(stmt, timeoutSecs);
                     boolean hasResultSet = stmt.execute(trimStatementSql(sql));
                     if (hasResultSet) {
                         try (ResultSet rs = stmt.getResultSet()) {
@@ -2638,14 +2636,14 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement explain = connection.prepareStatement(
                 "EXPLAIN PLAN SET STATEMENT_ID = '" + statementId + "' FOR " + statementSql
             )) {
-                applyExplainTimeout(explain, timeoutSecs);
+                applyQueryTimeout(explain, timeoutSecs);
                 nullBindExplainParameters(explain, statementSql);
                 explain.execute();
             }
             try (PreparedStatement read = connection.prepareStatement(
                 "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('" + displayTable + "', ?, 'TYPICAL +PREDICATE'))"
             )) {
-                applyExplainTimeout(read, timeoutSecs);
+                applyQueryTimeout(read, timeoutSecs);
                 read.setString(1, statementId);
                 try (ResultSet rows = read.executeQuery()) {
                     while (rows.next()) {
@@ -2659,7 +2657,7 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement cleanup = connection.prepareStatement(
                 "DELETE FROM " + displayTable + " WHERE STATEMENT_ID = ?"
             )) {
-                applyExplainTimeout(cleanup, timeoutSecs);
+                applyQueryTimeout(cleanup, timeoutSecs);
                 cleanup.setString(1, statementId);
                 cleanup.executeUpdate();
             } catch (SQLException ignored) {}
@@ -2890,11 +2888,18 @@ public final class DbxJdbcPlugin {
         return end < 0 ? sql.length() - 1 : end + 1;
     }
 
-    private static void applyExplainTimeout(Statement statement, int timeoutSecs) throws SQLException {
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
+    private static void applyQueryTimeout(Statement statement, int timeoutSecs) throws SQLException {
+        if (timeoutSecs < 0) return;
+        try {
+            statement.setQueryTimeout(timeoutSecs);
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+        } catch (SQLException error) {
+            // Some drivers report an optional JDBC feature through a plain SQLException.
+            String state = error.getSQLState();
+            if (state != null && state.startsWith("0A")) return;
+            String message = error.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("unsupported feature - setquerytimeout()")) return;
+            throw error;
         }
     }
 
@@ -2915,12 +2920,7 @@ public final class DbxJdbcPlugin {
             } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
             }
         }
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
-            }
-        }
+        applyQueryTimeout(statement, timeoutSecs);
     }
 
     private static String trimStatementSql(String sql) {
@@ -3207,6 +3207,9 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
+        if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
+            addDatabasesFromSqlitePragma(conn, result);
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3240,6 +3243,29 @@ public final class DbxJdbcPlugin {
             try (ResultSet rs = statement.executeQuery("SHOW DATABASES")) {
                 while (rs.next()) {
                     addDatabase(result, rs.getString(1));
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static void addDatabasesFromSqlitePragma(Connection conn, ArrayNode result) {
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) {
+                // Proxied or broken drivers may return null; let the schemas fallback take over.
+                return;
+            }
+
+            try (ResultSet rs = statement.executeQuery("PRAGMA database_list")) {
+                while (rs.next()) {
+                    // PRAGMA database_list columns:
+                    // 1 = seq
+                    // 2 = name
+                    // 3 = file
+                    String dbName = rs.getString(2);
+                    if (dbName != null && !"temp".equalsIgnoreCase(dbName.trim())) {
+                        addDatabase(result, dbName);
+                    }
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -5357,7 +5383,15 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isSqliteUrl(String url) {
-        return url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+        return url != null && url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+    }
+
+    private static boolean isSqliteMetadataUrl(DatabaseMetaData metadata) {
+        try {
+            return metadata != null && isSqliteUrl(metadata.getURL());
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return false;
+        }
     }
 
     private static boolean urlHasQueryParam(String url, String key) {
@@ -6529,6 +6563,15 @@ public final class DbxJdbcPlugin {
             if (columnType == Types.BIT && bytes.length == 1 && (bytes[0] == 't' || bytes[0] == 'f')) {
                 return bytes[0] == 't';
             }
+            // 位串列即使没命中 BIT_STRING_JDBC_URL_PREFIXES（自定义/代理 URL、按驱动类推断的连接），
+            // 也不能落到 binaryToHex 变成 0x00/0x01；这里复用同一套位串解码。类型名缺失时保持
+            // 原来的 0x.. 展示：Types.BIT 在部分驱动上也用于数值列，没有位宽就无法安全展开。
+            if (isNamedBitStringColumn(meta, index)) {
+                Object bitValue = bitStringColumnValue(bytes, bitColumnPrecision(meta, index));
+                if (bitValue != BIT_COLUMN_UNSUPPORTED) {
+                    return bitValue;
+                }
+            }
             return binaryToHex(bytes);
         }
         if (value instanceof Clob clob) {
@@ -6687,17 +6730,21 @@ public final class DbxJdbcPlugin {
     private static final Object BIT_COLUMN_UNSUPPORTED = new Object();
 
     private static boolean isBitStringColumn(ResultSetMetaData meta, int index, int columnType) {
-        String typeName = columnTypeName(meta, index);
-        String normalized = typeName.trim().toLowerCase(Locale.ROOT);
+        if (isNamedBitStringColumn(meta, index)) {
+            return true;
+        }
+        return columnType == Types.BIT;
+    }
+
+    /** 类型名（而不是 JDBC 类型码）明确是位串列。`bool`/`boolean` 列同样上报 Types.BIT，必须排除。 */
+    private static boolean isNamedBitStringColumn(ResultSetMetaData meta, int index) {
+        String normalized = columnTypeName(meta, index).trim().toLowerCase(Locale.ROOT);
         if (normalized.equals("bool") || normalized.equals("boolean")) {
             // 金仓/PostgreSQL 的布尔列走 Types.BIT 上报，它们继续保持布尔值。
             return false;
         }
-        if (normalized.equals("bit") || normalized.equals("varbit") || normalized.startsWith("bit ")
-            || normalized.startsWith("bit(") || normalized.startsWith("bit varying")) {
-            return true;
-        }
-        return columnType == Types.BIT;
+        return normalized.equals("bit") || normalized.equals("varbit") || normalized.startsWith("bit ")
+            || normalized.startsWith("bit(") || normalized.startsWith("bit varying");
     }
 
     private static String columnTypeName(ResultSetMetaData meta, int index) {
@@ -6720,7 +6767,15 @@ public final class DbxJdbcPlugin {
             // wasNull() 区分 SQL NULL 与「驱动不支持按字节读取」。
             return rs.wasNull() ? null : BIT_COLUMN_UNSUPPORTED;
         }
-        int precision = bitColumnPrecision(meta, index);
+        return bitStringColumnValue(payload, bitColumnPrecision(meta, index));
+    }
+
+    /**
+     * 位串列载荷的取值规则（readBitStringColumnValue 与 readValue 的通用 byte[] 分支共用）：
+     * 布尔位串保持布尔、数值型 tinyint(1) 保持数值、其余还原成位串文本；
+     * 位宽不可信时返回 BIT_COLUMN_UNSUPPORTED，由调用方保持原来的 `0x..` 展示。
+     */
+    private static Object bitStringColumnValue(byte[] payload, int precision) {
         if (payload.length == 1 && precision <= 1 && (payload[0] == 't' || payload[0] == 'f')) {
             // GaussDB/金仓的布尔位串按 't'/'f' 返回，保持布尔语义；位宽大于 1 的列是位字段而不是布尔。
             return payload[0] == 't';
@@ -6732,7 +6787,6 @@ public final class DbxJdbcPlugin {
             return payload[0];
         }
         String bitString = bitStringFromPayload(payload, precision);
-        // 位宽不可信时 bitStringFromPayload 返回 null（不是 SQL NULL），交给通用分支保持 `0x..` 展示。
         return bitString == null ? BIT_COLUMN_UNSUPPORTED : bitString;
     }
 

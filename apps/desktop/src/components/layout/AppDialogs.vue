@@ -18,12 +18,15 @@ const TableImportDialog = defineAsyncComponent(() => import("@/components/import
 const MongoImportDialog = defineAsyncComponent(() => import("@/components/document/MongoImportDialog.vue"));
 const MongoDatabaseDumpDialog = defineAsyncComponent(() => import("@/components/document/MongoDatabaseDumpDialog.vue"));
 const DamengDumpDialog = defineAsyncComponent(() => import("@/components/document/DamengDumpDialog.vue"));
+const OracleDatapumpDialog = defineAsyncComponent(() => import("@/components/document/OracleDatapumpDialog.vue"));
+const OracleDatapumpTaskIndicator = defineAsyncComponent(() => import("@/components/document/OracleDatapumpTaskIndicator.vue"));
 const FieldLineageDialog = defineAsyncComponent(() => import("@/components/lineage/FieldLineageDialog.vue"));
 const ConfigPassphraseDialog = defineAsyncComponent(() => import("@/components/config/ConfigPassphraseDialog.vue"));
 const ConfigConnectionSelectDialog = defineAsyncComponent(() => import("@/components/config/ConfigConnectionSelectDialog.vue"));
 const DatabaseSearchDialog = defineAsyncComponent(() => import("@/components/search/DatabaseSearchDialog.vue"));
 const SshHostKeyPromptDialog = defineAsyncComponent(() => import("@/components/ssh/SshHostKeyPromptDialog.vue"));
 const ConnectionPasswordPromptDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionPasswordPromptDialog.vue"));
+const ExpiredPasswordDialog = defineAsyncComponent(() => import("@/components/connection/ExpiredPasswordDialog.vue"));
 const DatabaseExportDialog = defineAsyncComponent(() => import("@/components/export/DatabaseExportDialog.vue"));
 const DataGenerateDialog = defineAsyncComponent(() => import("@/components/generate/DataGenerateDialog.vue"));
 const PlDebugLaunchDialog = defineAsyncComponent(() => import("@/components/debug/PlDebugLaunchDialog.vue"));
@@ -326,6 +329,8 @@ watch(
     :mode="dialogs.mongoDatabaseDumpMode.value"
   />
   <DamengDumpDialog v-if="dialogs.showDamengDumpDialog.value" v-model:open="dialogs.showDamengDumpDialog.value" :connection-id="dialogs.damengDumpPrefillConnectionId.value" :database="dialogs.damengDumpPrefillDatabase.value" :mode="dialogs.damengDumpMode.value" />
+  <OracleDatapumpDialog v-if="dialogs.showOracleDatapumpDialog.value" v-model:open="dialogs.showOracleDatapumpDialog.value" :connection-id="dialogs.oracleDatapumpPrefillConnectionId.value" :database="dialogs.oracleDatapumpPrefillDatabase.value" :mode="dialogs.oracleDatapumpMode.value" />
+  <OracleDatapumpTaskIndicator />
   <DataGenerateDialog
     v-if="dialogs.showTableDataGenerateDialog.value"
     v-model:open="dialogs.showTableDataGenerateDialog.value"
@@ -419,4 +424,5 @@ watch(
   </Dialog>
   <SshHostKeyPromptDialog />
   <ConnectionPasswordPromptDialog />
+  <ExpiredPasswordDialog />
 </template>

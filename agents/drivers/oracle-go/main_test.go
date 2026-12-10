@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/configurations"
@@ -2520,6 +2521,144 @@ func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
 	if !strings.Contains(sqlText, "ALL_SYNONYMS") || !strings.Contains(sqlText, "'SYNONYM' AS OBJECT_TYPE") {
 		t.Fatalf("object listing should include schema synonyms, got: %s", query.SQL)
 	}
+	// Every object-list branch projects the validity column so the shared scan
+	// position is uniform: ALL_OBJECTS reads STATUS, tables/synonyms stay NULL.
+	if strings.Count(sqlText, "AS OBJECT_STATUS") != 4 {
+		t.Fatalf("object listing should project OBJECT_STATUS once per branch, got: %s", query.SQL)
+	}
+	if !strings.Contains(sqlText, "O.STATUS AS OBJECT_STATUS") {
+		t.Fatalf("object listing should read ALL_OBJECTS.STATUS, got: %s", query.SQL)
+	}
+	if !strings.Contains(sqlText, "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT") {
+		t.Fatalf("object listing should select validity and timestamp columns through the paging wrappers, got: %s", query.SQL)
+	}
+	if !strings.Contains(sqlText, "TO_CHAR(O.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT") ||
+		!strings.Contains(sqlText, "TO_CHAR(O.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT") {
+		t.Fatalf("object listing should project CREATED and LAST_DDL_TIME from ALL_OBJECTS, got: %s", query.SQL)
+	}
+}
+
+func TestListObjectsReportsDictionaryValidity(t *testing.T) {
+	steps := []oracleViewSourceQueryStep{
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
+		{
+			queryContains: "FROM ALL_OBJECTS",
+			args:          []driver.Value{"APP", "FUNCTION", "PACKAGE", "PROCEDURE"},
+			columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"},
+			rows: [][]driver.Value{
+				{"VALID_PROC", "PROCEDURE", nil, nil, nil, "VALID", "2026-01-10 09:00:00", "2026-01-11 10:30:00"},
+				{"BROKEN_FUNC", "FUNCTION", nil, nil, nil, "INVALID", "2026-01-12 08:00:00", nil},
+				{"UNKNOWN_PKG", "PACKAGE", nil, nil, nil, nil, nil, nil},
+			},
+		},
+	}
+	db, scripted := openOracleViewSourceTestDB(t, steps)
+	s := newServer()
+	s.db = db
+	constraints := metadataListConstraints{ObjectTypes: []string{"PROCEDURE", "FUNCTION", "PACKAGE"}}
+	objects, err := s.listObjects("APP", constraints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 3 || scripted.next != len(scripted.steps) {
+		t.Fatalf("unexpected list result: %#v queries=%d", objects, scripted.next)
+	}
+	if objects[0].Valid == nil || !*objects[0].Valid {
+		t.Fatalf("VALID status should map to valid=true: %#v", objects[0])
+	}
+	if objects[0].CreatedAt == nil || *objects[0].CreatedAt != "2026-01-10 09:00:00" ||
+		objects[0].UpdatedAt == nil || *objects[0].UpdatedAt != "2026-01-11 10:30:00" {
+		t.Fatalf("object timestamps should map from ALL_OBJECTS: %#v", objects[0])
+	}
+	if objects[1].Valid == nil || *objects[1].Valid {
+		t.Fatalf("INVALID status should map to valid=false: %#v", objects[1])
+	}
+	if objects[1].CreatedAt == nil || *objects[1].CreatedAt != "2026-01-12 08:00:00" || objects[1].UpdatedAt != nil {
+		t.Fatalf("partial timestamps should preserve present values: %#v", objects[1])
+	}
+	if objects[2].Valid != nil || objects[2].CreatedAt != nil || objects[2].UpdatedAt != nil {
+		t.Fatalf("absent status/timestamps must stay nil: %#v", objects[2])
+	}
+	data, err := json.Marshal(objects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"valid":null`) || strings.Contains(string(data), `"created_at":null`) || strings.Contains(string(data), `"updated_at":null`) {
+		t.Fatalf("nil validity/timestamps must be omitted from JSON: %s", data)
+	}
+}
+
+// The broad object list already reports ALL_OBJECTS.STATUS for INDEX rows. An
+// INDEX-only request must return the same validity for the same index instead of
+// silently dropping it, otherwise the marker depends on how the list was opened.
+func TestIndexValidityMatchesBroadAndIndexOnlyLists(t *testing.T) {
+	const owner = "APP"
+	columns := []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}
+	indexRow := []driver.Value{"IX_BROKEN", "INDEX", nil, owner, "T", "INVALID", "2026-02-01 08:00:00", "2026-02-02 09:00:00"}
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
+		{queryContains: "FROM ALL_TABLES", columns: columns, args: []driver.Value{owner, owner, owner, owner}, rows: [][]driver.Value{indexRow}},
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
+		{queryContains: "FROM ALL_INDEXES", columns: columns, args: []driver.Value{owner, "INDEX"}, rows: [][]driver.Value{indexRow}},
+	})
+	s := newServer()
+	s.db = db
+	broad, err := s.listObjects(owner, metadataListConstraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexOnly, err := s.listObjects(owner, metadataListConstraints{ObjectTypes: []string{"INDEX"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d list queries, got %d", len(scripted.steps), scripted.next)
+	}
+	if len(broad) != 1 || len(indexOnly) != 1 {
+		t.Fatalf("unexpected list sizes: broad=%#v indexOnly=%#v", broad, indexOnly)
+	}
+	if broad[0].Valid == nil || *broad[0].Valid {
+		t.Fatalf("broad index listing should report INVALID: %#v", broad[0])
+	}
+	if indexOnly[0].Valid == nil || *indexOnly[0].Valid {
+		t.Fatalf("INDEX-only listing should report the same INVALID status: %#v", indexOnly[0])
+	}
+}
+
+func TestOracleObjectValidStatusMapsDictionaryValues(t *testing.T) {
+	boolPointer := func(value bool) *bool { return &value }
+	tests := []struct {
+		name   string
+		status sql.NullString
+		want   *bool
+	}{
+		{"valid", sql.NullString{String: "VALID", Valid: true}, boolPointer(true)},
+		{"invalid lower case", sql.NullString{String: " invalid ", Valid: true}, boolPointer(false)},
+		{"null", sql.NullString{}, nil},
+		{"empty", sql.NullString{String: "", Valid: true}, nil},
+		{"unknown", sql.NullString{String: "UNUSABLE", Valid: true}, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := oracleObjectValidStatus(test.status)
+			if (got == nil) != (test.want == nil) || (got != nil && *got != *test.want) {
+				t.Fatalf("oracleObjectValidStatus(%v) = %v, want %v", test.status, got, test.want)
+			}
+		})
+	}
+}
+
+func TestListTablesQueryKeepsThreeColumnShape(t *testing.T) {
+	queries := map[string]oracleMetadataListQuery{
+		"broad":     oracleListTablesQuery("APP", metadataListConstraints{}),
+		"requested": oracleListTablesQuery("APP", metadataListConstraints{ObjectTypes: []string{"TABLE", "VIEW", "MATERIALIZED_VIEW"}}),
+	}
+	for name, query := range queries {
+		upper := strings.ToUpper(query.SQL)
+		if strings.Contains(upper, "OBJECT_STATUS") || strings.Contains(upper, "CREATED_AT") || strings.Contains(upper, "UPDATED_AT") {
+			t.Fatalf("%s table listing must stay three columns: %s", name, query.SQL)
+		}
+	}
 }
 
 func TestTableIndexDDLExclusionBindsConstraintIndexOwner(t *testing.T) {
@@ -2553,7 +2692,7 @@ func TestTableIndexDDLExclusionBindsConstraintIndexOwner(t *testing.T) {
 func TestSchemaIndexObjectsPreserveBothOwnersThroughRPC(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"APP"}}},
-		{queryContains: "USER_INDEXES", args: []driver.Value{"INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) "}}},
+		{queryContains: "USER_INDEXES", args: []driver.Value{"INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) ", nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2594,7 +2733,7 @@ func TestExactSchemaIndexAllDictionaryPagePreservesMissingParent(t *testing.T) {
 	owner := " Index Owner "
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"Other Owner"}}},
-		{queryContains: "ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil}}},
+		{queryContains: "ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil, nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2834,8 +2973,8 @@ func TestListObjectsQuerySupportsSynonymOnlyFiltering(t *testing.T) {
 func TestListObjectsPagesSameNameTypeAndBodyUnderExactQuotedOwner(t *testing.T) {
 	const owner = " Mixed Owner "
 	steps := []oracleViewSourceQueryStep{
-		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(1), int64(0)}, rows: [][]driver.Value{{"Mixed Type", "TYPE", nil, nil, nil}}},
-		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(2), int64(1)}, rows: [][]driver.Value{{"Mixed Type", "TYPE_BODY", nil, nil, nil}}},
+		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(1), int64(0)}, rows: [][]driver.Value{{"Mixed Type", "TYPE", nil, nil, nil, "VALID", "2026-03-01 10:00:00", "2026-03-02 11:00:00"}}},
+		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(2), int64(1)}, rows: [][]driver.Value{{"Mixed Type", "TYPE_BODY", nil, nil, nil, "INVALID", "2026-03-01 10:00:00", "2026-03-03 12:00:00"}}},
 	}
 	db, scripted := openOracleViewSourceTestDB(t, steps)
 	s := newServer()
@@ -3030,12 +3169,85 @@ func TestOracleCompletionSynonymTargetsQueryIsBoundedToCandidates(t *testing.T) 
 	query := oracleCompletionSynonymTargetsQuery([]oracleCompletionSynonymTarget{{Owner: "DBX_TEST", Name: "DEPT_DICT"}, {Owner: "HR", Name: "EMP_VIEW"}}, []string{"'TABLE'", "'VIEW'"})
 	sqlText := strings.ToUpper(query.SQL)
 
-	if !strings.Contains(sqlText, "O.OBJECT_TYPE IN ('TABLE','VIEW')") || !strings.Contains(sqlText, "(O.OWNER = :1 AND O.OBJECT_NAME = :2)") || !strings.Contains(sqlText, "(O.OWNER = :3 AND O.OBJECT_NAME = :4)") {
-		t.Fatalf("synonym target validation should query only returned targets: %s", query.SQL)
+	if !strings.Contains(sqlText, "SELECT DISTINCT O.OWNER, O.OBJECT_NAME, O.OBJECT_TYPE") || !strings.Contains(sqlText, "O.OBJECT_TYPE IN ('TABLE','VIEW')") || !strings.Contains(sqlText, "(O.OWNER = :1 AND O.OBJECT_NAME = :2)") || !strings.Contains(sqlText, "(O.OWNER = :3 AND O.OBJECT_NAME = :4)") {
+		t.Fatalf("synonym target validation should query only returned targets and keep their object types: %s", query.SQL)
 	}
 	wantArgs := []any{"DBX_TEST", "DEPT_DICT", "HR", "EMP_VIEW"}
 	if !reflect.DeepEqual(query.Args, wantArgs) {
 		t.Fatalf("unexpected synonym target args: %#v", query.Args)
+	}
+}
+
+func TestOracleCompletionSynonymCandidatesCarryTargetIdentity(t *testing.T) {
+	request := completionAssistantRequest{
+		Database:    "XE",
+		Schema:      "APP",
+		ObjectKinds: []string{"table", "view"},
+		Mask:        "DEPT",
+		MatchMode:   "prefix",
+	}
+	mainQuery := oracleCompletionTablesQuery(request, "APP", 31)
+	targetQuery := oracleCompletionSynonymTargetsQuery(
+		[]oracleCompletionSynonymTarget{{Owner: "APP", Name: "DEPT_VIEW"}, {Owner: "APP", Name: "DEPT_TABLE"}},
+		oracleCompletionTableObjectTypes(request.ObjectKinds),
+	)
+	driverValues := func(args []any) []driver.Value {
+		values := make([]driver.Value, len(args))
+		for index, arg := range args {
+			converted, err := driver.DefaultParameterConverter.ConvertValue(arg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values[index] = converted
+		}
+		return values
+	}
+	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "ALL_SYNONYMS",
+			args:          driverValues(mainQuery.Args),
+			columns:       []string{"OWNER", "OBJECT_NAME", "OBJECT_TYPE", "TARGET_OWNER", "TARGET_NAME"},
+			rows: [][]driver.Value{
+				{"APP", "DEPT_VIEW_SYN", "SYNONYM", "APP", "DEPT_VIEW"},
+				{"APP", "DEPT_TABLE_SYN", "SYNONYM", "APP", "DEPT_TABLE"},
+				{"APP", "DEPT_PLAIN_VIEW", "VIEW", nil, nil},
+			},
+		},
+		{
+			queryContains: "SELECT DISTINCT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE",
+			args:          driverValues(targetQuery.Args),
+			columns:       []string{"OWNER", "OBJECT_NAME", "OBJECT_TYPE"},
+			rows: [][]driver.Value{
+				{"APP", "DEPT_VIEW", "VIEW"},
+				{"APP", "DEPT_TABLE", "TABLE"},
+			},
+		},
+	})
+	server := newServer()
+	server.db = db
+
+	response, err := server.completionAssistantTables(request, "APP", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]completionAssistantCandidate{}
+	for _, candidate := range response.Candidates {
+		byName[candidate.Name] = candidate
+	}
+	viewSynonym, ok := byName["DEPT_VIEW_SYN"]
+	if !ok || viewSynonym.TargetType == nil || *viewSynonym.TargetType != "VIEW" || viewSynonym.TargetName == nil || *viewSynonym.TargetName != "DEPT_VIEW" || viewSynonym.TargetSchema == nil || *viewSynonym.TargetSchema != "APP" {
+		t.Fatalf("synonym to a view lost its target identity: %#v", viewSynonym)
+	}
+	if viewSynonym.Kind != "table" || viewSynonym.DataType == nil || *viewSynonym.DataType != "SYNONYM" {
+		t.Fatalf("synonym completion should keep its own kind but name the resolved target: %#v", viewSynonym)
+	}
+	tableSynonym, ok := byName["DEPT_TABLE_SYN"]
+	if !ok || tableSynonym.TargetType == nil || *tableSynonym.TargetType != "TABLE" || tableSynonym.TargetName == nil || *tableSynonym.TargetName != "DEPT_TABLE" {
+		t.Fatalf("synonym to a table lost its target identity: %#v", tableSynonym)
+	}
+	plainView, ok := byName["DEPT_PLAIN_VIEW"]
+	if !ok || plainView.Kind != "view" || plainView.TargetName != nil || plainView.TargetType != nil {
+		t.Fatalf("plain view must not gain a synonym target: %#v", plainView)
 	}
 }
 
@@ -3906,6 +4118,68 @@ func TestGetObjectSourceReturnsEmptyWhenAggregatedSourceIsNull(t *testing.T) {
 	}
 }
 
+func TestGetObjectSourceFallsBackWhenOracleAggregationDropsWhitespace(t *testing.T) {
+	// XMLAGG discards text nodes that are only whitespace, so a blank line inside a
+	// large body disappears from the aggregate without any SQL error. The dictionary's
+	// SUM(LENGTH4(TEXT)) still counts it, and that difference must send the read back
+	// through the row-by-row path instead of returning a shortened definition.
+	const firstLine = "PROCEDURE DBX_SOURCE_BLANK AS\n"
+	const blankLine = "\n"
+	const lastLine = "BEGIN NULL; END;"
+	const full = firstLine + blankLine + lastLine
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{firstLine + lastLine, int64(utf8.RuneCountInString(full))}},
+		},
+		{
+			queryContains: "SELECT TEXT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			rows:          [][]driver.Value{{firstLine}, {blankLine}, {lastLine}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != full {
+		t.Fatalf("blank line was not restored: %q", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceKeepsAggregateWhenCharacterCountsAgree(t *testing.T) {
+	const source = "PROCEDURE DBX_SOURCE_EXACT AS\nBEGIN NULL; END;"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{source, int64(utf8.RuneCountInString(source))}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != source {
+		t.Fatalf("unexpected aggregated source: %#v", result)
+	}
+	if scripted.next != 1 {
+		t.Fatalf("matching counts must not trigger the row fallback; got %d queries", scripted.next)
+	}
+}
+
 func TestGetObjectSourceFallsBackWhenOracleAggregationFails(t *testing.T) {
 	const firstLine = "PROCEDURE DBX_SOURCE_FALLBACK AS\n"
 	const secondLine = "BEGIN NULL; END;"
@@ -4113,9 +4387,30 @@ func (c *oracleViewSourceConn) QueryContext(
 	if len(columns) == 0 {
 		columns = []string{"SOURCE"}
 	}
+	rows := step.rows
+	if strings.Contains(query, "DBMS_XMLGEN.CONVERT") && len(columns) == 1 {
+		// The aggregate reader also asks for the dictionary's own character count so
+		// it can detect XML whitespace loss. Scripted sources are trusted by default;
+		// a step that wants the mismatch path declares SOURCE_CHARS itself.
+		columns = []string{"SOURCE", "SOURCE_CHARS"}
+		rows = make([][]driver.Value, len(step.rows))
+		for index, row := range step.rows {
+			expanded := append([]driver.Value{}, row...)
+			if len(expanded) == 0 {
+				rows[index] = expanded
+				continue
+			}
+			if text, ok := expanded[0].(string); ok {
+				expanded = append(expanded, int64(utf8.RuneCountInString(text)))
+			} else {
+				expanded = append(expanded, nil)
+			}
+			rows[index] = expanded
+		}
+	}
 	return &oracleViewSourceRows{
 		columns:          columns,
-		values:           step.rows,
+		values:           rows,
 		nextErr:          step.nextErr,
 		nextPanicText:    step.nextPanicText,
 		columnsPanicText: step.columnsPanicText,

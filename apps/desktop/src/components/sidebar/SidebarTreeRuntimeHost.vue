@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { computed, defineAsyncComponent, nextTick, watch, onBeforeUnmount, onScopeDispose, inject, reactive, ref, shallowRef } from "vue";
@@ -22,6 +23,7 @@ import { useI18n } from "vue-i18n";
 import { launchPlDebug, openPlDebugRecovery } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { isConnectionTimeoutErrorMessage } from "@/lib/sql/queryError";
@@ -97,7 +99,7 @@ import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { useToast } from "@/composables/useToast";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
-import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
+import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginRoutineContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import { parseDynamicMenuResponse, renderDynamicMenuEntries, type DynamicMenuAction } from "@/lib/plugins/dynamicContextMenu";
 import type { PluginContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import type { InstalledPlugin, PluginContextMenuContribution, PluginWorkbenchContribution } from "@/types/database";
@@ -107,6 +109,7 @@ import * as api from "@/lib/backend/api";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
 import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { canTreeNodeExpand, canTreeNodePin, canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
@@ -192,8 +195,11 @@ import {
   isRepeatableNavigationTreeNode,
   objectBrowserFilterForGroupNode,
   objectSourceTargetForTreeNode,
+  packageMemberFocusForTreeNode,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -207,7 +213,7 @@ import { supersedeSidebarDataNavigation } from "@/lib/sidebar/sidebarDataOpenCoo
 import { isCopySidebarSelectionShortcut, isDisconnectSidebarConnectionShortcut, isEditSidebarConnectionShortcut, isEditSidebarTableStructureShortcut, isPasteSidebarSelectionShortcut, isSidebarRefreshShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleSidebarTreeDeleteShortcut } from "@/lib/sidebar/sidebarTreeDeleteShortcut";
 import { sidebarNodeSupportsStructureEdit } from "@/lib/sidebar/sidebarTreeStructureShortcut";
-import { dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
+import { canActivateExistingDataTableTab, dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
 import { attachedDatabaseNameFromPath, buildCreateDatabaseSql, buildDuckDbAttachDatabaseSql, buildSqliteAttachDatabaseSql, supportsCreateDatabaseCharset, supportsCreateDatabaseLocale, uniqueAttachedDatabaseName } from "@/lib/database/createDatabaseSql";
 import { appendCreateDatabaseErrorHint } from "@/lib/database/createDatabaseErrorHints";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -230,6 +236,7 @@ import {
   buildMysqlAutoIncrementSql,
   kingbaseDuplicateStructureTransaction,
   MYSQL_TABLE_MAINTENANCE_OPERATIONS,
+  supportsDropDatabaseCloseConnections,
   supportsDropTableCascade,
   supportsTruncateTableCascade,
   supportsMysqlAutoIncrement as connectionSupportsMysqlAutoIncrement,
@@ -244,16 +251,17 @@ import type { DuplicateTableStructurePlan } from "@/lib/database/dbAdminSql";
 import { useOceanbaseCloneDialog } from "@/composables/useOceanbaseCloneDialog";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { redisFlushDbPreview } from "@/lib/redis/redisCommandPreview";
-import { buildRenameObjectSql, buildRenameDatabaseSql, buildRenameDatabasePreflightSql, databaseRenameMaintenanceDatabase, supportsDatabaseRename, supportsObjectRename, type RenameableObjectType } from "@/lib/table/objectRenameSql";
+import { buildRenameObjectSql, buildRenameDatabaseSql, buildRenameDatabasePreflightSql, databaseRenameMaintenanceDatabase, isMysqlDatabaseRename, supportsDatabaseRename, supportsObjectRename, type RenameableObjectType } from "@/lib/table/objectRenameSql";
 import { prepareOracleViewRename, executeOracleViewRename, OracleViewRenameFailure, type OracleViewRenamePlan } from "@/lib/table/oracleViewRename";
 import { prepareOracleRoutineRename, executeOracleRoutineRename, OracleRoutineRenameFailure, type OracleRoutineRenamePlan } from "@/lib/table/oracleRoutineRename";
 import { prepareOracleTableRename, executeOracleTableRename, OracleTableRenameFailure, type OracleTableRenamePlan } from "@/lib/table/oracleTableRename";
+import { executeMysqlDatabaseRename, formatMysqlDatabaseRenameBlockers, loadMysqlDatabaseInventory, MysqlDatabaseRenameBlockedError, MysqlDatabaseRenameIncompleteError, prepareMysqlDatabaseRename, type MysqlDatabaseInventory } from "@/lib/table/mysqlDatabaseRename";
 import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepareOraclePackageSaveAs, type OraclePackageSaveAsPlan } from "@/lib/table/oraclePackageSaveAs";
 import { buildRoutineRenameObjectSourceStatements, executeObjectSourceSave, supportsSourceBackedRoutineRename } from "@/lib/table/objectSourceEditor";
 import { freezeSourceIdentities } from "@/lib/table/objectSourceIdentity";
 import { buildViewDdl } from "@/lib/table/viewDdl";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
-import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection, transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
@@ -301,7 +309,16 @@ import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/save
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { flattenTree } from "@/composables/useFlatTree";
-import { createDatabaseCollationOptionsForCharset, DEFAULT_GBASE8S_DATABASE_LOCALE, defaultGbase8sDatabaseLocale, GBASE8S_DATABASE_LOCALES, nextCreateDatabaseCollation, normalizeCreateDatabaseCharset, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
+import {
+  createDatabaseCollationOptionsForCharset,
+  DEFAULT_GBASE8S_DATABASE_LOCALE,
+  defaultGbase8sDatabaseLocale,
+  GBASE8S_DATABASE_LOCALES,
+  nextCreateDatabaseCollation,
+  normalizeCreateDatabaseCharset,
+  parseCreateDatabaseCharsetMetadata,
+  POSTGRES_DATABASE_ENCODINGS,
+} from "@/lib/database/createDatabaseCharsetOptions";
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
@@ -352,6 +369,7 @@ import {
   showRenameObjectDialog,
   renameObjectName,
   renameObjectError,
+  renameObjectWarning,
   renameObjectPreviewSql,
   dropTablePreviewSql,
   dropTableCascade,
@@ -376,6 +394,7 @@ import {
   batchTruncatePreviewSql,
   batchTruncateCascade,
   dropDatabasePreviewSql,
+  dropDatabaseCloseExistingConnections,
   dropSchemaPreviewSql,
   showDuplicateDialog,
   duplicateTableName,
@@ -556,6 +575,7 @@ const { copyStructureAs, copyStructureDocText, copyStructurePreview, exportData,
 const {
   openAllDatabasesExport,
   openDamengDump,
+  openOracleDatapump,
   openDataCompare,
   openDatabaseExport,
   openDatabaseSearch,
@@ -590,6 +610,7 @@ const emit = defineEmits<{
   "search-toggle": [node: TreeNode];
   "context-menu": [event: MouseEvent, node: TreeNode, items: ContextMenuItem[]];
   "open-ddl": [node: TreeNode];
+  "open-database-ddl": [node: TreeNode];
   "peek-structure": [node: TreeNode];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
@@ -697,6 +718,13 @@ const {
   cloneMongoCollectionName,
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
+  canCreateMongoCollection,
+  prepareCreateMongoCollectionDialog,
+  confirmCreateMongoCollection,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
   mongoIndexNameForNode,
   canDropMongoIndexNode,
   canDropMongoIndex,
@@ -882,6 +910,7 @@ function routeTreeItemDialogController(node = activeNode.value) {
   });
   routedController.pasteTableDataCopySupported = pasteTableDataCopySupported.value;
   routedController.canSetCreateDatabaseCharset = routedCanSetCreateDatabaseCharset(canSetCreateDatabaseCharset.value, canSetCreateDatabaseLocale.value);
+  routedController.canSetCreatePostgresEncoding = canSetCreatePostgresEncoding.value;
   routedController.canEditDatabaseCharsetCollation = canEditDatabaseCharsetCollation.value;
   routedController.canEditDatabaseComment = canEditDatabaseComment.value;
   emit("open-dialog-controller", routedController);
@@ -1472,7 +1501,8 @@ function openDriverStoreForInstallError(errMsg: string, node: TreeNode = activeN
 function toastConnectFailed(connectionId: string | undefined, error: unknown) {
   const rawMessage = (error as { message?: string } | undefined)?.message || String(error);
   const action = connectionId && isConnectionTimeoutErrorMessage(rawMessage, normalizeBackendError(error) ?? undefined) ? { label: t("editor.changeConnectionTimeout"), onClick: () => emit("open-connection-settings", connectionId) } : undefined;
-  toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000, action);
+  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
+  toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, error), t) }), 5000, action);
 }
 
 async function loadMoreObjectGroupChildren() {
@@ -1936,9 +1966,14 @@ function onDoubleClick(event: MouseEvent) {
     void newQuery({ reuseQueryTabByScope: true });
   }
   if (dataTabOpenModeFromTreeClick(activeNode.value.type, event, settingsStore.editorSettings.shortcuts.openDataInNewTab) === "new-tab") return;
-  if (activeNode.value.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickPolicy = sidebarTablePointerDoubleClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction, canOpenStructureEditor.value);
+  if (activeNode.value.type === "table" && tableDoubleClickPolicy !== "default") {
     beginNavigationRequest();
-    openDataInNewTabImmediately();
+    if (tableDoubleClickPolicy === "open-structure") {
+      openStructureEditor();
+    } else {
+      openTableDataWithReusePolicy(activeNode.value);
+    }
     return;
   }
   if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
@@ -1950,16 +1985,21 @@ function onDoubleClick(event: MouseEvent) {
     void openObjectBrowser(false, true);
     return;
   }
-  // 双击对象分组行：打开对象浏览器并直接选中该分组的分类。
+  // 双击对象分组行：与数据库行共用“激活时浏览对象”设置，开启时打开对象浏览器并直接选中该分组的分类；
+  // 关闭时走后面的通用逻辑（双击激活模式下展开/折叠）。
   // 表级触发器分组带 tableName，属于表节点自身，继续走后面的展开逻辑。
-  const groupObjectFilter = objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName);
+  const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
-    beginNavigationRequest();
+    const requestId = beginNavigationRequest();
     void openObjectBrowser(false, false, false, groupObjectFilter);
+    if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
+      void toggle(requestId);
+    }
     return;
   }
-  // “查询”分组不是数据库对象，没有对应分类；双击只保证列表处于展开状态。
-  if (activeNode.value.type === "saved-sql-root") {
+  // “查询”分组不是数据库对象，没有对应分类；单击激活模式下首次单击已切换过展开状态，
+  // 尾随的双击只保证列表处于展开状态。双击激活模式下走通用的展开/折叠逻辑。
+  if (activeNode.value.type === "saved-sql-root" && settingsStore.editorSettings.sidebarActivation !== "double") {
     if (!activeNode.value.isExpanded) void toggle(beginNavigationRequest());
     return;
   }
@@ -2011,7 +2051,7 @@ function activateDataTableFromDoubleClick() {
   const node = activeNode.value;
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
   const activation = settingsStore.editorSettings.sidebarActivation;
-  const existingSameTableTab = findExistingSameTableDataTab();
+  const existingSameTableTab = findExistingTableDataTab(node);
   const action = dataTableDoubleClickAction(existingSameTableTab, activation, settingsStore.editorSettings.dataTabReuseMode);
   if (action === "none") return;
   if (action === "open") {
@@ -2024,12 +2064,33 @@ function activateDataTableFromDoubleClick() {
   queryStore.switchTab(existingSameTableTab.id);
 }
 
-function findExistingSameTableDataTab() {
-  const node = activeNode.value;
+function findExistingTableDataTab(node: TreeNode = activeNode.value) {
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return undefined;
   const config = connectionStore.getConfig(node.connectionId);
-  const tableSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
-  return queryStore.tabs.find((tab) => tab.mode === "data" && tab.connectionId === node.connectionId && tab.database === node.database && (tab.tableMeta?.catalog || "") === (node.catalog || "") && (tab.schema || "") === (tableSchema || "") && (tab.tableMeta?.tableName || tab.title) === node.label);
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    catalog: node.catalog,
+    schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
+    tableName: node.label,
+  };
+  return queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+}
+
+function openTableDataWithReusePolicy(node: TreeNode = activeNode.value) {
+  if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
+  if (settingsStore.editorSettings.dataTabReuseMode === "always-new") {
+    openDataInNewTabImmediately(node);
+    return;
+  }
+  const config = connectionStore.getConfig(node.connectionId);
+  const existing = findExistingTableDataTab(node);
+  if (existing && (config?.db_type === "hbase" || canActivateExistingDataTableTab(existing))) {
+    supersedeSidebarDataNavigation(node.id);
+    queryStore.switchTab(existing.id);
+    return;
+  }
+  openDataImmediately(node);
 }
 
 function extractColumnNameFromTreeNode(node: TreeNode): string {
@@ -2128,6 +2189,7 @@ async function openSavedSqlFile() {
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
   const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -2434,7 +2496,7 @@ async function openDatabaseJobAdmin() {
     connectionStore.activeConnectionId = node.connectionId;
     queryStore.openDatabaseJobAdmin(node.connectionId);
   } catch (error) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(node.connectionId), translateBackendError(t, error), t) }), 5000);
   }
 }
 
@@ -2903,6 +2965,16 @@ async function openDdl() {
   emit("open-ddl", targets[0]!);
 }
 
+const canViewDatabaseDdl = computed(() => {
+  const node = activeNode.value;
+  if (node.type !== "database" || !node.database || !node.connectionId) return false;
+  return supportsShowCreateDatabase(connectionStore.getConfig(node.connectionId));
+});
+
+function openDatabaseDdl() {
+  if (canViewDatabaseDdl.value) emit("open-database-ddl", activeNode.value);
+}
+
 async function openDdlForSelection(node: TreeNode, selectedNodeIds: readonly string[]): Promise<boolean> {
   if (node.type !== "table" && node.type !== "view" && node.type !== "materialized_view") return false;
   activateRuntimeNode(node);
@@ -3085,6 +3157,66 @@ function copyNameMenuItem(): ContextMenuItem {
     };
   }
   return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
+}
+
+function selectedConnectionCopyTargets(): TreeNode[] {
+  // Multi-select parity with delete/move/duplicate: all selected rows must be connections.
+  return selectedConnectionClipboardTargets(activeNode.value, selectedTreeNodesInVisibleOrder());
+}
+
+function connectionGroupNamePath(connectionId: string): string[] {
+  return connectionStore.connectionGroupPaths.get(connectionId) ?? [];
+}
+
+function connectionFullPathText(node: TreeNode): string {
+  // Sidebar path convention is " / " (AppSidebar group titles, connectionGroupOptions).
+  const connectionId = node.connectionId;
+  const name = (connectionId ? connectionStore.getConfig(connectionId)?.name?.trim() : "") || copyNameForTreeNode(node);
+  return connectionId ? [...connectionGroupNamePath(connectionId), name].join(" / ") : name;
+}
+
+async function copyConnectionFullPath() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  try {
+    await copyToClipboard(nodes.map(connectionFullPathText).join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+async function copyConnectionId() {
+  const targets = selectedConnectionCopyTargets();
+  const nodes: TreeNode[] = targets.length > 0 ? targets : [activeNode.value];
+  const ids = nodes.map((node) => node.connectionId).filter((id): id is string => !!id);
+  if (ids.length === 0) return;
+  try {
+    await copyToClipboard(ids.join("\n"));
+    toast(t("connection.copied"), 2000);
+  } catch (e: any) {
+    toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+/** Connection rows copy an unambiguous identifier: name, group path + name, or the MCP connection id. */
+function connectionCopyNameMenuItem(): ContextMenuItem {
+  const node = activeNode.value;
+  if (!node.connectionId) return { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value };
+  const targets = selectedConnectionCopyTargets();
+  const candidates: TreeNode[] = targets.length > 0 ? targets : [node];
+  const grouped = candidates.some((target) => !!target.connectionId && connectionGroupNamePath(target.connectionId).length > 0);
+  return {
+    sidebarActionId: "contextMenu.copyName",
+    label: t("contextMenu.copyName"),
+    icon: Copy,
+    children: [
+      // The parent is a submenu trigger, so the Mod+C hint must live on the real copy entry.
+      { sidebarActionId: "contextMenu.name", label: t("contextMenu.name"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value },
+      ...(grouped ? [{ sidebarActionId: "contextMenu.fullPath", label: t("contextMenu.fullPath"), action: copyConnectionFullPath, icon: Copy }] : []),
+      { sidebarActionId: "contextMenu.copyConnectionId", label: t("contextMenu.copyConnectionId"), action: copyConnectionId, icon: Copy },
+    ],
+  };
 }
 
 const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionUrlCopyFormat, string> = {
@@ -3396,6 +3528,10 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
   const sourceTarget = objectSourceTargetForTreeNode(sourceNode);
   if (!sourceTarget) return;
   const schema = sourceTarget.schema || database;
+  // 包成员打开的是整个包体，标题就该是那个包：成员名放进标题的话，复用同一个
+  // tab 打开第二个成员时标题还停在第一个成员上，反而指错了内容。
+  const focusMember = packageMemberFocusForTreeNode(sourceNode);
+  const title = `Source - ${focusMember ? sourceTarget.name : node.label}`;
   // issue #9035：两个分支都不再 await 连接与取源。先把容器挂出来（源码 tab /
   // 源码弹窗），ensureConnected 与 getObjectSource 都发生在已挂载的 UI 之内，
   // 加载中有状态、失败就地重试，而不是点击后一段时间毫无反应。
@@ -3403,12 +3539,13 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
     queryStore.openObjectSourceTabPending({
       connectionId,
       database,
-      title: `Source - ${node.label}`,
+      title,
       schema,
       catalog: node.catalog,
       initialEditing,
       initialSection,
-      request: { name: sourceTarget.name, objectType: sourceTarget.objectType, signature: sourceNode.signature },
+      request: { name: sourceTarget.name, objectType: sourceTarget.objectType, signature: sourceTarget.signature },
+      ...(focusMember ? { focusMember } : {}),
     });
     return;
   }
@@ -4322,6 +4459,7 @@ function openRenameObjectDialog() {
   if (targetKey !== renameObjectDialogTargetKey) renameObjectName.value = node.objectName || node.label;
   renameObjectDialogTargetKey = targetKey;
   renameObjectError.value = "";
+  renameObjectWarning.value = "";
   renameObjectPreviewSql.value = "";
   viewRenamePlan.value = undefined;
   routineRenamePlan.value = undefined;
@@ -4355,11 +4493,45 @@ function openRenameDatabaseDialog() {
   renameObjectName.value = activeNode.value.label;
   renameObjectDialogTargetKey = "";
   renameObjectError.value = "";
+  renameObjectWarning.value = "";
   renameObjectPreviewSql.value = "";
   viewRenamePlan.value = undefined;
   viewRenameDrafts.value = {};
   routineRenamePlan.value = undefined;
+  mysqlDatabaseRenameInventory = undefined;
   showRenameObjectDialog.value = true;
+}
+
+function isMysqlDatabaseRenameNode(node: TreeNode): boolean {
+  const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  return node.type === "database" && !!config && isMysqlDatabaseRename(config.db_type, config.driver_profile);
+}
+
+function cachedMysqlDatabaseRenameInventory(connectionId: string, database: string): Promise<MysqlDatabaseInventory> {
+  const key = JSON.stringify([connectionId, database]);
+  if (mysqlDatabaseRenameInventory?.key !== key) {
+    const inventory = loadMysqlDatabaseInventory(connectionId, database);
+    mysqlDatabaseRenameInventory = { key, inventory };
+    inventory.catch(() => {
+      if (mysqlDatabaseRenameInventory?.inventory === inventory) mysqlDatabaseRenameInventory = undefined;
+    });
+  }
+  return mysqlDatabaseRenameInventory.inventory;
+}
+
+const MYSQL_RENAME_GRANTEE_PREVIEW_LIMIT = 5;
+
+function mysqlDatabaseRenameGrantWarning(database: string, grantees: readonly string[]): string {
+  if (grantees.length === 0) return "";
+  const shown = grantees.slice(0, MYSQL_RENAME_GRANTEE_PREVIEW_LIMIT).join(", ");
+  const hidden = grantees.length - MYSQL_RENAME_GRANTEE_PREVIEW_LIMIT;
+  return t("contextMenu.renameDatabaseMysqlGrantsNotMigrated", { name: database, grantees: hidden > 0 ? `${shown} (+${hidden})` : shown });
+}
+
+function mysqlDatabaseRenameErrorMessage(error: unknown): string {
+  if (error instanceof MysqlDatabaseRenameBlockedError) return t("contextMenu.renameDatabaseMysqlUnsupportedObjects", { name: error.database, objects: formatMysqlDatabaseRenameBlockers(error.blockers) });
+  if (error instanceof MysqlDatabaseRenameIncompleteError) return t("contextMenu.renameDatabaseMysqlIncomplete", { oldName: error.oldName, newName: error.newName, objects: formatMysqlDatabaseRenameBlockers(error.remaining) });
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function executeTreeNodeSqlWithProductionGuard(
@@ -4413,6 +4585,8 @@ const viewRenameDrafts = ref<Record<string, string>>({});
 const routineRenamePlan = ref<OracleRoutineRenamePlan>();
 const routineRenameDrafts = ref<Record<string, string>>({});
 const tableRenamePlan = ref<OracleTableRenamePlan>();
+// MySQL database rename: the source inventory does not depend on the new name, so it is loaded once per dialog.
+let mysqlDatabaseRenameInventory: { key: string; inventory: Promise<MysqlDatabaseInventory> } | undefined;
 const tableRenameDrafts = ref<Record<string, string>>({});
 const packageSaveAsOpen = ref(false);
 const packageSaveAsTarget = ref<TreeNode | null>(null);
@@ -4446,6 +4620,24 @@ async function refreshRenameObjectPreviewSql() {
     return;
   }
   // Database rename path
+  if (node.type === "database" && isMysqlDatabaseRenameNode(node) && node.connectionId) {
+    try {
+      const inventory = await cachedMysqlDatabaseRenameInventory(node.connectionId, node.label);
+      const plan = await prepareMysqlDatabaseRename({ connectionId: node.connectionId, oldName: node.label, newName }, inventory);
+      if (requestId === renameObjectPreviewRequestId) {
+        renameObjectError.value = "";
+        renameObjectWarning.value = mysqlDatabaseRenameGrantWarning(node.label, inventory.grantees);
+        renameObjectPreviewSql.value = plan.previewSql;
+      }
+    } catch (error) {
+      if (requestId === renameObjectPreviewRequestId) {
+        renameObjectPreviewSql.value = "";
+        renameObjectWarning.value = "";
+        renameObjectError.value = mysqlDatabaseRenameErrorMessage(error);
+      }
+    }
+    return;
+  }
   if (node.type === "database") {
     try {
       const sql = await buildRenameDatabaseSql({
@@ -4795,6 +4987,19 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 }
 
+function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
+  toast(t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }), 3000);
+  showRenameObjectDialog.value = false;
+  const previousDatabaseNode = { ...node };
+  const liveNode = findSidebarActionTarget(connectionStore.treeNodes, createSidebarActionTarget(node)) ?? node;
+  liveNode.label = newName;
+  liveNode.database = newName;
+  connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
+  const renamedNode: TreeNode = { ...liveNode, label: newName, database: newName };
+  connectionStore.replacePinnedTreeNode(liveNode, renamedNode);
+  void connectionStore.refreshTreeNode(liveNode);
+}
+
 async function confirmRenameObject() {
   const node = sidebarFormTarget.value ?? activeNode.value;
   let newName = renameObjectName.value.trim();
@@ -4816,6 +5021,32 @@ async function confirmRenameObject() {
     await connectionStore.ensureConnected(node.connectionId);
 
     // Database rename path
+    if (node.type === "database" && isMysqlDatabaseRenameNode(node)) {
+      const connectionId = node.connectionId;
+      let moveStarted = false;
+      try {
+        // Re-inventory at execution time: the dialog preview may be stale.
+        const plan = await prepareMysqlDatabaseRename({ connectionId, oldName: node.label, newName });
+        renameObjectPreviewSql.value = plan.previewSql;
+        const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.previewSql, {
+          database: "",
+          beforeExecute: () => connectionStore.closeDatabaseConnection(connectionId, node.label),
+          execute: async () => {
+            moveStarted = true;
+            await executeMysqlDatabaseRename(plan);
+            return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
+          },
+        });
+        if (executed === undefined) return;
+      } catch (error) {
+        // The server state may have changed (e.g. tables moved but the source kept); resync the database list.
+        if (moveStarted) void connectionStore.loadDatabases(connectionId, { force: true }).catch(() => undefined);
+        throw new Error(mysqlDatabaseRenameErrorMessage(error));
+      }
+      renameApplied = true;
+      applyDatabaseRenameToTree(node, newName);
+      return;
+    }
     if (node.type === "database") {
       const maintenanceDatabase = databaseRenameMaintenanceDatabase(connectionStore.getConfig(node.connectionId)?.database, node.label);
       // Preflight: check permissions, prepared transactions, and active connections
@@ -4857,16 +5088,7 @@ async function confirmRenameObject() {
       });
       if (executed === undefined) return;
       renameApplied = true;
-      toast(t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }), 3000);
-      showRenameObjectDialog.value = false;
-      const previousDatabaseNode = { ...node };
-      const liveNode = findSidebarActionTarget(connectionStore.treeNodes, createSidebarActionTarget(node)) ?? node;
-      liveNode.label = newName;
-      liveNode.database = newName;
-      connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
-      const renamedNode: TreeNode = { ...liveNode, label: newName, database: newName };
-      connectionStore.replacePinnedTreeNode(liveNode, renamedNode);
-      void connectionStore.refreshTreeNode(liveNode);
+      applyDatabaseRenameToTree(node, newName);
       return;
     }
 
@@ -5474,15 +5696,21 @@ async function confirmBatchEmpty() {
 }
 
 const canCreateTable = computed(() => {
-  const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
+  const node = activeNode.value;
+  const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  const databaseType = tableStructureDatabaseTypeForConnection(config);
   const supportsHBaseTableCreation = config?.db_type === "hbase" && !connectionIsEffectivelyReadOnly(config);
   return (
-    (activeNode.value.type === "database" || activeNode.value.type === "schema" || activeNode.value.type === "group-tables") &&
-    !isSqlServerLinkedNode(activeNode.value) &&
-    !!activeNode.value.database &&
-    (supportsHBaseTableCreation || supportsTableStructureEditing(tableStructureDatabaseTypeForConnection(config)))
+    (node.type === "database" || node.type === "schema" || node.type === "group-tables") &&
+    !isSqlServerLinkedNode(node) &&
+    (hasTableStructureDatabaseContext(databaseType, node.database, node.schema) || isSundbDefaultDatabaseForCreate(node, databaseType)) &&
+    (supportsHBaseTableCreation || supportsTableStructureEditing(databaseType))
   );
 });
+
+function isSundbDefaultDatabaseForCreate(node: TreeNode, databaseType?: DatabaseType): boolean {
+  return databaseType === "sundb" && node.type === "database" && node.database === "";
+}
 
 const canCreateDatabase = computed(() => {
   const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
@@ -5534,6 +5762,11 @@ const canSetCreateDatabaseLocale = computed(() => {
   return connectionNamespaceCreationTarget(config) === "database" && supportsCreateDatabaseLocale(config?.db_type);
 });
 
+const canSetCreatePostgresEncoding = computed(() => {
+  const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
+  return config?.db_type === "postgres" && effectiveDatabaseTypeForConnection(config) === "postgres" && connectionNamespaceCreationTarget(config) === "database";
+});
+
 const canDropDatabase = computed(() => {
   const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
   return canDropDatabaseNode(activeNode.value, config);
@@ -5557,7 +5790,7 @@ const canRenameDatabase = computed(() => {
   const node = activeNode.value;
   if (node.type !== "database" || !node.database) return false;
   const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
-  return !!config && !connectionIsEffectivelyReadOnly(config) && supportsDatabaseRename(config.db_type);
+  return !!config && !connectionIsEffectivelyReadOnly(config) && supportsDatabaseRename(config.db_type, config.driver_profile);
 });
 
 const renameObjectDialogTitle = computed(() => {
@@ -5608,6 +5841,7 @@ async function refreshDropDatabasePreviewSql() {
     databaseType: currentDatabaseType(),
     name: node.label,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+    closeExistingConnections: dropDatabaseCloseExistingConnections.value,
   }).catch(() => "");
 }
 
@@ -5852,7 +6086,12 @@ function openCreateDatabaseDialog() {
   createDatabaseCharsetOptions.value = fallbackCreateDatabaseCharset.charsets;
   createDatabaseCollationsByCharset.value = fallbackCreateDatabaseCharset.collationsByCharset;
   showCreateDatabaseDialog.value = true;
-  if (canSetCreateDatabaseLocale.value) {
+  if (canSetCreatePostgresEncoding.value) {
+    createDatabaseCharsetOptions.value = ["", ...POSTGRES_DATABASE_ENCODINGS];
+    createDatabaseCollationsByCharset.value = {};
+    createDatabaseCharset.value = "";
+    createDatabaseCollation.value = "";
+  } else if (canSetCreateDatabaseLocale.value) {
     // GBase 8s / Informix: the "charset" control selects the new database's DB_LOCALE, which the
     // agent applies by opening the CREATE DATABASE session with it. Seed a UTF-8 default, then
     // repopulate the options with the collations already present on the connected instance.
@@ -6267,6 +6506,7 @@ function createDatabaseAuthorizationScopeLabel(scope: AuthorizationStepResult["s
 }
 
 function dropDatabase() {
+  dropDatabaseCloseExistingConnections.value = supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value));
   void refreshDropDatabasePreviewSql();
   dropDatabaseLoading.value = false;
   showDropDatabaseConfirm.value = true;
@@ -6288,14 +6528,19 @@ async function confirmDropDatabase() {
   dropDatabaseLoading.value = true;
   try {
     await connectionStore.ensureConnected(connectionId);
+    const closeExistingConnections = dropDatabaseCloseExistingConnections.value && supportsDropDatabaseCloseConnections(databaseTypeForNode(node));
     const sql =
       dropDatabasePreviewSql.value ||
       (await buildDropDatabaseSql({
         databaseType: databaseTypeForNode(node),
         name: node.label,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+        closeExistingConnections,
       }));
-    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: "" });
+    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
+      database: "",
+      beforeExecute: closeExistingConnections ? () => connectionStore.closeDatabaseConnection(connectionId, node.label) : undefined,
+    });
     if (!executed) return;
     connectionStore.updateDatabaseVGroupMember(node);
     toast(t("contextMenu.dropDatabaseSuccess", { name: node.label }), 3000);
@@ -6734,22 +6979,42 @@ function openPasteTableDialog() {
   showPasteDialog.value = true;
 }
 
-function createTable() {
+async function createTable() {
   const node = activeNode.value;
-  if (!node.connectionId || !node.database) return;
-  if (connectionStore.getConfig(node.connectionId)?.db_type === "hbase") {
-    const tabId = queryStore.createTab(node.connectionId, node.database, node.database, "hbase", undefined, "");
+  const { connectionId, database } = node;
+  if (!connectionId || database == null || !canCreateTable.value) return;
+  const config = connectionStore.getConfig(connectionId);
+  if (config?.db_type === "hbase") {
+    const tabId = queryStore.createTab(connectionId, database, database, "hbase", undefined, "");
     const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
     if (tab) tab.hbaseCreateTableOnOpen = true;
     return;
   }
-  queryStore.openTableStructure(node.connectionId, node.database, node.schema, "");
+  let schema = node.schema;
+  if (isSundbDefaultDatabaseForCreate(node, tableStructureDatabaseTypeForConnection(config)) && !schema?.trim()) {
+    schema = config?.default_schema;
+    if (!schema?.trim()) {
+      try {
+        await connectionStore.ensureConnected(connectionId, { verifyHealth: false });
+        const revision = connectionStore.connectionStateRevision(connectionId);
+        const result = await api.executeQuery(connectionId, database, "SELECT CURRENT_SCHEMA FROM DUAL");
+        if (!connectionStore.isCurrentConnectionStateRevision(connectionId, revision)) return;
+        const currentSchema = result.rows[0]?.[0];
+        if (typeof currentSchema !== "string" || !currentSchema.trim()) throw new Error(t("editor.selectSchema"));
+        schema = currentSchema;
+      } catch (error) {
+        toast(t("contextMenu.tableOperationFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+        return;
+      }
+    }
+  }
+  queryStore.openTableStructure(connectionId, database, schema, "");
 }
 
 function createTableForSelection(node: TreeNode): boolean {
   activateRuntimeNode(node);
   if (!canCreateTable.value || isXuguSyntheticTreeNode(currentDatabaseType(), node.type, node.schema)) return false;
-  createTable();
+  void createTable();
   return true;
 }
 
@@ -7276,6 +7541,17 @@ routeDangerDialog(showDropDatabaseConfirm, () =>
     get sql() {
       return dropDatabasePreviewSql.value;
     },
+    option: supportsDropDatabaseCloseConnections(databaseTypeForNode(activeNode.value))
+      ? {
+          checked: dropDatabaseCloseExistingConnections.value,
+          label: t("contextMenu.dropDatabaseCloseConnections"),
+          hint: t("contextMenu.dropDatabaseCloseConnectionsHint"),
+          async onChange(checked) {
+            dropDatabaseCloseExistingConnections.value = checked;
+            await refreshDropDatabasePreviewSql();
+          },
+        }
+      : undefined,
     confirmLabel: t("contextMenu.dropDatabase"),
     get loading() {
       return dropDatabaseLoading.value;
@@ -7450,6 +7726,7 @@ function objectDialogCapabilities() {
     renameObjectDialogTitle,
     renameObjectPreviewSql,
     renameObjectError,
+    renameObjectWarning,
     viewRenamePlan,
     viewRenameDrafts,
     routineRenamePlan,
@@ -7518,6 +7795,7 @@ function databaseDialogCapabilities() {
     showCreateDatabaseDialog,
     createDatabaseName,
     canSetCreateDatabaseCharset: routedCanSetCreateDatabaseCharset(canSetCreateDatabaseCharset.value, canSetCreateDatabaseLocale.value),
+    canSetCreatePostgresEncoding: canSetCreatePostgresEncoding.value,
     createDatabaseCharset,
     createDatabaseCharsetOptions,
     createDatabaseCharsetLoading,
@@ -7580,6 +7858,11 @@ function databaseSpecificDialogCapabilities() {
     cloneMongoCollectionError,
     cloneMongoCollectionLoading,
     confirmCloneMongoCollection,
+    showCreateMongoCollectionDialog,
+    createMongoCollectionName,
+    createMongoCollectionError,
+    createMongoCollectionLoading,
+    confirmCreateMongoCollection,
     showCreateMongoIndexDialog,
     showCreateMeilisearchIndexDialog,
     meilisearchCreateIndexUid,
@@ -7768,6 +8051,7 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 async function openSavedSqlHistoryFile(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -7857,7 +8141,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
       items.push({ sidebarActionId: "plDebug.recovery", label: t("plDebug.recovery.title"), action: () => openPlDebugRecovery(node.connectionId!), icon: RefreshCw });
     }
     items.push({ label: "", separator: true });
-    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push(connectionCopyNameMenuItem());
     const connectionUrlCopyMenu = connectionUrlCopyMenuItem();
     if (connectionUrlCopyMenu) items.push(connectionUrlCopyMenu);
     items.push({ label: "", separator: true });
@@ -8187,6 +8471,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (profileWorkspace?.entryScopes.includes("database")) {
       items.push({ label: t(profileWorkspace.menuLabelKey), action: openProfileDatabaseWorkspace, icon: GitBranch });
     }
+    if (canViewDatabaseDdl.value) {
+      items.push({ sidebarActionId: "contextMenu.viewDdl", label: t("contextMenu.viewDdl"), action: openDatabaseDdl, icon: FileCode });
+    }
     if (node.type === "database" && currentDatabaseType() !== "cloudflare-d1") {
       if (!isNodeDefaultDatabase.value) {
         items.push({ sidebarActionId: "contextMenu.setDefaultDatabase", label: t("contextMenu.setDefaultDatabase"), action: setNodeAsDefaultDatabase, icon: Database });
@@ -8278,6 +8565,12 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "damengDump.menuExport", label: t("damengDump.menuExport"), action: () => openDamengDump("export"), icon: Package });
       items.push({ sidebarActionId: "damengDump.menuImport", label: t("damengDump.menuImport"), action: () => openDamengDump("import"), icon: PackageOpen });
     }
+    // Oracle 数据泵经 agent 在服务器端执行（DBMS_DATAPUMP），
+    // 本机无需安装 Oracle 客户端；.dmp 落在所选 DIRECTORY 对象里。
+    if (currentDatabaseType() === "oracle") {
+      items.push({ sidebarActionId: "oracleDatapump.menuExport", label: t("oracleDatapump.menuExport"), action: () => openOracleDatapump("export"), icon: Package });
+      items.push({ sidebarActionId: "oracleDatapump.menuImport", label: t("oracleDatapump.menuImport"), action: () => openOracleDatapump("import"), icon: PackageOpen });
+    }
     if (canOpenDataDictionary.value) {
       items.push({ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: openDataDictionary, icon: FileText });
     }
@@ -8336,6 +8629,11 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       shortcut: shortcutPaste.value,
       disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy" || !savedSqlPasteTargetForNode(node),
     });
+    return true;
+  }
+
+  if (node.type === "oracle-db-links") {
+    items.push({ label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
     return true;
   }
 
@@ -8447,6 +8745,9 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
   if (node.type === "redis-db" || node.type === "mongo-db" || node.type === "vector-database") {
     items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+    if (canCreateMongoCollection.value) {
+      items.push({ label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
+    }
     if (canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
     if (node.type === "mongo-db" && canOpenObjectBrowser.value) {
       items.push({ label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
@@ -8541,6 +8842,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       children: [
         { label: "CSV", action: () => void exportMongoCollection("csv") },
         { label: "NDJSON", action: () => void exportMongoCollection("ndjson") },
+        { label: "JavaScript (mongosh)", action: () => void exportMongoCollection("js") },
         { label: "BSON dump", action: () => void exportMongoCollection("bson") },
         { label: "BSON dump (gzip)", action: () => void exportMongoCollection("bsonGzip") },
       ],
@@ -9024,6 +9326,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         variant: "destructive" as const,
       });
     }
+    appendPluginRoutineMenuItems(items, node);
     return true;
   }
 
@@ -9390,7 +9693,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
       action: togglePin,
       icon: Pin,
     });
-    if (hasTypeMenu.value) items.push({ label: "", separator: true });
+    if (hasTypeMenu.value || node.type === "saved-sql-root" || node.type === "oracle-db-links") items.push({ label: "", separator: true });
   }
   const factoryContext: SidebarMenuFactoryContext = {
     node,
@@ -9472,17 +9775,47 @@ function appendPluginTableMenuItems(items: ContextMenuItem[], node: TreeNode) {
   items.push({ label: "", separator: true }, ...tableItems);
 }
 
+/** Plugin-contributed native menu entries for canonical routine (procedure/function) nodes. */
+function appendPluginRoutineMenuItems(items: ContextMenuItem[], node: TreeNode) {
+  if (node.type !== "procedure" && node.type !== "function") return;
+  const pluginItems = sidebarPluginRegistry.value.listContextMenuItems("routine");
+  if (pluginItems.length === 0) return;
+
+  const dbType = databaseTypeForNode(node);
+  const routineItems: ContextMenuItem[] = [];
+  for (const { plugin, contribution } of pluginItems) {
+    if (contribution.dynamic) continue;
+    const invocation = buildPluginRoutineContextMenuInvocation(contribution.id, node, dbType);
+    if (!invocation) continue;
+    routineItems.push({
+      label: contribution.label,
+      icon: PlugZap,
+      action: () => activateSidebarPluginContextMenuItem(plugin.manifest.id, contribution, invocation),
+    });
+  }
+  if (routineItems.length === 0) return;
+  items.push({ label: "", separator: true }, ...routineItems);
+}
+
 /** Resolve opt-in contributions only for the row being opened. A failing plugin cannot hold the menu open. */
 function resolveContextMenu(node: TreeNode, staticItems: ContextMenuItem[]): Promise<ContextMenuItem[]> | ContextMenuItem[] {
-  if (node.type !== "connection" && node.type !== "table") return staticItems;
-  const entries = sidebarPluginRegistry.value.listContextMenuItems(node.type).filter(({ contribution }) => contribution.dynamic);
+  const menuTarget = node.type === "connection" ? "connection" : node.type === "table" ? "table" : node.type === "procedure" || node.type === "function" ? "routine" : null;
+  if (!menuTarget) return staticItems;
+  const entries = sidebarPluginRegistry.value.listContextMenuItems(menuTarget).filter(({ contribution }) => contribution.dynamic);
   if (entries.length === 0) return staticItems;
+  const connectionConfig = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
   const requests = entries.map(async ({ plugin, contribution }) => {
-    const invocation = node.type === "connection" ? (node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined) : undefined;
-    const target = node.type === "connection" ? (invocation ? buildPluginConnectionContextMenuInvocation(contribution.id, invocation) : null) : buildPluginTableContextMenuInvocation(contribution.id, node);
+    const target =
+      menuTarget === "connection"
+        ? connectionConfig
+          ? buildPluginConnectionContextMenuInvocation(contribution.id, connectionConfig)
+          : null
+        : menuTarget === "table"
+          ? buildPluginTableContextMenuInvocation(contribution.id, node)
+          : buildPluginRoutineContextMenuInvocation(contribution.id, node, databaseTypeForNode(node));
     if (!target) return [];
     try {
-      const ownerPluginId = node.type === "connection" && node.connectionId ? connectionStore.getConfig(node.connectionId)?.plugin_id : undefined;
+      const ownerPluginId = menuTarget === "connection" ? connectionConfig?.plugin_id : undefined;
       const response = await api.invokePlugin(
         plugin.manifest.id,
         `contextMenu/resolve/${contribution.id}`,
@@ -9640,17 +9973,10 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
-  if (tableClickNavigation && node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
-    if (!hasNodeDatabaseContext(node)) return;
-    const config = connectionStore.getConfig(node.connectionId);
-    const target = {
-      connectionId: node.connectionId,
-      database: node.database,
-      catalog: node.catalog,
-      schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
-      tableName: node.label,
-    };
-    const existing = queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+  const tableClickPolicy = tableClickNavigation && node.type === "table" ? sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) : "default";
+  if (tableClickPolicy === "locate-only") {
+    if (clickDetail > 1 || !hasNodeDatabaseContext(node)) return;
+    const existing = findExistingTableDataTab(node);
     supersedeSidebarDataNavigation(node.id);
     beginNavigationRequest();
     if (existing) queryStore.switchTab(existing.id);

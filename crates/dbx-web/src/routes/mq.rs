@@ -677,6 +677,26 @@ pub async fn get_topic_stats(
     Ok(Json(result))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicMessageCountsReq {
+    connection_id: String,
+    topic_names: Vec<String>,
+}
+
+pub async fn get_topic_message_counts(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<TopicMessageCountsReq>,
+) -> Result<Json<std::collections::HashMap<String, u64>>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let counts =
+        dbx_core::mq::service::mq_get_topic_message_counts_core(&state.app, &req.connection_id, req.topic_names)
+            .await
+            .map_err(AppError::from)?;
+    Ok(Json(counts))
+}
+
 pub async fn get_topic_internal_stats(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

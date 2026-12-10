@@ -29,7 +29,7 @@ const connection = {
   password: "",
 };
 
-function contextMenuPlugin(id: string, menu: "connection" | "table", label: string): InstalledPlugin {
+function contextMenuPlugin(id: string, menu: "connection" | "table" | "routine", label: string): InstalledPlugin {
   return {
     compatibility: { compatible: true },
     manifest: {
@@ -48,6 +48,17 @@ function connectionNode(): TreeNode {
 
 function tableNode(): TreeNode {
   return { id: "conn-1:app:users", label: "users", type: "table", connectionId: connection.id, database: "app", tableName: "users" };
+}
+
+function routineNode(type: "procedure" | "function" = "procedure"): TreeNode {
+  return {
+    id: `conn-1:app:${type}:calc_total`,
+    label: "calc_total(a INT)",
+    type,
+    connectionId: connection.id,
+    database: "app",
+    objectName: "calc_total",
+  };
 }
 
 const mountedApps: App<Element>[] = [];
@@ -297,5 +308,49 @@ describe("SidebarTreeRuntimeHost plugin context-menu refresh", () => {
     await flush();
 
     expect(listPlugins).toHaveBeenCalledTimes(callsAfterMount + 1);
+  });
+
+  it("renders static routine context-menu contributions on procedure and function nodes only", async () => {
+    listPlugins.mockResolvedValue([contextMenuPlugin("com.example.debugger", "routine", "Debug Routine")]);
+    const { host } = await mountHost();
+
+    expect(menuLabels(host.value.buildContextMenu(routineNode("procedure")))).toContain("Debug Routine");
+    expect(menuLabels(host.value.buildContextMenu(routineNode("function")))).toContain("Debug Routine");
+    expect(menuLabels(host.value.buildContextMenu(tableNode()))).not.toContain("Debug Routine");
+    expect(menuLabels(host.value.buildContextMenu(connectionNode()))).not.toContain("Debug Routine");
+  });
+
+  it("passes canonical routine context to dynamic menu resolvers", async () => {
+    listPlugins.mockResolvedValue([
+      {
+        compatibility: { compatible: true },
+        manifest: {
+          id: "com.example.debugger",
+          name: "Debugger",
+          version: "1.0.0",
+          drivers: [],
+          contributions: [{ type: "context-menu", id: "routine.actions", label: "Debug", menu: "routine", dynamic: true }],
+        },
+      },
+    ]);
+    invokePlugin.mockResolvedValue({ items: [{ label: "Debug in MySQL Debugger", action: { type: "invoke", id: "debug" } }] });
+    const { host } = await mountHost();
+    const items = await host.value.resolveContextMenu(routineNode("procedure"), host.value.buildContextMenu(routineNode("procedure")));
+    expect(menuLabels(items)).toContain("Debug in MySQL Debugger");
+    expect(invokePlugin).toHaveBeenCalledWith(
+      "com.example.debugger",
+      "contextMenu/resolve/routine.actions",
+      {
+        routine: {
+          connectionId: "conn-1",
+          database: "app",
+          routine: "calc_total",
+          routineType: "PROCEDURE",
+          dbType: "mysql",
+        },
+        locale: expect.any(String),
+      },
+      500,
+    );
   });
 });

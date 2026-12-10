@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sqlSemanticCompletionScope, sqlSemanticLocalColumnsByTable, sqlSemanticProjectionAliasColumns, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSource, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { SQL_SEMANTIC_BASELINE_FIXTURES, sqlFixtureCursor } from "@/lib/sql/semantic/fixtures";
-import { buildSqlSemanticModel, sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
+import { buildSqlSemanticModel, sqlSemanticHighlightSpans, sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
 
 describe("sqlSemanticModel baseline fixtures", () => {
   for (const fixture of SQL_SEMANTIC_BASELINE_FIXTURES) {
@@ -460,6 +460,233 @@ describe("sqlSemanticModel baseline fixtures", () => {
 
     expect(spans.map((span) => sql.slice(span.start, span.end))).toEqual(["#temp", "##global_temp", "#temp"]);
     expect(model.rowSources).toEqual(expect.arrayContaining([expect.objectContaining({ name: "#temp", kind: "table" })]));
+  });
+});
+
+describe("sqlSemanticHighlightSpans (#16599)", () => {
+  function highlightPairs(sql: string, options?: Parameters<typeof sqlSemanticHighlightSpans>[1]): Array<[string, string]> {
+    return sqlSemanticHighlightSpans(sql, options).map((span) => [span.kind, sql.slice(span.start, span.end)]);
+  }
+
+  it("separates schema qualifiers, table names, and table alias declarations/prefixes without coloring column names", () => {
+    const sql = "SELECT pga.aggkind, pga.aggfnoid AS fn_id FROM pg_catalog.pg_aggregate pga WHERE pga.aggkind = 'n' ORDER BY pga.aggfnoid;";
+    expect(highlightPairs(sql, { databaseType: "postgres" })).toEqual([
+      ["alias", "pga"],
+      ["alias", "pga"],
+      ["schema", "pg_catalog"],
+      ["table", "pg_aggregate"],
+      ["alias", "pga"],
+      ["alias", "pga"],
+      ["alias", "pga"],
+    ]);
+  });
+
+  it("handles 2-part and 3-part qualified tables including SQL Server omitted-schema double dot", () => {
+    const pgSql = "SELECT u.id FROM mydb.public.users AS u JOIN pg_catalog.pg_class c ON c.oid = u.id";
+    expect(highlightPairs(pgSql, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["schema", "mydb"],
+      ["schema", "public"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["schema", "pg_catalog"],
+      ["table", "pg_class"],
+      ["alias", "c"],
+      ["alias", "c"],
+      ["alias", "u"],
+    ]);
+
+    const mssql = "SELECT t.id FROM tempdb..#temp t";
+    expect(highlightPairs(mssql, { dialect: "sqlserver" })).toEqual([
+      ["alias", "t"],
+      ["schema", "tempdb"],
+      ["table", "#temp"],
+      ["alias", "t"],
+    ]);
+  });
+
+  it("handles quoted identifiers and dialect case sensitivity across Postgres, MySQL, SQL Server, and Oracle", () => {
+    const pgQuoted = 'SELECT "pga"."aggkind", "pga".* FROM "pg_catalog"."pg_aggregate" AS "pga"';
+    expect(highlightPairs(pgQuoted, { databaseType: "postgres" })).toEqual([
+      ["alias", '"pga"'],
+      ["alias", '"pga"'],
+      ["schema", '"pg_catalog"'],
+      ["table", '"pg_aggregate"'],
+      ["alias", '"pga"'],
+    ]);
+
+    const pgCaseMismatch = 'SELECT pga.aggkind FROM pg_catalog.pg_aggregate "PGA"';
+    expect(highlightPairs(pgCaseMismatch, { databaseType: "postgres" })).toEqual([
+      ["schema", "pg_catalog"],
+      ["table", "pg_aggregate"],
+      ["alias", '"PGA"'],
+    ]);
+
+    const mysqlQuoted = 'SELECT `u`.`id`, "u".id FROM `my_db`.`users` `U`';
+    expect(highlightPairs(mysqlQuoted, { databaseType: "mysql" })).toEqual([
+      ["alias", "`u`"],
+      ["schema", "`my_db`"],
+      ["table", "`users`"],
+      ["alias", "`U`"],
+    ]);
+
+    const mssqlQuoted = "SELECT [o].[total] FROM [dbo].[orders] [O]";
+    expect(highlightPairs(mssqlQuoted, { dialect: "sqlserver" })).toEqual([
+      ["alias", "[o]"],
+      ["schema", "[dbo]"],
+      ["table", "[orders]"],
+      ["alias", "[O]"],
+    ]);
+
+    const oracleCase = "SELECT U.ID FROM hr.employees u";
+    expect(highlightPairs(oracleCase, { databaseType: "oracle" })).toEqual([
+      ["alias", "U"],
+      ["schema", "hr"],
+      ["table", "employees"],
+      ["alias", "u"],
+    ]);
+  });
+
+  it("isolates aliases across statement boundaries, UNION branches, CTEs, and subqueries", () => {
+    const multiStatement = "SELECT u.id FROM public.users u;\nSELECT u.name, o.total FROM public.orders o;";
+    expect(highlightPairs(multiStatement, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["schema", "public"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["alias", "o"],
+      ["schema", "public"],
+      ["table", "orders"],
+      ["alias", "o"],
+    ]);
+
+    const unionQuery = "SELECT u.id FROM users u UNION ALL SELECT u.id FROM orders o";
+    expect(highlightPairs(unionQuery, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["table", "orders"],
+      ["alias", "o"],
+    ]);
+
+    const cteAndCorrelated = "WITH active AS (SELECT u.id FROM app.users u WHERE EXISTS (SELECT 1 FROM app.orders o WHERE o.user_id = u.id)) SELECT a.id FROM active a";
+    expect(highlightPairs(cteAndCorrelated, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["schema", "app"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["schema", "app"],
+      ["table", "orders"],
+      ["alias", "o"],
+      ["alias", "o"],
+      ["alias", "u"],
+      ["alias", "a"],
+      ["table", "active"],
+      ["alias", "a"],
+    ]);
+
+    const shadowed = "SELECT u.id FROM users u WHERE EXISTS (SELECT u.id FROM u)";
+    expect(highlightPairs(shadowed, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["table", "u"],
+    ]);
+  });
+
+  it("supports DML aliases in UPDATE, DELETE, MERGE, and PostgreSQL INSERT AS while skipping maintenance targets", () => {
+    const updateSql = "UPDATE app.orders o SET total = p.amount FROM app.payments p WHERE p.order_id = o.id;";
+    expect(highlightPairs(updateSql, { databaseType: "postgres" })).toEqual([
+      ["schema", "app"],
+      ["table", "orders"],
+      ["alias", "o"],
+      ["alias", "p"],
+      ["schema", "app"],
+      ["table", "payments"],
+      ["alias", "p"],
+      ["alias", "p"],
+      ["alias", "o"],
+    ]);
+
+    const mssqlUpdateAlias = "UPDATE u SET u.active = 1 FROM dbo.users u WHERE u.id = 1;";
+    expect(highlightPairs(mssqlUpdateAlias, { dialect: "sqlserver" })).toEqual([
+      ["table", "u"],
+      ["alias", "u"],
+      ["schema", "dbo"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["alias", "u"],
+    ]);
+
+    const deleteSql = "DELETE FROM app.orders o USING app.users u WHERE o.user_id = u.id;";
+    expect(highlightPairs(deleteSql, { databaseType: "postgres" })).toEqual([
+      ["schema", "app"],
+      ["table", "orders"],
+      ["alias", "o"],
+      ["schema", "app"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["alias", "o"],
+      ["alias", "u"],
+    ]);
+
+    const mergeSql = "MERGE INTO dw.target_table t USING staging.source_table s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.name = s.name;";
+    expect(highlightPairs(mergeSql, { dialect: "sqlserver" })).toEqual([
+      ["schema", "dw"],
+      ["table", "target_table"],
+      ["alias", "t"],
+      ["schema", "staging"],
+      ["table", "source_table"],
+      ["alias", "s"],
+      ["alias", "t"],
+      ["alias", "s"],
+      ["alias", "t"],
+      ["alias", "s"],
+    ]);
+
+    const insertAsSql = "INSERT INTO app.users AS u (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET name = u.name;";
+    expect(highlightPairs(insertAsSql, { databaseType: "postgres" })).toEqual([
+      ["schema", "app"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["alias", "u"],
+    ]);
+
+    const aseMaintenance = "UPDATE INDEX STATISTICS dbo.wfAdmin ix_name";
+    expect(highlightPairs(aseMaintenance, { dialect: "sqlserver" })).toEqual([
+      ["schema", "dbo"],
+      ["table", "wfAdmin"],
+    ]);
+  });
+
+  it("ignores strings, comments, MyBatis placeholders, unaliased table prefixes, index hints, and qualified function calls", () => {
+    const sql = ["SELECT u.id, pg_catalog.lower(u.name), 'u.ignored'", "FROM ONLY pg_catalog.users u -- FROM fake.tbl f", "WHERE u.code = #{u.code} AND u.tag = ${u.tag};", "SELECT users.id FROM public.users FORCE INDEX (idx_users);", "SELECT db.users.id FROM db.users;"].join("\n");
+
+    expect(highlightPairs(sql, { databaseType: "postgres" })).toEqual([
+      ["alias", "u"],
+      ["alias", "u"],
+      ["schema", "pg_catalog"],
+      ["table", "users"],
+      ["alias", "u"],
+      ["alias", "u"],
+      ["alias", "u"],
+      ["schema", "public"],
+      ["table", "users"],
+      ["schema", "db"],
+      ["table", "users"],
+    ]);
+  });
+
+  it("keeps schema and alias highlighting linear on a 24,000-line Oracle select list", () => {
+    const sql = `SELECT\n${Array.from({ length: 23_997 }, (_, index) => `  t.col_${index} AS alias_${index},`).join("\n")}\n  t.final_col\nFROM app.huge_table t`;
+    const startedAt = performance.now();
+    const spans = sqlSemanticHighlightSpans(sql, { databaseType: "oracle" });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(spans.filter((span) => span.kind === "schema").map((span) => sql.slice(span.start, span.end))).toEqual(["app"]);
+    expect(spans.filter((span) => span.kind === "table").map((span) => sql.slice(span.start, span.end))).toEqual(["huge_table"]);
+    expect(spans.filter((span) => span.kind === "alias")).toHaveLength(23_999);
+    expect(elapsedMs).toBeLessThan(2_000);
   });
 });
 

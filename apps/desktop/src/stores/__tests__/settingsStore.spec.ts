@@ -348,6 +348,8 @@ describe("normalizeEditorSettings", () => {
   it("preserves optional UI colors in customThemes and customThemeColors", () => {
     const customColors: CustomThemeColors = {
       ...DEFAULT_CUSTOM_THEME_COLORS,
+      schema: "#89b4fa",
+      alias: "#f5c2e7",
       background: "#101010",
       foreground: "#f0f0f0",
       activeLine: "#202020",
@@ -368,12 +370,18 @@ describe("normalizeEditorSettings", () => {
         },
       ],
     });
+    expect(DEFAULT_CUSTOM_THEME_COLORS.schema).toBeUndefined();
+    expect(DEFAULT_CUSTOM_THEME_COLORS.alias).toBeUndefined();
+    expect(normalized.customThemeColors.schema).toBe("#89b4fa");
+    expect(normalized.customThemeColors.alias).toBe("#f5c2e7");
     expect(normalized.customThemeColors.activeLine).toBe("#202020");
     expect(normalized.customThemeColors.selection).toBe("#303030");
     expect(normalized.customThemeColors.cursor).toBe("#ff00ff");
     expect(normalized.customThemeColors.gutterBackground).toBe("#151515");
     expect(normalized.customThemeColors.lineNumber).toBe("#666666");
     expect(normalized.customThemeColors.matchingBracket).toBe("#444444");
+    expect(normalized.customThemes[0].colors.schema).toBe("#89b4fa");
+    expect(normalized.customThemes[0].colors.alias).toBe("#f5c2e7");
     expect(normalized.customThemes[0].colors.activeLine).toBe("#202020");
     expect(normalized.customThemes[0].colors.gutterBackground).toBe("#151515");
   });

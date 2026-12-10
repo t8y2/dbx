@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.78"
+version = "0.6.79"
 dependencies = [
  "anyhow",
  "axum",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.150"
+version = "0.4.151"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2277,6 +2277,7 @@ dependencies = [
  "arc-swap",
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -2306,6 +2307,7 @@ dependencies = [
  "minijinja",
  "mongodb",
  "mysql_async",
+ "mysql_common",
  "nix 0.31.3",
  "notify",
  "percent-encoding",
@@ -2477,6 +2479,7 @@ dependencies = [
 name = "dbx-driver-sqlserver"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dbx-driver-support",
  "dbx-sql-core",
@@ -2484,8 +2487,11 @@ dependencies = [
  "dbx-types",
  "futures",
  "log",
+ "open",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlparser",
  "tiberius",
  "tokio",
@@ -2580,6 +2586,7 @@ dependencies = [
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -2601,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.150"
+version = "0.4.151"
 dependencies = [
  "async-trait",
  "axum",
@@ -2788,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.78"
+version = "0.6.79"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",

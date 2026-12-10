@@ -4732,6 +4732,9 @@ export default withEnglishFallback({
     partnerProviders: "ผู้สนับสนุนระดับพรีเมียม",
     hualongSponsored: "เครดิตฟรี $2",
     hualongDescription: "🐉 บริการ Model Relay จากแหล่งทางการสำหรับนักพัฒนาที่ใช้งาน AI จำนวนมาก! Codex และ Claude Series ของแท้ 100% พร้อมการเรียกเก็บเงินระดับ Token ที่ตรวจสอบได้ สัญญาองค์กร และใบแจ้งหนี้\n🎉สมัครด้วย Promo Code DBX&HUALONG รับเครดิตฟรี $2!",
+    apinebulaSponsored: "ส่วนลดเติมเงิน 10%",
+    apinebulaDescription:
+      "APINebula คือแพลตฟอร์มรวม AI ระดับองค์กรจาก Galaxy Recording Bureau ให้เข้าถึง Claude, GPT, Gemini และโมเดลเต็มประสิทธิภาพอื่น ๆ ผ่าน API เดียว เสถียรและคุ้มค่า ราคาเริ่มต้นเพียง 60% ของราคาปกติ รองรับการใช้งานพร้อมกันสูง สัญญาอย่างเป็นทางการ การชำระเงินแบบองค์กร และใบกำกับภาษี\n🎁 สมัครผ่านลิงก์นี้และกรอกโค้ดโปรโมชั่น DBX ตอนเติมเงินรับส่วนลด 10%",
     x6aiSponsored: "คูปองลด 20%",
     x6aiDescription:
       'x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10% ส่งข้อความส่วนตัวถึงฝ่ายบริการลูกค้าว่า "dbx" เพื่อรับ $1',
@@ -13146,6 +13149,7 @@ export default withEnglishFallback({
     mcpToolGetRoutineSource: "ต้นฉบับ Routine",
     mcpToolGetSchemaContext: "บริบท Schema",
     mcpToolSearchSchema: "ค้นหาข้อมูลเมตาของสคีมา",
+    mcpToolExplainQuery: "ดูแผนการทำงานของคิวรี SQL",
     mcpToolExecuteQuery: "เรียกใช้คำสั่ง SQL / Mongo",
     mcpToolExecuteBatch: "เรียกใช้ SQL Batch",
     mcpToolOpenSession: "เปิดเซสชัน Query",

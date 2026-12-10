@@ -569,6 +569,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
         }
     }
 

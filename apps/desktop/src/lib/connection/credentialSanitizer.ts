@@ -22,6 +22,7 @@ export function stripInvisibleCharactersFromLayer(layer: TransportLayerConfig): 
   if (layer.type === "ssh") {
     layer.user = stripInvisibleCharacters(layer.user) ?? layer.user;
     layer.password = stripInvisibleCharacters(layer.password);
+    layer.private_key = stripInvisibleCharacters(layer.private_key);
     layer.key_passphrase = stripInvisibleCharacters(layer.key_passphrase);
   } else if (layer.type === "proxy") {
     layer.username = stripInvisibleCharacters(layer.username) ?? layer.username;

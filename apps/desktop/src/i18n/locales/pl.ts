@@ -3360,6 +3360,12 @@ export default withEnglishFallback({
     statementsCount: "Zakończono pomyślnie: {done}; niepowodzenia: {failed}",
     elapsed: "Czas wykonania: {duration}",
     showFailureDetails: "Szczegóły błędów ({count})",
+    failureLog: {
+      exportSql: "Eksportuj SQL",
+      exportSelectedSql: "Eksportuj zaznaczony SQL",
+      exportSqlHint: "Wyeksportuj nieudane instrukcje do pliku .sql z przyczyną błędu w komentarzu nad każdą instrukcją",
+      exportSelectedSqlTooLarge: "Zaznaczone błędy są zbyt duże; użyj opcji Eksportuj SQL, aby pobrać cały plik",
+    },
     hideFailureDetails: "Ukryj szczegóły błędu",
     failureDetailTruncated: "Szczegóły błędu zostały skrócone",
     failureDetailsOmitted: "Nie pokazano {count} dodatkowych szczegółów błędów",

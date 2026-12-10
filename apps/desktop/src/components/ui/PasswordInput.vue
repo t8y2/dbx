@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Eye, EyeOff } from "@lucide/vue";
 import { Input } from "@/components/ui/input";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { revealSavedPassword } from "@/lib/backend/http";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 
@@ -36,22 +37,33 @@ const inputValue = computed({
 });
 const visible = ref(false);
 const revealing = ref(false);
+const confirmReveal = ref(false);
 const { t } = useI18n();
 const showToggle = computed(() => props.showToggle && passwordViewerEnabled.value);
 const toggleLabel = computed(() => (visible.value ? props.hideLabel || t("common.hidePassword") : props.showLabel || t("common.showPassword")));
 
-watch([model, showToggle], () => {
-  revealedPassword.value = "";
-  visible.value = false;
-}, { flush: "sync" });
+watch(
+  [model, showToggle],
+  () => {
+    revealedPassword.value = "";
+    visible.value = false;
+  },
+  { flush: "sync" },
+);
 
-async function toggleVisibility() {
+function toggleVisibility() {
   const reference = model.value;
   if (visible.value || !isSavedCredential(reference)) {
     visible.value = !visible.value;
     revealedPassword.value = "";
     return;
   }
+  confirmReveal.value = true;
+}
+
+async function revealPassword() {
+  const reference = model.value;
+  if (!showToggle.value || disabledForReveal() || !isSavedCredential(reference)) return;
   revealing.value = true;
   try {
     const password = await revealSavedPassword(reference);
@@ -65,11 +77,24 @@ async function toggleVisibility() {
     revealing.value = false;
   }
 }
+
+function disabledForReveal() {
+  return props.disabled || revealing.value;
+}
 </script>
 
 <template>
   <div :class="props.class" class="relative">
-    <Input v-model="inputValue" data-password-input :type="visible && showToggle ? 'text' : 'password'" :placeholder="savedCredential ? '••••••••' : placeholder" :disabled="disabled" :readonly="savedCredential && visible" :class="[props.inputClass, showToggle ? 'pr-8' : undefined]" v-bind="$attrs" />
+    <Input
+      v-model="inputValue"
+      data-password-input
+      :type="visible && showToggle ? 'text' : 'password'"
+      :placeholder="savedCredential ? '••••••••' : placeholder"
+      :disabled="disabled"
+      :readonly="savedCredential && visible"
+      :class="[props.inputClass, showToggle ? 'pr-8' : undefined]"
+      v-bind="$attrs"
+    />
     <button
       v-if="showToggle"
       type="button"
@@ -84,6 +109,7 @@ async function toggleVisibility() {
       <EyeOff v-else class="size-3.5" />
     </button>
   </div>
+  <DangerConfirmDialog v-if="confirmReveal" v-model:open="confirmReveal" :title="t('common.showPassword')" :confirm-label="t('common.showPassword')" @confirm="revealPassword" />
 </template>
 
 <style scoped>

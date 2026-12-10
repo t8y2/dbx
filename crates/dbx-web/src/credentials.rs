@@ -381,7 +381,7 @@ impl WebState {
     }
 
     pub fn ensure_secret_export_allowed(&self, include_secrets: bool) -> Result<(), AppError> {
-        if include_secrets && !self.password_viewer_enabled {
+        if include_secrets && (!self.password_viewer_enabled || self.demo_mode) {
             return Err(AppError::forbidden("Credential export is disabled by DBX_DISABLE_PASSWORD_VIEWER"));
         }
         Ok(())
@@ -604,9 +604,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(viewed[0].jdbc_dialect, Some(dbx_core::models::connection::JdbcDialectHint::OceanbaseOracle));
-        assert_eq!(viewed[0].config.connection_string.as_deref(), original.connection_string.as_deref());
-        assert_eq!(viewed[0].config.password, original.password);
+        assert_ne!(viewed[0].config.connection_string.as_deref(), original.connection_string.as_deref());
+        let credential = &viewed[0].config.password;
+        assert!(credential.starts_with(REFERENCE_PREFIX));
+        assert_eq!(
+            state.reveal_saved_password(credential).await.unwrap(),
+            base64::engine::general_purpose::STANDARD.encode(&original.password)
+        );
+        Arc::get_mut(&mut state).unwrap().demo_mode = true;
+        assert!(state.reveal_saved_password(credential).await.is_err());
+        assert!(state.ensure_secret_export_allowed(true).is_err());
+        assert!(state.ensure_secret_export_allowed(false).is_ok());
+        Arc::get_mut(&mut state).unwrap().demo_mode = false;
         Arc::get_mut(&mut state).unwrap().password_viewer_enabled = false;
+        assert!(state.reveal_saved_password(credential).await.is_err());
 
         let Json(mut listed) = connection::load_connections(
             State(state.clone()),
@@ -769,7 +780,8 @@ mod tests {
 
     #[tokio::test]
     async fn shared_tunnel_profiles_hide_and_preserve_passwords() {
-        let (state, _dir) = web_state().await;
+        let (mut state, _dir) = web_state().await;
+        Arc::get_mut(&mut state).unwrap().password_viewer_enabled = true;
         let profile = config().transport_layers.remove(0);
         state.app.storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
         let Json(profiles) = crate::routes::tunnel_profiles::load_tunnel_profiles(State(state.clone())).await.unwrap();

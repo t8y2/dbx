@@ -3137,9 +3137,17 @@ function copyConnectionUrlFormat(config: ConnectionConfig, format: ConnectionUrl
 }
 
 async function performConnectionUrlCopy(config: ConnectionConfig, format: ConnectionUrlCopyFormat, databaseOverride?: string) {
-  const text = buildConnectionUrlCopy(config, format, { database: databaseOverride });
-  if (!text) return;
   try {
+    if (CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS.has(format)) {
+      if (!passwordViewerEnabled.value) return;
+      const { isSavedCredential } = await import("@/lib/security/passwordViewer");
+      if (isSavedCredential(config.password)) {
+        const { revealSavedPassword } = await import("@/lib/backend/http");
+        config = { ...config, password: await revealSavedPassword(config.password) };
+      }
+    }
+    const text = buildConnectionUrlCopy(config, format, { database: databaseOverride });
+    if (!text) return;
     await copyToClipboard(text);
     toast(t("connection.copied"), 2000);
   } catch (e: any) {

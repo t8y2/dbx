@@ -135,6 +135,10 @@ import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisibl
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
+import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
+import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
+import { revealSavedPassword } from "@/lib/backend/http";
 import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
@@ -4980,6 +4984,18 @@ function ensureConnectionHostResolvedFromUrl(): boolean {
   if (hasPendingConnectionUrlInput() && !applyConnectionUrlToForm(connectionUrlInput.value.trim())) return false;
   if (form.value.db_type === "meilisearch" && hasPendingMeilisearchHostInput()) return applyMeilisearchHostInput();
   return true;
+}
+
+const confirmCopyPasswordUrl = ref(false);
+const canCopyPasswordUrl = computed(() => passwordViewerEnabled.value && connectionUrlCopyFormats(form.value).includes("urlWithPassword"));
+
+async function copyPasswordUrl() {
+  if (!canCopyPasswordUrl.value) return;
+  const config = { ...form.value };
+  if (isSavedCredential(config.connection_string)) return;
+  if (isSavedCredential(config.password)) config.password = await revealSavedPassword(config.password);
+  const url = buildConnectionUrlCopy(config, "urlWithPassword");
+  if (url) await copyToClipboard(url);
 }
 
 function formValueForSubmit(): Omit<ConnectionConfig, "id"> {
@@ -11526,6 +11542,10 @@ function openExternalUrl(url: string) {
         </div>
 
         <DialogFooter class="connection-dialog-footer flex min-w-0 shrink-0 items-center gap-2 sm:flex-nowrap">
+          <Button v-if="canCopyPasswordUrl" variant="outline" @click="confirmCopyPasswordUrl = true">
+            {{ t("contextMenu.copyConnectionUrlWithPassword") }}
+          </Button>
+          <DangerConfirmDialog v-if="confirmCopyPasswordUrl" v-model:open="confirmCopyPasswordUrl" :title="t('contextMenu.copyPasswordConfirmTitle')" :message="t('contextMenu.copyPasswordConfirmMessage')" :confirm-label="t('contextMenu.copyPasswordConfirmAction')" @confirm="copyPasswordUrl" />
           <div class="connection-dialog-test-status mr-auto flex min-w-0 flex-1 basis-0 items-center gap-2 overflow-hidden">
             <Button v-if="!editingId" variant="outline" class="shrink-0" :disabled="isSaving || isTestingSshTunnel" @click="backToDatabasePicker">
               <ArrowLeft class="h-4 w-4" />

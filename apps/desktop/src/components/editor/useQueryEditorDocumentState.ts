@@ -457,5 +457,21 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     window.removeEventListener(BEFORE_TAB_SWITCH_EVENT, captureEditorStateBeforeTabSwitch);
   }
 
-  return { normalizedEditorSelection, restoreEditorSelection, performEditorReveal, restoreEditorFocus, scheduleEditorViewportEmit, restoreEditorViewport, cancelEditorViewportRestore, recordSelection, commitSelection, recordBookmarks, restoreBookmarks, flushBeforeDeactivation, attach, dispose };
+  return {
+    isSyncingDocument: () => changingDocument,
+    normalizedEditorSelection,
+    restoreEditorSelection,
+    performEditorReveal,
+    restoreEditorFocus,
+    scheduleEditorViewportEmit,
+    restoreEditorViewport,
+    cancelEditorViewportRestore,
+    recordSelection,
+    commitSelection,
+    recordBookmarks,
+    restoreBookmarks,
+    flushBeforeDeactivation,
+    attach,
+    dispose,
+  };
 }

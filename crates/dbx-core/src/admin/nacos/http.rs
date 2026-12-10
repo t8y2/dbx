@@ -194,6 +194,19 @@ impl NacosOpenApiAdmin {
         if cfg.tls_skip_verify {
             builder = builder.danger_accept_invalid_certs(true);
         }
+        if let Some(over) = cfg.connect_override.as_ref() {
+            // Keep the logical host in the URL (SNI, certificate, Host header) and only
+            // redirect the TCP connection to the forwarded local endpoint.
+            let original_host = reqwest::Url::parse(&cfg.server_addr)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .ok_or("Nacos server address has no host")?;
+            let ip = over
+                .host
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
+            builder = builder.resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
+        }
         let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
         let detected_major_version = AtomicU8::new(match cfg.version_mode {

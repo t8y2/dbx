@@ -5919,7 +5919,7 @@ impl AppState {
         }
 
         let (host, port) = self.connection_host_port(connection_id, config).await?;
-        let nacos_config = nacos_config.with_server_endpoint(&host, port)?;
+        let nacos_config = nacos_config.with_forwarded_endpoint(&host, port)?;
         let transport_layers = self.resolved_transport_layers(config).await?;
         if transport_layers.is_empty() {
             return Ok(nacos_config);

@@ -132,7 +132,7 @@ const props = defineProps<{
   connectionId: string;
   db: number;
   blockDangerousRedisCommands: boolean;
-  /** Tab id; search conditions are cached per tab and restored on remount. */
+  /** Tab id; search conditions and open key details are restored on remount. */
   stateKey?: string;
 }>();
 
@@ -190,8 +190,10 @@ const searchHistorySelectedIndex = ref(-1);
 const searchHistoryListboxId = `redis-key-search-history-${uuid()}`;
 let keyTemplateBlurTimer: ReturnType<typeof setTimeout> | null = null;
 const selectedKeyRaw = ref<string | null>(null);
-const keyDetailTabs = shallowRef<RedisKeyInfo[]>([]);
-const activeKeyDetailTab = ref<string | null>(null);
+const cachedKeyDetails = restoredRedisKeyBrowserState?.keyDetails;
+const restoredKeyDetails = cachedKeyDetails?.connectionId === props.connectionId && cachedKeyDetails.db === props.db ? cachedKeyDetails : undefined;
+const keyDetailTabs = shallowRef<readonly RedisKeyInfo[]>(restoredKeyDetails?.tabs ?? []);
+const activeKeyDetailTab = ref<string | null>(restoredKeyDetails?.activeKeyRaw ?? null);
 const hasMore = ref(false);
 const scanCursor = ref(0);
 const expandedGroupIds = ref<Set<string>>(new Set());
@@ -429,10 +431,20 @@ function persistRedisKeyBrowserState() {
     fuzzyKeySearch: fuzzyKeySearch.value,
     noExpiryOnly: noExpiryOnly.value,
     ...(hasKeyTypeFilter.value ? { keyTypeFilter: keyTypeFilter.value } : {}),
+    ...(keyDetailTabs.value.length
+      ? {
+          keyDetails: {
+            connectionId: props.connectionId,
+            db: props.db,
+            tabs: keyDetailTabs.value.map(({ key_raw, key_display }) => ({ key_raw, key_display })),
+            activeKeyRaw: activeKeyDetailTab.value,
+          },
+        }
+      : {}),
   });
 }
 
-watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter], persistRedisKeyBrowserState, { immediate: true });
+watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter, keyDetailTabs, activeKeyDetailTab], persistRedisKeyBrowserState, { immediate: true });
 const fetchAllFilteredKeyCount = ref<number | null>(null);
 const hasKeyMetadataFilter = computed(() => noExpiryOnly.value || hasKeyTypeFilter.value);
 // 过滤后的平铺 key 列表：未开启过滤时与 flatKeys 完全一致，避免额外开销

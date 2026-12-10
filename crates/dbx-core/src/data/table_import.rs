@@ -1222,9 +1222,10 @@ fn auto_detect_text_encoding_from_file_with_progress(
     }
 
     file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
-    // Validate both candidates incrementally so auto-detection does not load the file into memory.
+    // Validate every candidate incrementally so auto-detection does not load the file into memory.
     let mut utf8 = EncodingValidationState::new(encoding_rs::UTF_8);
     let mut gbk = EncodingValidationState::new(encoding_rs::GBK);
+    let mut windows1252 = EncodingValidationState::new(encoding_rs::WINDOWS_1252);
     let mut bytes_read = 0u64;
     let mut input = [0u8; IMPORT_ENCODING_READ_CHUNK_BYTES];
     loop {
@@ -1232,10 +1233,12 @@ fn auto_detect_text_encoding_from_file_with_progress(
         if read == 0 {
             utf8.push(&[], true);
             gbk.push(&[], true);
+            windows1252.push(&[], true);
             break;
         }
         utf8.push(&input[..read], false);
         gbk.push(&input[..read], false);
+        windows1252.push(&input[..read], false);
         bytes_read = bytes_read.saturating_add(read as u64);
         on_progress(bytes_read);
     }
@@ -1245,7 +1248,10 @@ fn auto_detect_text_encoding_from_file_with_progress(
     if gbk.valid {
         return Ok((TableImportTextEncoding::Gbk, 0));
     }
-    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string())
+    if windows1252.valid {
+        return Ok((TableImportTextEncoding::Windows1252, 0));
+    }
+    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string())
 }
 
 pub(crate) fn resolve_text_encoding_from_file_with_progress(
@@ -11290,6 +11296,30 @@ second</t></si>
             .unwrap();
 
         assert_eq!(encoding, TableImportTextEncoding::Gbk);
+        assert_eq!(bom_len, 0);
+        assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
+        assert!(progress.windows(2).all(|window| window[0] <= window[1]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn file_encoding_detection_falls_back_to_windows_1252() {
+        // "Å" before the newline is invalid UTF-8 and invalid GBK (lead byte
+        // followed by 0x0A), so the streaming scan falls through to
+        // Windows-1252; "Ålesund" alone would decode as a legal GBK pair.
+        let (bytes, _, had_errors) = encoding_rs::WINDOWS_1252.encode("id,city\n1,Å\n2,Ålesund\n");
+        assert!(!had_errors);
+        let path = std::env::temp_dir().join(format!("dbx-table-import-encoding-1252-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, bytes.as_ref()).unwrap();
+        let mut progress = Vec::new();
+
+        let (encoding, bom_len) =
+            auto_detect_text_encoding_from_file_with_progress(&path.to_string_lossy(), |bytes_read| {
+                progress.push(bytes_read)
+            })
+            .unwrap();
+
+        assert_eq!(encoding, TableImportTextEncoding::Windows1252);
         assert_eq!(bom_len, 0);
         assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
         assert!(progress.windows(2).all(|window| window[0] <= window[1]));

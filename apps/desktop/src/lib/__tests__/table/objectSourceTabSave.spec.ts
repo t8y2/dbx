@@ -146,6 +146,10 @@ describe("App object source tab Save handler", () => {
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
     expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
+    // The DDL ran, so the operator is told the source was committed — not that the
+    // save failed, which would suggest the database still holds the old body.
+    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("objects.sourceSaveCommitted:"), 5000);
+    expect(draft.toast).not.toHaveBeenCalledWith(expect.stringContaining("objects.sourceSaveFailed:"), 5000);
   });
 
   it("does not attach compiler locations to source edited after the save started", async () => {

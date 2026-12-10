@@ -110,7 +110,7 @@ export async function runOracleCompileAction(input: OracleCompileActionInput): P
   if (executed === undefined) return { status: "blocked", sql, stage: "compile" };
 
   const owner = input.owner ?? input.schema ?? undefined;
-  const errorsSql = buildOracleCompileErrorsSql({ schema: owner, name: input.name });
+  const errorsSql = buildOracleCompileErrorsSql({ schema: owner, name: input.name, objectType: input.objectType });
   // A blank name cannot reach here (the compile builder already rejected it), so
   // this is only defensive: without a read-back there is nothing to check, and the
   // compile's own answer is all the caller gets.

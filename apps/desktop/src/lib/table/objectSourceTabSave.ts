@@ -6,7 +6,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
 import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
-import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
+import { OracleRoutineWriteError, oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
@@ -89,7 +89,9 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
-    toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);
+    // The DDL is already committed when Oracle reported the readback failure, so
+    // "failed to save" would be a lie about what the database now holds.
+    toast(t(oracleRoutineWriteWasCommitted(error) ? "objects.sourceSaveCommitted" : "objects.sourceSaveFailed", { message: message || String(error) }), 5000);
     return false;
   } finally {
     queryStore.setObjectSourceSaveStage(tab.id, undefined);

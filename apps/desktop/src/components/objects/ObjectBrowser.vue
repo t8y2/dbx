@@ -223,6 +223,8 @@ import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/dd
 import { isCancelSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
+import { oracleCompileTarget } from "@/lib/database/oracleCompileSql";
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tablePageRowAnchorKey } from "@/lib/table/tableTree";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
@@ -615,6 +617,26 @@ function oracleObjectCompileMenuItem(row: ObjectBrowserRow): ContextMenuItem[] {
         invalidCompileFocus.value = focus;
         setOracleInvalidObjectsOpen(true);
       },
+    },
+  ];
+}
+
+/**
+ * 「重新编译」：直接执行 `ALTER … COMPILE` 并读回 ALL_ERRORS，不经过批量修复对话框。
+ *
+ * 与上面的「编译」不同，它不要求对象已经是 INVALID——重编译在对象有效时同样有意义
+ * （例如依赖恢复后确认它能通过）。
+ */
+function oracleDirectCompileMenuItem(row: ObjectBrowserRow): ContextMenuItem[] {
+  const databaseType = effectiveDatabaseType.value;
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return [];
+  if (!oracleCompileTarget(row.type)) return [];
+  if (!(row.schema || selectedSchema.value)) return [];
+  return [
+    {
+      label: t("contextMenu.recompileObject"),
+      icon: Wrench,
+      action: () => void compileOracleObject(row),
     },
   ];
 }
@@ -5498,6 +5520,57 @@ async function compileXuguObject(row: ObjectBrowserRow) {
   }
 }
 
+/**
+ * Oracle answers `ALTER … COMPILE` with success even when the object stays
+ * INVALID, so the action reads ALL_ERRORS back before reporting anything.
+ */
+async function compileOracleObject(row: ObjectBrowserRow) {
+  browserTriggerFeedback.value = undefined;
+  const owner = row.schema || selectedSchema.value || props.database;
+  const outcome = await runOracleCompileAction({
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: owner,
+    owner,
+    name: row.name,
+    // 树里的类型是 PACKAGE_BODY 这种下划线写法，编译构造器认的就是它。
+    objectType: row.type,
+    runQuery: async ({ sql, schema, stage }) => {
+      if (stage === "errors") return api.executeQuery(props.connection.id, props.database, sql, schema ?? undefined);
+      return executeObjectBrowserSqlWithProductionGuard(sql, () => api.executeQuery(props.connection.id, props.database, sql, schema ?? undefined));
+    },
+  });
+
+  switch (outcome.status) {
+    case "unsupported":
+    case "blocked":
+      return;
+    case "failed":
+      toast(t("contextMenu.tableOperationFailed", { message: outcome.message }), 5000);
+      return;
+    case "success":
+      toast(t("contextMenu.compileObjectSuccess", { name: row.name }));
+      clearCompileErrorsForObject(row.name, owner);
+      break;
+    case "invalid":
+      compileErrorTitle.value = t("contextMenu.compileObjectFailedTitle");
+      compileErrorMessage.value = t("contextMenu.compileObjectFailedMessage", { name: row.name, message: outcome.message });
+      showCompileErrorDialog.value = true;
+      break;
+  }
+  await reload();
+  await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, owner);
+}
+
+/** Drops the diagnostics an open source tab still shows for a just-recompiled object. */
+function clearCompileErrorsForObject(name: string, owner: string) {
+  for (const tab of queryStore.tabs) {
+    if (tab.objectSource?.name !== name) continue;
+    if ((tab.objectSource.schema || tab.schema || tab.database) !== owner) continue;
+    queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+  }
+}
+
 async function refreshAfterInvalidObjectCompile(scope: OracleInvalidObjectCompileScope) {
   await completeOracleInvalidObjectCompile(
     scope,
@@ -7046,6 +7119,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.editView", label: t("contextMenu.editView"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...oracleObjectCompileMenuItem(item),
+    ...oracleDirectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "dameng" && item.type === "VIEW" && buildDamengCompileViewSql({ schema: item.schema || selectedSchema.value, name: item.name })
       ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench, disabled: compilingDamengViews.value }]
       : []),
@@ -7080,6 +7154,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   return [
     ...oracleObjectCompileMenuItem(item),
+    ...oracleDirectCompileMenuItem(item),
     ...(supportsPlDebugRoutine(effectiveDatabaseType.value)
       ? [
           {
@@ -7143,6 +7218,7 @@ function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   return [
     ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
+    ...oracleDirectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
@@ -7162,6 +7238,7 @@ function getTypeMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   if (supportsOracleFamilyTypeManagement(effectiveDatabaseType.value)) {
     items.push({ label: t("contextMenu.editObject"), action: () => openSourceTab(item), icon: PencilLine });
     items.push({ label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" });
+    items.push(...oracleDirectCompileMenuItem(item));
   }
   if (capabilities.details && item.type === "TYPE") {
     items.push({ label: t("contextMenu.viewDetails"), action: () => void openTypeInfo(item), icon: Info });

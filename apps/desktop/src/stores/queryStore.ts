@@ -192,6 +192,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { loadEditableObjectSourceForEditor, oracleTriggerErrorEditorOffset } from "@/lib/table/objectSourceLoad";
 import { assertSourceIdentity, captureSourceIdentity, renewSourceIdentity, type SourceIdentitySnapshot } from "@/lib/table/objectSourceIdentity";
 import { buildEditableObjectSource, prepareRoutineSourceRun, supportsRoutineSourceReplaceOnRun } from "@/lib/table/objectSourceEditor";
+import { loadOracleObjectCompileErrors, supportsOracleCompileErrors } from "@/lib/table/oracleObjectCompileErrors";
 import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { readOracleTriggerSource, prepareOracleTriggerPlan, type OracleTriggerSnapshot, type OracleTriggerExecutionResult, type OracleTriggerAction } from "@/lib/database/oracleTriggerPlan";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
@@ -4047,6 +4048,7 @@ export const useQueryStore = defineStore("query", () => {
           markTabClean(existing);
         }
         revealPendingPackageMember(existing.id);
+        void loadStoredOracleCompileErrors(existing, loaded.databaseType, loaded.schema || loaded.database, loaded.request.name, loaded.resolvedType);
         return;
       }
       updateSql(id, loaded.editableSource);
@@ -4064,6 +4066,27 @@ export const useQueryStore = defineStore("query", () => {
     } else markTabClean(tab);
     clearObjectSourceLoad(tab);
     revealPendingPackageMember(id);
+    void loadStoredOracleCompileErrors(tab, loaded.databaseType, loaded.schema || loaded.database, loaded.request.name, loaded.resolvedType);
+  }
+
+  /**
+   * 对象在别的客户端/上一次会话里编译失败时，Oracle 会把诊断留在 ALL_ERRORS 里，
+   * 但只有本客户端保存时才会读回它们。打开源码时补读一次，让「对象是 INVALID」
+   * 这件事在编辑器里可见，而不是等着用户去猜为什么它不工作。
+   */
+  async function loadStoredOracleCompileErrors(tab: QueryTab, databaseType: DatabaseType, schema: string, name: string, objectType: ObjectSourceKind) {
+    if (!supportsOracleCompileErrors(databaseType) || !tab.objectSource || !tab.connectionId) return;
+    const { connectionId, database } = tab;
+    try {
+      const messages = await loadOracleObjectCompileErrors({ connectionId, database, schema, name, objectType });
+      if (messages.length === 0) return;
+      const current = tabs.value.find((candidate) => candidate.id === tab.id);
+      // 期间保存过（或已经关掉/换了对象）：那份诊断比这里读到的更新，别覆盖。
+      if (!current?.objectSource || current.objectSource.name !== name || current.objectSourceCompileErrors) return;
+      setObjectSourceCompileErrors(tab.id, { name, objectType, messages });
+    } catch {
+      /* 字典读不到错误不该挡住源码本身 */
+    }
   }
 
   /**

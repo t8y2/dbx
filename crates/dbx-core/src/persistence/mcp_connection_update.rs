@@ -100,11 +100,28 @@ enum NormalizedCredentialTarget {
     Host { host: String, port: Option<u16>, db_type: Option<DatabaseType> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpCredentialAccessDecision {
+    Allowed,
+    HiddenOrDenied,
+    ReadOnly,
+}
+
 fn validate_and_normalize_update(
     update: &McpConnectionCredentialUpdate,
 ) -> Result<(NormalizedCredentialTarget, Option<String>, Option<String>), String> {
     if update.username.is_none() && update.password.is_none() {
         return Err("INVALID_ARGUMENTS: at least one of username or password must be provided".to_string());
+    }
+    if update.username.as_deref().is_some_and(|value| value.trim().is_empty()) {
+        return Err(
+            "INVALID_ARGUMENTS: username must not be empty; omit username to preserve the existing value".to_string()
+        );
+    }
+    if update.password.as_deref().is_some_and(str::is_empty) {
+        return Err(
+            "INVALID_ARGUMENTS: password must not be empty; omit password to preserve the existing value".to_string()
+        );
     }
     let target = match &update.target {
         McpConnectionCredentialTarget::ConnectionId { connection_id } => {
@@ -205,19 +222,31 @@ fn load_group_paths_for_mcp_policies_in_tx(
         .map(Option::unwrap_or_default)
 }
 
+fn evaluate_mcp_credential_access(
+    access: &crate::mcp_access::McpAccessPolicy,
+    group_path: Option<&crate::mcp_policy::McpConnectionGroupPath>,
+    connection_id: &str,
+) -> McpCredentialAccessDecision {
+    let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
+    let resolved = access.resolve(group_ids, connection_id, None);
+    if !resolved.visible || resolved.level == crate::mcp_access::McpAccessLevel::None {
+        return McpCredentialAccessDecision::HiddenOrDenied;
+    }
+    let effective_level = access
+        .toolset_ceiling(connection_id, "admin.connections")
+        .map_or(resolved.level, |ceiling| resolved.level.min(ceiling));
+    if effective_level < crate::mcp_access::McpAccessLevel::Write {
+        return McpCredentialAccessDecision::ReadOnly;
+    }
+    McpCredentialAccessDecision::Allowed
+}
+
 fn connection_allowed_for_mcp_credential_update(
     access: &crate::mcp_access::McpAccessPolicy,
     group_path: Option<&crate::mcp_policy::McpConnectionGroupPath>,
     connection_id: &str,
 ) -> bool {
-    let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
-    let resolved = access.resolve(group_ids, connection_id, None);
-    if !resolved.visible || resolved.level == crate::mcp_access::McpAccessLevel::None {
-        return false;
-    }
-    access
-        .toolset_ceiling(connection_id, "admin.connections")
-        .is_none_or(|ceiling| ceiling >= crate::mcp_access::McpAccessLevel::Write)
+    evaluate_mcp_credential_access(access, group_path, connection_id) == McpCredentialAccessDecision::Allowed
 }
 
 fn normalize_host_for_match(host: &str) -> String {
@@ -424,6 +453,10 @@ fn apply_credential_update_in_tx(
     }
 
     if let Some(new_password) = password {
+        if new_password.is_empty() {
+            return Err("INVALID_ARGUMENTS: password must not be empty; omit password to preserve the existing value"
+                .to_string());
+        }
         if is_mq_basic_auth {
             persist_secret_in_tx(tx, codec, &config.id, MQ_AUTH_PASSWORD_KEY, new_password)?;
         } else {
@@ -448,7 +481,7 @@ impl Storage {
         update: &McpConnectionCredentialUpdate,
     ) -> Result<Vec<String>, String> {
         let (target, _, password) = validate_and_normalize_update(update)?;
-        let writes_password = password.as_deref().is_some_and(|value| !value.is_empty());
+        let writes_password = password.is_some();
         let codec = self.secret_codec_for_write(false).await?;
         self.with_conn(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
@@ -457,16 +490,15 @@ impl Storage {
             let group_paths = load_group_paths_for_mcp_policies_in_tx(&tx, &policy, &access)?;
             match target {
                 NormalizedCredentialTarget::ConnectionId(connection_id) => {
-                    if !connection_allowed_for_mcp_credential_update(
-                        &access,
-                        group_paths.get(&connection_id),
-                        &connection_id,
-                    ) {
-                        return Err(format!(
+                    match evaluate_mcp_credential_access(&access, group_paths.get(&connection_id), &connection_id) {
+                        McpCredentialAccessDecision::Allowed => Ok(vec![connection_id]),
+                        McpCredentialAccessDecision::HiddenOrDenied => Err(format!(
                             "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by the current DBX MCP policy"
-                        ));
+                        )),
+                        McpCredentialAccessDecision::ReadOnly => Err(format!(
+                            "MCP_READ_ONLY: connection '{connection_id}' has effective read-only MCP access; credential updates require Write access"
+                        )),
                     }
-                    Ok(vec![connection_id])
                 }
                 NormalizedCredentialTarget::Host { host, port, db_type } => {
                     let normalized_host = normalize_host_for_match(&host);
@@ -536,7 +568,7 @@ impl Storage {
         allowed_target_ids: Option<HashSet<String>>,
     ) -> Result<McpCredentialUpdateAttempt, String> {
         let (target, username, password) = validate_and_normalize_update(&update)?;
-        let writes_password = password.as_deref().is_some_and(|value| !value.is_empty());
+        let writes_password = password.is_some();
         let codec = self.secret_codec_for_write(writes_password).await?;
 
         let tx_outcome = self
@@ -553,14 +585,18 @@ impl Storage {
 
                 match target {
                     NormalizedCredentialTarget::ConnectionId(connection_id) => {
-                        if !connection_allowed_for_mcp_credential_update(
-                            &access,
-                            group_paths.get(&connection_id),
-                            &connection_id,
-                        ) {
-                            return Err(format!(
-                                "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by the current DBX MCP policy"
-                            ));
+                        match evaluate_mcp_credential_access(&access, group_paths.get(&connection_id), &connection_id) {
+                            McpCredentialAccessDecision::Allowed => {}
+                            McpCredentialAccessDecision::HiddenOrDenied => {
+                                return Err(format!(
+                                    "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by the current DBX MCP policy"
+                                ));
+                            }
+                            McpCredentialAccessDecision::ReadOnly => {
+                                return Err(format!(
+                                    "MCP_READ_ONLY: connection '{connection_id}' has effective read-only MCP access; credential updates require Write access"
+                                ));
+                            }
                         }
                         if allowed_target_ids.as_ref().is_some_and(|allowed| !allowed.contains(&connection_id)) {
                             return Ok(None);
@@ -620,7 +656,8 @@ impl Storage {
                             let Ok(mut config) = serde_json::from_str::<ConnectionConfig>(&raw_json) else {
                                 continue;
                             };
-                            if !connection_allowed_for_mcp_credential_update(&access, group_paths.get(&id), &id) {
+                            let access_decision = evaluate_mcp_credential_access(&access, group_paths.get(&id), &id);
+                            if access_decision == McpCredentialAccessDecision::HiddenOrDenied {
                                 continue;
                             }
                             if db_type.is_some_and(|expected| config.db_type != expected) {
@@ -638,6 +675,17 @@ impl Storage {
                                 continue;
                             }
                             let display_port = resolved_port.unwrap_or(config.port);
+                            if access_decision == McpCredentialAccessDecision::ReadOnly {
+                                skipped.push(McpSkippedConnectionSummary {
+                                    id: config.id.clone(),
+                                    name: config.name.clone(),
+                                    db_type: config.db_type,
+                                    host: resolved_host,
+                                    port: display_port,
+                                    reason: "effective MCP access level is read-only".to_string(),
+                                });
+                                continue;
+                            }
                             if writes_password && !config.save_password {
                                 skipped.push(McpSkippedConnectionSummary {
                                     id: config.id.clone(),

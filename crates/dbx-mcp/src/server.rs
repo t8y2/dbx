@@ -620,12 +620,12 @@ pub struct UpdateConnectionRequest {
     )]
     pub database_type: Option<String>,
     #[schemars(
-        description = "New database username to save; omit to keep the existing username.",
+        description = "New non-empty database username to save; omit to keep the existing username.",
         extend("type" = "string")
     )]
     pub username: Option<String>,
     #[schemars(
-        description = "New database password or secret to save; omit to keep the existing password.",
+        description = "New non-empty database password or secret to save; omit to keep the existing password.",
         extend("type" = "string")
     )]
     pub password: Option<String>,
@@ -5054,7 +5054,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_update_connection",
-        description = "Update saved credentials (username and/or password) on an existing DBX connection by connection_id/connection_name, or batch-refresh matching in-scope connections by host (with optional port and database_type filters). Preserves connection IDs, names, JDBC URLs, driver paths, tunnels, sidebar groups, and MCP policies.",
+        description = "Update saved credentials (non-empty username and/or password) on a writable DBX connection by connection_id/connection_name, or batch-refresh matching writable in-scope connections by host (with optional port and database_type filters). Omitted fields stay unchanged; empty strings are rejected. Requires effective Write access on each target connection and preserves connection IDs, names, JDBC URLs, driver paths, tunnels, sidebar groups, and MCP policies.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn update_connection(&self, Parameters(request): Parameters<UpdateConnectionRequest>) -> CallToolResult {
@@ -5078,6 +5078,18 @@ impl DbxMcpServer {
         }
         if request.username.is_none() && request.password.is_none() {
             return tool_error("INVALID_ARGUMENTS", "At least one of username or password must be provided.");
+        }
+        if request.username.as_deref().is_some_and(|value| value.trim().is_empty()) {
+            return tool_error(
+                "INVALID_ARGUMENTS",
+                "username must not be empty; omit username to preserve the existing value.",
+            );
+        }
+        if request.password.as_deref().is_some_and(str::is_empty) {
+            return tool_error(
+                "INVALID_ARGUMENTS",
+                "password must not be empty; omit password to preserve the existing value.",
+            );
         }
 
         let connection_id = request.connection_id.as_deref().map(str::trim).filter(|value| !value.is_empty());
@@ -5104,30 +5116,49 @@ impl DbxMcpServer {
                 Ok(connections) => connections,
                 Err(error) => return tool_error("CONNECTION_LOAD_ERROR", error),
             };
-            let group_paths = match self.load_group_paths_for_policy(&policy).await {
-                Ok(paths) => paths,
-                Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
-            };
             let access = match self.backend.load_mcp_access_policy().await {
                 Ok(access) => access,
                 Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
             };
-            let connection_in_scope = |id: &str| {
-                let group_path = group_paths.get(id);
-                let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
+            let uses_groups = dbx_core::mcp_policy::policy_uses_connection_groups(&policy)
+                || access
+                    .rules
+                    .keys()
+                    .any(|target| matches!(target, dbx_core::mcp_access::McpRuleTarget::Group { .. }));
+            let group_paths = match self.backend.load_connection_group_details().await {
+                Ok(paths) => paths,
+                Err(error) if uses_groups => {
+                    return backend_tool_error("MCP_POLICY_UNAVAILABLE", format!("MCP_POLICY_UNAVAILABLE: {error}"));
+                }
+                Err(_) => HashMap::new(),
+            };
+            let connection_visible = |id: &str| {
+                let group_ids = group_paths.get(id).map(|path| path.ids.as_slice()).unwrap_or(&[]);
                 let resolved = access.resolve(group_ids, id, None);
-                resolved.visible
-                    && resolved.level != dbx_core::mcp_access::McpAccessLevel::None
-                    && access
-                        .toolset_ceiling(id, "admin.connections")
-                        .is_none_or(|ceiling| ceiling >= dbx_core::mcp_access::McpAccessLevel::Write)
+                resolved.visible && resolved.level != dbx_core::mcp_access::McpAccessLevel::None
+            };
+            let connection_writable = |id: &str| {
+                let group_ids = group_paths.get(id).map(|path| path.ids.as_slice()).unwrap_or(&[]);
+                let resolved = access.resolve(group_ids, id, None);
+                let effective_level = access
+                    .toolset_ceiling(id, "admin.connections")
+                    .map_or(resolved.level, |ceiling| resolved.level.min(ceiling));
+                resolved.visible && effective_level >= dbx_core::mcp_access::McpAccessLevel::Write
             };
 
             let resolved_id = if let Some(id) = connection_id {
-                if !connection_in_scope(id) {
+                if !connection_visible(id) {
                     return tool_error(
                         "CONNECTION_OUT_OF_SCOPE",
                         format!("Connection \"{id}\" is not allowed by DBX MCP settings."),
+                    );
+                }
+                if !connection_writable(id) {
+                    return tool_error(
+                        "MCP_READ_ONLY",
+                        format!(
+                            "Connection \"{id}\" has effective read-only MCP access; credential updates require Write access."
+                        ),
                     );
                 }
                 if !connections.iter().any(|connection| connection.id == id) {
@@ -5139,7 +5170,7 @@ impl DbxMcpServer {
                 let matching = connections
                     .iter()
                     .filter(|connection| {
-                        connection_in_scope(&connection.id) && connection.name.eq_ignore_ascii_case(name)
+                        connection_visible(&connection.id) && connection.name.eq_ignore_ascii_case(name)
                     })
                     .cloned()
                     .collect::<Vec<_>>();
@@ -5152,6 +5183,15 @@ impl DbxMcpServer {
                         format!("Connection \"{name}\" was not found or is outside MCP scope."),
                     );
                 };
+                if !connection_writable(&found.id) {
+                    return tool_error(
+                        "MCP_READ_ONLY",
+                        format!(
+                            "Connection \"{}\" has effective read-only MCP access; credential updates require Write access.",
+                            found.id
+                        ),
+                    );
+                }
                 found.id
             };
             (

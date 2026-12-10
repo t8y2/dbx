@@ -153,7 +153,7 @@ DBX MCP 当前提供以下工具（具体可用工具取决于构建功能及权
 | `dbx_list_connections` | 列出当前 MCP 会话可见的连接，包括已保存的备注 |
 | `dbx_list_databases` | 列出连接中可通过 MCP 访问的数据库，并遵守该连接的数据库范围 |
 | `dbx_add_connection` | 添加连接到 DBX 存储 |
-| `dbx_update_connection` | 按连接 ID/名称更新账号密码，或按 host 批量刷新范围内匹配的连接凭据 |
+| `dbx_update_connection` | 按连接 ID/名称更新非空账号密码，或按 host 批量刷新可写范围内匹配的连接凭据（要求目标连接有效权限至少为 Write） |
 | `dbx_duplicate_connection` | 复制一个连接及其完整配置 |
 | `dbx_remove_connection` | 从 DBX 存储删除连接 |
 | `dbx_list_tables` | 列出表、视图或集合 |

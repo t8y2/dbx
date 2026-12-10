@@ -11333,7 +11333,8 @@ export default withEnglishFallback({
     shortcutToggleLineCommentAndAdvance: "Attiva/disattiva commento riga e passa alla riga successiva",
     mcpToolQuery: "Esegui query SQL di sola lettura",
     dataGridStructuralColumnColors: "Colore di sfondo delle colonne strutturali",
-    dataGridStructuralColumnColorsDescription: "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",
+    dataGridStructuralColumnColorsDescription:
+      "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",
     dataGridPrimaryKeyColumnColor: "Colonna chiave primaria",
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
   },

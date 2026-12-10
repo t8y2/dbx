@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeEditableQueryEditability, resolveSourceColumnsByOrdinal, sourceColumnsForResult, type EditableQueryInfo } from "@/lib/sql/sqlAnalysis";
+import { allEditableColumnsWriteable, analyzeEditableQueryEditability, resolveSourceColumnsByOrdinal, sourceColumnsForResult, type EditableQueryInfo } from "@/lib/sql/sqlAnalysis";
 
 /**
  * An unqualified `*` is unambiguous when the query has exactly one source,
@@ -71,5 +71,71 @@ describe("single-source star projection column mapping", () => {
     };
 
     expect(sourceColumnsForResult(analysis, ["ID", "ID", "NAME"], "t1:0", "oracle", ["ID"])).toEqual(["ID", "ID", "NAME"]);
+  });
+
+  it.each(["oracle", "oceanbase-oracle", "dameng", "db2", "saphana"] as const)("matches lowercase unquoted projections before table_name.* on %s (#16690)", (databaseType) => {
+    const analysis: EditableQueryInfo = {
+      schema: "APP",
+      tableName: "TABLE_NAME",
+      selectStar: false,
+      columns: [
+        { sourceName: "COLUMN1", sourceNameQuoted: false, sourceKey: "table_name:0", resultName: "column1", expression: "column1" },
+        { sourceName: "ID", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "ID", resultNameQuoted: true, expression: "table_name.ID" },
+        { sourceName: "COLUMN1", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "COLUMN1", resultNameQuoted: true, expression: "table_name.COLUMN1" },
+        { sourceName: "COLUMN2", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "COLUMN2", resultNameQuoted: true, expression: "table_name.COLUMN2" },
+      ],
+    };
+
+    expect(allEditableColumnsWriteable(analysis, ["COLUMN1", "ID", "COLUMN1", "COLUMN2"], undefined, databaseType)).toBe(true);
+    expect(sourceColumnsForResult(analysis, ["COLUMN1", "ID", "COLUMN1", "COLUMN2"], "table_name:0", databaseType, ["ID"])).toEqual(["COLUMN1", "ID", "COLUMN1", "COLUMN2"]);
+  });
+
+  it("keeps quoted case-sensitive identifiers distinct from folded identifiers in Oracle (#16690)", () => {
+    const quotedTableAnalysis: EditableQueryInfo = {
+      schema: "APP",
+      tableName: "TABLE_NAME",
+      selectStar: false,
+      columns: [
+        { sourceName: "column1", sourceNameQuoted: true, sourceKey: "table_name:0", resultName: "column1", resultNameQuoted: true, expression: '"column1"' },
+        { sourceName: "ID", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "ID", resultNameQuoted: true, expression: "table_name.ID" },
+        { sourceName: "COLUMN1", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "COLUMN1", resultNameQuoted: true, expression: "table_name.COLUMN1" },
+        { sourceName: "column1", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "column1", resultNameQuoted: true, expression: "table_name.column1" },
+      ],
+    };
+
+    expect(allEditableColumnsWriteable(quotedTableAnalysis, ["column1", "ID", "COLUMN1", "column1"], undefined, "oracle")).toBe(true);
+    expect(sourceColumnsForResult(quotedTableAnalysis, ["column1", "ID", "COLUMN1", "column1"], "table_name:0", "oracle", ["ID"])).toEqual(["column1", "ID", "COLUMN1", "column1"]);
+
+    // A quoted lowercase projection must not silently match an uppercase result label.
+    expect(allEditableColumnsWriteable(quotedTableAnalysis, ["COLUMN1", "ID", "COLUMN1", "column1"], undefined, "oracle")).toBe(false);
+    expect(sourceColumnsForResult(quotedTableAnalysis, ["COLUMN1", "ID", "COLUMN1", "column1"], "table_name:0", "oracle", ["ID"])).toBeUndefined();
+  });
+
+  it("supports Dameng case-preserving columns and PostgreSQL lowercase folding before table_name.*", () => {
+    const damengPreserved: EditableQueryInfo = {
+      schema: "APP",
+      tableName: "table_name",
+      selectStar: false,
+      columns: [
+        { sourceName: "column1", sourceNameQuoted: false, sourceKey: "table_name:0", resultName: "column1", expression: "column1" },
+        { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "id", resultNameQuoted: true, expression: "table_name.id" },
+        { sourceName: "column1", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "column1", resultNameQuoted: true, expression: "table_name.column1" },
+      ],
+    };
+    expect(allEditableColumnsWriteable(damengPreserved, ["column1", "id", "column1"], undefined, "dameng")).toBe(true);
+    expect(sourceColumnsForResult(damengPreserved, ["column1", "id", "column1"], "table_name:0", "dameng", ["id"])).toEqual(["column1", "id", "column1"]);
+
+    const postgresFolded: EditableQueryInfo = {
+      schema: "public",
+      tableName: "table_name",
+      selectStar: false,
+      columns: [
+        { sourceName: "column1", sourceNameQuoted: false, sourceKey: "table_name:0", resultName: "COLUMN1", expression: "COLUMN1" },
+        { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "id", resultNameQuoted: true, expression: "table_name.id" },
+        { sourceName: "column1", sourceNameQuoted: true, sourceQualifier: "table_name", sourceKey: "table_name:0", resultName: "column1", resultNameQuoted: true, expression: "table_name.column1" },
+      ],
+    };
+    expect(allEditableColumnsWriteable(postgresFolded, ["column1", "id", "column1"], undefined, "postgres")).toBe(true);
+    expect(sourceColumnsForResult(postgresFolded, ["column1", "id", "column1"], "table_name:0", "postgres", ["id"])).toEqual(["column1", "id", "column1"]);
   });
 });

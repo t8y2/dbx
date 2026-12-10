@@ -3447,4 +3447,97 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.result?.has_more).toBe(false);
     expect(tab.resultTotalRowCount).toBe(50);
   });
+
+  it.each([
+    { label: "native Oracle", config: { id: "oracle-11g", name: "Oracle 11g", db_type: "oracle" as const, database: "ORCL", query_timeout_secs: 30 } },
+    { label: "JDBC Oracle 11g", config: { id: "oracle-jdbc-11g", name: "Oracle 11g JDBC", db_type: "jdbc" as const, jdbc_dialect: "oracle" as const, connection_string: "jdbc:oracle:thin:@127.0.0.1:1521:orcl", database: "ORCL", query_timeout_secs: 30 } },
+    { label: "OceanBase Oracle", config: { id: "ob-oracle-1", name: "OceanBase Oracle", db_type: "oceanbase-oracle" as const, database: "ORCL", query_timeout_secs: 30 } },
+    { label: "Dameng", config: { id: "dameng-case-1", name: "Dameng", db_type: "dameng" as const, database: "SYSDBA", query_timeout_secs: 30 } },
+  ])("keeps select column1,table_name.* from table_name editable on $label (#16690)", async ({ config }) => {
+    const { analyzeEditableQueryEditability: analyzeSql } = await import("@/lib/sql/sqlAnalysis");
+    getConnectionConfig.mockReturnValue(config);
+    getColumns.mockResolvedValue([
+      { name: "ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "COLUMN1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "COLUMN2", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ]);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSql(sql));
+    executeMulti.mockResolvedValue([
+      {
+        columns: ["COLUMN1", "ID", "COLUMN1", "COLUMN2"],
+        rows: [["alpha", 1, "alpha", "beta"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    for (const sql of ["select column1,table_name.* from table_name", "select COLUMN1,table_name.* from table_name"]) {
+      const tabId = store.createTab(config.id, config.database, "Query", "query", "APP");
+      store.setAutoCommit(tabId, true);
+      await store.executeTabSql(tabId, sql);
+      const tab = store.tabs.find((item) => item.id === tabId)!;
+      await vi.waitFor(() => expect(tab.querySourceColumns).toEqual(["COLUMN1", "ID", "COLUMN1", "COLUMN2"]));
+      expect(tab.queryAnalysis).toBeDefined();
+      expect(tab.queryEditabilityReason).toBeUndefined();
+    }
+  });
+
+  it("keeps keyless Oracle JDBC select column1,table_name.* editable with hidden ROWID and preserves quoted column distinction (#16690)", async () => {
+    const { analyzeEditableQueryEditability: analyzeSql } = await import("@/lib/sql/sqlAnalysis");
+    getConnectionConfig.mockReturnValue({
+      id: "oracle-jdbc-keyless",
+      name: "Oracle 11g JDBC",
+      db_type: "jdbc",
+      jdbc_dialect: "oracle",
+      connection_string: "jdbc:oracle:thin:@127.0.0.1:1521:orcl",
+      database: "ORCL",
+      query_timeout_secs: 30,
+    });
+    lookupLocalCompletionTables.mockReturnValue([{ name: "TABLE_NAME", schema: "APP", type: "table" }]);
+    getColumns.mockResolvedValue([
+      { name: "COLUMN1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "column1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "COLUMN2", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ]);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSql(sql));
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+
+    // Unquoted lowercase column1 resolves to uppercase COLUMN1 alongside table_name.*.
+    executeMulti.mockResolvedValueOnce([
+      {
+        columns: ["COLUMN1", "COLUMN1", "column1", "COLUMN2", "__DBX_PK_0"],
+        rows: [["upper", "upper", "lower", "beta", "AAABBB"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const unquotedTabId = store.createTab("oracle-jdbc-keyless", "ORCL", "Query", "query", "APP");
+    store.setAutoCommit(unquotedTabId, true);
+    await store.executeTabSql(unquotedTabId, "select column1,table_name.* from table_name");
+    const unquotedTab = store.tabs.find((item) => item.id === unquotedTabId)!;
+    await vi.waitFor(() => expect(unquotedTab.querySourceColumns).toEqual(["COLUMN1", "COLUMN1", "column1", "COLUMN2", "__DBX_ROWID"]));
+    expect(unquotedTab.queryAnalysis).toBeDefined();
+    expect(unquotedTab.queryEditabilityReason).toBeUndefined();
+
+    // Quoted lowercase "column1" stays bound to the distinct quoted column "column1".
+    executeMulti.mockResolvedValueOnce([
+      {
+        columns: ["column1", "COLUMN1", "column1", "COLUMN2", "__DBX_PK_0"],
+        rows: [["lower", "upper", "lower", "beta", "AAABBB"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const quotedTabId = store.createTab("oracle-jdbc-keyless", "ORCL", "Query", "query", "APP");
+    store.setAutoCommit(quotedTabId, true);
+    await store.executeTabSql(quotedTabId, 'select "column1",table_name.* from table_name');
+    const quotedTab = store.tabs.find((item) => item.id === quotedTabId)!;
+    await vi.waitFor(() => expect(quotedTab.querySourceColumns).toEqual(["column1", "COLUMN1", "column1", "COLUMN2", "__DBX_ROWID"]));
+    expect(quotedTab.queryAnalysis).toBeDefined();
+    expect(quotedTab.queryEditabilityReason).toBeUndefined();
+  });
 });

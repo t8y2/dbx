@@ -503,3 +503,20 @@ test("scans grouping keywords with dialect-aware comments and quotes", () => {
   assert.equal(hasTopLevelKeyword("SELECT name FROM users /* ignored */ GROUP BY name", keywords, "oracle"), true);
   assert.equal(hasTopLevelKeyword("SELECT name FROM users HAVING COUNT(*) > 1", keywords, "oracle"), true);
 });
+
+test("matches unquoted dialect-folded duplicate labels while keeping quoted labels exact (#16690)", () => {
+  const duplicateLower = analyzeEditableQuery("select column1, column1 from table_name");
+  assert.ok(duplicateLower);
+  for (const dbType of ["oracle", "oceanbase-oracle", "dameng", "db2", "saphana"] as const) {
+    assert.equal(allEditableColumnsWriteable(duplicateLower, ["COLUMN1", "COLUMN1"], undefined, dbType), true, dbType);
+    assert.deepEqual(sourceColumnsForResult(duplicateLower, ["COLUMN1", "COLUMN1"], undefined, dbType), ["column1", "column1"], dbType);
+  }
+
+  const mixedQuoted = analyzeEditableQuery('select column1, "column1" from table_name');
+  assert.ok(mixedQuoted);
+  assert.equal(mixedQuoted.columns[0]?.resultNameQuoted, undefined);
+  assert.equal(mixedQuoted.columns[1]?.resultNameQuoted, true);
+  assert.equal(allEditableColumnsWriteable(mixedQuoted, ["COLUMN1", "column1"], undefined, "oracle"), true);
+  assert.equal(allEditableColumnsWriteable(mixedQuoted, ["COLUMN1", "COLUMN1"], undefined, "oracle"), false);
+  assert.equal(sourceColumnsForResult(mixedQuoted, ["COLUMN1", "COLUMN1"], undefined, "oracle"), undefined);
+});

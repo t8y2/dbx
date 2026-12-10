@@ -459,6 +459,7 @@ fn add_mq_routes(router: Router<Arc<WebState>>) -> Router<Arc<WebState>> {
         .route("/mq/topics/delete", post(routes::mq::delete_topic))
         .route("/mq/topics/update-partitions", post(routes::mq::update_partitions))
         .route("/mq/topics/stats", post(routes::mq::get_topic_stats))
+        .route("/mq/topics/message-counts", post(routes::mq::get_topic_message_counts))
         .route("/mq/topics/internal-stats", post(routes::mq::get_topic_internal_stats))
         .route("/mq/topics/route", post(routes::mq::get_topic_route))
         .route("/mq/topics/alter-config", post(routes::mq::alter_topic_config))

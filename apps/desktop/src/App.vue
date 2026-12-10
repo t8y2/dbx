@@ -130,7 +130,8 @@ import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
-import { defaultSavedQueryFileName, externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
+import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
+import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
 import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
 import { OPEN_PLUGIN_SETTINGS, type PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
@@ -3274,7 +3275,7 @@ async function confirmSaveSqlToLibrary() {
   }
 }
 
-async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
+async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): Promise<boolean> {
   if (!canSaveSqlTab(tab) || !isTauriRuntime()) return false;
   try {
     // Non-SQL external tabs (custom-filtered text files) keep their own file
@@ -3284,7 +3285,7 @@ async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
     const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
     const isMongo = databaseType === "mongodb";
     const filterExtension = currentFileName.includes(".") ? currentFileName.split(".").pop()?.toLowerCase() : isMongo ? "js" : undefined;
-    const defaultName = currentFileName || defaultSavedQueryFileName(tab.title, databaseType);
+    const defaultName = localSqlSaveFileName({ typedName: preferredFileName, currentFileName, tabTitle: tab.title, databaseType });
     const defaultDirectory = getSqlFileDefaultSaveDirectory(tab.connectionId);
     const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding === "auto" ? "utf8" : tab.externalSqlEncoding, defaultDirectory);
     if (!saved) return false;
@@ -3303,7 +3304,7 @@ async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
 
 async function saveActiveSqlAsLocalFile() {
   const tab = saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
-  if (tab) await saveExternalSqlTabAs(tab);
+  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value);
 }
 
 async function importResultArchive() {

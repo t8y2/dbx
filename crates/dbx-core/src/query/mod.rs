@@ -1809,7 +1809,7 @@ pub fn is_connection_error(err: &str) -> bool {
         || is_os_connection_error(&lower)
 }
 
-pub(crate) fn is_dbx_query_timeout_error(lower: &str) -> bool {
+pub fn is_dbx_query_timeout_error(lower: &str) -> bool {
     lower.starts_with("query timed out after ")
 }
 
@@ -2268,11 +2268,13 @@ async fn do_execute_typed(
             let cancel_token = Some(operation_cancel);
             let sql = sql.to_string();
             let database = database.map(str::to_string);
+            let schema = schema.map(str::to_string);
             let max_rows = options.max_rows;
             let result = if let Some(page_size) = options.page_size.filter(|_| !is_write_sql(&sql)) {
                 client
-                    .execute_query_page(
+                    .execute_query_page_with_schema(
                         database,
+                        schema,
                         sql,
                         max_rows,
                         page_size,
@@ -2283,7 +2285,7 @@ async fn do_execute_typed(
                     .await
                     .map_err(db::duckdb_worker_protocol::DuckDbWorkerError::from)
             } else {
-                client.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await
+                client.execute_typed_with_schema(database, schema, sql, max_rows, cancel_token, query_timeout).await
             };
             match result {
                 Ok(result) => Ok(result),
@@ -2464,16 +2466,40 @@ async fn do_execute_typed(
             let p = p.clone();
             let max_rows = options.max_rows;
             // SQLite execution runs in spawn_blocking, so cancelling only the
-            // awaitable future leaves the pooled connection occupied. Interrupt
-            // the native statement as soon as the shared cancellation registry
-            // receives the request so the same client session can run again.
-            if let Some(execution_id) = options.execution_id.as_deref() {
-                if let Ok(interrupt) = p.with_connection(|conn| Ok(conn.get_interrupt_handle())) {
-                    state.running_queries.register_interrupt(execution_id, move || interrupt.interrupt());
+            // awaitable future leaves the pooled connection occupied. Capture
+            // the native interrupt handle up front so explicit cancellations,
+            // read timeouts, and dropped futures all interrupt the running
+            // statement immediately and release the pooled connection.
+            let interrupt = p.with_connection(|conn| Ok(conn.get_interrupt_handle())).ok().map(Arc::new);
+            if let (Some(execution_id), Some(interrupt_for_cancel)) =
+                (options.execution_id.as_deref(), interrupt.clone())
+            {
+                state.running_queries.register_interrupt(execution_id, move || interrupt_for_cancel.interrupt());
+            }
+            struct SqliteInterruptGuard {
+                interrupt: Option<Arc<rusqlite::InterruptHandle>>,
+            }
+            impl Drop for SqliteInterruptGuard {
+                fn drop(&mut self) {
+                    if let Some(interrupt) = self.interrupt.take() {
+                        interrupt.interrupt();
+                    }
                 }
             }
-            wait_for_query_opt(cancel_token, query_timeout, db::sqlite::execute_query_with_max_rows(&p, sql, max_rows))
-                .await
+            let mut drop_guard = SqliteInterruptGuard { interrupt: interrupt.clone() };
+            let result = wait_for_query_opt(
+                cancel_token,
+                query_timeout,
+                db::sqlite::execute_query_with_max_rows(&p, sql, max_rows),
+            )
+            .await;
+            let timed_out_or_canceled = result.as_ref().err().is_some_and(|error| {
+                error == QUERY_CANCELED || is_dbx_query_timeout_error(&error.to_ascii_lowercase())
+            });
+            if !timed_out_or_canceled {
+                drop_guard.interrupt = None;
+            }
+            result
         }
         PoolKind::Rqlite(client) => {
             let client = client.clone();
@@ -4885,6 +4911,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         // therefore reads a bounded first page without retaining those cursors.
         let statement_options = options_for_sequential_statements(&options, statements.len(), db_type);
         let mut results = Vec::with_capacity(statements.len());
+        let mut duckdb_context_overridden = false;
         for (statement_index, stmt) in statements.iter().enumerate() {
             if is_canceled(&cancel_token) {
                 let error = canceled_query_execution_error();
@@ -4895,13 +4922,18 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 ));
                 break;
             }
+            let (stmt_database, stmt_schema) = if db_type == Some(DatabaseType::DuckDb) && duckdb_context_overridden {
+                ("", None)
+            } else {
+                (database, schema)
+            };
             let execution = if complete_sqlserver_agent_batch {
                 Box::pin(sqlserver_agent_batch::execute(
                     state,
                     &pool_key,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 ))
@@ -4910,9 +4942,9 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 execute_sql_statement_with_options_typed(
                     state,
                     connection_id,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 )
@@ -4921,6 +4953,11 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             };
             match execution {
                 Ok(batch_results) => {
+                    if db_type == Some(DatabaseType::DuckDb)
+                        && db::duckdb_sql::statement_changes_duckdb_session_namespace(stmt)
+                    {
+                        duckdb_context_overridden = true;
+                    }
                     for result in batch_results {
                         report_execute_multi_progress(
                             progress.as_ref(),
@@ -8173,6 +8210,10 @@ pub async fn execute_in_manual_transaction_with_options(
         if options.bound_statements.is_some() && i > 0 {
             break;
         }
+        // The reported duration must cover the whole dispatch, matching the
+        // auto-commit funnel: a driver that leaves `execution_time_ms` at 0
+        // (the MySQL DML helper did, #16600) must not show 0 ms in the summary.
+        let statement_dispatch_start = std::time::Instant::now();
         let result = match &mut *conn {
             TxnConnection::SqlServer { .. } => {
                 return Err("SQL Server transaction must use its batch executor".to_string())
@@ -8241,7 +8282,9 @@ pub async fn execute_in_manual_transaction_with_options(
             }
         };
         match result {
-            Ok(query_result) => {
+            Ok(mut query_result) => {
+                query_result.execution_time_ms =
+                    query_result.execution_time_ms.max(statement_dispatch_start.elapsed().as_millis());
                 let mut executed = ExecuteMultiResult::success_with_optional_server_large_values_and_charset(
                     query_result,
                     options.table_data_preview,
@@ -8951,6 +8994,7 @@ async fn execute_manual_txn_mysql_statement(
             messages: Vec::new(),
         })
     } else {
+        let start = std::time::Instant::now();
         let result = conn.query_iter(sql).await.map_err(|e| format!("Query failed: {e}"))?;
         let affected_rows = result.affected_rows();
         result.drop_result().await.map_err(|e| format!("Query failed: {e}"))?;
@@ -8964,7 +9008,7 @@ async fn execute_manual_txn_mysql_statement(
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
-            execution_time_ms: 0,
+            execution_time_ms: start.elapsed().as_millis(),
             server_execute_time_us: None,
             query_timings_ms: None,
             truncated: false,
@@ -9106,6 +9150,85 @@ mod tests {
             message,
             "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
         );
+    }
+
+    /// The MySQL manual transaction DML branch used to report a constant
+    /// `execution_time_ms: 0` (#16600), so the statement summary showed 0 ms for
+    /// every UPDATE while SELECT reported real durations. A mock server that
+    /// answers slowly makes the measured span observable.
+    #[tokio::test]
+    async fn mysql_manual_transaction_dml_reports_measured_execution_time() {
+        use mysql_async::consts::{CapabilityFlags as Caps, StatusFlags};
+        use mysql_common::proto::MySerialize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_packet(socket: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+            let mut header = [0; 4];
+            socket.read_exact(&mut header).await.ok()?;
+            let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+            let mut payload = vec![0; length];
+            socket.read_exact(&mut payload).await.ok()?;
+            Some(payload)
+        }
+
+        async fn write_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+            let length = (payload.len() as u32).to_le_bytes();
+            socket.write_all(&[length[0], length[1], length[2], seq]).await.unwrap();
+            socket.write_all(payload).await.unwrap();
+        }
+
+        const OK_PACKET: &[u8] = &[0, 1, 0, 2, 0, 0, 0];
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.44-test"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut greeting_payload = Vec::new();
+            greeting.serialize(&mut greeting_payload);
+            write_packet(&mut socket, 0, &greeting_payload).await;
+            let _auth = read_packet(&mut socket).await;
+            write_packet(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+            while let Some(command) = read_packet(&mut socket).await {
+                match command.first().copied() {
+                    None | Some(0x01) => break,
+                    Some(0x03) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                        write_packet(&mut socket, 1, OK_PACKET).await;
+                    }
+                    _ => write_packet(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await,
+                }
+            }
+        });
+
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/dbx_test?max_allowed_packet=65536&wait_timeout=60");
+        let opts = mysql_async::Opts::from_url(&url).expect("mock MySQL URL");
+        let mut conn = mysql_async::Conn::new(opts).await.expect("connect to mock MySQL server");
+        let result =
+            execute_manual_txn_mysql_statement(&mut conn, "UPDATE t SET v = 1", 10, None).await.expect("DML statement");
+        assert_eq!(result.affected_rows, 1);
+        assert!(
+            result.execution_time_ms >= 50,
+            "manual transaction DML must report the measured duration, got {} ms",
+            result.execution_time_ms
+        );
+        drop(conn);
+        timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("mock MySQL server must stop after the client disconnects")
+            .expect("mock MySQL server task");
     }
 
     #[test]

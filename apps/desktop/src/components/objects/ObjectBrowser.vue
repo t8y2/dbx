@@ -5553,8 +5553,9 @@ async function compileOracleObject(row: ObjectBrowserRow) {
       clearCompileErrorsForObject(row.name, owner);
       break;
     case "invalid":
-      compileErrorTitle.value = t("contextMenu.compileObjectFailedTitle");
-      compileErrorMessage.value = t("contextMenu.compileObjectFailedMessage", { name: row.name, message: outcome.message });
+      // Not the view-compile wording: this dialog reports whatever kind was recompiled.
+      compileErrorTitle.value = t("contextMenu.recompileObjectFailedTitle");
+      compileErrorMessage.value = t("contextMenu.recompileObjectFailedMessage", { name: row.name, message: outcome.message });
       showCompileErrorDialog.value = true;
       break;
   }

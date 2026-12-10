@@ -5489,6 +5489,8 @@ export default withEnglishFallback({
     eventSave: "Save",
     compileObject: "編譯",
     recompileObject: "重新編譯",
+    recompileObjectFailedTitle: "編譯失敗",
+    recompileObjectFailedMessage: "「{name}」編譯失敗：\n{message}",
     compileObjectSuccess: '"{name}" 編譯成功',
     dropEventSuccess: "事件已刪除 {name}",
     editObject: "編輯物件",

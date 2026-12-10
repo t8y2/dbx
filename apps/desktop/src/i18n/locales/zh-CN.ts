@@ -5772,6 +5772,8 @@ export default withEnglishFallback({
     executeProcedure: "执行过程",
     compileObject: "编译",
     recompileObject: "重新编译",
+    recompileObjectFailedTitle: "编译失败",
+    recompileObjectFailedMessage: "「{name}」编译失败：\n{message}",
     compileObjectSuccess: '"{name}" 编译成功',
     compileObjectFailedTitle: "视图编译失败",
     compileObjectFailedMessage: "视图「{name}」编译失败：\n{message}",

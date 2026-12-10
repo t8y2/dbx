@@ -5850,6 +5850,8 @@ export default {
     executeProcedure: "Execute Procedure",
     compileObject: "Compile",
     recompileObject: "Recompile",
+    recompileObjectFailedTitle: "Compilation failed",
+    recompileObjectFailedMessage: '"{name}" compilation failed:\n{message}',
     compileObjectSuccess: '"{name}" compiled successfully',
     compileObjectFailedTitle: "View compilation failed",
     compileObjectFailedMessage: 'View "{name}" compilation failed:\n{message}',

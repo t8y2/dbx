@@ -508,6 +508,168 @@ async fn update_connection_updates_jdbc_by_id_and_batch_refreshes_by_host_withou
 }
 
 #[tokio::test]
+async fn update_connection_blocks_read_only_connection_group_and_empty_credentials_end_to_end() {
+    use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpVisibilityMode};
+
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+
+    let writable: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-writable",
+        "name": "PG Writable",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_write",
+        "password": "p-write-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let conn_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-conn-ro",
+        "name": "PG Conn ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_conn_ro",
+        "password": "p-conn-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let grp_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-grp-ro",
+        "name": "PG Group ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_grp_ro",
+        "password": "p-grp-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    storage.save_connections(&[writable, conn_ro, grp_ro]).await.unwrap();
+    storage
+        .save_sidebar_layout(&json!({
+            "groups": [{ "id": "ro-group", "name": "ReadOnly Group", "collapsed": false }],
+            "order": [
+                { "type": "connection", "id": "pg-writable" },
+                { "type": "connection", "id": "pg-conn-ro" },
+                {
+                    "type": "group",
+                    "id": "ro-group",
+                    "children": [{ "type": "connection", "id": "pg-grp-ro" }]
+                }
+            ]
+        }))
+        .await
+        .unwrap();
+
+    let mut v2 = McpAccessPolicy {
+        default_access: McpAccessLevel::Write,
+        visibility: McpVisibilityMode::All,
+        ..Default::default()
+    };
+    v2.rules.insert(
+        McpRuleTarget::Connection { id: "pg-conn-ro".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    v2.rules.insert(
+        McpRuleTarget::Group { id: "ro-group".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    storage.save_mcp_access_policy(&v2).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Empty password and empty username must fail with INVALID_ARGUMENTS (single & batch).
+    for args in [
+        json!({ "connection_id": "pg-writable", "password": "" }),
+        json!({ "host": "10.10.0.9", "password": "" }),
+        json!({ "connection_id": "pg-writable", "username": "" }),
+        json!({ "host": "10.10.0.9", "username": "  " }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("empty credential call");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
+
+    // 2) Single-connection updates on access=read connection and group-inherited access=read connection are rejected.
+    for args in [
+        json!({ "connection_id": "pg-conn-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Conn ReadOnly", "password": "blocked-secret" }),
+        json!({ "connection_id": "pg-grp-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Group ReadOnly", "password": "blocked-secret" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("read-only target call");
+        assert_eq!(res.is_error, Some(true));
+        let text = &res.content[0].as_text().unwrap().text;
+        assert!(text.contains("MCP_READ_ONLY"), "{text}");
+        assert!(!text.contains("blocked-secret"));
+    }
+
+    // 3) Host-batch updates ONLY writable connection and skips both read-only connections.
+    let batch_secret = "pg-batch-rotated-secret";
+    let batch = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.9",
+                    "port": 5432,
+                    "username": "u_write_rotated",
+                    "password": batch_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("host batch call");
+    assert_ne!(batch.is_error, Some(true), "unexpected batch error: {:?}", batch.content);
+    let batch_text = &batch.content[0].as_text().unwrap().text;
+    assert!(!batch_text.contains(batch_secret));
+    let structured = batch.structured_content.as_ref().expect("structured batch output");
+    assert_eq!(structured["updated_count"], 1);
+    assert_eq!(structured["updated"][0]["id"], "pg-writable");
+    assert_eq!(structured["skipped_count"], 2);
+    assert!(!structured.to_string().contains(batch_secret));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // 4) Reopen storage and confirm persisted secrets on read-only targets were never altered or cleared.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(by_id("pg-writable").username, "u_write_rotated");
+    assert_eq!(by_id("pg-writable").password, batch_secret);
+    assert_eq!(by_id("pg-conn-ro").username, "u_conn_ro");
+    assert_eq!(by_id("pg-conn-ro").password, "p-conn-ro-initial");
+    assert_eq!(by_id("pg-grp-ro").username, "u_grp_ro");
+    assert_eq!(by_id("pg-grp-ro").password, "p-grp-ro-initial");
+}
+
+#[tokio::test]
 async fn local_backend_picks_up_connections_added_after_startup_without_reload() {
     // Regression for issue #5428: after an agent connects to MCP, a connection created in the DBX
     // desktop UI is not reflected in the MCP server's AppState.configs in-memory cache, so the

@@ -1242,6 +1242,36 @@ async fn update_connection_rejects_ambiguous_name_and_read_only_over_protocol() 
     let denied_text = &denied.content[0].as_text().expect("denied result").text;
     assert!(denied_text.contains("MCP_READ_ONLY"));
     assert!(!denied_text.contains("ro-secret-should-not-echo"));
+
+    // Empty password and empty username must fail with INVALID_ARGUMENTS over protocol.
+    let empty_backend = PolicyBackend {
+        policy: McpGlobalPolicy { read_only: false, ..Default::default() },
+        connections: vec![test_connection("first", "only")],
+        group_paths: Ok(HashMap::new()),
+    };
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(empty_backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    for args in [
+        json!({ "connection_id": "first", "password": "" }),
+        json!({ "host": "127.0.0.1", "password": "" }),
+        json!({ "connection_id": "first", "username": "" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call empty credential update");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
     client.cancel().await.expect("close MCP client");
     server_task.abort();
 }

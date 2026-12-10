@@ -1189,4 +1189,223 @@ mod tests {
         assert_eq!(auth["password"], "new-nacos-secret");
         assert_eq!(saved.external_config.as_ref().unwrap()["contextPath"], "/nacos");
     }
+
+    #[tokio::test]
+    async fn update_connection_credentials_rejects_read_only_connection_and_read_only_group_in_single_and_batch() {
+        let (_dir, storage) = open_test_storage().await;
+        let writable = sample_connection(serde_json::json!({
+            "id": "conn-writable",
+            "name": "Writable Prod",
+            "db_type": "postgres",
+            "host": "shared.prod.internal",
+            "port": 5432,
+            "username": "u_write",
+            "password": "p-write-old",
+            "save_password": true
+        }));
+        let conn_ro = sample_connection(serde_json::json!({
+            "id": "conn-readonly",
+            "name": "ReadOnly Connection",
+            "db_type": "postgres",
+            "host": "shared.prod.internal",
+            "port": 5432,
+            "username": "u_conn_ro",
+            "password": "p-conn-ro-keep",
+            "save_password": true
+        }));
+        let grp_ro = sample_connection(serde_json::json!({
+            "id": "conn-group-readonly",
+            "name": "Group ReadOnly Connection",
+            "db_type": "postgres",
+            "host": "shared.prod.internal",
+            "port": 5432,
+            "username": "u_grp_ro",
+            "password": "p-grp-ro-keep",
+            "save_password": true
+        }));
+        storage.save_connections(&[writable, conn_ro, grp_ro]).await.unwrap();
+        storage
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [{ "id": "ro-group", "name": "ReadOnly Group", "collapsed": false }],
+                "order": [
+                    { "type": "connection", "id": "conn-writable" },
+                    { "type": "connection", "id": "conn-readonly" },
+                    {
+                        "type": "group",
+                        "id": "ro-group",
+                        "children": [{ "type": "connection", "id": "conn-group-readonly" }]
+                    }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        let mut v2 = McpAccessPolicy {
+            default_access: McpAccessLevel::Write,
+            visibility: McpVisibilityMode::All,
+            ..Default::default()
+        };
+        v2.rules.insert(
+            McpRuleTarget::Connection { id: "conn-readonly".to_string() },
+            McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+        );
+        v2.rules.insert(
+            McpRuleTarget::Group { id: "ro-group".to_string() },
+            McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+        );
+        storage.save_mcp_access_policy(&v2).await.unwrap();
+
+        // Single-ID update on connection explicitly downgraded to Read must be rejected.
+        let conn_ro_err = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-readonly".to_string() },
+                username: Some("hijack".to_string()),
+                password: Some("hijack-secret".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(conn_ro_err.starts_with("MCP_READ_ONLY:"), "{conn_ro_err}");
+
+        // Single-ID update on connection inheriting Read from its group must be rejected.
+        let grp_ro_err = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: "conn-group-readonly".to_string(),
+                },
+                username: Some("hijack".to_string()),
+                password: Some("hijack-secret".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(grp_ro_err.starts_with("MCP_READ_ONLY:"), "{grp_ro_err}");
+
+        // Host-batch update updates ONLY the writable connection and skips both read-only ones.
+        let batch = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "shared.prod.internal".to_string(),
+                    port: Some(5432),
+                    db_type: None,
+                },
+                username: Some("rotated_user".to_string()),
+                password: Some("rotated-secret".to_string()),
+            })
+            .await
+            .expect("host batch succeeds for writable subset");
+        assert_eq!(batch.result.updated.len(), 1);
+        assert_eq!(batch.result.updated[0].id, "conn-writable");
+        let skipped_ids: Vec<&str> = batch.result.skipped.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(skipped_ids, vec!["conn-readonly", "conn-group-readonly"]);
+        assert!(batch.result.skipped.iter().all(|item| item.reason.contains("read-only")));
+
+        // Verify admin.connections toolset ceiling=Read also blocks writes on an otherwise Full connection.
+        let mut ceiling_rule = McpAccessRule { access: Some(McpAccessLevel::Full), ..Default::default() };
+        ceiling_rule.toolset_ceilings.insert("admin.connections".to_string(), McpAccessLevel::Read);
+        v2.rules.insert(McpRuleTarget::Connection { id: "conn-writable".to_string() }, ceiling_rule);
+        storage.save_mcp_access_policy(&v2).await.unwrap();
+        let ceiling_err = storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-writable".to_string() },
+                username: None,
+                password: Some("blocked-by-ceiling".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(ceiling_err.starts_with("MCP_READ_ONLY:"), "{ceiling_err}");
+
+        // Verify persisted credentials: writable rotated once, read-only connections untouched.
+        let loaded = storage.load_connections().await.unwrap();
+        let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(by_id("conn-writable").username, "rotated_user");
+        assert_eq!(by_id("conn-writable").password, "rotated-secret");
+        assert_eq!(by_id("conn-readonly").username, "u_conn_ro");
+        assert_eq!(by_id("conn-readonly").password, "p-conn-ro-keep");
+        assert_eq!(by_id("conn-group-readonly").username, "u_grp_ro");
+        assert_eq!(by_id("conn-group-readonly").password, "p-grp-ro-keep");
+    }
+
+    #[tokio::test]
+    async fn update_connection_credentials_rejects_empty_username_and_password_without_clearing_secrets() {
+        let (_dir, storage) = open_test_storage().await;
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        let first = sample_connection(serde_json::json!({
+            "id": "conn-1",
+            "name": "Primary",
+            "db_type": "mysql",
+            "host": "db.empty-check.internal",
+            "port": 3306,
+            "username": "keep_user_1",
+            "password": "keep-secret-1",
+            "save_password": true
+        }));
+        let second = sample_connection(serde_json::json!({
+            "id": "conn-2",
+            "name": "Replica",
+            "db_type": "mysql",
+            "host": "db.empty-check.internal",
+            "port": 3306,
+            "username": "keep_user_2",
+            "password": "keep-secret-2",
+            "save_password": true
+        }));
+        storage.save_connections(&[first, second]).await.unwrap();
+
+        let bad_cases = vec![
+            McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-1".to_string() },
+                username: None,
+                password: Some(String::new()),
+            },
+            McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-1".to_string() },
+                username: Some(String::new()),
+                password: None,
+            },
+            McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-1".to_string() },
+                username: Some("   ".to_string()),
+                password: Some("valid-pass".to_string()),
+            },
+            McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "db.empty-check.internal".to_string(),
+                    port: Some(3306),
+                    db_type: None,
+                },
+                username: None,
+                password: Some(String::new()),
+            },
+            McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::Host {
+                    host: "db.empty-check.internal".to_string(),
+                    port: None,
+                    db_type: None,
+                },
+                username: Some(String::new()),
+                password: None,
+            },
+        ];
+
+        for bad in bad_cases {
+            let err = storage.update_connection_credentials_for_mcp(bad).await.unwrap_err();
+            assert!(err.starts_with("INVALID_ARGUMENTS:"), "expected INVALID_ARGUMENTS, got: {err}");
+        }
+
+        // Omitting password while updating username preserves encrypted secrets.
+        storage
+            .update_connection_credentials_for_mcp(McpConnectionCredentialUpdate {
+                target: McpConnectionCredentialTarget::ConnectionId { connection_id: "conn-1".to_string() },
+                username: Some("updated_user_1".to_string()),
+                password: None,
+            })
+            .await
+            .unwrap();
+
+        let loaded = storage.load_connections().await.unwrap();
+        let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(by_id("conn-1").username, "updated_user_1");
+        assert_eq!(by_id("conn-1").password, "keep-secret-1");
+        assert_eq!(by_id("conn-2").username, "keep_user_2");
+        assert_eq!(by_id("conn-2").password, "keep-secret-2");
+    }
 }

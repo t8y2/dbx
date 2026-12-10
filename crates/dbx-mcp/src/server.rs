@@ -9272,6 +9272,7 @@ mod tests {
         explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
+        group_details: HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -9317,6 +9318,7 @@ mod tests {
                 query_result: None,
                 explain_result: None,
                 bridge_error: None,
+                group_details: HashMap::new(),
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -9673,6 +9675,12 @@ mod tests {
 
     #[async_trait]
     impl DbxBackend for FakeBackend {
+        async fn load_connection_group_details(
+            &self,
+        ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
+            Ok(self.group_details.clone())
+        }
+
         async fn bridge_request(&self, _path: &str, _body: serde_json::Value) -> Result<(), String> {
             Err(self.bridge_error.clone().unwrap_or_else(|| DBX_NOT_RUNNING_MESSAGE.to_string()))
         }
@@ -13106,6 +13114,111 @@ mod tests {
             .await;
         assert_eq!(ro_result.is_error, Some(true));
         assert!(result_text(&ro_result).contains("MCP_READ_ONLY"));
+    }
+
+    #[tokio::test]
+    async fn update_connection_rejects_empty_credentials_and_read_only_connection_or_group() {
+        use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpVisibilityMode};
+
+        let mut conn_ro = connection("conn-ro", "Conn ReadOnly", "postgres", "app");
+        conn_ro.host = "10.0.0.12".to_string();
+        conn_ro.port = 5432;
+        let mut grp_ro = connection("grp-ro", "Group ReadOnly", "postgres", "app");
+        grp_ro.host = "10.0.0.12".to_string();
+        grp_ro.port = 5432;
+
+        let mut access = McpAccessPolicy {
+            default_access: McpAccessLevel::Write,
+            visibility: McpVisibilityMode::All,
+            ..Default::default()
+        };
+        access.rules.insert(
+            McpRuleTarget::Connection { id: "conn-ro".to_string() },
+            McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+        );
+        access.rules.insert(
+            McpRuleTarget::Group { id: "ro-group".to_string() },
+            McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+        );
+
+        let group_details = HashMap::from([(
+            "grp-ro".to_string(),
+            dbx_core::mcp_policy::McpConnectionGroupPath {
+                ids: vec!["ro-group".to_string()],
+                names: vec!["ReadOnly Group".to_string()],
+            },
+        )]);
+
+        let server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend {
+                policy: access.to_v1(),
+                access_policy: Some(access),
+                connections: vec![conn_ro, grp_ro],
+                group_details,
+                ..Default::default()
+            }),
+            McpScope::default(),
+            false,
+        );
+
+        // Empty password & empty/blank username rejected with INVALID_ARGUMENTS (single & batch).
+        for req in [
+            UpdateConnectionRequest {
+                connection_id: Some("conn-ro".to_string()),
+                connection_name: None,
+                host: None,
+                port: None,
+                database_type: None,
+                username: None,
+                password: Some(String::new()),
+            },
+            UpdateConnectionRequest {
+                connection_id: None,
+                connection_name: None,
+                host: Some("10.0.0.12".to_string()),
+                port: Some(5432),
+                database_type: None,
+                username: None,
+                password: Some(String::new()),
+            },
+            UpdateConnectionRequest {
+                connection_id: Some("conn-ro".to_string()),
+                connection_name: None,
+                host: None,
+                port: None,
+                database_type: None,
+                username: Some("   ".to_string()),
+                password: None,
+            },
+        ] {
+            let res = server.update_connection(Parameters(req)).await;
+            assert_eq!(res.is_error, Some(true));
+            assert!(result_text(&res).contains("INVALID_ARGUMENTS"), "{}", result_text(&res));
+        }
+
+        // Single-connection update on access=read connection or group-inherited access=read rejected with MCP_READ_ONLY.
+        for (id, name) in [
+            (Some("conn-ro"), None),
+            (None, Some("Conn ReadOnly")),
+            (Some("grp-ro"), None),
+            (None, Some("Group ReadOnly")),
+        ] {
+            let res = server
+                .update_connection(Parameters(UpdateConnectionRequest {
+                    connection_id: id.map(str::to_string),
+                    connection_name: name.map(str::to_string),
+                    host: None,
+                    port: None,
+                    database_type: None,
+                    username: Some("rotator".to_string()),
+                    password: Some("rotated-secret".to_string()),
+                }))
+                .await;
+            assert_eq!(res.is_error, Some(true));
+            let body = result_text(&res);
+            assert!(body.contains("MCP_READ_ONLY"), "{body}");
+            assert!(!body.contains("rotated-secret"));
+        }
     }
 
     #[test]

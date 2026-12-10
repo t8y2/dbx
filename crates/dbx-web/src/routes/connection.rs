@@ -2742,6 +2742,95 @@ done
     }
 
     #[tokio::test]
+    async fn mcp_update_connection_rejects_empty_credentials_and_read_only_connection_access() {
+        let (state, dir) = test_web_state().await;
+        let conn: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "web-ro-check",
+            "name": "Web ReadOnly Check",
+            "db_type": "postgres",
+            "host": "10.0.0.55",
+            "port": 5432,
+            "username": "orig_user",
+            "password": "orig-secret-must-stay",
+            "save_password": true
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&conn)).await.unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() })
+            .await
+            .unwrap();
+
+        // Empty password (single and batch) and empty username must fail with INVALID_ARGUMENTS without wiping secrets.
+        for bad_update in [
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: None,
+                password: Some(String::new()),
+            },
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.55".to_string(),
+                    port: Some(5432),
+                    db_type: None,
+                },
+                username: None,
+                password: Some(String::new()),
+            },
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: Some("  ".to_string()),
+                password: None,
+            },
+        ] {
+            let err =
+                mcp_update_connection(State(state.clone()), HeaderMap::new(), Json(bad_update)).await.unwrap_err();
+            assert!(err.message.starts_with("INVALID_ARGUMENTS:"), "{}", err.message);
+        }
+
+        // Per-connection access=Read must be rejected with MCP_READ_ONLY.
+        let mut v2 = dbx_core::mcp_access::McpAccessPolicy {
+            default_access: dbx_core::mcp_access::McpAccessLevel::Write,
+            visibility: dbx_core::mcp_access::McpVisibilityMode::All,
+            ..Default::default()
+        };
+        v2.rules.insert(
+            dbx_core::mcp_access::McpRuleTarget::Connection { id: conn.id.clone() },
+            dbx_core::mcp_access::McpAccessRule {
+                access: Some(dbx_core::mcp_access::McpAccessLevel::Read),
+                ..Default::default()
+            },
+        );
+        state.app.storage.save_mcp_access_policy(&v2).await.unwrap();
+        let ro_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: Some("blocked_user".to_string()),
+                password: Some("blocked-secret".to_string()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(ro_err.message.starts_with("MCP_READ_ONLY:"), "{}", ro_err.message);
+
+        let persisted = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(persisted[0].username, "orig_user");
+        assert_eq!(persisted[0].password, "orig-secret-must-stay");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn save_connection_database_info_preserves_connected_pool() {
         let (state, dir) = test_web_state().await;
         let config = mq_config("mq-info", "http://127.0.0.1:8080");

@@ -11,7 +11,9 @@ import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
+import JdbcDriverPropertiesEditor from "@/components/connection/JdbcDriverPropertiesEditor.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
+import { jdbcDriverPropertyRowsFromRecord, serializeJdbcDriverProperties, supportsJdbcDriverProperties, type JdbcDriverPropertyRow } from "@/lib/connection/jdbcDriverProperties";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
 import { connectionParameterSyntax, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
@@ -530,6 +532,7 @@ const defaultForm = (): ConnectionForm => ({
   connection_string: undefined,
   jdbc_driver_class: undefined,
   jdbc_driver_paths: [],
+  jdbc_driver_properties: undefined,
   redis_connection_mode: "standalone",
   redis_sentinel_master: "",
   redis_sentinel_nodes: "",
@@ -976,6 +979,7 @@ const pluginFooterBusy = computed(() => isTesting.value || isSaving.value || !!r
 const customDriverName = ref("");
 const mongoUseUrl = ref(false);
 const jdbcDriverPathsInput = ref("");
+const jdbcDriverPropertyRows = ref<JdbcDriverPropertyRow[]>([]);
 const jdbcDrivers = ref<JdbcDriverInfo[]>([]);
 const jdbcMavenBundles = ref<JdbcMavenBundleInfo[]>([]);
 const jdbcLocalBundles = ref<JdbcLocalBundleInfo[]>([]);
@@ -1370,7 +1374,18 @@ function parsedJdbcDriverPaths(): string[] {
     .filter(Boolean);
 }
 
-watch([parameterEditorOpen, () => form.value.db_type, () => form.value.driver_profile, () => form.value.connection_string, () => form.value.url_params, () => form.value.jdbc_driver_class, jdbcDriverPathsInput], async ([isOpen]) => {
+function serializedJdbcDriverProperties(): Record<string, string> | undefined {
+  const properties = serializeJdbcDriverProperties(jdbcDriverPropertyRows.value);
+  return Object.keys(properties).length > 0 ? properties : undefined;
+}
+
+function onJdbcDriverPropertyRowsChange(rows: JdbcDriverPropertyRow[]) {
+  jdbcDriverPropertyRows.value = rows;
+  form.value.jdbc_driver_properties = serializedJdbcDriverProperties();
+  resetTestState();
+}
+
+watch([parameterEditorOpen, () => form.value.db_type, () => form.value.driver_profile, () => form.value.connection_string, () => form.value.url_params, () => form.value.jdbc_driver_class, jdbcDriverPathsInput, jdbcDriverPropertyRows], async ([isOpen]) => {
   const request = ++parameterMetadataRequest;
   parameterDriverDefinitions.value = [];
   parameterMetadataError.value = "";
@@ -1381,7 +1396,12 @@ watch([parameterEditorOpen, () => form.value.db_type, () => form.value.driver_pr
   if (form.value.db_type === "oracle") return;
   parameterMetadataLoading.value = true;
   try {
-    const config = { ...form.value, id: editingId.value || "parameter-metadata-draft", jdbc_driver_paths: parsedJdbcDriverPaths() } as ConnectionConfig;
+    const config = {
+      ...form.value,
+      id: editingId.value || "parameter-metadata-draft",
+      jdbc_driver_paths: parsedJdbcDriverPaths(),
+      jdbc_driver_properties: serializedJdbcDriverProperties(),
+    } as ConnectionConfig;
     const metadata = await api.connectionParameters(config);
     if (request !== parameterMetadataRequest) return;
     parameterDriverDefinitions.value = metadata.parameters;
@@ -3059,6 +3079,8 @@ function applyProfile(val: string, preserveConnectionFields = false) {
     form.value.username = profile.user;
     form.value.url_params = profile.urlParams || "";
     form.value.agent_java_options = [];
+    form.value.jdbc_driver_properties = undefined;
+    jdbcDriverPropertyRows.value = [];
     damengJvmOptions.value = "";
     if (profile.host) {
       form.value.host = profile.host;
@@ -3420,6 +3442,7 @@ watch(
         connection_string: config.connection_string,
         jdbc_driver_class: config.db_type === "sundb" ? sundbJdbcDriverClass(config) : config.jdbc_driver_class,
         jdbc_driver_paths: config.jdbc_driver_paths || [],
+        jdbc_driver_properties: config.jdbc_driver_properties ? { ...config.jdbc_driver_properties } : undefined,
         redis_connection_mode: config.redis_connection_mode || "standalone",
         redis_sentinel_master: config.redis_sentinel_master || "",
         redis_sentinel_nodes: config.redis_sentinel_nodes || "",
@@ -3538,6 +3561,7 @@ watch(
       resetJdbcProductConnectionFields(jdbcProductProfileForConfig(config), config);
       mongoUseUrl.value = !!config.connection_string;
       jdbcDriverPathsInput.value = (config.jdbc_driver_paths || []).join("\n");
+      jdbcDriverPropertyRows.value = jdbcDriverPropertyRowsFromRecord(config.jdbc_driver_properties, () => uuid());
       jdbcManualClasspathOpen.value = supportsNativeAgentJdbcDriverConfigType(config.db_type) || (config.jdbc_driver_paths || []).length > 0;
       customDriverName.value = isCustomCompatibleProfile() ? config.driver_label || "" : "";
       dialogStep.value = "config";
@@ -3558,6 +3582,7 @@ watch(
       editingId.value = null;
       selectedConnectionGroupId.value = initialConnectionGroupId();
       form.value = defaultForm();
+      jdbcDriverPropertyRows.value = [];
       redisKeyTemplatesText.value = "";
       productionProtectionEnabled.value = false;
       selectedTransportLayerId.value = null;
@@ -4102,6 +4127,7 @@ const jdbcxHighPrivilegeExtensionsAllowed = computed({
   },
 });
 const supportsNativeAgentJdbcDriverConfig = computed(() => supportsNativeAgentJdbcDriverConfigType(form.value.db_type) && (form.value.db_type !== "dameng" || isDamengCustomDriver.value));
+const supportsJdbcDriverPropertiesSection = computed(() => supportsJdbcDriverProperties(form.value));
 const nativeAgentJdbcDriverHint = computed(() => {
   if (form.value.db_type === "dameng") return t("connection.damengCustomDriverHint");
   if (form.value.db_type === "sundb") return t("connection.sundbCustomDriverHint");
@@ -5921,6 +5947,11 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       }
     }
   }
+  if (supportsJdbcDriverProperties(config)) {
+    config.jdbc_driver_properties = serializedJdbcDriverProperties();
+  } else {
+    config.jdbc_driver_properties = undefined;
+  }
   const legacy = config as LegacyConnectionConfig;
   delete legacy.ssh_enabled;
   delete legacy.ssh_host;
@@ -6755,6 +6786,7 @@ function resetForm(options: { preservePickerState?: boolean } = {}) {
   resetDremioConnectionUrls();
   resetJdbcProductConnectionFields(undefined);
   jdbcDriverPathsInput.value = "";
+  jdbcDriverPropertyRows.value = [];
   selectedJdbcDriverPath.value = "";
   connectionUrlInput.value = "";
   appliedConnectionUrlInput.value = "";
@@ -10551,6 +10583,8 @@ function openExternalUrl(url: string) {
                       </div>
                     </template>
                   </template>
+
+                  <JdbcDriverPropertiesEditor v-if="supportsJdbcDriverPropertiesSection" :model-value="jdbcDriverPropertyRows" :label-class="connectionLabelTopClass" @update:model-value="onJdbcDriverPropertyRowsChange" />
 
                   <div v-if="visibleDatabaseInfo" class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelClass">{{ t("connection.databaseInfo.title") }}</Label>

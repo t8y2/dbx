@@ -159,3 +159,33 @@ test("visible schema filters reset when the connection target changes", () => {
   assert.equal(visibleObjectFiltersNeedReset(previous, config({ host: "db2.internal", visible_schemas: { "": ["APP"] } })), true);
   assert.equal(visibleObjectFiltersNeedReset(previous, config({ host: "db2.internal" })), false);
 });
+
+test("visible database selection treats JDBC driver property changes as stale regardless of key order", () => {
+  const previous = config({
+    db_type: "jdbc",
+    connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+    jdbc_driver_properties: { cipherPath: "/opt/sm", sm4Mode: "CBC" },
+  });
+  assert.equal(
+    visibleDatabaseSelectionIsStale(
+      previous,
+      config({
+        db_type: "jdbc",
+        connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+        jdbc_driver_properties: { " sm4Mode ": "CBC", cipherPath: "/opt/sm", "   ": "ignored" },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    visibleDatabaseSelectionIsStale(
+      previous,
+      config({
+        db_type: "jdbc",
+        connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+        jdbc_driver_properties: { cipherPath: "/opt/sm", sm4Mode: "ECB" },
+      }),
+    ),
+    true,
+  );
+});

@@ -10657,6 +10657,8 @@ export default {
     ignoredOnlySummary: "{count} more rows differ only in ignored columns and count as identical",
     ignoredColumnsNotFound: "Ignored columns not found in any compared table: {columns}",
     rowCounts: "Source {source} rows, target {target} rows; full compare completed",
+    sideBySideDiff: "Side-by-side",
+    noRowOnSide: "No row",
     previewLimitOption: "Preview {count}",
     compare: "Compare Data",
     recompare: "Compare Again",

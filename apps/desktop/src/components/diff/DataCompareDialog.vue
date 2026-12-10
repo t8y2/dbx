@@ -57,6 +57,7 @@ import { ArrowLeftRight, CheckSquare, ChevronDown, ChevronRight, Copy, Download,
 const PREVIEW_LIMIT_OPTIONS = [50, 100, 200, 500];
 const SYNC_EXECUTE_BATCH_SIZE = 500;
 const DIFF_ROW_MIN_HEIGHT = 64;
+const SIDE_BY_SIDE_DIFF_ROW_MIN_HEIGHT = 112;
 const DIFF_LIST_MAX_HEIGHT = 288;
 const SQL_PREVIEW_MAX_CHARACTERS = 8192;
 const SQL_PREVIEW_MAX_LINES = 200;
@@ -127,6 +128,8 @@ const syncErrors = ref<{ sql: string; error: string }[]>([]);
 const showAdded = ref(true);
 const showRemoved = ref(true);
 const showModified = ref(true);
+const sideBySideDiff = ref(false);
+const diffRowMinHeight = computed(() => (sideBySideDiff.value ? SIDE_BY_SIDE_DIFF_ROW_MIN_HEIGHT : DIFF_ROW_MIN_HEIGHT));
 
 /**
  * Explicit match columns per source table. An absent entry means "auto": the
@@ -1295,6 +1298,24 @@ function formatRowValues(values: Record<string, DataCompareCellValue>): string {
   );
 }
 
+function diffRowSides(row: DataCompareRow | DataCompareModifiedRow, kind: DiffKind) {
+  if ("changes" in row) {
+    return [
+      { labelKey: "diff.target", entries: row.changes.map(({ column, target }) => [column, target] as const) },
+      { labelKey: "diff.source", entries: row.changes.map(({ column, source }) => [column, source] as const) },
+    ];
+  }
+  const entries = Object.entries(row.values);
+  return [
+    { labelKey: "diff.target", entries: kind === "removed" ? entries : [] },
+    { labelKey: "diff.source", entries: kind === "added" ? entries : [] },
+  ];
+}
+
+function formatDiffSideValue(value: DataCompareCellValue): string {
+  return value === "" ? '""' : truncateText(formatValue(value), 512);
+}
+
 function formatModifiedSummary(row: DataCompareModifiedRow): string {
   return truncateText(row.changes.map((change) => `${change.column}: ${formatValue(change.target)} -> ${formatValue(change.source)}`).join(", "), 220);
 }
@@ -1772,6 +1793,9 @@ onBeforeUnmount(() => {
                 <Button size="sm" variant="outline" class="h-7 text-xs" :class="showRemoved ? 'border-primary' : ''" @click="showRemoved = !showRemoved"> {{ t("diff.removed") }} · {{ totalRemoved }} </Button>
                 <Button size="sm" variant="outline" class="h-7 text-xs" :class="showModified ? 'border-primary' : ''" @click="showModified = !showModified"> {{ t("diff.modified") }} · {{ totalModified }} </Button>
                 <span class="flex-1" />
+                <Button size="sm" variant="outline" class="h-7 text-xs" :aria-pressed="sideBySideDiff" :class="{ 'border-primary': sideBySideDiff }" @click="sideBySideDiff = !sideBySideDiff">
+                  {{ t("dataCompare.sideBySideDiff") }}
+                </Button>
                 <Select v-model="detailPreviewLimit">
                   <SelectTrigger class="h-7 w-32 text-xs">
                     <SelectValue />
@@ -1889,7 +1913,14 @@ onBeforeUnmount(() => {
                       </Button>
                     </div>
 
-                    <DynamicScroller :items="rowsForDisplay(item, kind)" :min-item-size="DIFF_ROW_MIN_HEIGHT" :key-field="diffRowKey" class="max-h-72 overflow-auto" :style="{ height: `${Math.min(rowsForDisplay(item, kind).length * DIFF_ROW_MIN_HEIGHT, DIFF_LIST_MAX_HEIGHT)}px` }">
+                    <DynamicScroller
+                      :key="sideBySideDiff ? 'side-by-side' : 'summary'"
+                      :items="rowsForDisplay(item, kind)"
+                      :min-item-size="diffRowMinHeight"
+                      :key-field="diffRowKey"
+                      class="max-h-72 overflow-auto"
+                      :style="{ height: `${Math.min(rowsForDisplay(item, kind).length * diffRowMinHeight, DIFF_LIST_MAX_HEIGHT)}px` }"
+                    >
                       <template #default="{ item: row, active, index }">
                         <DynamicScrollerItem :item="row" :index="index" :active="active" :data-index="index">
                           <button type="button" class="flex w-full items-start gap-3 px-3 py-2 text-left text-xs hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-60" :disabled="!item.syncEligible" @click="toggleRowSelection(item, kind, index)">
@@ -1897,7 +1928,23 @@ onBeforeUnmount(() => {
                             <Square v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
                             <div class="min-w-0 flex-1">
                               <div class="font-mono">{{ formatKeyValues(row.keyValues) }}</div>
-                              <div class="mt-1 text-muted-foreground break-words">
+                              <div v-if="sideBySideDiff" class="mt-2 grid grid-cols-2 gap-2">
+                                <div
+                                  v-for="side in diffRowSides(row, kind)"
+                                  :key="side.labelKey"
+                                  role="group"
+                                  :aria-label="t(side.labelKey)"
+                                  class="min-w-0 rounded border px-2 py-1"
+                                  :class="side.entries.length === 0 ? 'bg-muted/30' : side.labelKey === 'diff.target' ? 'bg-red-500/10' : 'bg-green-500/10'"
+                                >
+                                  <div class="mb-1 font-medium">{{ t(side.labelKey) }}</div>
+                                  <div v-if="side.entries.length === 0" class="text-muted-foreground">{{ t("dataCompare.noRowOnSide") }}</div>
+                                  <div v-for="[column, value] in side.entries" :key="column" class="truncate font-mono" :title="formatDiffSideValue(value)">
+                                    <span class="text-muted-foreground">{{ column }}</span> {{ formatDiffSideValue(value) }}
+                                  </div>
+                                </div>
+                              </div>
+                              <div v-else class="mt-1 text-muted-foreground break-words">
                                 {{ kind === "modified" ? formatModifiedSummary(row as DataCompareModifiedRow) : formatRowValues((row as DataCompareRow).values) }}
                               </div>
                             </div>

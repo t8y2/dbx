@@ -8310,6 +8310,8 @@ export default withEnglishFallback({
     ignoredOnlySummary: "另有 {count} 列僅在忽略欄位上有差異（視為一致）",
     ignoredColumnsNotFound: "忽略欄位未在任何對比表中找到：{columns}",
     rowCounts: "來源 {source} 列，目標 {target} 列；已完成完整比較",
+    sideBySideDiff: "左右對比",
+    noRowOnSide: "無記錄",
     previewLimitOption: "預覽 {count}",
     compare: "開始比較資料",
     recompare: "重新比較",

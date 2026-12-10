@@ -10614,6 +10614,8 @@ export default withEnglishFallback({
     ignoredOnlySummary: "另有 {count} 行仅在忽略字段上有差异（视为一致）",
     ignoredColumnsNotFound: "忽略字段未在任何对比表中找到：{columns}",
     rowCounts: "源表 {source} 行，目标表 {target} 行；已完成全量比较",
+    sideBySideDiff: "左右对比",
+    noRowOnSide: "无记录",
     previewLimitOption: "预览 {count}",
     compare: "开始比较数据",
     recompare: "重新比较",

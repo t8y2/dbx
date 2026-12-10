@@ -53,7 +53,7 @@ cat >"$fixture/pom.xml" <<'XML'
 <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>com.dbx.test</groupId><artifactId>rocketmq-proxy-fixture</artifactId><version>1.0</version><dependencies><dependency><groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-namesrv</artifactId><version>5.3.2</version></dependency><dependency><groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-broker</artifactId><version>5.3.2</version></dependency><dependency><groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-proxy</artifactId><version>5.3.2</version></dependency></dependencies></project>
 XML
 if [[ "$mode" != "run-cached" ]]; then
-  JAVA_HOME="$java_home" "$maven" -B -f "$fixture/pom.xml" dependency:copy-dependencies -DoutputDirectory="$fixture/lib"
+  JAVA_HOME="$java_home" "$maven" -B -ntp -e -f "$fixture/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DoutputDirectory="$fixture/lib"
 fi
 for component in namesrv broker proxy; do
 cat >"$fixture/conf/logback_${component}.xml" <<'XML'

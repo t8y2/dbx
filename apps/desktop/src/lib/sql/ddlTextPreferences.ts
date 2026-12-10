@@ -18,11 +18,11 @@ export interface DdlTextPreferences {
 export type DdlTextPreferenceKey = keyof DdlTextPreferences;
 
 /** Seeds a surface's own copy from the editor settings (the documented defaults live there). */
-export function ddlTextPreferencesFrom(options: DdlTextPreferences): DdlTextPreferences {
+export function ddlTextPreferencesFrom(options: Partial<DdlTextPreferences>): DdlTextPreferences {
   return {
-    compactDdlSql: options.compactDdlSql,
-    includeDdlStorage: options.includeDdlStorage,
-    separateDdlIndexes: options.separateDdlIndexes,
+    compactDdlSql: options.compactDdlSql ?? true,
+    includeDdlStorage: options.includeDdlStorage ?? false,
+    separateDdlIndexes: options.separateDdlIndexes ?? false,
   };
 }
 

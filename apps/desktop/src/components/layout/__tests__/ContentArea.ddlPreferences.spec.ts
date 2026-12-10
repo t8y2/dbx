@@ -87,6 +87,20 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+it("loads a restored viewer from its own switches, not the editor defaults (#16698)", async () => {
+  const pending = deferred<{ ddl: string }>();
+  mocks.load.mockReturnValueOnce(pending.promise);
+  const { tab } = await mountViewer("oracle", false);
+  tab.ddlViewer!.preferences = { compactDdlSql: true, includeDdlStorage: false, separateDdlIndexes: true };
+  tab.ddlViewer!.displaySource = undefined;
+  tab.ddlLoad = undefined;
+  await nextTick();
+  await vi.waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));
+  expect(mocks.load.mock.calls[1][0]).toMatchObject({ tableName: "First", separateIndexes: true });
+  pending.resolve({ ddl });
+  await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
+});
+
 it.each(["oracle", "oceanbase-oracle"] as const)("re-renders %s read-only DDL from its baseline without re-querying", async (type) => {
   const { tab, container } = await mountViewer(type);
   await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());

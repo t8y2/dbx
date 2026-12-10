@@ -7,7 +7,7 @@ import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRename
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
 import { structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
-import { computed, toRefs, watch } from "vue";
+import { computed, ref, toRefs, watch } from "vue";
 import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -24,9 +24,11 @@ const emit = defineEmits<{ closed: [] }>();
 // which reads the editor settings; keep these switches on the same source so the
 // picture and the switches describe the same thing.
 const settingsStore = useSettingsStore();
-const previewDdlPreferences = computed<DdlTextPreferences>(() => ddlTextPreferencesFrom(settingsStore.editorSettings));
+// Local on purpose (#16698): the preview is generated when the dialog opens, so its
+// switches must not rewrite the editor defaults that every other DDL surface shares.
+const previewDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings ?? {}));
 function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
-  settingsStore.updateEditorSettings({ ...preferences });
+  previewDdlPreferences.value = preferences;
 }
 const {
   node,
@@ -206,6 +208,9 @@ const {
   canEditDatabaseCharsetCollation,
   updateEditDatabaseCharset,
 } = toRefs(props.controller);
+watch(showStructurePreviewDialog, (open) => {
+  if (open) previewDdlPreferences.value = ddlTextPreferencesFrom(settingsStore.editorSettings ?? {});
+});
 
 function pasteTargetsMissing(entries: Array<{ targetName: string }>): boolean {
   return entries.every((entry) => !entry.targetName.trim());

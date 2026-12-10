@@ -1818,7 +1818,8 @@ watch(
     // re-renders it; a tab restored from an older session (no copy yet) still
     // follows the settings, exactly as before.
     const preferencesMoved = !!previous && current[1] !== previous[1];
-    if (viewer.preferences && !preferencesMoved) return;
+    // A tab that still has to fetch its DDL keeps going even when it already owns a copy.
+    if (viewer.preferences && !preferencesMoved && viewer.displaySource !== undefined) return;
     const preferences = ddlViewerPreferences.value;
     const indexChanged = !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
     if (tab.ddlLoad && !tab.ddlLoad.error && !indexChanged) return;

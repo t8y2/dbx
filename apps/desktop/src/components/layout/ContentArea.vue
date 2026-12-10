@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, defineAsyncComponent, watch, nextTick, onMounted, onUnmounted } from "vue";
+import { computed, inject, ref, shallowRef, defineAsyncComponent, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { canReloadUnavailableDataTab, restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
@@ -54,6 +54,8 @@ import {
   AlignLeft,
   AlignRight,
   Binary,
+  BookMarked,
+  FileDown,
   PanelsTopLeft,
   Palette,
   CircleAlert,
@@ -88,6 +90,7 @@ import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import OraclePackageMembers from "@/components/objects/OraclePackageMembers.vue";
 import ObjectSourceCompileErrors from "@/components/objects/ObjectSourceCompileErrors.vue";
 import type { OraclePackageSourceContext } from "@/lib/sql/oraclePackageMemberNavigation";
@@ -475,7 +478,9 @@ const debugRoutine = computed(() => {
   if (objectType === "PROCEDURE" || objectType === "FUNCTION") return { schema, name, objectType };
   return undefined;
 });
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
 const managedTypeSource = computed(() => isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(props.activeConnection), props.activeTab.objectSource?.objectType));
+const isReadOnlyManagedTypeSource = computed(() => connectionIsEffectivelyReadOnly(props.activeConnection));
 const showPackageMembers = computed(() => {
   const type = effectiveDatabaseTypeForConnection(props.activeConnection);
   const source = props.activeTab.objectSource?.objectType ?? props.activeTab.objectDetails?.objectType;
@@ -2473,10 +2478,18 @@ defineExpose({
               </Button>
             </div>
             <div v-if="managedTypeSource && !activeTab.sourceLoad" class="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5" data-type-source-actions>
-              <Button v-if="!activeTab.typeSourceEditing && !unfinishedTypeChange && !verifiedTypeDeletion" variant="outline" size="sm" @click="activeTab.typeSourceEditing = true">{{ t("contextMenu.editObject") }}</Button>
-              <Button v-if="activeTab.typeSourceEditing && !unfinishedTypeChange && !verifiedTypeDeletion" size="sm" @click="emit('saveSql', activeTab.id)">{{ t("objects.typeManagementPreviewSave") }}</Button>
+              <Button v-if="!activeTab.typeSourceEditing && !unfinishedTypeChange && !verifiedTypeDeletion" variant="outline" size="sm" :disabled="isReadOnlyManagedTypeSource" @click="activeTab.typeSourceEditing = true">{{ t("contextMenu.editObject") }}</Button>
+              <Button v-if="activeTab.typeSourceEditing && !unfinishedTypeChange && !verifiedTypeDeletion" size="sm" data-test="object-source-save-db" :disabled="isReadOnlyManagedTypeSource" @click="emit('saveSql', activeTab.id)">{{ t("objects.typeManagementPreviewSave") }}</Button>
               <Button v-if="unfinishedTypeChange" variant="outline" size="sm" @click="resumeTypeManagement">{{ t("objects.typeManagementResume") }}</Button>
               <Button v-if="!unfinishedTypeChange && !verifiedTypeDeletion" variant="outline" size="sm" @click="refreshTypeSource">{{ t("structureEditor.refresh") }}</Button>
+              <Button variant="outline" size="sm" data-test="object-source-save-local" :disabled="!activeTab.sql.trim()" @click="toolbarActions?.saveObjectSourceLocal(activeTab.id)">
+                <FileDown class="h-3.5 w-3.5" />
+                {{ t("savedSql.saveToFile") }}
+              </Button>
+              <Button variant="outline" size="sm" data-test="object-source-save-library" :disabled="!activeTab.sql.trim()" @click="toolbarActions?.saveObjectSourceToLibrary(activeTab.id)">
+                <BookMarked class="h-3.5 w-3.5" />
+                {{ t("savedSql.saveToLibrary") }}
+              </Button>
               <span v-if="verifiedTypeDeletion" role="status" class="text-sm text-muted-foreground">{{ t("objects.typeManagementDeleted") }}</span>
             </div>
             <ConnectionWatermark v-if="activeWatermark" v-bind="activeWatermark" />

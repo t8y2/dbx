@@ -18,7 +18,7 @@ import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
-import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
+import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import {
@@ -26,6 +26,7 @@ import {
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
+  BookMarked,
   Braces,
   Check,
   CheckSquare,
@@ -42,6 +43,7 @@ import {
   Eraser,
   Eye,
   FileCode,
+  FileDown,
   FilePlus2,
   FileText,
   Info,
@@ -206,6 +208,8 @@ import {
 } from "@/lib/table/tableClipboard";
 import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
@@ -5749,6 +5753,8 @@ async function copyName(row: ObjectBrowserRow) {
   }
 }
 
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
+
 async function copySource() {
   if (!sourceContent.value) return;
   try {
@@ -5757,6 +5763,54 @@ async function copySource() {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+function buildSourcePanelExportPayload(): ObjectSourceSavePayload | undefined {
+  const row = sourceRow.value;
+  const sql = sourceEditing.value ? sourceDraft.value : sourceContent.value;
+  if (!row || !sql.trim()) return undefined;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    catalog: props.catalog,
+    schema: row.schema || selectedSchema.value || props.database,
+    name: row.name,
+    objectType: row.type as ObjectSourceKind,
+    signature: row.signature ?? undefined,
+    sql,
+    databaseType: effectiveDatabaseType.value,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  };
+}
+
+async function saveSourcePanelToLocal() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName: objectSourceExportFileName(payload.name, payload.objectType),
+      sql: replayableSql,
+    });
+    if (result === "saved") toast(t("savedSql.saved"), 2000);
+  } catch (e: any) {
+    toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+function saveSourcePanelToLibrary() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  toolbarActions?.saveObjectSourcePayloadToLibrary?.(payload);
 }
 
 function editSource() {
@@ -8389,6 +8443,32 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </Button>
             <Button v-if="!sourceEditing && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="copySource">
               <Copy class="h-3 w-3" />
+            </Button>
+            <Button
+              v-if="sourceSection === 'source'"
+              variant="ghost"
+              size="icon"
+              class="h-5 w-5"
+              data-test="object-source-save-local"
+              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
+              :title="t('savedSql.saveToFile')"
+              :aria-label="t('savedSql.saveToFile')"
+              @click="saveSourcePanelToLocal"
+            >
+              <FileDown class="h-3 w-3" />
+            </Button>
+            <Button
+              v-if="sourceSection === 'source' && toolbarActions?.saveObjectSourcePayloadToLibrary"
+              variant="ghost"
+              size="icon"
+              class="h-5 w-5"
+              data-test="object-source-save-library"
+              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
+              :title="t('savedSql.saveToLibrary')"
+              :aria-label="t('savedSql.saveToLibrary')"
+              @click="saveSourcePanelToLibrary"
+            >
+              <BookMarked class="h-3 w-3" />
             </Button>
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />

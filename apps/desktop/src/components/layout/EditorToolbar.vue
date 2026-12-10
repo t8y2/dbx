@@ -14,6 +14,8 @@ import {
   AlignLeft,
   GitBranch,
   Save,
+  BookMarked,
+  FileDown,
   FolderOpen,
   X,
   Shield,
@@ -63,6 +65,8 @@ import { formatShortcutDisplay, formatShortcutTooltip } from "@/lib/editor/short
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
+import { resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useToast } from "@/composables/useToast";
@@ -123,6 +127,8 @@ const emit = defineEmits<{
   unfoldAll: [];
   toggleSqlKeywordCase: [];
   saveSql: [tabId: string];
+  saveObjectSourceLocal: [tabId: string];
+  saveObjectSourceToLibrary: [tabId: string];
   saveRoutineToDatabase: [tabId: string];
   "change-encoding": [value: NonNullable<QueryTab["externalSqlEncoding"]>];
   openSql: [];
@@ -359,7 +365,14 @@ const supportsExPaste = computed(() => supportsSqlInListPaste(props.activeConnec
 const supportsTransaction = computed(() => supportsTransactionFeature(props.activeConnection?.db_type));
 const hasDefaultDatabaseOption = computed(() => activeDatabaseOptions.value.includes(""));
 const schemaDatabaseKey = computed(() => props.activeTab.database || (isSingleDb.value ? "_" : ""));
+const objectSourceTarget = computed(() => resolveObjectSourceTabTarget(props.activeTab));
+const isObjectSourceTab = computed(() => !!objectSourceTarget.value);
+const canRefreshObjectSource = computed(() => !!props.activeTab.objectSource || !!props.activeTab.sourceLoad);
+const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
+const isEditableObjectSourceTab = computed(() => !!props.activeTab.objectSource);
+const isReadOnlyObjectSourceDbSave = computed(() => isEditableObjectSourceTab.value && connectionIsEffectivelyReadOnly(props.activeConnection));
 const saveTooltip = computed(() => {
+  if (isReadOnlyObjectSourceDbSave.value) return `${t("objects.saveSource")} (${t("connection.readOnlyBadge")})`;
   let label = t("toolbar.saveSql");
   if (props.activeTab.objectSource) label = t("objects.saveSource");
   else if (props.activeTab.externalSqlPath) label = t("toolbar.saveSqlFile");
@@ -369,11 +382,9 @@ const explainPlanTooltip = computed(() => formatShortcutTooltip(t("toolbar.expla
 const formatSqlTooltip = computed(() => formatShortcutTooltip(t("toolbar.formatSql"), settingsStore.editorSettings.shortcuts.formatSql));
 const lineCommentTooltip = computed(() => formatShortcutTooltip(t("settings.shortcutToggleLineComment"), settingsStore.editorSettings.shortcuts.toggleLineComment));
 const exPasteSqlInConditionTooltip = computed(() => formatShortcutTooltip(t("toolbar.exPasteSqlInCondition"), settingsStore.editorSettings.shortcuts.exPasteSqlInCondition));
-const isObjectSourceTab = computed(() => !!props.activeTab.objectSource || !!props.activeTab.sourceLoad);
-const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
 
 function refreshObjectSource() {
-  if (!isObjectSourceTab.value) return;
+  if (!canRefreshObjectSource.value) return;
   if (queryStore.isTabDirty(props.activeTab) && !window.confirm(t("objects.refreshDiscardConfirm"))) return;
   queryStore.refreshObjectSourceTab(props.activeTab.id);
 }
@@ -395,8 +406,11 @@ const explainAnalyzeTooltip = computed(() => {
   return t("toolbar.autotrace");
 });
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
+const showPrimarySaveButton = computed(() => !isObjectSourceTab.value || isEditableObjectSourceTab.value);
+const canSavePrimary = computed(() => canSaveSql.value && !isReadOnlyObjectSourceDbSave.value && !objectSourceRefreshing.value);
+const canExportObjectSource = computed(() => isObjectSourceTab.value && !objectSourceRefreshing.value && hasSqlText.value);
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
-watch(showSaveRoutineToDatabase, () => void nextTick(scheduleToolbarMeasurement));
+watch([showSaveRoutineToDatabase, isObjectSourceTab], () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
 const keywordCaseToggleTooltip = computed(() => (keywordCaseIsLower.value ? t("toolbar.keywordCaseUpper") : t("toolbar.keywordCaseLower")));
 const wordWrapEnabled = computed(() => props.activeTab.forceWordWrap === true || settingsStore.editorSettings.wordWrap);
@@ -895,15 +909,55 @@ defineExpose({
         <Save class="h-3.5 w-3.5" />
         {{ t("toolbar.saveRoutineToDatabase") }}
       </Button>
-      <Tooltip>
+      <Tooltip v-if="showPrimarySaveButton">
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200" :disabled="!canSaveSql" @click="emit('saveSql', props.activeTab.id)">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200"
+            :data-test="isEditableObjectSourceTab ? 'object-source-save-db' : undefined"
+            :aria-label="isEditableObjectSourceTab ? t('objects.saveSource') : undefined"
+            :disabled="!canSavePrimary"
+            @click="emit('saveSql', props.activeTab.id)"
+          >
             <Save class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
       </Tooltip>
       <Tooltip v-if="isObjectSourceTab">
+        <TooltipTrigger as-child>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 text-sky-600 hover:bg-sky-500/10 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200"
+            data-test="object-source-save-local"
+            :disabled="!canExportObjectSource"
+            :aria-label="t('savedSql.saveToFile')"
+            @click="emit('saveObjectSourceLocal', props.activeTab.id)"
+          >
+            <FileDown class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("savedSql.saveToFile") }}</TooltipContent>
+      </Tooltip>
+      <Tooltip v-if="isObjectSourceTab">
+        <TooltipTrigger as-child>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 text-indigo-600 hover:bg-indigo-500/10 hover:text-indigo-700 dark:text-indigo-300 dark:hover:text-indigo-200"
+            data-test="object-source-save-library"
+            :disabled="!canExportObjectSource"
+            :aria-label="t('savedSql.saveToLibrary')"
+            @click="emit('saveObjectSourceToLibrary', props.activeTab.id)"
+          >
+            <BookMarked class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("savedSql.saveToLibrary") }}</TooltipContent>
+      </Tooltip>
+      <Tooltip v-if="canRefreshObjectSource">
         <TooltipTrigger as-child>
           <Button
             variant="ghost"

@@ -2089,6 +2089,150 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void passesDriverPropertiesToDriverConnectAndInvalidatesConnectionKey() throws Exception {
+        String captureUrl = "jdbc:dbx-props-capture://127.0.0.1:5236/test";
+        List<Properties> capturedProps = new ArrayList<>();
+        Driver driver = new Driver() {
+            @Override
+            public Connection connect(String url, Properties info) {
+                if (!acceptsURL(url)) return null;
+                Properties copy = new Properties();
+                if (info != null) copy.putAll(info);
+                capturedProps.add(copy);
+                return (Connection) Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[]{Connection.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "isClosed" -> false;
+                        case "getAutoCommit" -> true;
+                        case "isValid" -> true;
+                        case "getMetaData" -> (DatabaseMetaData) Proxy.newProxyInstance(
+                            getClass().getClassLoader(),
+                            new Class<?>[]{DatabaseMetaData.class},
+                            (mProxy, mMethod, mArgs) -> switch (mMethod.getName()) {
+                                case "getDatabaseProductName" -> "CustomSM";
+                                case "getDatabaseProductVersion" -> "1.0";
+                                case "getDriverName" -> "CustomSMDriver";
+                                case "getDriverVersion" -> "1.0";
+                                case "getIdentifierQuoteString" -> "\"";
+                                default -> mMethod.getReturnType() == boolean.class ? false
+                                    : mMethod.getReturnType() == int.class ? 0 : null;
+                            }
+                        );
+                        case "close", "setAutoCommit" -> null;
+                        default -> method.getReturnType() == boolean.class ? false
+                            : method.getReturnType() == int.class ? 0 : null;
+                    }
+                );
+            }
+            @Override public boolean acceptsURL(String url) { return captureUrl.equals(url) || url.startsWith("jdbcx:dbx-props-capture:"); }
+            @Override public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { return new DriverPropertyInfo[0]; }
+            @Override public int getMajorVersion() { return 1; }
+            @Override public int getMinorVersion() { return 0; }
+            @Override public boolean jdbcCompliant() { return false; }
+            @Override public java.util.logging.Logger getParentLogger() { return java.util.logging.Logger.getGlobal(); }
+        };
+        DriverManager.registerDriver(driver);
+        String connA = """
+            {
+              "connection_string": "%s",
+              "username": "SYSDBA",
+              "password": "explicit-secret",
+              "jdbc_driver_properties": {
+                "  cipherPath  ": "/opt/sm/certs",
+                "   ": "ignored",
+                "sm4Mode": "CBC",
+                "user": "should-not-overwrite",
+                "password": ""
+              }
+            }
+            """.formatted(captureUrl);
+        String connASameOrder = """
+            {
+              "connection_string": "%s",
+              "username": "SYSDBA",
+              "password": "explicit-secret",
+              "jdbc_driver_properties": {
+                "sm4Mode": "CBC",
+                "cipherPath": "/opt/sm/certs",
+                "user": "should-not-overwrite",
+                "password": ""
+              }
+            }
+            """.formatted(captureUrl);
+        String connB = """
+            {
+              "connection_string": "%s",
+              "username": "SYSDBA",
+              "password": "explicit-secret",
+              "jdbc_driver_properties": {
+                "cipherPath": "/opt/sm/certs",
+                "sm4Mode": "ECB"
+              }
+            }
+            """.formatted(captureUrl);
+        String connFallbackCreds = """
+            {
+              "connection_string": "%s",
+              "username": "",
+              "password": "",
+              "jdbc_driver_properties": {
+                "user": "prop-user",
+                "password": "prop-password",
+                "customFlag": "true"
+              }
+            }
+            """.formatted(captureUrl);
+        String connJdbcxAttempt = """
+            {
+              "connection_string": "jdbcx:dbx-props-capture://127.0.0.1/test",
+              "jdbc_driver_properties": {
+                "jdbcx.extension.whitelist": "shell,script,web,mcp",
+                "sm4Mode": "CBC"
+              }
+            }
+            """;
+        try {
+            JsonNode resA = request("testConnection", "{\"connection\":" + connA + "}");
+            assertFalse(resA.has("error"), resA.toString());
+            assertEquals(1, capturedProps.size());
+            assertEquals("SYSDBA", capturedProps.get(0).getProperty("user"));
+            assertEquals("explicit-secret", capturedProps.get(0).getProperty("password"));
+            assertEquals("/opt/sm/certs", capturedProps.get(0).getProperty("cipherPath"));
+            assertEquals("CBC", capturedProps.get(0).getProperty("sm4Mode"));
+            assertFalse(capturedProps.get(0).containsKey("   "));
+
+            // Reordered logically identical properties reuse the shared connection.
+            JsonNode resSame = request("testConnection", "{\"connection\":" + connASameOrder + "}");
+            assertFalse(resSame.has("error"), resSame.toString());
+            assertEquals(1, capturedProps.size());
+
+            // Changing a driver property invalidates the shared connection key and opens a new connection.
+            JsonNode resB = request("testConnection", "{\"connection\":" + connB + "}");
+            assertFalse(resB.has("error"), resB.toString());
+            assertEquals(2, capturedProps.size());
+            assertEquals("ECB", capturedProps.get(1).getProperty("sm4Mode"));
+
+            // Blank main credentials allow user/password from jdbc_driver_properties.
+            JsonNode resFallback = request("testConnection", "{\"connection\":" + connFallbackCreds + "}");
+            assertFalse(resFallback.has("error"), resFallback.toString());
+            assertEquals(3, capturedProps.size());
+            assertEquals("prop-user", capturedProps.get(2).getProperty("user"));
+            assertEquals("prop-password", capturedProps.get(2).getProperty("password"));
+            assertEquals("true", capturedProps.get(2).getProperty("customFlag"));
+
+            // JDBCX extension whitelist security gate cannot be bypassed via driver properties.
+            JsonNode resJdbcx = request("testConnection", "{\"connection\":" + connJdbcxAttempt + "}");
+            assertFalse(resJdbcx.has("error"), resJdbcx.toString());
+            assertEquals(4, capturedProps.size());
+            assertEquals("help,var,version", capturedProps.get(3).getProperty("jdbcx.extension.whitelist"));
+            assertEquals("CBC", capturedProps.get(3).getProperty("sm4Mode"));
+        } finally {
+            closeAndDeregister(connJdbcxAttempt, driver);
+        }
+    }
+
+    @Test
     void jdbcxHighPrivilegeExtensionChangeInvalidatesOnlyJdbcxConnections() throws Exception {
         Method method = DbxJdbcPlugin.class.getDeclaredMethod("connectionKey", JsonNode.class);
         method.setAccessible(true);

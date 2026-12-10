@@ -1377,6 +1377,7 @@ public final class DbxJdbcPlugin {
         url = urlCredentials.url;
         Properties properties = new Properties();
         applyPhoenixUrlProperties(url, properties);
+        applyDriverProperties(connection, properties);
         String username = optionalText(connection, "username");
         String password = optionalText(connection, "password");
         if (username == null) {
@@ -1516,6 +1517,49 @@ public final class DbxJdbcPlugin {
             return false;
         }
         return url.length() == prefix.length() || url.charAt(prefix.length()) == ':' || url.charAt(prefix.length()) == ';';
+    }
+
+    private static void applyDriverProperties(JsonNode connection, Properties properties) {
+        for (Map.Entry<String, String> entry : normalizedDriverProperties(connection).entrySet()) {
+            properties.setProperty(entry.getKey(), entry.getValue());
+        }
+    }
+
+    static Map<String, String> normalizedDriverProperties(JsonNode connection) {
+        JsonNode node = connection == null ? null : connection.path("jdbc_driver_properties");
+        if (node == null || !node.isObject() || node.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> normalized = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            String rawKey = entry.getKey();
+            if (rawKey == null) {
+                continue;
+            }
+            String trimmedKey = rawKey.trim();
+            if (trimmedKey.isEmpty()) {
+                continue;
+            }
+            JsonNode valueNode = entry.getValue();
+            String value = valueNode == null || valueNode.isNull() ? "" : valueNode.asText("");
+            normalized.put(trimmedKey, value);
+        }
+        return normalized;
+    }
+
+    private static String driverPropertiesKey(JsonNode connection) {
+        Map<String, String> driverProperties = normalizedDriverProperties(connection);
+        if (driverProperties.isEmpty()) {
+            return "";
+        }
+        StringBuilder key = new StringBuilder("|driverProperties=");
+        for (Map.Entry<String, String> entry : driverProperties.entrySet()) {
+            String name = entry.getKey();
+            String value = entry.getValue();
+            key.append(name.length()).append(':').append(name)
+                .append('=').append(value.length()).append(':').append(value).append(';');
+        }
+        return key.toString();
     }
 
     private static void applyJdbcxExtensionSecurity(JsonNode connection, String url, Properties properties) {
@@ -5206,7 +5250,8 @@ public final class DbxJdbcPlugin {
             + "|" + optionalText(connection, "username")
             + "|" + optionalText(connection, "password")
             + "|" + connection.path("sysdba").asBoolean(false)
-            + jdbcxSecurityKey;
+            + jdbcxSecurityKey
+            + driverPropertiesKey(connection);
     }
 
     private static Set<String> primaryKeys(DatabaseMetaData meta, String database, String schema, String table) throws SQLException {
@@ -5247,6 +5292,7 @@ public final class DbxJdbcPlugin {
         String url = jdbcUrl(connection);
         if (url == null || url.isBlank()) return List.of();
         Properties properties = new Properties();
+        applyDriverProperties(connection, properties);
         String username = optionalText(connection, "username");
         String password = optionalText(connection, "password");
         if (username != null) properties.setProperty("user", username);

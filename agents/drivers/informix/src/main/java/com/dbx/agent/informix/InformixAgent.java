@@ -151,7 +151,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
     protected Connection openConnection(ConnectParams params) throws SQLException {
         String url = jdbcUrl(params);
         try {
-            return DriverManager.getConnection(url, params.getUsername(), params.getPassword());
+            return DriverManager.getConnection(url, buildConnectionProperties(params));
         } catch (SQLException error) {
             throw new SQLException(
                 "Informix connection failed.\nURL: " + url.replaceAll("//[^@]+@", "//***@") + "\nError: " + error.getMessage(),

@@ -44,6 +44,7 @@ export interface EditableQueryColumn {
   sourceKey?: string;
   star?: boolean;
   resultName: string;
+  resultNameQuoted?: boolean;
   expression: string;
 }
 
@@ -60,6 +61,8 @@ export interface EditableQuerySource {
 
 export const POSTGRES_FOLDED_IDENTIFIER_TYPES = new Set(["postgres", "redshift", "gaussdb", "highgo", "uxdb", "vastbase", "kwdb", "opengauss", "questdb"]);
 const ORACLE_FOLDED_IDENTIFIER_TYPES = new Set(["oracle", "dameng", "oceanbase-oracle"]);
+const UPPERCASE_FOLDED_IDENTIFIER_TYPES = new Set([...ORACLE_FOLDED_IDENTIFIER_TYPES, "saphana", "db2"]);
+const CASE_PRESERVING_FOLDED_IDENTIFIER_TYPES = new Set(["dameng", "highgo"]);
 
 /**
  * Fold a SQL source identifier the way the server resolved it when the
@@ -469,14 +472,17 @@ function parseSelectColumn(col: string, sources?: EditableQuerySource[]): Editab
   const alias = parseColumnAlias(source.rest);
   if (alias === null) return parseComputedSelectColumn(col);
   const sourceName = source.parts[source.parts.length - 1];
+  const sourceNameQuoted = source.quoted[source.quoted.length - 1];
   const qualifier = source.parts.length >= 2 ? source.parts[source.parts.length - 2] : undefined;
   const sourceKey = qualifier ? sourceKeyForQualifier(sources, qualifier) : undefined;
+  const resultNameQuoted = alias ? alias.quoted : sourceNameQuoted;
   return {
     sourceName,
-    sourceNameQuoted: source.quoted[source.quoted.length - 1],
+    sourceNameQuoted,
     ...(qualifier ? { sourceQualifier: qualifier } : {}),
     ...(sourceKey ? { sourceKey } : {}),
-    resultName: alias ?? sourceName,
+    resultName: alias ? alias.value : sourceName,
+    ...(resultNameQuoted ? { resultNameQuoted: true } : {}),
     expression: col.slice(0, source.end).trim(),
   };
 }
@@ -514,22 +520,23 @@ function parseStarSelectColumn(col: string, sources?: EditableQuerySource[]): Ed
 
 function parseComputedSelectColumn(col: string): EditableQueryColumn | null {
   const expression = col.trim();
-  const alias = parseExpressionAlias(col) ?? (looksLikeComputedExpression(expression) ? { expression, resultName: expression } : null);
+  const alias = parseExpressionAlias(col) ?? (looksLikeComputedExpression(expression) ? { expression, resultName: expression, resultNameQuoted: false } : null);
   if (!alias) return null;
   return {
     sourceName: undefined,
     sourceNameQuoted: false,
     resultName: alias.resultName,
+    ...(alias.resultNameQuoted ? { resultNameQuoted: true } : {}),
     expression: alias.expression,
   };
 }
 
-function parseExpressionAlias(col: string): { expression: string; resultName: string } | null {
+function parseExpressionAlias(col: string): { expression: string; resultName: string; resultNameQuoted: boolean } | null {
   const asMatch = col.match(/\bAS\s+((?:"[^"]+")|(?:`[^`]+`)|(?:\[[^\]]+\])|(?:'(?:''|[^'])*')|(?:[\p{ID_Start}_][\p{ID_Continue}$]*))\s*$/iu);
   if (asMatch?.index !== undefined) {
     const alias = readSelectAlias(asMatch[1]!);
     const expression = col.slice(0, asMatch.index).trim();
-    if (alias && alias.end === asMatch[1]!.length && expression) return { expression, resultName: alias.value };
+    if (alias && alias.end === asMatch[1]!.length && expression) return { expression, resultName: alias.value, resultNameQuoted: alias.quoted };
   }
 
   const trimmed = col.trimEnd();
@@ -541,7 +548,7 @@ function parseExpressionAlias(col: string): { expression: string; resultName: st
     // `a + b` has no alias: the prefix `a +` is incomplete, so the whole
     // projection keeps the server's expression label.
     if (alias && alias.end === aliasText.length && (alias.quoted || !isReservedImplicitAlias(alias.value)) && looksLikeComputedExpression(expression)) {
-      return { expression, resultName: alias.value };
+      return { expression, resultName: alias.value, resultNameQuoted: alias.quoted };
     }
   }
   return null;
@@ -606,14 +613,14 @@ function isReservedImplicitAlias(alias: string): boolean {
   return new Set(["ALL", "AND", "AS", "ASC", "BETWEEN", "CASE", "COLLATE", "DESC", "DISTINCT", "ELSE", "END", "FALSE", "FROM", "IN", "IS", "LIKE", "LIMIT", "NOT", "NULL", "OFFSET", "OR", "ORDER", "THEN", "TRUE", "WHEN", "WHERE", "XOR"]).has(alias.toUpperCase());
 }
 
-function parseColumnAlias(rest: string): string | undefined | null {
+function parseColumnAlias(rest: string): { value: string; quoted: boolean } | undefined | null {
   const trimmed = rest.trim();
   if (!trimmed) return undefined;
   const asMatch = trimmed.match(/^AS\s+/i);
   const aliasText = asMatch ? trimmed.slice(asMatch[0].length).trim() : trimmed;
   const alias = readSelectAlias(aliasText);
   if (!alias || alias.end !== aliasText.length) return null;
-  return alias.value;
+  return { value: alias.value, quoted: alias.quoted };
 }
 
 function readSelectAlias(text: string): { value: string; quoted: boolean; end: number } | null {
@@ -1241,14 +1248,38 @@ function resultPrefixLengthForEditMatching(analysis: EditableQueryInfo, resultCo
   return end;
 }
 
-function matchResultPrefixByLabel(analysis: EditableQueryInfo, prefix: string[]): EditableQueryColumn[] | undefined {
+function isResultNameQuoted(column: EditableQueryColumn): boolean {
+  if (column.resultNameQuoted !== undefined) return column.resultNameQuoted;
+  return column.sourceNameQuoted === true && column.resultName === column.sourceName;
+}
+
+function foldedResultColumnName(column: EditableQueryColumn, databaseType?: DatabaseType | string): string {
+  if (!databaseType || isResultNameQuoted(column)) return column.resultName;
+  if (UPPERCASE_FOLDED_IDENTIFIER_TYPES.has(databaseType)) return column.resultName.toUpperCase();
+  if (POSTGRES_FOLDED_IDENTIFIER_TYPES.has(databaseType)) return column.resultName.toLowerCase();
+  return column.resultName;
+}
+
+function matchesExpectedResultLabel(column: EditableQueryColumn, resultColumn: string, databaseType?: DatabaseType | string): boolean {
+  if (foldedResultColumnName(column, databaseType) === resultColumn) return true;
+  if (!databaseType || isResultNameQuoted(column) || !CASE_PRESERVING_FOLDED_IDENTIFIER_TYPES.has(databaseType)) return false;
+  if (column.resultName === resultColumn) return true;
+  return !!column.sourceName && column.sourceName === resultColumn && column.resultName.toLowerCase() === column.sourceName.toLowerCase();
+}
+
+function isQuotedCaseMismatch(resultLabel: string, column: EditableQueryColumn): boolean {
+  return isResultNameQuoted(column) && column.resultName !== resultLabel && column.resultName.toLowerCase() === resultLabel.toLowerCase();
+}
+
+function matchResultPrefixByLabel(analysis: EditableQueryInfo, prefix: string[], databaseType?: DatabaseType | string): EditableQueryColumn[] | undefined {
   const matches: EditableQueryColumn[] = [];
   let searchFrom = 0;
+  const strictQuotedCase = !!databaseType && (UPPERCASE_FOLDED_IDENTIFIER_TYPES.has(databaseType) || POSTGRES_FOLDED_IDENTIFIER_TYPES.has(databaseType));
   for (const resultColumn of prefix) {
-    let matchIndex = analysis.columns.findIndex((column, index) => index >= searchFrom && column.resultName === resultColumn);
+    let matchIndex = analysis.columns.findIndex((column, index) => index >= searchFrom && matchesExpectedResultLabel(column, resultColumn, databaseType));
     if (matchIndex < 0) {
       const normalized = resultColumn.toLowerCase();
-      const caseOnlyMatches = analysis.columns.flatMap((column, index) => (index >= searchFrom && column.resultName.toLowerCase() === normalized ? [index] : []));
+      const caseOnlyMatches = analysis.columns.flatMap((column, index) => (index >= searchFrom && !(strictQuotedCase && isResultNameQuoted(column)) && column.resultName.toLowerCase() === normalized ? [index] : []));
       if (caseOnlyMatches.length === 1) matchIndex = caseOnlyMatches[0]!;
     }
     if (matchIndex < 0) return undefined;
@@ -1271,10 +1302,11 @@ function padMatchedColumnsToResultLength(matches: Array<EditableQueryColumn | un
 function matchColumnsForResult(analysis: EditableQueryInfo, resultColumns: string[], databaseType?: DatabaseType | string): Array<EditableQueryColumn | undefined> | undefined {
   const prefixLength = resultPrefixLengthForEditMatching(analysis, resultColumns);
   const prefix = resultColumns.slice(0, prefixLength);
-  const labeled = matchResultPrefixByLabel(analysis, prefix);
+  const labeled = matchResultPrefixByLabel(analysis, prefix, databaseType);
   if (labeled) return padMatchedColumnsToResultLength(labeled, resultColumns.length);
 
   if (prefix.length !== analysis.columns.length || !isOracleFamilyDatabase(databaseType)) return undefined;
+  if (analysis.columns.some((column, index) => isQuotedCaseMismatch(prefix[index]!, column))) return undefined;
 
   const ordinal = analysis.columns.map((column, index) => (isRownumLabelSubstitution(prefix[index]!, column) ? undefined : column));
   return padMatchedColumnsToResultLength(ordinal, resultColumns.length);

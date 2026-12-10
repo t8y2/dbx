@@ -34,8 +34,8 @@ test("recognizes quoted table names and table aliases", () => {
   assert.equal(result.analysis.tableName, "user table");
   assert.equal(result.analysis.tableAlias, "u");
   assert.deepEqual(result.analysis.columns, [
-    { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "id", expression: 'u."id"' },
-    { sourceName: "full name", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "full name", expression: 'u."full name"' },
+    { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "id", resultNameQuoted: true, expression: 'u."id"' },
+    { sourceName: "full name", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "full name", resultNameQuoted: true, expression: 'u."full name"' },
   ]);
 });
 
@@ -295,7 +295,7 @@ test("accepts MySQL string-quoted column aliases", () => {
     assert.equal(result.editable, true, sql);
     assert.deepEqual(result.analysis.columns, [
       { sourceName: "id", sourceNameQuoted: false, resultName: "id", expression: "id" },
-      { sourceName: "report_type", sourceNameQuoted: false, resultName, expression: "report_type" },
+      { sourceName: "report_type", sourceNameQuoted: false, resultName, resultNameQuoted: true, expression: "report_type" },
     ]);
     assert.deepEqual(sourceColumnsForResult(result.analysis, ["id", resultName]), ["id", "report_type"], sql);
     assert.equal(allPrimaryKeysPresent(["id"], ["id", resultName], result.analysis), true, sql);
@@ -315,6 +315,7 @@ test("keeps string literals computed and rejects malformed string aliases", () =
       sourceName: undefined,
       sourceNameQuoted: false,
       resultName: "固定值",
+      resultNameQuoted: true,
       expression: "'constant'",
     });
   }

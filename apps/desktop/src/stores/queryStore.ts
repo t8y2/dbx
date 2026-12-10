@@ -1099,6 +1099,7 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
         ...(column.sourceQualifier ? { sourceQualifier: column.sourceQualifier } : {}),
         sourceKey: source.key,
         resultName: tableColumn.name,
+        resultNameQuoted: true,
         expression: column.sourceQualifier ? `${column.sourceQualifier}.${tableColumn.name}` : tableColumn.name,
       }));
     }),
@@ -8388,7 +8389,7 @@ export const useQueryStore = defineStore("query", () => {
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
-    const dbType = conn?.db_type || "";
+    const dbType = effectiveDatabaseTypeForConnection(conn) || conn?.db_type || "";
     const flattenedSql = flattenSimpleDerivedTablesForDisplay(sql);
     let analysis = analyzeSelectStructureForDisplay(flattenedSql);
     // Derived tables the plain parse cannot handle (e.g. UNION ALL branches
@@ -8451,7 +8452,7 @@ export const useQueryStore = defineStore("query", () => {
       if (displayStructure) return readOnlyPatch;
       // Flattened derived-table queries are display-only: comments resolve
       // through the base tables, but the editing surface must stay unchanged.
-      if (!allowMysqlEditing || flattenedSql !== sql || dbType !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
+      if (!allowMysqlEditing || flattenedSql !== sql || conn?.db_type !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
       // Mutation safety boundary: the FROM root must remain on the preserved
       // side of the join tree, and GROUP BY must resolve to exactly that table's
       // declared primary key. This makes every editable result row identify one
@@ -8575,7 +8576,7 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
-    const dbType = conn?.db_type || "";
+    const dbType = effectiveDatabaseTypeForConnection(conn) || conn?.db_type || "";
     const sources = editableQuerySources(analysis);
     try {
       const loadedSources = await loadEditableSourcesWithEarlyDisplay(tab, analysis, sources, conn, dbType, executionDatabase, traceId, elapsed, onDisplayReady);

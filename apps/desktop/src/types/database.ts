@@ -3170,6 +3170,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
     groupByColumns?: {
@@ -3179,6 +3180,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
   };

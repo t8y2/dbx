@@ -450,4 +450,80 @@ describe("QueryEditor extracted context menu", () => {
     button("editor.contextMenu.unfoldAll").click();
     expect(actions.unfoldAllFromContextMenu).toHaveBeenCalledTimes(1);
   });
+
+  it("shows Import Data only for resolved table targets when writable import capability is enabled", async () => {
+    const { state, actions, open } = mountMenu("full");
+    const hasImportButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"));
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.contextObjectTarget = { type: "table", name: "orders", schema: "public", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(true);
+    expect(button("contextMenu.importData").disabled).toBe(false);
+    button("contextMenu.importData").click();
+    expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
+
+    for (const target of [
+      null,
+      { name: "orders", database: "demo" },
+      { type: "view" as const, name: "v_orders", database: "demo" },
+      { type: "materialized_view" as const, name: "mv_orders", database: "demo" },
+      { type: "function" as const, name: "calc_total", database: "demo" },
+      { type: "procedure" as const, name: "sync_orders", database: "demo" },
+    ]) {
+      await open(() => {
+        state.canImportTableData = true;
+        state.readOnly = false;
+        state.hideExecutionControls = false;
+        state.contextObjectTarget = target;
+      });
+      expect(hasImportButton(), JSON.stringify(target)).toBe(false);
+    }
+
+    await open(() => {
+      state.canImportTableData = false;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.readOnly = true;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.readOnly = false;
+      state.hideExecutionControls = true;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+  });
+
+  it("integrates Import Data with grouped layout, pinning, hiding, and layout toggles", async () => {
+    const { state, actions, open, settings } = mountMenu("grouped");
+    state.canImportTableData = true;
+    state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+
+    await open();
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
+    button("common.more").click();
+    await nextTick();
+    button("contextMenu.importData").click();
+    expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
+
+    settings.editorSettings.sidebarMenuPinnedActions = { "sql-editor": ["editor.object.import-data"] };
+    await open();
+    expect(button("contextMenu.importData").disabled).toBe(false);
+
+    settings.editorSettings.sidebarMenuPinnedActions = {};
+    settings.editorSettings.sidebarMenuHiddenPrimaryActions = { "sql-editor": ["editor.object.import-data"] };
+    await open();
+    button("common.more").click();
+    await nextTick();
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
+  });
 });

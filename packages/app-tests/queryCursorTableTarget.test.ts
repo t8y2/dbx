@@ -264,6 +264,11 @@ test("uses source actions for views and materialized views", () => {
   assert.deepEqual(queryContextObjectActions("view"), expected);
   assert.deepEqual(queryContextObjectActions("materialized_view"), expected);
   assert.deepEqual(queryContextObjectActions("table"), ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions("table", { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions("view", { canImportData: true }), expected);
+  assert.deepEqual(queryContextObjectActions("materialized_view", { canImportData: true }), expected);
+  assert.deepEqual(queryContextObjectActions(undefined, { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions("function", { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"]);
 });
 
 test("falls back to the candidate database and schema when no table is loaded", () => {

@@ -33,6 +33,7 @@ export interface EditorToolbarActions {
   captureExecutionSnapshot(tabId: string): void;
   toolbarExecute(source: "pointer" | "keyboard", tabId: string): void;
   toolbarExecuteAll(source: "pointer" | "keyboard", tabId: string): void;
+  /** Runs the whole script with no client-side deadline (server output still streams). */
   toolbarExecuteInNewResultTab(source: "pointer" | "keyboard", tabId: string): void;
   cancelExecution(tabId: string): void;
   explain(tabId: string): void;

@@ -15,7 +15,7 @@ import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
-import type { ResultTabNamingMode } from "@/stores/settingsStore";
+import type { ConnectionTabTitleFormat, ResultTabNamingMode } from "@/stores/settingsStore";
 
 type Translate = (key: string, params?: Record<string, unknown>) => string;
 export type OutputView = "result" | "summary" | "explain" | "chart";
@@ -28,9 +28,33 @@ function tableCommentTooltipValue(comment: string | null | undefined): string | 
   return characters.length <= TABLE_COMMENT_TOOLTIP_MAX_LENGTH ? normalized : `${characters.slice(0, TABLE_COMMENT_TOOLTIP_MAX_LENGTH - 1).join("")}…`;
 }
 
+function connectionUsername(connection: ConnectionConfig | undefined): string {
+  const direct = connection?.username?.trim();
+  if (direct) return direct;
+  const externalAuth = (connection?.external_config as { auth?: { username?: unknown } } | undefined)?.auth;
+  if (typeof externalAuth?.username === "string") {
+    const externalUsername = externalAuth.username.trim();
+    if (externalUsername) return externalUsername;
+  }
+  return "";
+}
+
+/**
+ * Formats the connection label shown on database connection tabs according to
+ * `connectionTabTitleFormat`. Connections without a username (e.g. SQLite or
+ * password-only Redis) gracefully fall back to the connection name.
+ */
+export function formatConnectionDisplayName(connection: ConnectionConfig | undefined, fallbackName: string, format: ConnectionTabTitleFormat = useSettingsStore().editorSettings.connectionTabTitleFormat): string {
+  const name = connection?.name || fallbackName;
+  if (format !== "user-at-connection") return name;
+  const username = connectionUsername(connection);
+  if (!username || name.startsWith(`${username}@`)) return name;
+  return `${username}@${name}`;
+}
+
 export function connectionDisplayName(connectionId: string): string {
   const connectionStore = useConnectionStore();
-  return connectionStore.getConfig(connectionId)?.name || connectionId;
+  return formatConnectionDisplayName(connectionStore.getConfig(connectionId), connectionId);
 }
 
 export function connectionGroupDisplayName(connectionId: string, t: Translate): string | undefined {

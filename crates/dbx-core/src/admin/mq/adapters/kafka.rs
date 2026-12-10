@@ -61,6 +61,7 @@ const KAFKA_CAPABILITIES: MqCapabilities = MqCapabilities {
 
 pub struct KafkaAdmin {
     client: Arc<Mutex<Option<AgentDriverClient>>>,
+    message_count_client: Mutex<Option<AgentDriverClient>>,
     config: MqAdminConfig,
     launch: AgentLaunchSpec,
 }
@@ -70,7 +71,12 @@ impl KafkaAdmin {
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
         let client = Self::spawn_connected_client(&cfg, launch.clone()).await?;
         log::info!("Kafka admin connected via agent (bootstrap servers: {})", bootstrap_servers(&cfg));
-        Ok(Self { client: Arc::new(Mutex::new(Some(client))), config: cfg, launch })
+        Ok(Self {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config: cfg,
+            launch,
+        })
     }
 
     async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
@@ -118,7 +124,17 @@ impl KafkaAdmin {
         params: serde_json::Value,
         timeout: Option<Duration>,
     ) -> Result<T, String> {
-        let mut client = self.client.lock().await;
+        self.call_on_client(&self.client, method, params, timeout).await
+    }
+
+    async fn call_on_client<T: DeserializeOwned + Send + 'static>(
+        &self,
+        client: &Mutex<Option<AgentDriverClient>>,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<T, String> {
+        let mut client = client.lock().await;
         if client.is_none() {
             *client = Some(Self::spawn_connected_client(&self.config, self.launch.clone()).await?);
         }
@@ -273,6 +289,18 @@ impl MessageQueueAdmin for KafkaAdmin {
                 "name": topic.topic,
                 "totalPartitions": partitions,
             }),
+        )
+        .await
+    }
+
+    async fn get_topic_message_counts(&self, topic_names: &[String]) -> Result<HashMap<String, u64>, String> {
+        // The agent handles requests serially. Counts must not delay basic topic operations.
+        let timeout_ms = self.config.request_timeout_ms().min(2_000);
+        self.call_on_client(
+            &self.message_count_client,
+            "mq_get_topic_message_counts",
+            serde_json::json!({ "topicNames": topic_names, "timeout_ms": timeout_ms }),
+            Some(Duration::from_millis(timeout_ms) + Duration::from_secs(1)),
         )
         .await
     }
@@ -1696,7 +1724,15 @@ for line in sys.stdin:
         let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
-        (KafkaAdmin { client: Arc::new(Mutex::new(Some(client))), config, launch }, script_path)
+        (
+            KafkaAdmin {
+                client: Arc::new(Mutex::new(Some(client))),
+                message_count_client: Mutex::new(None),
+                config,
+                launch,
+            },
+            script_path,
+        )
     }
 
     #[tokio::test]
@@ -1765,7 +1801,12 @@ for line in sys.stdin:
         // The delayed response models the Kafka agent returning its fallback after metadata timeout.
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
-        let admin = KafkaAdmin { client: Arc::new(Mutex::new(Some(client))), config, launch };
+        let admin = KafkaAdmin {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config,
+            launch,
+        };
 
         let result = admin
             .list_topics(

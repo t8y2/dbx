@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_QUERY_RESULT_MAX_ROWS, agentProtocolQueryResultMaxRows, capQueryResultTotal, continuousQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached } from "../queryResultRowLimit";
+import { MAX_QUERY_RESULT_MAX_ROWS, agentProtocolQueryResultMaxRows, capQueryResultTotal, continuousQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "../queryResultRowLimit";
 
 describe("query result row limits", () => {
   it("preserves the legacy 100,000-row default", () => {
@@ -29,5 +29,14 @@ describe("query result row limits", () => {
     expect(limitQueryPagination({ limit: 100, offset: 2_952_900 }, undefined)).toEqual({ limit: 100, offset: 2_952_900 });
     expect(limitQueryPagination({ limit: 100, offset: 2_000 }, 1_050)).toEqual({ limit: 50, offset: 1_000 });
     expect(limitQueryPagination({ limit: 100, offset: 2_000 }, 50)).toEqual({ limit: 50, offset: 0 });
+  });
+
+  it("exempts discrete server-side SQL pagination and explicit totals from the cumulative row cap (#16521)", () => {
+    expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: 100_000, hasServerSqlPagination: true })).toBeUndefined();
+    expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: 100_000, hasServerSqlPagination: false, hasExplicitPaginationTotal: true })).toBeUndefined();
+    expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: false, maxRows: 100_000, hasServerSqlPagination: false })).toBeUndefined();
+    expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: undefined, hasServerSqlPagination: false })).toBeUndefined();
+    // Cumulative Agent cursor sessions without server-side SQL paging stay capped.
+    expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: 100_000, hasServerSqlPagination: false })).toBe(100_000);
   });
 });

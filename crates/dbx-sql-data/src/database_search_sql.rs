@@ -248,8 +248,23 @@ fn parse_numeric_term(term: &str) -> Option<String> {
     }
 }
 
-fn sql_string_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+/// MySQL (default sql_mode), GoldenDB, Spark SQL and ClickHouse read `\` as an
+/// escape inside string literals, so a backslash must be doubled to reach the
+/// server as itself.
+fn uses_backslash_string_escapes(database_type: Option<DatabaseType>) -> bool {
+    matches!(
+        database_type,
+        Some(DatabaseType::Mysql | DatabaseType::ClickHouse | DatabaseType::Goldendb | DatabaseType::Spark)
+    )
+}
+
+fn sql_string_literal(database_type: Option<DatabaseType>, value: &str) -> String {
+    let escaped = value.replace('\'', "''");
+    if uses_backslash_string_escapes(database_type) {
+        format!("'{}'", escaped.replace('\\', "\\\\"))
+    } else {
+        format!("'{escaped}'")
+    }
 }
 
 fn like_pattern(term: &str) -> String {
@@ -300,13 +315,13 @@ fn text_search_condition(
     if is_oracle_family_clob(database_type, &column.data_type) {
         return format!(
             "DBMS_LOB.INSTR(LOWER({identifier}), {}) > 0",
-            sql_string_literal(&clean_term(term).to_ascii_lowercase())
+            sql_string_literal(database_type, &clean_term(term).to_ascii_lowercase())
         );
     }
     format!(
         "{} LIKE {} ESCAPE '~'",
         text_cast_expression(database_type, driver_profile, identifier),
-        sql_string_literal(&like_pattern(term))
+        sql_string_literal(database_type, &like_pattern(term))
     )
 }
 
@@ -326,12 +341,12 @@ fn sql_value_literal(database_type: Option<DatabaseType>, column: &DatabaseSearc
                 return value.trim().to_string();
             }
             if database_type == Some(DatabaseType::SqlServer) {
-                format!("N{}", sql_string_literal(value))
+                format!("N{}", sql_string_literal(database_type, value))
             } else {
-                sql_string_literal(value)
+                sql_string_literal(database_type, value)
             }
         }
-        other => sql_string_literal(&other.to_string()),
+        other => sql_string_literal(database_type, &other.to_string()),
     }
 }
 
@@ -526,5 +541,66 @@ mod tests {
         });
 
         assert_eq!(where_clause, "[id] = 42");
+    }
+
+    fn search_where(database_type: DatabaseType, term: &str) -> String {
+        build_table_search_conditions(Some(database_type), None, &[col("path", "varchar", false)], term)
+            .unwrap()
+            .where_clause
+    }
+
+    fn reopen_where(database_type: DatabaseType, key: &str) -> String {
+        build_search_result_where(SearchResultWhereOptions {
+            database_type: Some(database_type),
+            columns: vec![col("path", "varchar", true)],
+            result_columns: vec!["path".to_string()],
+            row: vec![Value::from(key)],
+            matched_columns: Vec::new(),
+        })
+    }
+
+    /// Backslash-escaping dialects (MySQL, GoldenDB, Spark, ClickHouse) read `\` as an
+    /// escape inside string literals, so `C:\temp` used to search for `c:<TAB>emp` and
+    /// `it\'s` left the literal unterminated; a trailing `\` swallowed the closing quote.
+    /// Engines with standard strings keep a single backslash.
+    #[test]
+    fn search_terms_escape_backslashes_for_backslash_escaping_dialects() {
+        let cases = [
+            (DatabaseType::Mysql, r"C:\temp", r"LOWER(CAST(`path` AS CHAR)) LIKE '%c:\\temp%' ESCAPE '~'"),
+            (DatabaseType::Mysql, r"C:\temp\", r"LOWER(CAST(`path` AS CHAR)) LIKE '%c:\\temp\\%' ESCAPE '~'"),
+            (DatabaseType::Mysql, r"it\'s", r"LOWER(CAST(`path` AS CHAR)) LIKE '%it\\''s%' ESCAPE '~'"),
+            (DatabaseType::Mysql, "a%b_c", "LOWER(CAST(`path` AS CHAR)) LIKE '%a~%b~_c%' ESCAPE '~'"),
+            (DatabaseType::Goldendb, r"C:\temp\", r"LOWER(CAST(`path` AS TEXT)) LIKE '%c:\\temp\\%' ESCAPE '~'"),
+            (DatabaseType::Spark, r"C:\temp\", r"LOWER(CAST(`path` AS TEXT)) LIKE '%c:\\temp\\%' ESCAPE '~'"),
+            (DatabaseType::ClickHouse, r"C:\temp", r"lower(toString(`path`)) LIKE '%c:\\temp%' ESCAPE '~'"),
+            (DatabaseType::ClickHouse, r"C:\temp\", r"lower(toString(`path`)) LIKE '%c:\\temp\\%' ESCAPE '~'"),
+            (DatabaseType::ClickHouse, r"it\'s", r"lower(toString(`path`)) LIKE '%it\\''s%' ESCAPE '~'"),
+            (DatabaseType::Postgres, r"C:\temp", r#"LOWER(CAST("path" AS TEXT)) LIKE '%c:\temp%' ESCAPE '~'"#),
+            (DatabaseType::Postgres, r"C:\temp\", r#"LOWER(CAST("path" AS TEXT)) LIKE '%c:\temp\%' ESCAPE '~'"#),
+            (DatabaseType::Postgres, r"it\'s", r#"LOWER(CAST("path" AS TEXT)) LIKE '%it\''s%' ESCAPE '~'"#),
+        ];
+        for (database_type, term, expected) in cases {
+            assert_eq!(search_where(database_type, term), expected, "{database_type:?} {term}");
+        }
+    }
+
+    /// Re-opening a hit must find the row whose key contains a backslash.
+    #[test]
+    fn result_row_keys_escape_backslashes_for_backslash_escaping_dialects() {
+        let cases = [
+            (DatabaseType::Mysql, r"C:\temp\new", r"`path` = 'C:\\temp\\new'"),
+            (DatabaseType::Mysql, r"C:\temp\", r"`path` = 'C:\\temp\\'"),
+            (DatabaseType::Mysql, r"it\'s", r"`path` = 'it\\''s'"),
+            (DatabaseType::Goldendb, r"C:\temp\", r"`path` = 'C:\\temp\\'"),
+            (DatabaseType::Spark, r"C:\temp\", r"`path` = 'C:\\temp\\'"),
+            (DatabaseType::ClickHouse, r"C:\temp\new", r"`path` = 'C:\\temp\\new'"),
+            (DatabaseType::ClickHouse, r"C:\temp\", r"`path` = 'C:\\temp\\'"),
+            (DatabaseType::Postgres, r"C:\temp\new", r#""path" = 'C:\temp\new'"#),
+            (DatabaseType::Postgres, r"C:\temp\", r#""path" = 'C:\temp\'"#),
+            (DatabaseType::SqlServer, r"C:\temp\new", r"[path] = N'C:\temp\new'"),
+        ];
+        for (database_type, key, expected) in cases {
+            assert_eq!(reopen_where(database_type, key), expected, "{database_type:?} {key}");
+        }
     }
 }

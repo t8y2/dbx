@@ -744,3 +744,271 @@ async fn call_query(client: &rmcp::service::RunningService<rmcp::RoleClient, ()>
     assert_ne!(result.is_error, Some(true), "MongoDB command failed: {text}");
     text
 }
+
+#[tokio::test]
+async fn local_backend_explain_query_returns_structured_sqlite_plan_and_blocks_writes() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("explain.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-explain",
+        "name": "sqlite-explain",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..Default::default() })
+        .await
+        .expect("save read-only policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    for ddl_or_seed in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)",
+        "CREATE INDEX idx_orders_user ON orders(user_id)",
+        "INSERT INTO users VALUES (1, 'Alice')",
+        "INSERT INTO orders VALUES (10, 1, 99)",
+    ] {
+        backend.execute_query(&connection, database, ddl_or_seed, None, None).await.expect("seed sqlite database");
+    }
+    let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1. Full table scan plan on users.
+    let full_scan = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT * FROM users",
+                    "timeout_secs": 10
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain full scan");
+    assert_ne!(full_scan.is_error, Some(true), "unexpected explain error: {:?}", full_scan.content);
+    let structured = full_scan.structured_content.as_ref().expect("structuredContent on dbx_explain_query");
+    assert_eq!(structured["mode"], json!("estimated"));
+    assert_eq!(structured["db_type"], json!("sqlite"));
+    assert_eq!(structured["format"], json!("json"));
+    assert_eq!(structured["summary"]["has_full_scan"], json!(true));
+    assert_eq!(structured["summary"]["tables"], json!(["users"]));
+    assert!(structured["raw_plan"].as_array().is_some_and(|rows| !rows.is_empty()));
+
+    // 2. Indexed lookup plan on orders.
+    let indexed = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT id FROM orders WHERE user_id = 1"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain indexed lookup");
+    assert_ne!(indexed.is_error, Some(true), "unexpected explain error: {:?}", indexed.content);
+    let indexed_structured = indexed.structured_content.as_ref().expect("structuredContent");
+    assert_eq!(indexed_structured["summary"]["has_full_scan"], json!(false));
+    assert_eq!(indexed_structured["summary"]["indexes"], json!(["idx_orders_user"]));
+
+    // 3. Reject write / EXPLAIN ANALYZE / invalid timeout and confirm data is untouched.
+    for (args, expected_code) in [
+        (json!({ "connection_id": "sqlite-explain", "sql": "DELETE FROM users" }), "EXPLAIN_QUERY_REJECTED"),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "EXPLAIN ANALYZE SELECT * FROM users" }),
+            "EXPLAIN_QUERY_REJECTED",
+        ),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "SELECT * FROM users", "timeout_secs": 0 }),
+            "INVALID_TIMEOUT",
+        ),
+    ] {
+        let rejected = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_explain_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_explain_query");
+        assert_eq!(rejected.is_error, Some(true));
+        let text = rejected.content[0].as_text().expect("error text").text.as_str();
+        assert!(text.contains(expected_code), "expected {expected_code}, got: {text}");
+    }
+
+    let check = backend
+        .execute_query(&connection, database, "SELECT COUNT(*) FROM users", None, None)
+        .await
+        .expect("count users");
+    assert_eq!(check.rows[0][0], json!(1), "dbx_explain_query must never mutate data");
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("timeout.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-timeout",
+        "name": "sqlite-timeout",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "query_timeout_secs": 60,
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    backend.execute_query(&connection, database, "SELECT 1", None, None).await.expect("initialize sqlite file");
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // Infinite recursive CTE triggers a real 1s per-call timeout and interrupts SQLite.
+    let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
+    let started = std::time::Instant::now();
+    let timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": slow_sql,
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_query");
+    assert_eq!(timed_out.is_error, Some(true));
+    let timeout_text = timed_out.content[0].as_text().expect("timeout text").text.as_str();
+    assert!(timeout_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {timeout_text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "timeout took too long: {:?}", started.elapsed());
+
+    // A follow-up query must succeed promptly, proving SQLite was actually interrupted.
+    let follow_up = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 42 AS answer"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("follow-up query must not hang after interrupt")
+    .expect("call follow-up query");
+    assert_ne!(follow_up.is_error, Some(true), "follow-up failed: {:?}", follow_up.content);
+    assert!(follow_up.content[0].as_text().expect("follow-up text").text.contains("42"));
+
+    // Batch per-call timeout must interrupt the slow statement (either via
+    // per-statement timeout in structured `results` or via overall `QUERY_TIMEOUT`)
+    // and keep the connection healthy.
+    let batch_started = std::time::Instant::now();
+    let batch_timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_batch").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": format!("SELECT 1; {slow_sql}"),
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_batch");
+    let batch_text = batch_timed_out.content[0].as_text().expect("batch timeout text").text.as_str();
+    if batch_timed_out.is_error == Some(true) {
+        assert!(batch_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {batch_text}");
+    } else {
+        let structured = batch_timed_out.structured_content.as_ref().expect("structured batch results");
+        let results = structured["results"].as_array().expect("batch results array");
+        assert_eq!(results.len(), 2, "expected 2 statement results, got: {structured}");
+        assert!(results[0].get("execution_error").is_none(), "statement 1 should succeed: {structured}");
+        assert_eq!(results[1]["execution_error"], json!(true));
+        let stmt_error = results[1]["error_message"].as_str().expect("statement 2 timeout message");
+        assert!(
+            dbx_core::query::is_dbx_query_timeout_error(&stmt_error.to_ascii_lowercase()),
+            "expected timeout error for statement 2, got: {stmt_error}"
+        );
+    }
+    assert!(
+        batch_started.elapsed() < std::time::Duration::from_secs(5),
+        "batch timeout took too long: {:?}",
+        batch_started.elapsed()
+    );
+
+    let after_batch = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 99 AS after_batch"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("query after timed-out batch must not hang")
+    .expect("call query after batch");
+    assert_ne!(after_batch.is_error, Some(true), "after-batch query failed: {:?}", after_batch.content);
+    assert!(after_batch.content[0].as_text().expect("after-batch text").text.contains("99"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}

@@ -101,6 +101,35 @@ export function isUpdateIgnored(info: api.UpdateInfo | null, ignoredVersion: str
   return compareParsedUpdateVersions(parsedLatest, parsedIgnored) <= 0;
 }
 
+export type AppUpdateStatus = "available" | "ignored" | "upToDate" | "failed" | "unchecked";
+
+/**
+ * What the update surfaces may claim about the app itself.
+ *
+ * `upToDate` means a finished check compared versions and found nothing newer.
+ * "No result yet" and "the check failed" are not up to date: the settings tile
+ * rendered both as "已是最新" next to a changelog that already listed a newer
+ * release, which is what #16630 reported. An ignored release stays visible as
+ * ignored instead of disappearing behind the same false claim.
+ */
+export function deriveAppUpdateStatus(state: { updateAvailable: boolean; latestVersion?: string | null | undefined; ignoredVersion?: string | null | undefined; checkFailed: boolean; hasCheckResult: boolean }): AppUpdateStatus {
+  const latest = state.latestVersion?.trim();
+  // Only the version the user actually chose to ignore may be called ignored;
+  // a feed that moved past it is "available", one that lags it is still up to date.
+  const ignored = Boolean(latest && state.ignoredVersion && normalizeUpdateVersion(latest) === normalizeUpdateVersion(state.ignoredVersion));
+  if (state.updateAvailable) return ignored ? "ignored" : "available";
+  if (state.checkFailed) return "failed";
+  if (!state.hasCheckResult) return "unchecked";
+  return ignored ? "ignored" : "upToDate";
+}
+
+/**
+ * Message behind a failed check. The settings tile receives only booleans through
+ * App.vue's props, so it cannot render the reason on its own; App.vue is outside
+ * this change (concurrent PRs). Same singleton shape as `promotedBuild.ts`.
+ */
+export const appUpdateCheckError = ref("");
+
 /**
  * The update info as the UI should see it. An ignored version is hidden here
  * rather than in each consumer: the dialog renders from `updateInfo` directly
@@ -255,6 +284,16 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     updateCheckFailed.value = false;
     updateCheckMessage.value = "";
   }
+  // Publish the reason for surfaces that receive only props (see appUpdateCheckError).
+  // Watching instead of assigning in fail() also covers the UPDATE_BUSY and install
+  // error paths, which set the same two refs without going through fail().
+  const stopAppUpdateCheckErrorWatch = watch(
+    [updateCheckFailed, updateCheckMessage],
+    ([failed, message]) => {
+      appUpdateCheckError.value = failed ? message : "";
+    },
+    { immediate: true },
+  );
   function scheduleRetry(options: { downloadAutomatically?: boolean } = {}) {
     clearRetry();
     if (!initialized || disposed || retries >= 3) return;
@@ -808,6 +847,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     stopSettingsWatch();
     stopChannelWatch();
     stopUpdateEntryWatch();
+    stopAppUpdateCheckErrorWatch();
     updatePreparationRelease?.();
     updatePreparationRelease = undefined;
     void cancelDownload().catch(() => {});

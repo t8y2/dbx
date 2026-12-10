@@ -5416,6 +5416,7 @@ const {
   hasPendingChanges,
   transactionActive,
   isSaving,
+  adoptedSaveChangeCount,
   saveError,
   previewValidationMessage,
   useTransaction,
@@ -6575,8 +6576,10 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
 }));
 const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
 const bulkSaveStatus = computed(() => {
-  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
-  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+  if (!isSaving.value) return "";
+  const adoptedCount = adoptedSaveChangeCount.value;
+  if (!adoptedCount && pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: (adoptedCount || pendingChangeCount.value).toLocaleString() });
 });
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),

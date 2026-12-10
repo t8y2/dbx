@@ -269,6 +269,8 @@ interface PendingSaveRecord {
   id: number;
   key: string;
   running: boolean;
+  /** Number of edits in the dispatched snapshot. A returning grid has no staged edits while it waits. */
+  changeCount: number;
   /** The instance that started the save: only another instance reports it. */
   owner: object;
   /** A grid that was unmounted mid-save asked to reload its result afterwards. */
@@ -613,6 +615,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isSaving.value = busy || isAdoptedRunning();
   };
   const adoptedSave = computed(() => isAdoptedRunning());
+  const adoptedSaveChangeCount = computed(() => {
+    if (!isSaving.value) return 0;
+    const record = readingPendingSaves(currentRecord);
+    return record?.running && record.owner !== saveOwner ? record.changeCount : 0;
+  });
   const saveError = ref("");
   const previewValidationMessage = ref("");
   const conditionalUpdateExecution = shallowRef<ConditionalUpdateExecution>();
@@ -2253,13 +2260,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     touchPendingSaves();
   }
 
-  function beginPendingSave(): PendingSaveRecord | undefined {
+  function beginPendingSave(changeCount: number): PendingSaveRecord | undefined {
     const key = currentSaveKey();
     if (!key) return undefined;
     pendingSaveKey = key;
     // Split view: another grid of the same result may be saving too. Its record
     // stays, so both saves settle and report independently.
-    const record: PendingSaveRecord = { id: ++saveRecordSeq, key, running: true, owner: saveOwner, refreshAfter: false, reported: false, live: mounted ? saveWatcher : undefined };
+    const record: PendingSaveRecord = { id: ++saveRecordSeq, key, running: true, changeCount, owner: saveOwner, refreshAfter: false, reported: false, live: mounted ? saveWatcher : undefined };
     pendingSaves.set(key, [...(pendingSaves.get(key) ?? []), record]);
     currentRecord = record;
     touchPendingSaves();
@@ -2624,7 +2631,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     saveError.value = "";
     previewValidationMessage.value = "";
     setLocalSaveBusy(true);
-    const saveRecord = beginPendingSave();
+    const saveRecord = beginPendingSave(snapshot.newRows.length + snapshot.dirtyRows.size + snapshot.deletedRows.size);
     snapshot.newRowRefs.forEach((row) => savingNewRows.add(row));
     const shouldReloadAfterSave = snapshot.newRows.length > 0 || snapshot.deletedRows.size > 0;
     // SQL saves may update columns the client can't predict (e.g. an ON UPDATE CURRENT_TIMESTAMP
@@ -3188,6 +3195,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     restorePendingSnapshotFocus,
     adoptRunningSave,
     adoptedSave,
+    adoptedSaveChangeCount,
     syncHeaderScroll: (headerRef: Ref<HTMLDivElement | undefined>) => (e: Event) => {
       if (headerRef.value) {
         headerRef.value.scrollLeft = (e.target as HTMLElement).scrollLeft;

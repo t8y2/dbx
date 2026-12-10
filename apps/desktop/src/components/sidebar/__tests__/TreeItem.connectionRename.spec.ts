@@ -55,7 +55,7 @@ vi.mock("@/stores/queryStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
     editorSettings: {
-      shortcuts: { openDataInNewTab: "" },
+      shortcuts: { toggleCaseSelection: "Shift+F6", uppercaseSelection: "Shift+F7", lowercaseSelection: "Shift+F8", openDataInNewTab: "" },
       sidebarActivation: "double",
       sidebarAllowHorizontalScroll: false,
       sidebarHiddenTablePrefixes: [],
@@ -225,7 +225,7 @@ describe("TreeItem connection quick rename", () => {
     await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("disk full"), 5000));
   });
 
-  it("keeps Enter scoped to the table-search input without triggering a tree row action", async () => {
+  it("keeps Enter and case toggling scoped to the table-search input", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     let bubbledKeydowns = 0;
@@ -269,6 +269,37 @@ describe("TreeItem connection quick rename", () => {
     expect(bubbledKeydowns).toBe(0);
     expect(host.handleRowKeydown).not.toHaveBeenCalled();
     expect(setTableSearchQuery).not.toHaveBeenCalled();
+
+    const field = input!;
+    const insertText = vi.fn((_command: string, _showUi: boolean, replacement?: string) => {
+      field.setRangeText(replacement ?? "");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+    try {
+      field.focus();
+      field.value = "user_accounts";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      field.setSelectionRange(0, 4);
+      const toggle = () => new KeyboardEvent("keydown", { key: "F6", code: "F6", shiftKey: true, bubbles: true, cancelable: true });
+      const event = toggle();
+      field.dispatchEvent(event);
+      await nextTick();
+      expect(event.defaultPrevented).toBe(true);
+      expect(insertText).toHaveBeenCalledWith("insertText", false, "USER");
+      expect(field.value).toBe("USER_accounts");
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, 4]);
+
+      field.setSelectionRange(4, 4);
+      const noSelection = toggle();
+      field.dispatchEvent(noSelection);
+      expect(noSelection.defaultPrevented).toBe(false);
+      expect(insertText).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
   });
 
   it("lets Cmd+Enter bubble from the table-search input for the default-query shortcut", async () => {

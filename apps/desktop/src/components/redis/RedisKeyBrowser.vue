@@ -69,6 +69,7 @@ import { redisFuzzySearchScanBudget, createRedisKeyPatternMatcher, redisKeySearc
 import { filterRedisKeyTemplates, resolveRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { forgetRedisKeySearchHistory, loadRedisKeySearchHistory, rememberRedisKeySearchHistory, type RedisKeySearchHistoryScope } from "@/lib/redis/redisKeySearchHistory";
 import { REDIS_SCAN_PAGE_SIZE_DEFAULT } from "@/lib/redis/redisKeyPattern";
+import type { RedisValueScanProgress } from "@/lib/backend/redisValueScan";
 import { REDIS_FETCH_ALL_SCAN_COUNT, redisFetchAllShouldInlineMetadata, trimRedisMetadataBackfillQueue } from "@/lib/redis/redisKeyMetadata";
 import { chunkRedisKeyRaws, collectUniqueRedisKeys } from "@/lib/redis/redisKeyBatch";
 import { getRedisCreateKeyTypeHelp, redisCreateKeyTypeHelpOptionOnOpen, shouldActivateRedisCreateKeyTypeHelpOnFocus } from "@/lib/redis/redisCreateKeyTypeHelp";
@@ -155,6 +156,8 @@ let flatKeyByRaw = new Map<string, RedisKeyInfo>();
 const loading = ref(false);
 const loadingMore = ref(false);
 const searchPending = ref(false);
+const activeValueScan = shallowRef<{ controller: AbortController; progress: RedisValueScanProgress; stopping: boolean } | null>(null);
+const valueSearchPaused = shallowRef(false);
 const isFetchingAll = ref(false);
 const fetchAllSnapshotComplete = ref(false);
 const fetchAllStopRequested = ref(false);
@@ -1366,6 +1369,9 @@ function mergeTree(newKeys: RedisKeyInfo[]) {
 }
 
 function invalidateScanRequests(resetAutoLoadBudget = true): number {
+  const oldValueScan = activeValueScan.value;
+  activeValueScan.value = null;
+  oldValueScan?.controller.abort();
   rollbackFetchAllPublication();
   deactivateFetchAllVisibleRows();
   // Keep invalidation authoritative even when the old Fetch All continuation
@@ -1392,10 +1398,35 @@ function isCurrentScanOperation(requestId: number, operationId?: number): boolea
   return requestId === searchRequestId && (operationId === undefined || operationId === loadMoreOperationId);
 }
 
+async function fetchValueScanPage(cursor: number, pattern: string): Promise<RedisScanResult> {
+  const controller = new AbortController();
+  activeValueScan.value = { controller, progress: { checked: 0, matched: 0 }, stopping: false };
+  try {
+    return await api.redisScanValues(props.connectionId, props.db, cursor, pattern, valueQuery.value, redisScanPageSize.value, searchMode.value === "all", {
+      signal: controller.signal,
+      onProgress(progress) {
+        const scan = activeValueScan.value;
+        if (scan?.controller === controller) activeValueScan.value = { ...scan, progress };
+      },
+    });
+  } finally {
+    if (activeValueScan.value?.controller === controller) activeValueScan.value = null;
+  }
+}
+
+function stopValueSearch() {
+  const scan = activeValueScan.value;
+  if (!scan || scan.stopping) return;
+  valueSearchPaused.value = true;
+  if (isFetchingAll.value) fetchAllStopRequested.value = true;
+  activeValueScan.value = { ...scan, stopping: true };
+  scan.controller.abort();
+}
+
 async function fetchScanPage(requestId = searchRequestId, operationId?: number, iterationBudget?: ScanIterationBudget): Promise<RedisScanResult> {
   const pageSize = redisScanPageSize.value;
   if (isValueSearchMode.value && valueQuery.value) {
-    return filterScanResultToScope(await api.redisScanValues(props.connectionId, props.db, scanCursor.value, defaultScopePattern.value, valueQuery.value, pageSize, searchMode.value === "all"));
+    return filterScanResultToScope(await fetchValueScanPage(scanCursor.value, defaultScopePattern.value));
   }
 
   // Keep each backend call small so a changed search can cancel between calls.
@@ -1479,10 +1510,8 @@ interface ScanBatchPage {
 /// Batch-scan variant that performs multiple SCAN iterations server-side.
 /// Dramatically reduces frontend↔backend roundtrips for bulk loading.
 async function fetchScanBatchPage(maxIterations: number, options: { count?: number; includeTypes?: boolean } = {}): Promise<ScanBatchPage> {
-  // Value search cannot be batched because each key requires a GET.
-  // Keep its configured COUNT independent of the key-only bulk override.
   if (isValueSearchMode.value && valueQuery.value) {
-    const scanned = await api.redisScanValues(props.connectionId, props.db, scanCursor.value, defaultScopePattern.value, valueQuery.value, redisScanPageSize.value, searchMode.value === "all");
+    const scanned = await fetchValueScanPage(scanCursor.value, defaultScopePattern.value);
     // The value scan never asks for inline metadata.
     return { result: filterScanResultToScope(scanned), metadataKeyCount: 0 };
   }
@@ -1502,12 +1531,12 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
   }
   const loadedCount = flatKeys.value.length + (options.buffer?.length ?? 0);
   scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0;
+  hasMore.value = result.cursor !== 0 || result.cancelled === true;
   // DBSIZE is only called on the first batch page (cursor==0); subsequent
   // pages return total_keys=0. Preserve the previously-fetched total when
   // we get a zero from a continuation. A truly empty DB returns cursor==0
   // and keys==[] along with total_keys==0, which we do record.
-  if (result.total_keys > 0 || (result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) {
+  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) {
     lastTotalKeys.value = result.total_keys;
   }
 
@@ -1528,7 +1557,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
 
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : loadedCount,
-    total: result.total_keys > 0 || (result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
   });
 
   return newKeys.length;
@@ -1544,11 +1573,11 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
     added++;
   }
   scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0;
-  if (result.total_keys > 0 || (result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) lastTotalKeys.value = result.total_keys;
+  hasMore.value = result.cursor !== 0 || result.cancelled === true;
+  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) lastTotalKeys.value = result.total_keys;
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : baseLoadedCount + buffer.length,
-    total: result.total_keys > 0 || (result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
   });
   return added;
 }
@@ -1556,12 +1585,14 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
 async function scanNextPage(requestId = searchRequestId, operationId?: number, iterationBudget?: ScanIterationBudget): Promise<boolean> {
   const result = await fetchScanPage(requestId, operationId, iterationBudget);
   if (!isCurrentScanOperation(requestId, operationId)) return false;
+  if (result.cancelled) valueSearchPaused.value = true;
   appendScanResult(result);
   return true;
 }
 
 async function loadKeys({ refillExpandedGroups = false } = {}) {
   if (!redisBrowserIsActive) return;
+  valueSearchPaused.value = false;
   // Consume a deferred reload only once an active load actually starts; a
   // connection check may finish after KeepAlive has paused the browser again.
   reloadKeysOnActivation = false;
@@ -1612,7 +1643,7 @@ async function loadKeys({ refillExpandedGroups = false } = {}) {
       loading.value = false;
     }
   }
-  if (succeeded && requestId === searchRequestId) {
+  if (succeeded && !valueSearchPaused.value && requestId === searchRequestId) {
     if (refillExpandedGroups) void refillRefreshedGroupSubtrees(requestId);
     void maybeAutoLoadMoreRedisKeys();
   }
@@ -1626,6 +1657,7 @@ async function loadMore(iterationBudget?: ScanIterationBudget) {
   // 守卫掉停用态避免对隐藏组件跑一次冗余 SCAN。
   if (!redisBrowserIsActive) return;
   if (!hasMore.value || loadingMore.value) return;
+  valueSearchPaused.value = false;
   const requestId = searchRequestId;
   const operationId = ++loadMoreOperationId;
   loadingMore.value = true;
@@ -1646,7 +1678,7 @@ async function loadMore(iterationBudget?: ScanIterationBudget) {
   // automatic-fill check as everywhere else instead of relying on the user to
   // notice and click again.
   if (applied && isCurrentScanOperation(requestId, operationId)) {
-    if (!iterationBudget) {
+    if (!iterationBudget && !valueSearchPaused.value) {
       // 只有用户点击“加载更多”或真实滚动时，才按展开顺序续扫一个停在预算上限
       // 的子树；短视口自动主补页不得额外获得一份独立子树预算。
       resumePendingGroupSubtrees(requestId);
@@ -1711,7 +1743,7 @@ function onRedisKeyScroll(event: Event) {
     // scroll event fires far more often than the display refreshes.
     scheduleMetadataBackfill();
     const shouldLoad = shouldLoadMoreRedisKeys({
-      enabled: redisInfiniteScrollEnabled.value,
+      enabled: redisInfiniteScrollEnabled.value && !valueSearchPaused.value,
       hasMore: hasMore.value,
       busy: loading.value || loadingMore.value || searchPending.value || mutatingKeys.value || isFetchingAll.value,
       loadedKeys: flatKeys.value.length,
@@ -1853,13 +1885,15 @@ async function publishFetchAllVisibleRows(rows: readonly RedisKeyTreeRow[], requ
 type FetchAllMode = "resume" | "rescan";
 
 async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
-  if (isFetchingAll.value) return false;
+  if (isFetchingAll.value || activeValueScan.value) return false;
   const rescan = mode === "rescan";
   // A resume can only continue an unfinished sweep; a rescan may start at any
   // time, including when the previous sweep already reached the end.
   if (!rescan && !hasMore.value) return false;
   const requestId = searchRequestId;
   const fetchAllCoversScope = searchMode.value === "key" && !isSearchMode.value;
+  const isValueSweep = isValueSearchMode.value && Boolean(valueQuery.value);
+  valueSearchPaused.value = false;
   const bufferedKeys: RedisKeyInfo[] = [];
   const bufferedKeyRaws = new Set<string>();
   const initialFlatKeys = flatKeys.value;
@@ -1929,6 +1963,10 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
       if (requestId !== searchRequestId) break;
       changed = bufferFetchAllScanResult(page.result, bufferedKeys, bufferedKeyRaws, rescan ? 0 : flatKeys.value.length) > 0 || changed;
       fetchAllLoadedCount.value = (rescan ? 0 : flatKeys.value.length) + bufferedKeys.length;
+      if (page.result.cancelled) {
+        valueSearchPaused.value = true;
+        break;
+      }
       if (includeTypes) {
         // The budget counts the keys the sweep already asked the server
         // about, so it holds for every mode: a continuation, a rescan and a
@@ -1942,6 +1980,9 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
     completed = requestId === searchRequestId && !fetchAllStopRequested.value && !hasMore.value;
   } finally {
     if (requestId === searchRequestId) {
+      // A stopped value scan returns its checked matches and a resumable cursor.
+      // Commit them through the normal publication path.
+      if (isValueSweep && valueSearchPaused.value) fetchAllStopRequested.value = false;
       let published = !changed && !fetchAllStopRequested.value;
       try {
         // A rescan has to publish even when it found nothing: the point of
@@ -2072,11 +2113,7 @@ async function refreshGroupSubtree(group: RedisKeyTreeGroupNode) {
   try {
     while (current() && iterationsLeft > 0 && session.keys.size - initialKeyCount < SUBTREE_FILL_MAX_NEW_KEYS) {
       const iterations = Math.min(SUBTREE_SCAN_ITERATIONS_PER_CALL, iterationsLeft);
-      const result = filterScanResultToScope(
-        isValueSearchMode.value && valueQuery.value
-          ? await api.redisScanValues(props.connectionId, props.db, session.cursor, session.pattern, valueQuery.value, redisScanPageSize.value, searchMode.value === "all")
-          : await api.redisScanKeysBatch(props.connectionId, props.db, session.cursor, session.pattern, redisScanPageSize.value, iterations, true),
-      );
+      const result = filterScanResultToScope(isValueSearchMode.value && valueQuery.value ? await fetchValueScanPage(session.cursor, session.pattern) : await api.redisScanKeysBatch(props.connectionId, props.db, session.cursor, session.pattern, redisScanPageSize.value, iterations, true));
       if (!current()) return;
       iterationsLeft -= iterations;
       const observedAt = Date.now();
@@ -2086,6 +2123,7 @@ async function refreshGroupSubtree(group: RedisKeyTreeGroupNode) {
       }
       if (session.cursor === 0) session.totalKeys = result.total_keys;
       session.cursor = result.cursor;
+      if (result.cancelled) return;
       if (session.cursor !== 0) continue;
 
       // SCAN is not a snapshot: only a completed traversal can establish which
@@ -2452,6 +2490,19 @@ function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
     const groupPath = node.pathSegments.join(redisKeySeparator.value);
     const items: ContextMenuItem[] = [
       {
+        label: t("redis.searchKeyPrefix"),
+        icon: Search,
+        action: () => {
+          searchMode.value = "key";
+          fuzzyKeySearch.value = false;
+          searchPattern.value = redisGroupSubtreePattern(node.pathSegments, redisKeySeparator.value);
+          dismissKeyTemplateMenu();
+          dismissSearchHistoryMenu();
+          submitSearch();
+          void nextTick(() => getSearchInput()?.focus());
+        },
+      },
+      {
         label: groupRefreshLabel(node.id),
         icon: RefreshCw,
         action: () => refreshGroupSubtree(node),
@@ -2499,6 +2550,7 @@ function onRedisRowContextMenu(event: MouseEvent, node: RedisKeyTreeNode, openCo
 }
 
 function resetLoadedKeys() {
+  valueSearchPaused.value = false;
   legacyExpandedBeforeGrouping = new Set();
   invalidateScanRequests();
   fetchAllSnapshotComplete.value = false;
@@ -3855,7 +3907,7 @@ onActivated(async () => {
   // retained cursor therefore distinguishes an applied empty page from a
   // failed/interrupted reload even if hasMore still reflects the previous load.
   const hasRetainedScanCursor = hasMore.value && scanCursor.value !== 0;
-  if ((reloadKeysOnActivation || (flatKeys.value.length === 0 && !hasRetainedScanCursor)) && !loading.value) {
+  if ((reloadKeysOnActivation || (flatKeys.value.length === 0 && !hasRetainedScanCursor && !valueSearchPaused.value)) && !loading.value) {
     void loadKeys();
   }
 });
@@ -4362,7 +4414,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               <Loader2 v-if="loadingMore" class="w-3 h-3 mr-1.5 animate-spin" />
               {{ hasMore ? t("redis.fetchMoreKeys") : t("redis.allKeysFetched") }}
             </Button>
-            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="loading || searchPending || mutatingKeys" :title="fetchAllActionHint" data-redis-fetch-all @click="startFetchAll">
+            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="loading || searchPending || mutatingKeys || !!activeValueScan" :title="fetchAllActionHint" data-redis-fetch-all @click="startFetchAll">
               {{ fetchAllActionLabel }}
             </Button>
           </div>
@@ -4375,7 +4427,15 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               {{ t("redis.backfillMetadata") }}
             </Button>
           </div>
-          <div v-if="isFetchingAll" class="shrink-0 border-t px-2 py-1.5 space-y-1">
+          <div v-if="activeValueScan" class="shrink-0 border-t px-2 py-1.5 space-y-1">
+            <div role="status" class="text-xs text-muted-foreground text-center">
+              {{ t("redis.valueSearchProgress", { checked: activeValueScan.progress.checked, matched: activeValueScan.progress.matched }) }}
+            </div>
+            <Button variant="destructive" size="sm" class="h-7 text-xs w-full" :disabled="activeValueScan.stopping" @click="stopValueSearch">
+              {{ t("redis.collectionSearchStop") }}
+            </Button>
+          </div>
+          <div v-else-if="isFetchingAll" class="shrink-0 border-t px-2 py-1.5 space-y-1">
             <div class="text-xs text-muted-foreground text-center">
               {{ fetchAllProgressText }}
             </div>
@@ -4449,26 +4509,26 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </TabsContent>
 
             <TabsContent value="command" class="m-0 min-h-0 flex-1 flex flex-col">
-              <div class="dbx-editor-font-family relative flex min-h-0 flex-1 flex-col bg-[#171b21] text-[13px] leading-5 text-slate-200" @click="onCommandAreaClick">
+              <div class="dbx-editor-font-family relative flex min-h-0 flex-1 flex-col bg-white text-[13px] leading-5 text-slate-800 dark:bg-[#171b21] dark:text-slate-200" @click="onCommandAreaClick">
                 <div ref="commandTerminalRef" class="redis-command-terminal min-h-0 flex-1 overflow-auto px-4 pb-3 pt-4">
-                  <div class="mb-4 text-slate-400">
-                    <span class="text-slate-200">{{ t("redis.commandWelcome") }}</span>
+                  <div class="mb-4 text-slate-500 dark:text-slate-400">
+                    <span class="text-slate-700 dark:text-slate-200">{{ t("redis.commandWelcome") }}</span>
                   </div>
 
                   <div v-for="entry in commandHistory" :key="entry.id" class="mb-2">
                     <div class="flex min-w-0 items-start gap-2 whitespace-pre-wrap break-words">
-                      <span class="shrink-0 text-[#d7ba7d]">{{ entry.prompt }}</span>
-                      <span class="min-w-0 text-slate-200">{{ entry.command }}</span>
+                      <span class="shrink-0 text-amber-700 dark:text-[#d7ba7d]">{{ entry.prompt }}</span>
+                      <span class="min-w-0 text-slate-800 dark:text-slate-200">{{ entry.command }}</span>
                     </div>
-                    <pre v-if="entry.output" class="ml-0 whitespace-pre-wrap break-words pl-0" :class="entry.error ? 'text-[#ff6b6b]' : 'text-slate-300'">{{ entry.output }}</pre>
+                    <pre v-if="entry.output" class="ml-0 whitespace-pre-wrap break-words pl-0" :class="entry.error ? 'text-red-600 dark:text-[#ff6b6b]' : 'text-slate-600 dark:text-slate-300'">{{ entry.output }}</pre>
                   </div>
                 </div>
 
-                <form class="flex shrink-0 items-center gap-2 border-t border-white/10 bg-[#171b21] px-4 py-2" @submit.prevent="executeCommand">
-                  <span class="shrink-0 text-[#d7ba7d]">{{ commandPrompt }}</span>
+                <form class="flex shrink-0 items-center gap-2 border-t border-border bg-white dark:border-white/10 dark:bg-[#171b21] px-4 py-2" @submit.prevent="executeCommand">
+                  <span class="shrink-0 text-amber-700 dark:text-[#d7ba7d]">{{ commandPrompt }}</span>
                   <div class="relative min-w-0 flex-1">
-                    <div v-if="commandCompletionOpen" class="absolute bottom-[calc(100%+0.5rem)] left-0 z-20 w-full overflow-hidden rounded-md border border-white/15 bg-[#20262f] py-1 shadow-xl">
-                      <div v-if="commandDocumentationLoading || commandCompletionLoading" class="flex items-center justify-center px-3 py-2 text-slate-400">
+                    <div v-if="commandCompletionOpen" class="absolute bottom-[calc(100%+0.5rem)] left-0 z-20 w-full overflow-hidden rounded-md border border-border bg-white dark:border-white/15 dark:bg-[#20262f] py-1 shadow-xl">
+                      <div v-if="commandDocumentationLoading || commandCompletionLoading" class="flex items-center justify-center px-3 py-2 text-slate-500 dark:text-slate-400">
                         <Loader2 class="h-3.5 w-3.5 animate-spin" />
                       </div>
                       <div v-else :id="commandCompletionListboxId" role="listbox" aria-label="Redis command completions" class="max-h-60 overflow-y-auto">
@@ -4479,7 +4539,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                           type="button"
                           role="option"
                           class="flex w-full items-center gap-3 px-3 py-1.5 text-left text-xs transition-colors"
-                          :class="commandCompletionSelectedIndex === index ? 'bg-[#2b3440] text-white' : 'text-slate-200 hover:text-white'"
+                          :class="commandCompletionSelectedIndex === index ? 'bg-slate-100 text-slate-950 dark:bg-[#2b3440] dark:text-white' : 'text-slate-700 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white'"
                           :aria-selected="commandCompletionSelectedIndex === index"
                           :aria-description="item.info"
                           @pointerenter="selectCommandCompletion(index)"
@@ -4488,10 +4548,10 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                         >
                           <span class="min-w-0 flex-1">
                             <span class="block truncate font-mono">{{ item.label }}</span>
-                            <span v-if="item.summary" class="block truncate text-[11px] text-slate-400">{{ item.summary }}</span>
-                            <span v-if="item.apply && item.apply !== item.label" class="block truncate text-[11px] text-slate-500">{{ item.apply }}</span>
+                            <span v-if="item.summary" class="block truncate text-[11px] text-slate-500 dark:text-slate-400">{{ item.summary }}</span>
+                            <span v-if="item.apply && item.apply !== item.label" class="block truncate text-[11px] text-slate-400 dark:text-slate-500">{{ item.apply }}</span>
                           </span>
-                          <span v-if="item.detail" class="shrink-0 text-slate-400">{{ item.detail }}</span>
+                          <span v-if="item.detail" class="shrink-0 text-slate-500 dark:text-slate-400">{{ item.detail }}</span>
                           <!-- The slot keeps its width on every row so the hint never shifts the text. -->
                           <span class="flex w-7 shrink-0 justify-end">
                             <KeyCap v-if="commandCompletionSelectedIndex === index" label="Tab" />
@@ -4502,7 +4562,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                     <input
                       v-model="commandText"
                       data-redis-command-input
-                      class="dbx-editor-font-family min-w-0 w-full border-0 bg-transparent p-0 text-[13px] text-slate-200 caret-[#d7ba7d] outline-none placeholder:text-slate-500"
+                      class="dbx-editor-font-family min-w-0 w-full border-0 bg-transparent p-0 text-[13px] text-slate-800 caret-amber-700 outline-none placeholder:text-slate-400 dark:text-slate-200 dark:caret-[#d7ba7d] dark:placeholder:text-slate-500"
                       :class="{ 'opacity-50': commandRunning }"
                       :readonly="commandRunning"
                       autocomplete="off"
@@ -4518,7 +4578,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                       @keydown="onCommandInputKeydown"
                     />
                   </div>
-                  <Loader2 v-if="commandRunning" class="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500" />
+                  <Loader2 v-if="commandRunning" class="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400 dark:text-slate-500" />
                 </form>
               </div>
             </TabsContent>

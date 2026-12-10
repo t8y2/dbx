@@ -219,6 +219,14 @@ pub struct DatabaseNameSqlOptions {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    /// Ask the server to drop the database even while other sessions still reference it.
+    ///
+    /// SQL Server refuses `DROP DATABASE` with `Msg 3702` as long as any other session sits in
+    /// the database, so the generated script evicts them first. Only SQL Server implements the
+    /// switch today; for every other dialect the flag is ignored and the plain statement is
+    /// returned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_existing_connections: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -385,6 +393,17 @@ fn build_create_database_statement(options: &CreateDatabaseSqlOptions) -> Result
     }
     let name =
         quote_rename_identifier_with_quote(options.database_type, &options.name, options.identifier_quote.as_deref());
+    if options.database_type == Some(DatabaseType::Postgres) {
+        let encoding = options.charset.as_deref().unwrap_or_default().trim();
+        // Older clients sent the MySQL default even for a PostgreSQL dialog without a picker.
+        if encoding.is_empty() || encoding.eq_ignore_ascii_case("utf8mb4") {
+            return Ok(format!("CREATE DATABASE {name};"));
+        }
+        if !encoding.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            return Err("Invalid PostgreSQL database encoding.".to_string());
+        }
+        return Ok(format!("CREATE DATABASE {name} TEMPLATE template0 ENCODING {};", quote_sql_string(encoding)));
+    }
     let charset = clean_sql_option(options.charset.as_deref());
     let collation = clean_sql_option(options.collation.as_deref());
     if !supports_create_database_charset(options.database_type, options.driver_profile.as_deref()) || charset.is_empty()
@@ -422,6 +441,7 @@ pub fn supports_create_database_target(database_type: Option<DatabaseType>, _dri
                 | DatabaseType::Databend
                 | DatabaseType::Snowflake
                 | DatabaseType::Tdengine
+                | DatabaseType::Cnosdb
                 | DatabaseType::Postgres
                 | DatabaseType::Redshift
                 | DatabaseType::Gaussdb
@@ -432,6 +452,7 @@ pub fn supports_create_database_target(database_type: Option<DatabaseType>, _dri
                 | DatabaseType::Kingbase
                 | DatabaseType::Yashandb
                 | DatabaseType::Transwarp
+                | DatabaseType::Spark
         )
     )
 }
@@ -730,6 +751,11 @@ pub fn build_truncate_table_sql(options: TableAdminSqlOptions) -> String {
         format!("DELETE FROM {table} WHERE TRUE;")
     } else if matches!(options.database_type, Some(DatabaseType::Sqlite | DatabaseType::DuckDb)) {
         format!("DELETE FROM {table};")
+    } else if options.database_type == Some(DatabaseType::Db2) {
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). Column-organized tables make it
+        // optional, and Db2 accepts it there too. Db2 has no TRUNCATE CASCADE variant.
+        format!("TRUNCATE TABLE {table} IMMEDIATE;")
     } else {
         // TRUNCATE CASCADE is PostgreSQL-family syntax; other dialects keep their existing default.
         let cascade = if options.cascade.unwrap_or(false) && supports_truncate_table_cascade(options.database_type) {
@@ -829,7 +855,26 @@ pub fn build_drop_database_sql(options: DatabaseNameSqlOptions) -> String {
     if options.database_type == Some(DatabaseType::Transwarp) {
         return format!("DROP DATABASE IF EXISTS {name};");
     }
+    if options.close_existing_connections && options.database_type == Some(DatabaseType::SqlServer) {
+        return build_sqlserver_drop_database_sql(&name);
+    }
     format!("DROP DATABASE {name};")
+}
+
+/// SQL Server only drops a database that no session references; a single leftover connection
+/// fails the drop with `Msg 3702: Cannot drop database "…" because it is currently in use.`
+///
+/// Taking the database single-user with `ROLLBACK IMMEDIATE` evicts every other session (and
+/// rolls back their open transactions) so the following `DROP DATABASE` runs against an idle
+/// database. `USE [master]` keeps the calling session out of the way too: a session whose own
+/// context is the target database counts as "in use" just like any other.
+fn build_sqlserver_drop_database_sql(quoted_name: &str) -> String {
+    [
+        "USE [master];".to_string(),
+        format!("ALTER DATABASE {quoted_name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;"),
+        format!("DROP DATABASE {quoted_name};"),
+    ]
+    .join("\n")
 }
 
 pub fn build_update_database_properties_sql(options: DatabasePropertyEditSqlOptions) -> Result<String, String> {
@@ -968,6 +1013,8 @@ pub fn build_duplicate_table_structure_sql(options: DuplicateTableStructureSqlOp
         format!("CREATE TABLE {target} (LIKE {source} INCLUDING ALL);")
     } else if options.database_type == Some(DatabaseType::SqlServer) {
         format!("SELECT TOP 0 * INTO {target} FROM {source};")
+    } else if options.database_type == Some(DatabaseType::Db2) {
+        format!("CREATE TABLE {target} AS (SELECT * FROM {source}) WITH NO DATA;")
     } else if options.database_type.is_some_and(uses_false_predicate_duplicate_structure) {
         format!("CREATE TABLE {target} AS SELECT * FROM {source} WHERE 1=0")
     } else {
@@ -1149,7 +1196,7 @@ pub fn supports_object_rename(database_type: Option<DatabaseType>, object_type: 
     if database_type == DatabaseType::SqlServer {
         return true;
     }
-    if matches!(database_type, DatabaseType::Transwarp | DatabaseType::StarRocks) {
+    if matches!(database_type, DatabaseType::Transwarp | DatabaseType::StarRocks | DatabaseType::Spark) {
         return object_type == DatabaseObjectType::Table;
     }
     if database_type == DatabaseType::SapHana {
@@ -1214,7 +1261,7 @@ pub fn build_rename_object_sql(options: RenameObjectSqlOptions) -> Result<String
         ));
     }
 
-    if database_type == Some(DatabaseType::Transwarp) {
+    if matches!(database_type, Some(DatabaseType::Transwarp | DatabaseType::Spark)) {
         return Ok(format!(
             "ALTER TABLE {} RENAME TO {};",
             qualified_name(database_type, options.schema.as_deref(), &options.old_name),
@@ -1321,6 +1368,9 @@ pub fn build_rename_database_preflight_sql(
     database_type: Option<DatabaseType>,
     database_name: &str,
 ) -> Result<String, String> {
+    if database_type == Some(DatabaseType::Mysql) {
+        return Ok(build_mysql_rename_database_preflight_sql(database_name));
+    }
     if !supports_database_rename(database_type) {
         return Err(format!("Renaming databases is not supported for {}.", database_label(database_type)));
     }
@@ -1328,6 +1378,124 @@ pub fn build_rename_database_preflight_sql(
     Ok(format!(
         "SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = '{escaped}' AND pid <> pg_backend_pid()) AS active_connections, (SELECT count(*) FROM pg_prepared_xacts WHERE database = '{escaped}') AS prepared_transactions, (SELECT pg_catalog.pg_get_userbyid(datdba) = current_user AS is_owner FROM pg_database WHERE datname = '{escaped}') AS is_owner;"
     ))
+}
+
+/// MySQL/MariaDB have no `RENAME DATABASE` (removed in 5.1.23). A database is renamed by creating
+/// the target database and moving every base table with one `RENAME TABLE` statement, which keeps
+/// data in place and rewrites foreign keys (including ones from other databases) to the new name.
+/// `RENAME TABLE` cannot move views (ER 1450) or tables with triggers (ER 1435), and routines and
+/// events are not tables at all, so the preflight lists every schema object and the caller only
+/// proceeds when the database holds nothing but tables.
+///
+/// Privileges granted on the database, its tables or columns stay bound to the old names (the
+/// server never migrates them), so they are listed as `GRANT` rows for the caller to warn about.
+/// Only grants visible to the current account are reported.
+///
+/// Columns: `object_kind` (`SCHEMA` | `TABLE` | `TRIGGER` | `ROUTINE` | `EVENT` | `GRANT`),
+/// `object_name`, `object_detail`. The `SCHEMA` row carries the default charset in `object_name`
+/// and the default collation in `object_detail`; `TABLE` rows carry `TABLE_TYPE`, `ROUTINE` rows
+/// `ROUTINE_TYPE`, and `GRANT` rows the grantee and grant level (`DATABASE` | `TABLE` | `COLUMN`).
+fn build_mysql_rename_database_preflight_sql(database_name: &str) -> String {
+    let name = mysql_metadata_string_literal(database_name);
+    format!(
+        "SELECT 'SCHEMA' AS object_kind, DEFAULT_CHARACTER_SET_NAME AS object_name, DEFAULT_COLLATION_NAME AS object_detail FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = {name} \
+         UNION ALL SELECT 'TABLE', TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = {name} \
+         UNION ALL SELECT 'TRIGGER', TRIGGER_NAME, NULL FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = {name} \
+         UNION ALL SELECT 'ROUTINE', ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = {name} \
+         UNION ALL SELECT 'EVENT', EVENT_NAME, NULL FROM information_schema.EVENTS WHERE EVENT_SCHEMA = {name} \
+         UNION ALL SELECT DISTINCT 'GRANT', GRANTEE, 'DATABASE' FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = {name} \
+         UNION ALL SELECT DISTINCT 'GRANT', GRANTEE, 'TABLE' FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = {name} \
+         UNION ALL SELECT DISTINCT 'GRANT', GRANTEE, 'COLUMN' FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = {name}"
+    )
+}
+
+/// Hex literal so the value is identical with and without `NO_BACKSLASH_ESCAPES`.
+fn mysql_metadata_string_literal(value: &str) -> String {
+    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("CONVERT(X'{hex}' USING utf8mb4)")
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlRenameDatabaseSqlOptions {
+    pub old_name: String,
+    pub new_name: String,
+    /// Base tables to move, as reported by the preflight.
+    #[serde(default)]
+    pub table_names: Vec<String>,
+    /// Default charset/collation of the source database, carried over to the target.
+    #[serde(default)]
+    pub charset: Option<String>,
+    #[serde(default)]
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlRenameDatabaseStatements {
+    pub create_database: String,
+    /// `None` when the source database has no tables.
+    pub move_tables: Option<String>,
+    pub drop_old_database: String,
+    /// Rollback for a failed move: the target was just created and `RENAME TABLE` is atomic.
+    pub drop_new_database: String,
+}
+
+/// Statements for the MySQL/MariaDB database rename described on
+/// [`build_mysql_rename_database_preflight_sql`]. The caller runs them one by one and must confirm
+/// the source database is empty again before running `drop_old_database`.
+pub fn build_mysql_rename_database_sql(
+    options: MysqlRenameDatabaseSqlOptions,
+) -> Result<MysqlRenameDatabaseStatements, String> {
+    let old_name = options.old_name.as_str();
+    let new_name = options.new_name.as_str();
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err("Database name cannot be empty.".to_string());
+    }
+    if old_name == new_name {
+        return Err("The new database name must differ from the current name.".to_string());
+    }
+    let mysql = Some(DatabaseType::Mysql);
+    let old_db = quote_rename_identifier(mysql, old_name);
+    let new_db = quote_rename_identifier(mysql, new_name);
+    let charset = mysql_charset_option("charset", options.charset.as_deref())?;
+    let collation = mysql_charset_option("collation", options.collation.as_deref())?;
+    let mut create_database = format!("CREATE DATABASE {new_db}");
+    if let Some(charset) = charset {
+        create_database.push_str(&format!(" CHARACTER SET {charset}"));
+    }
+    if let Some(collation) = collation {
+        create_database.push_str(&format!(" COLLATE {collation}"));
+    }
+    create_database.push(';');
+    let mut moves = Vec::with_capacity(options.table_names.len());
+    for table in &options.table_names {
+        if table.is_empty() {
+            return Err("Table name cannot be empty.".to_string());
+        }
+        let table = quote_rename_identifier(mysql, table);
+        moves.push(format!("{old_db}.{table} TO {new_db}.{table}"));
+    }
+    let move_tables = (!moves.is_empty()).then(|| format!("RENAME TABLE {};", moves.join(", ")));
+    Ok(MysqlRenameDatabaseStatements {
+        create_database,
+        move_tables,
+        drop_old_database: format!("DROP DATABASE {old_db};"),
+        drop_new_database: format!("DROP DATABASE {new_db};"),
+    })
+}
+
+/// Charset and collation names are bare identifiers (`utf8mb4`, `utf8mb4_0900_ai_ci`); reject
+/// anything else instead of interpolating it into DDL.
+fn mysql_charset_option<'a>(label: &str, value: Option<&'a str>) -> Result<Option<&'a str>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.chars().all(|character| character.is_ascii_alphanumeric() || character == '_') {
+        Ok(Some(value))
+    } else {
+        Err(format!("Invalid MySQL {label}: {value}"))
+    }
 }
 
 fn is_postgres_like_rename(database_type: DatabaseType) -> bool {
@@ -1647,6 +1815,61 @@ mod tests {
     }
 
     #[test]
+    fn builds_postgres_create_database_sql_with_encoding_from_template0() {
+        assert_eq!(
+            build_create_database_sql(CreateDatabaseSqlOptions {
+                database_type: Some(DatabaseType::Postgres),
+                driver_profile: None,
+                target: None,
+                parent: None,
+                name: "app_db".to_string(),
+                charset: Some("UTF8".to_string()),
+                collation: None,
+                identifier_quote: None,
+            })
+            .unwrap(),
+            "CREATE DATABASE \"app_db\" TEMPLATE template0 ENCODING 'UTF8';"
+        );
+    }
+
+    #[test]
+    fn preserves_postgres_default_database_creation_without_encoding() {
+        for charset in [None, Some("utf8mb4")] {
+            assert_eq!(
+                build_create_database_sql(CreateDatabaseSqlOptions {
+                    database_type: Some(DatabaseType::Postgres),
+                    driver_profile: None,
+                    target: None,
+                    parent: None,
+                    name: "app_db".to_string(),
+                    charset: charset.map(str::to_string),
+                    collation: None,
+                    identifier_quote: None,
+                })
+                .unwrap(),
+                "CREATE DATABASE \"app_db\";"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_postgres_database_encoding() {
+        let error = build_create_database_sql(CreateDatabaseSqlOptions {
+            database_type: Some(DatabaseType::Postgres),
+            driver_profile: None,
+            target: None,
+            parent: None,
+            name: "app_db".to_string(),
+            charset: Some("UTF8'; DROP DATABASE other; --".to_string()),
+            collation: None,
+            identifier_quote: None,
+        })
+        .unwrap_err();
+
+        assert_eq!(error, "Invalid PostgreSQL database encoding.");
+    }
+
+    #[test]
     fn builds_vastbase_create_database_sql_without_mysql_charset_options() {
         assert_eq!(
             build_create_database_sql(CreateDatabaseSqlOptions {
@@ -1721,6 +1944,20 @@ mod tests {
             })
             .unwrap(),
             "CREATE DATABASE `analytics db`;"
+        );
+        assert_eq!(
+            build_create_database_sql(CreateDatabaseSqlOptions {
+                database_type: Some(DatabaseType::Cnosdb),
+                driver_profile: None,
+                target: None,
+                parent: None,
+                name: "analytics db".to_string(),
+                charset: None,
+                collation: None,
+                identifier_quote: None,
+            })
+            .unwrap(),
+            "CREATE DATABASE \"analytics db\";"
         );
     }
 
@@ -1866,6 +2103,7 @@ mod tests {
                 database_type: Some(DatabaseType::Transwarp),
                 name: "analytics db".to_string(),
                 identifier_quote: None,
+                close_existing_connections: false,
             }),
             "DROP DATABASE IF EXISTS `analytics db`;"
         );
@@ -2146,6 +2384,19 @@ mod tests {
                 identifier_quote: None,
             }),
             "TRUNCATE TABLE `events`;"
+        );
+        // Db2 requires IMMEDIATE and has no CASCADE variant; a bare statement fails with
+        // SQLCODE=-104 (#16239).
+        assert_eq!(
+            build_truncate_table_sql(TableAdminSqlOptions {
+                foreign_table: false,
+                database_type: Some(DatabaseType::Db2),
+                schema: Some("DB2INST1".to_string()),
+                table_name: "WORKFLOW_MATCH_LIST".to_string(),
+                cascade: Some(true),
+                identifier_quote: None,
+            }),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE;"
         );
         assert_eq!(
             build_empty_table_sql(TableAdminSqlOptions {
@@ -2627,6 +2878,7 @@ mod tests {
                 database_type: Some(DatabaseType::Mysql),
                 name: "app db".to_string(),
                 identifier_quote: None,
+                close_existing_connections: false,
             }),
             "DROP DATABASE `app db`;"
         );
@@ -2721,6 +2973,45 @@ mod tests {
             }),
             "DROP USER \"ana\"\"lytics\" CASCADE;"
         );
+    }
+
+    #[test]
+    fn sqlserver_drop_database_evicts_other_sessions_only_when_asked() {
+        assert_eq!(
+            build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: false,
+            }),
+            "DROP DATABASE [app db];"
+        );
+        assert_eq!(
+            build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: true,
+            }),
+            "USE [master];\n\
+             ALTER DATABASE [app db] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n\
+             DROP DATABASE [app db];"
+        );
+    }
+
+    #[test]
+    fn close_existing_connections_is_a_sqlserver_only_switch() {
+        for database_type in [DatabaseType::Mysql, DatabaseType::Postgres, DatabaseType::Gaussdb] {
+            let sql = build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type: Some(database_type),
+                name: "app db".to_string(),
+                identifier_quote: None,
+                close_existing_connections: true,
+            });
+            assert!(!sql.contains("SINGLE_USER"), "{database_type:?} has no session eviction step: {sql}");
+            assert!(!sql.contains("USE [master]"), "{database_type:?} keeps its plain statement: {sql}");
+            assert_eq!(sql.lines().count(), 1, "{database_type:?} stays a single statement: {sql}");
+        }
     }
 
     #[test]
@@ -3523,6 +3814,34 @@ mod tests {
             }),
             "CREATE TABLE `users_copy` (LIKE `users`);"
         );
+        assert_eq!(
+            build_duplicate_table_structure_sql(DuplicateTableStructureSqlOptions {
+                database_type: Some(DatabaseType::Db2),
+                schema: Some("DB2INST1".to_string()),
+                source_name: "orders".to_string(),
+                target_name: "orders_copy".to_string(),
+                table_comment: None,
+                column_comments: vec![],
+                primary_key_columns: vec![],
+                primary_key_constraint_name: None,
+                identifier_quote: None,
+            }),
+            "CREATE TABLE \"DB2INST1\".\"orders_copy\" AS (SELECT * FROM \"DB2INST1\".\"orders\") WITH NO DATA;"
+        );
+        assert_eq!(
+            build_duplicate_table_structure_sql(DuplicateTableStructureSqlOptions {
+                database_type: Some(DatabaseType::Db2),
+                schema: None,
+                source_name: "a\"b".to_string(),
+                target_name: "a\"b_copy".to_string(),
+                table_comment: None,
+                column_comments: vec![],
+                primary_key_columns: vec![],
+                primary_key_constraint_name: None,
+                identifier_quote: None,
+            }),
+            "CREATE TABLE \"a\"\"b_copy\" AS (SELECT * FROM \"a\"\"b\") WITH NO DATA;"
+        );
     }
 
     #[test]
@@ -4070,7 +4389,80 @@ mod tests {
         assert!(!supports_database_rename(Some(DatabaseType::Mysql)));
         assert!(!supports_database_rename(Some(DatabaseType::Sqlite)));
         assert!(build_rename_database_sql(Some(DatabaseType::Mysql), "old_db", "new_db", false, None).is_err());
-        assert!(build_rename_database_preflight_sql(Some(DatabaseType::Mysql), "old_db").is_err());
+        assert!(build_rename_database_preflight_sql(Some(DatabaseType::Sqlite), "old_db").is_err());
+    }
+
+    #[test]
+    fn builds_mysql_rename_database_preflight_sql() {
+        let sql = build_rename_database_preflight_sql(Some(DatabaseType::Mysql), "a\\'b").unwrap();
+        // "a\'b" as hex, independent of NO_BACKSLASH_ESCAPES.
+        let literal = "CONVERT(X'615c2762' USING utf8mb4)";
+        for source in [
+            "information_schema.SCHEMATA WHERE SCHEMA_NAME",
+            "information_schema.TABLES WHERE TABLE_SCHEMA",
+            "information_schema.TRIGGERS WHERE TRIGGER_SCHEMA",
+            "information_schema.ROUTINES WHERE ROUTINE_SCHEMA",
+            "information_schema.EVENTS WHERE EVENT_SCHEMA",
+            "information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA",
+            "information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA",
+            "information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA",
+        ] {
+            assert!(sql.contains(&format!("{source} = {literal}")), "missing {source}: {sql}");
+        }
+        assert!(!sql.contains("a\\'b"));
+    }
+
+    #[test]
+    fn builds_mysql_rename_database_statements() {
+        let statements = build_mysql_rename_database_sql(MysqlRenameDatabaseSqlOptions {
+            old_name: "old`db".to_string(),
+            new_name: "new db".to_string(),
+            table_names: vec!["orders".to_string(), "line`items".to_string()],
+            charset: Some("utf8mb4".to_string()),
+            collation: Some("utf8mb4_0900_ai_ci".to_string()),
+        })
+        .unwrap();
+        assert_eq!(
+            statements,
+            MysqlRenameDatabaseStatements {
+                create_database: "CREATE DATABASE `new db` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;".to_string(),
+                move_tables: Some(
+                    "RENAME TABLE `old``db`.`orders` TO `new db`.`orders`, `old``db`.`line``items` TO `new db`.`line``items`;"
+                        .to_string()
+                ),
+                drop_old_database: "DROP DATABASE `old``db`;".to_string(),
+                drop_new_database: "DROP DATABASE `new db`;".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn builds_mysql_rename_database_statements_without_tables_or_charset() {
+        let statements = build_mysql_rename_database_sql(MysqlRenameDatabaseSqlOptions {
+            old_name: "a".to_string(),
+            new_name: "b".to_string(),
+            table_names: Vec::new(),
+            charset: None,
+            collation: Some("  ".to_string()),
+        })
+        .unwrap();
+        assert_eq!(statements.create_database, "CREATE DATABASE `b`;");
+        assert_eq!(statements.move_tables, None);
+    }
+
+    #[test]
+    fn rejects_invalid_mysql_rename_database_options() {
+        let options = |old: &str, new: &str, table: &str, charset: &str| MysqlRenameDatabaseSqlOptions {
+            old_name: old.to_string(),
+            new_name: new.to_string(),
+            table_names: vec![table.to_string()],
+            charset: Some(charset.to_string()),
+            collation: None,
+        };
+        assert!(build_mysql_rename_database_sql(options("a", "a", "t", "utf8mb4")).is_err());
+        assert!(build_mysql_rename_database_sql(options("a", "", "t", "utf8mb4")).is_err());
+        assert!(build_mysql_rename_database_sql(options("a", "b", "", "utf8mb4")).is_err());
+        assert!(build_mysql_rename_database_sql(options("a", "b", "t", "utf8mb4; DROP")).is_err());
     }
 
     #[test]
@@ -4106,6 +4498,7 @@ mod tests {
                 database_type: Some(DatabaseType::Gaussdb),
                 name: "app db".to_string(),
                 identifier_quote: backtick.clone(),
+                close_existing_connections: false,
             }),
             "DROP DATABASE `app db`;"
         );

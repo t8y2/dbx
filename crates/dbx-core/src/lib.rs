@@ -5,6 +5,7 @@ pub mod ai;
 pub mod cc_switch;
 pub mod data;
 pub mod host;
+pub mod observability;
 pub mod persistence;
 pub mod safety;
 
@@ -124,6 +125,7 @@ pub use dbx_sql::sql_editability;
 pub use dbx_sql::sql_error_position;
 pub use dbx_sql::sql_parser;
 pub use dbx_sql::sql_risk;
+pub use dbx_sql::sql_syntax;
 pub(crate) use dbx_sql::sqlserver_temporal;
 pub use dbx_sql::tdengine_export_sql;
 pub use dbx_types::types;

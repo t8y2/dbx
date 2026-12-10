@@ -8,6 +8,7 @@ import type { ConnectionConfig } from "@/types/database";
 import { CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
 import { parseConnectionDeepLink, parseConnectionDeepLinkUpdate, type ConnectionDeepLinkDraft, type ConnectionDeepLinkPluginProvider } from "@/lib/connection/connectionDeepLink";
 import type { ConnectionEditPrefill } from "@/lib/connection/connectionEditPrefill";
+import { CONNECTION_PICKER_VIEW_STORAGE_KEY } from "@/lib/connection/connectionPickerViewPreference";
 
 const visibleTab = vi.hoisted(() => ({ value: "connection" }));
 
@@ -31,7 +32,20 @@ const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
   },
   actualStoreHolder: { value: null as unknown },
   settings: {
-    editorSettings: { sidebarShowConnectionNotes: false, globalConnectTimeoutSecs: 10, globalQueryTimeoutSecs: 0, connectTimeoutInheritConnectionIds: [], queryTimeoutInheritConnectionIds: [], deepLinkConnectionConfirmMode: "always" as "always" | "create" | "update" | "all" },
+    editorSettings: {
+      sidebarShowConnectionNotes: false,
+      globalConnectTimeoutSecs: 10,
+      globalQueryTimeoutSecs: 0,
+      globalWriteTimeoutSecs: 0,
+      globalIdleDisconnectSecs: 0,
+      globalKeepaliveIntervalSecs: 30,
+      connectTimeoutInheritConnectionIds: [],
+      queryTimeoutInheritConnectionIds: [],
+      writeTimeoutInheritConnectionIds: [],
+      idleDisconnectInheritConnectionIds: [],
+      keepaliveIntervalInheritConnectionIds: [],
+      deepLinkConnectionConfirmMode: "always" as "always" | "create" | "update" | "all",
+    },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     initEditorSettings: vi.fn().mockResolvedValue(undefined),
     persistEditorSettings: vi.fn(),
@@ -250,6 +264,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
+  localStorage.removeItem(CONNECTION_PICKER_VIEW_STORAGE_KEY);
   (actualStoreHolder.value as { $dispose?: () => void } | null)?.$dispose?.();
   actualStoreHolder.value = null;
 });
@@ -295,6 +310,154 @@ describe.each([
     );
     expect(config).toEqual(expect.objectContaining({ ...expected, name: originalName }));
     expect(store.addConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionDialog generated URL", () => {
+  it("updates the preview for openGauss while testing, saving and reopening multiple hosts", async () => {
+    await mountNewDialog(undefined, {
+      name: "openGauss cluster",
+      dbType: "opengauss",
+      driverProfile: "opengauss",
+      driverLabel: "openGauss",
+      host: "primary.example.test",
+      port: 15400,
+    });
+
+    const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label)!;
+    const hostInputs = () => [...document.querySelectorAll<HTMLInputElement>('input[placeholder="127.0.0.1"]')];
+    const preview = () => document.querySelector<HTMLInputElement>("[data-connection-url-preview]")?.value;
+    expect(hostInputs().map((input) => input.value)).toEqual(["primary.example.test"]);
+    expect(document.querySelector('[aria-label="Parse connection URL"]')).toBeTruthy();
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400");
+
+    button("Add Host").click();
+    await settle();
+    const secondHost = hostInputs()[1];
+    const secondPort = secondHost.parentElement!.querySelector<HTMLInputElement>('input[type="number"]')!;
+    secondHost.value = "standby.example.test";
+    secondHost.dispatchEvent(new Event("input"));
+    secondPort.value = "15401";
+    secondPort.dispatchEvent(new Event("input"));
+    await settle();
+
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400,standby.example.test:15401");
+
+    backend.testConnectionWithInfo.mockResolvedValue({ message: "Connected" });
+    const endpoints = { db_type: "opengauss", host: "primary.example.test:15400,standby.example.test:15401", port: 15400 };
+    button("Test").click();
+    await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining(endpoints)));
+    await settle();
+    button("Save & Connect").click();
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null));
+
+    const saved = store.addConnection.mock.calls[0][0] as ConnectionConfig;
+    await mountDialog(saved);
+    expect(hostInputs().map((input) => [input.value, input.parentElement!.querySelector<HTMLInputElement>('input[type="number"]')!.value])).toEqual([
+      ["primary.example.test", "15400"],
+      ["standby.example.test", "15401"],
+    ]);
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400,standby.example.test:15401");
+
+    const parseButton = document.querySelector<HTMLButtonElement>('[aria-label="Parse connection URL"]')!;
+    const urlInput = parseButton.closest("div")!.querySelector<HTMLInputElement>("input")!;
+    urlInput.value = "jdbc:opengauss://replacement.example.test:15402/orders";
+    urlInput.dispatchEvent(new Event("input"));
+    await settle();
+    parseButton.click();
+    await settle();
+    expect(hostInputs().map((input) => input.value)).toEqual(["replacement.example.test"]);
+    expect(preview()).toContain("jdbc:opengauss://replacement.example.test:15402/orders");
+
+    urlInput.value = "jdbc:opengauss://replacement.example.test:15402,[2001:db8::8]:15403/orders";
+    urlInput.dispatchEvent(new Event("input"));
+    await settle();
+    parseButton.click();
+    await settle();
+    expect(hostInputs().map((input) => input.value)).toEqual(["replacement.example.test", "2001:db8::8"]);
+    expect(preview()).toBe(urlInput.value);
+  });
+
+  it("still shows the preview for PostgreSQL", async () => {
+    await mountNewDialog("dbx://connection/new?type=postgresql&host=pg.example.test&port=5432");
+    expect(document.querySelector<HTMLInputElement>("[data-connection-url-preview]")?.value).toContain("pg.example.test:5432");
+  });
+});
+
+describe("ConnectionDialog PolarDB preset", () => {
+  it("explains both choices as soon as a search for Polar shows them", async () => {
+    await mountNewDialog();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = "Polar";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const labels = [...document.querySelectorAll(".connection-db-picker-option")].map((option) => option.textContent?.trim());
+    expect(labels).toEqual(expect.arrayContaining([expect.stringContaining("PolarDB (MySQL)"), expect.stringContaining("PostgreSQL")]));
+    expect(document.body.textContent).toContain(i18n.global.t("connection.polarDbPostgresPickerHint"));
+  });
+
+  it.each(["iconView", "listView"])("distinguishes the two PolarDB editions in %s", async (view) => {
+    await mountNewDialog();
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t(`connection.${view}`)}"]`)!.click();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = "PolarDB";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const options = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    const mysql = options.find((option) => option.textContent?.includes("PolarDB (MySQL)"));
+    const postgres = options.find((option) => option.textContent?.includes("PostgreSQL"));
+    expect(mysql).toBeTruthy();
+    expect(postgres).toBeTruthy();
+    const hint = i18n.global.t("connection.polarDbPostgresPickerHint");
+    expect(document.body.textContent).toContain(hint);
+    mysql!.click();
+    await settle();
+    expect(document.body.textContent).toContain(`${i18n.global.t("connection.selectedDatabase")}: PolarDB (MySQL)`);
+
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.body.textContent).toContain(hint);
+    search.value = "PolarDB unmatched edition";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.body.textContent).not.toContain(hint);
+    search.value = "Polar DB";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const spacedOptions = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    expect(spacedOptions.map((option) => option.textContent?.trim()).join(" ")).toContain("PostgreSQL");
+    expect(document.body.textContent).toContain(hint);
+    const mysqlOption = spacedOptions.find((option) => option.textContent?.includes("PolarDB (MySQL)"));
+    expect(mysqlOption).toBeTruthy();
+    mysqlOption!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('input[type="number"].col-span-1')?.value).toBe("3306");
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    save!.click();
+    await settle();
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null);
+  });
+
+  it.each(["PolarDB for PostgreSQL", "PolarDB PostgreSQL", "PolarDB postgres", "PolarDB PG"])("opens the PostgreSQL configuration when searching for %s", async (keyword) => {
+    await mountNewDialog();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = keyword;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const options = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain("PostgreSQL");
+    options[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('input[type="number"].col-span-1')?.value).toBe("5432");
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    save!.click();
+    await settle();
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null);
   });
 });
 

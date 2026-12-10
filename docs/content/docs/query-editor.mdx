@@ -167,6 +167,8 @@ This local overlay is intentionally smaller than a database catalog. It supports
 
 Semantic diagnostics flag selected unresolved tables, columns, aliases, and SQL structures. They help catch mistakes early but do not guarantee that vendor extensions will be accepted or rejected; the server result remains authoritative.
 
+For PostgreSQL, MySQL, and SQLite, DBX also runs dialect-aware syntax diagnostics before execution. Errors include expected/found details and map to the offending source range, including errors in later statements. Syntax checks are separate from metadata-based semantic diagnostics and server execution errors; an unavailable backend is not itself reported as invalid SQL.
+
 <Callout type="info">Refresh connection metadata after creating or changing objects. DBX caches and lazy-loads table structure to reduce repeated requests in large schemas.</Callout>
 
 ## Table and Object Navigation
@@ -205,10 +207,25 @@ Parameters can be entered as strings, numbers, booleans, `NULL`, or raw SQL valu
 
 - **Format SQL** normalizes indentation, line breaks, and keyword style
 - **Compact SQL** removes unnecessary whitespace for copying or inspecting generated SQL
-- **Code folding** collapses long queries, subqueries, or routine blocks and has configurable shortcuts
+- **Code folding** collapses long queries, subqueries, routine blocks, or custom regions, with configurable shortcuts
 - See [SQL Formatting](/en/docs/sql-formatter) for formatter and variable-syntax settings
 
 Formatting and compacting only change editor text; they do not execute SQL.
+
+### Custom Folding Regions
+
+Group related statements in SQL queries with markers on their own lines:
+
+```sql
+-- region Shared queries
+SELECT * FROM aaa;
+SELECT * FROM bbb;
+-- endregion
+```
+
+Use the opening line's fold arrow or the existing folding menu and shortcuts to hide the contents and closing marker while keeping the title visible. Regions support nesting, indentation, and case-insensitive markers. Unmatched closing markers are ignored, and unclosed regions do not fold. Markers inside strings and block comments do not create regions.
+
+The editor also recognizes `--region` / `--endregion`, but does not rewrite executed SQL. For databases such as MySQL that require whitespace after `--`, use the spaced spelling shown above.
 
 ## PL/SQL Debugging
 
@@ -258,6 +275,8 @@ Query history stores executed SQL per connection with time and context. You can:
 The save dialog can search or create folders. Quick Open indexes both SQL Library entries and SQL Files.
 
 On Desktop, the **Locate current file** button in the SQL Files panel expands parent directories, selects the current file, and scrolls it into view. If its directory is not open yet, it is added to the file tree first. Unsaved queries cannot be located. File filters remain in effect; hidden or missing files show a notification.
+
+To open several local SQL files against the same connection, select at least two visible `.sql` files with `Cmd/Ctrl`-click or `Shift`-click, right-click one of them, and choose **Set data source (N files)**. Pick a connection that supports SQL file execution; its default database and configured default schema are recorded for each file. Close any selected files that are already open first. The association is stored locally and applies the next time each file opens; it does not change the files on disk or run them. If the batch would exceed the 200-file association limit, nothing is saved and the dialog reports it.
 
 ## Safety and Boundaries
 

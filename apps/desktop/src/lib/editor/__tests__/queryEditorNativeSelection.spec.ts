@@ -181,23 +181,24 @@ describe("isLargeEditorSelection", () => {
 describe("keepNativeSelectionParkedDuringDrag", () => {
   it("parks as soon as the gesture has selected anything, however short", () => {
     const frames = manualFrames();
-    const { view, contentDOM, setSelection, publishSelection } = fakeView(0, 0);
+    const { view, contentDOM, setSelection, publishSelection } = fakeView(0, 0, { withSelectionInternals: true });
     const park = keepNativeSelectionParkedDuringDrag(view);
 
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
 
     // A few highlighted lines already cost a serialization per pointer move on macOS 26/27.
     setSelection(0, 40);
     publishSelection();
     frames.runFrame();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     park.release();
   });
 
   it("leaves a click that never selects anything alone", () => {
     const frames = manualFrames();
-    const { view, contentDOM, publishSelection } = fakeView(4, 4);
+    const { view, contentDOM, publishSelection } = fakeView(4, 4, { withSelectionInternals: true });
     const park = keepNativeSelectionParkedDuringDrag(view);
 
     publishSelection();
@@ -211,25 +212,26 @@ describe("keepNativeSelectionParkedDuringDrag", () => {
 
   it("stops parking once the caller reports the gesture is over", () => {
     const frames = manualFrames();
-    const { view, contentDOM, publishSelection } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS);
+    const { view, contentDOM, publishSelection } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS, { withSelectionInternals: true });
     let dragging = true;
     const park = keepNativeSelectionParkedDuringDrag(view, { shouldKeepParked: () => dragging });
 
     publishSelection();
     frames.runFrame();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     dragging = false;
     publishSelection();
     frames.runFrame();
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
 
     park.release();
   });
 
   it("fills the clipboard for a copy taken while the gesture is still running", () => {
     manualFrames();
-    const { view, contentDOM } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS);
+    const { view, contentDOM } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS, { withSelectionInternals: true });
     const park = keepNativeSelectionParkedDuringDrag(view);
 
     const { data } = copyEvent(contentDOM);
@@ -240,7 +242,7 @@ describe("keepNativeSelectionParkedDuringDrag", () => {
 
   it("re-parks after CodeMirror rewrites the browser selection from its own state", () => {
     const frames = manualFrames();
-    const { view, contentDOM, publishSelection } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS);
+    const { view, contentDOM, publishSelection } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS, { withSelectionInternals: true });
     const park = keepNativeSelectionParkedDuringDrag(view);
 
     // CodeMirror writes the browser selection on every selection update, which
@@ -248,9 +250,10 @@ describe("keepNativeSelectionParkedDuringDrag", () => {
     // keep away from it.
     publishSelection();
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
 
     frames.runFrame();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     park.release();
   });
@@ -268,7 +271,7 @@ describe("drag park selection-write suppression", () => {
     expect(Object.prototype.hasOwnProperty.call(docView, "updateSelection")).toBe(true);
     docView!.updateSelection(true);
     expect(observer!.readSelectionRange).toHaveBeenCalled();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     park.release();
     expect(Object.prototype.hasOwnProperty.call(docView, "updateSelection")).toBe(false);
@@ -279,7 +282,8 @@ describe("drag park selection-write suppression", () => {
     const { view, contentDOM } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS);
     const park = keepNativeSelectionParkedDuringDrag(view);
 
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
     park.release();
   });
 
@@ -309,17 +313,18 @@ describe("drag park selection-write suppression", () => {
     const frames = manualFrames();
     const { view, contentDOM, setSelection } = fakeView(0, NATIVE_SELECTION_PARK_MIN_CHARS, { withSelectionInternals: true });
     const park = keepNativeSelectionParkedDuringDrag(view);
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     // The click that ends the gesture collapses the editor selection, and that
     // collapse is what CodeMirror writes into the browser. Restoring first would
     // re-create the whole selection only to have CodeMirror collapse it again.
     setSelection(0, 0);
     park.release();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     frames.runFrame();
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
   });
 
   it("leaves a browser selection CodeMirror wrote itself alone", () => {
@@ -335,6 +340,40 @@ describe("drag park selection-write suppression", () => {
     // The parked selection is gone, so there is nothing to put back.
     expect(document.getSelection()!.anchorOffset).toBe(7);
     expect(contentDOM.contains(document.getSelection()!.anchorNode)).toBe(true);
+  });
+
+  it("restores a selection the platform moved off the park coordinates but still outside the content", () => {
+    const frames = manualFrames();
+    const { view, contentDOM, selectedText } = fakeView(0, 40, { withSelectionInternals: true });
+    const park = keepNativeSelectionParkedDuringDrag(view);
+    frames.runFrame();
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
+
+    // WebKit may report a collapse on the editor chrome at another offset than the one it was given;
+    // the restore must key on "outside the content", not on the exact parked coordinates.
+    document.getSelection()!.collapse(view.dom, 1);
+    park.release();
+    frames.runFrame();
+
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
+    expect(selectedText()).toBe(DOC.slice(0, 40));
+  });
+
+  it("does not pull a selection held by a field inside the editor chrome into the content", () => {
+    const frames = manualFrames();
+    const { view, contentDOM } = fakeView(0, 40, { withSelectionInternals: true });
+    const panelInput = document.createElement("input");
+    view.dom.appendChild(panelInput);
+    const park = keepNativeSelectionParkedDuringDrag(view);
+    frames.runFrame();
+
+    panelInput.focus();
+    document.getSelection()!.collapse(view.dom, 1);
+    park.release();
+    frames.runFrame();
+
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
   });
 
   it("still restores the menu park inside release, before the caller's next task", () => {
@@ -354,10 +393,11 @@ describe("drag park selection-write suppression", () => {
 
     const second = keepNativeSelectionParkedDuringDrag(view);
     frames.runFrame();
-    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(document.getSelection()?.anchorNode).toBe(contentDOM);
 
     second.release();
     frames.runFrame();
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(document.getSelection()?.anchorNode).not.toBe(contentDOM);
   });
 });

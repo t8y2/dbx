@@ -12,6 +12,8 @@ const i18n = {
     desc: "Thank you to the sponsors and partners supporting DBX through funding, resources, services, and collaboration.",
     sponsorsTitle: "❤️ Sponsors",
     partnersTitle: "🤝 Partners",
+    apinebulaSponsorDesc: "APINebula is an enterprise-grade AI aggregation platform from Galaxy Recording Bureau, giving developers, teams, and enterprises stable, cost-effective access to Claude, GPT, Gemini, and other full-capacity models through one API, from as low as 60% of list price, with high concurrency, formal contracts, corporate payment, and invoicing. Register through the partner link and enter promo code \"DBX\" when topping up for 10% off.",
+    apinebulaSponsorAction: "Visit",
     qiniuSponsorDesc: "Qiniu Cloud provides DBX with object storage, CDN, and other cloud infrastructure resources.",
     qiniuSponsorAction: "Visit",
     rainyunSponsorDesc: "RainYun is a cloud service provider offering cloud servers, physical servers, game hosting, and developer-friendly infrastructure services.",
@@ -26,6 +28,8 @@ const i18n = {
     trustasiaSponsorAction: "Visit",
     astraflowSponsorDesc: "UCloud is the first public cloud provider listed on China's STAR Market, with 28 global regions for cloud hosting, databases, and CDN; its AstraFlow platform offers one-click access to 200+ mainstream LLMs.",
     astraflowSponsorAction: "Visit",
+    x6aiSponsorDesc: "x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client signs in with one click and needs no configuration; membership starts at $5/month and supports Alipay, Visa, and Mastercard. Register through the partner link for 20%-off and 10%-off coupons. Message customer service \"dbx\" to claim $1.",
+    x6aiSponsorAction: "Visit",
     packyapiSponsorDesc: "Access leading AI models with one endpoint and one API key.",
     packyapiSponsorAction: "Visit",
     onepanelSponsorDesc: "1Panel is a modern open-source Linux server management panel and lightweight AI management platform, offering an intuitive web interface for one-stop management of AI agents, local LLMs, websites, databases, containers, files, and more.",
@@ -40,6 +44,8 @@ const i18n = {
     desc: "感谢赞助商与合作伙伴通过资金、资源、服务和协作等方式支持 DBX 持续发展。",
     sponsorsTitle: "❤️ 赞助商",
     partnersTitle: "🤝 合作伙伴",
+    apinebulaSponsorDesc: "APINebula 是银河录像局旗下的企业级 AI 聚合平台，背靠大平台资源，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务。平台聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。通过专属链接注册，充值时填写“DBX”优惠码可享九折优惠。",
+    apinebulaSponsorAction: "访问",
     qiniuSponsorDesc: "七牛云为 DBX 提供对象存储、CDN 等云基础设施资源支持。",
     qiniuSponsorAction: "访问",
     rainyunSponsorDesc: "雨云是面向开发者和站长的云服务提供商，提供云服务器、物理服务器、游戏云和配套基础设施服务。",
@@ -54,6 +60,8 @@ const i18n = {
     trustasiaSponsorAction: "访问",
     astraflowSponsorDesc: "UCloud 优刻得是国内首家公有云科创板上市公司，覆盖国内、亚洲、欧洲、北美等 28 个地域的云主机、数据库、CDN 等服务，注册享新客优惠 0.9 折起；星图 AstraFlow 大模型平台支持主流 200+ 大模型一键调用。",
     astraflowSponsorAction: "访问",
+    x6aiSponsorDesc: "x6.ai 一个 Key 直连 Claude、GPT、Gemini、Grok 及国产主流模型等 100+ 模型，缓存命中保底 91%；客户端一键下载登录、免配置，会员 $5/月起，支持支付宝、Visa、万事达。通过专属链接注册，送 8 折、9 折优惠券。私信客服“dbx”领取 1 刀。",
+    x6aiSponsorAction: "访问",
     packyapiSponsorDesc: "稳定高效的 API 中转服务商，一句话接入主流大模型。",
     packyapiSponsorAction: "访问",
     onepanelSponsorDesc: "1Panel 是现代化的开源 Linux 服务器运维管理面板与轻量级 AI 管理平台，提供直观易用的 Web 界面，支持 AI 智能体、本地大模型、网站、数据库、容器、文件等核心场景的一站式管理。",
@@ -83,6 +91,14 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
   const locale = resolveLang(lang);
   const t = i18n[locale];
   const sponsorItems = [
+    {
+      name: "APINebula",
+      href: "https://apinebula.ai/ref/8b5a4897ead99fda",
+      logo: "/sponsors/apinebula-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.apinebulaSponsorDesc,
+      action: t.apinebulaSponsorAction,
+    },
     {
       name: "JumpServer",
       href: "https://www.jumpserver.org/",
@@ -114,6 +130,14 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
       logoClass: "w-full object-contain",
       description: t.astraflowSponsorDesc,
       action: t.astraflowSponsorAction,
+    },
+    {
+      name: "x6.ai",
+      href: "https://console.x6.ai/register?code=EKNZzDPn",
+      logo: "/sponsors/x6ai-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.x6aiSponsorDesc,
+      action: t.x6aiSponsorAction,
     },
     {
       name: "PackyCode",

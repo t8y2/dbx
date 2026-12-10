@@ -33,7 +33,10 @@ import {
   TextSelect,
   Trash2,
   UnfoldVertical,
+  Undo2,
+  Redo2,
   WandSparkles,
+  FileDiff,
   ListPlus,
 } from "@lucide/vue";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
@@ -52,12 +55,15 @@ export interface QueryEditorContextMenuState {
   databaseType: QueryEditorProps["databaseType"];
   selectedSql: string;
   executableSql: string;
+  hasExecutionSelection?: boolean;
   previewContextSql: string;
   contextObjectTarget: SqlObjectNavigationTarget | null;
   shortcuts: ShortcutSettings;
   expandSelectStar: (() => void) | undefined;
   canExplain?: boolean;
   hasContent?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
   canDebugPlSql?: boolean;
   showExecuteScriptFromHere?: boolean;
   canExecuteScriptFromHere?: boolean;
@@ -67,6 +73,7 @@ export interface QueryEditorContextMenuActions {
   debugPlSqlFromContextMenu?: () => void;
   executeFromContextMenu: () => void;
   executeAllFromContextMenu?: () => void;
+  executeAllWithoutClientTimeout?: () => void;
   executeScriptFromContextPosition?: () => void;
   executeInNewResultTabFromContextMenu: () => void;
   explainFromContextMenu?: () => void;
@@ -94,10 +101,13 @@ export interface QueryEditorContextMenuActions {
   selectAllSqlFromContextMenu: () => void;
   emitContextObjectAction: (action: QueryContextObjectAction) => void;
   openCodeSnapshot: () => void;
+  openClipboardCompare: () => void;
   sendSelectionToAi: () => void;
   toggleFoldFromContextMenu?: () => void;
   foldAllFromContextMenu?: () => void;
   unfoldAllFromContextMenu?: () => void;
+  undoFromContextMenu?: () => void;
+  redoFromContextMenu?: () => void;
 }
 
 const props = defineProps<{ getState: () => QueryEditorContextMenuState; actions: QueryEditorContextMenuActions }>();
@@ -166,7 +176,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   const shortcuts = normalizeShortcutSettings(state.shortcuts);
   const canCopySelectedSql = state.selectedSql.length > 0;
   const canExecuteContextSql = state.executableSql.trim().length > 0;
-  const executeContextMenuLabel = t(state.selectedSql.trim().length > 0 ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
+  const executeContextMenuLabel = t((state.hasExecutionSelection ?? state.selectedSql.trim().length > 0) ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;
@@ -194,6 +204,17 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
                   disabled: !canExecuteContextSql,
                   icon: FastForward,
                   shortcut: shortcuts.executeAllSql,
+                },
+              ]
+            : []),
+          ...(actions.executeAllWithoutClientTimeout
+            ? [
+                {
+                  sidebarActionId: "toolbar.executeAllSqlNoTimeout",
+                  label: t("editor.contextMenu.executeAllWithoutTimeout"),
+                  action: actions.executeAllWithoutClientTimeout,
+                  disabled: !canExecuteContextSql,
+                  icon: FastForward,
                 },
               ]
             : []),
@@ -303,6 +324,22 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       ],
     },
     {
+      sidebarActionId: "editor.contextMenu.undo",
+      label: t("settings.shortcutUndo"),
+      action: () => actions.undoFromContextMenu?.(),
+      disabled: !state.canUndo,
+      icon: Undo2,
+      shortcut: shortcuts.undo,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.redo",
+      label: t("settings.shortcutRedo"),
+      action: () => actions.redoFromContextMenu?.(),
+      disabled: !state.canRedo,
+      icon: Redo2,
+      shortcut: shortcuts.redo,
+    },
+    {
       sidebarActionId: "editor.contextMenu.copySelection",
       label: t("editor.contextMenu.copySelection"),
       action: actions.copySelectedSqlFromContextMenu,
@@ -347,6 +384,13 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       action: actions.pasteClipboardSqlRestoringSource,
       disabled: state.readOnly,
       icon: WandSparkles,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.compareWithClipboard",
+      label: t("editor.contextMenu.compareWithClipboard"),
+      action: actions.openClipboardCompare,
+      disabled: !state.hasContent,
+      icon: FileDiff,
     },
     {
       sidebarActionId: "editor.contextMenu.sendToAi",

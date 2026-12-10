@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isProxy } from "vue";
 import {
   AI_PROVIDER_PARTNER_PRESETS,
+  AI_PROVIDER_VARIANT_PRESETS,
   CC_SWITCH_PROVIDER_ID,
   CC_SWITCH_PROVIDER_PRESET,
   AI_PROVIDER_PRESETS,
@@ -25,10 +26,11 @@ import {
   transitionRightSidebarPanels,
   WELCOME_PAGE_DEFAULT_VERSION,
   COMPACT_TAB_TITLE_DEFAULT_VERSION,
+  COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
 } from "@/stores/settingsStore";
 import type { AiConfigItem } from "@/types/ai";
 import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION, DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION } from "@/lib/dataGrid/dataGridCopyExtractor";
-import { DEFAULT_MONO_FONT_FAMILY } from "@/lib/app/appFonts";
+import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 
 describe("normalizeEditorSettings", () => {
   it("defaults sidebar hover to enabled with a 300ms delay and validates saved values", () => {
@@ -74,7 +76,7 @@ describe("normalizeEditorSettings", () => {
     expect(DEFAULT_EDITOR_SETTINGS.dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({}).dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: "unknown" as any }).dataGridSelectionSummaryMetric).toBe("sum");
-    for (const metric of ["sum", "average", "min", "max", "count", "distinct", "cells", "rows"] as const) {
+    for (const metric of ["sum", "average", "median", "min", "max", "count", "distinct", "cells", "rows"] as const) {
       expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: metric }).dataGridSelectionSummaryMetric).toBe(metric);
     }
   });
@@ -115,6 +117,21 @@ describe("normalizeEditorSettings", () => {
     settings.updateEditorSettings({ includeDdlStorage: false, excludeDdlStorage: false } as any);
     expect(settings.editorSettings.includeDdlStorage).toBe(false);
     expect(settings.editorSettings).not.toHaveProperty("excludeDdlStorage");
+  });
+
+  it("migrates the legacy sidebar table click boolean in partial patches", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableClickNavigation: false } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableDoubleClickAction: "structure", sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("structure");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
   });
 
   it("migrates DDL storage choices to positive settings without retaining the legacy key", () => {
@@ -735,6 +752,16 @@ describe("normalizeEditorSettings", () => {
     }
   });
 
+  it("keeps connection tab titles on connection name by default and accepts user-at-connection", () => {
+    expect(normalizeEditorSettings({}).connectionTabTitleFormat).toBe("connection");
+    expect(DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "connection" }).connectionTabTitleFormat).toBe("connection");
+    expect(normalizeEditorSettings({ connectionTabTitleFormat: "user-at-connection" }).connectionTabTitleFormat).toBe("user-at-connection");
+    for (const invalid of ["user@connection", "", null, true, 1] as unknown[]) {
+      expect(normalizeEditorSettings({ connectionTabTitleFormat: invalid } as any).connectionTabTitleFormat).toBe("connection");
+    }
+  });
+
   it("remembers connection databases by default and sanitizes the stored map", () => {
     expect(normalizeEditorSettings({}).rememberConnectionDatabaseOnDelete).toBe(true);
     expect(normalizeEditorSettings({ rememberConnectionDatabaseOnDelete: false }).rememberConnectionDatabaseOnDelete).toBe(false);
@@ -994,10 +1021,26 @@ describe("normalizeEditorSettings", () => {
   });
 
   it("defaults the data grid font and preserves a custom font family", () => {
-    const defaultFontFamily = `"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
-    expect(normalizeEditorSettings({}).tableFontFamily).toBe(defaultFontFamily);
+    expect(normalizeEditorSettings({}).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
     expect(normalizeEditorSettings({ tableFontFamily: "'IBM Plex Mono', monospace" }).tableFontFamily).toBe("'IBM Plex Mono', monospace");
-    expect(normalizeEditorSettings({ tableFontFamily: "   " }).tableFontFamily).toBe(defaultFontFamily);
+    expect(normalizeEditorSettings({ tableFontFamily: "   " }).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
+  });
+
+  it("migrates persisted legacy proportional default font families", async () => {
+    const legacyUiFontFamily = `"Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif`;
+    const legacyDataGridFontFamily = `"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`;
+
+    expect(normalizeEditorSettings({ uiFontFamily: legacyUiFontFamily }).uiFontFamily).toBe(DEFAULT_UI_FONT_FAMILY);
+    expect(normalizeEditorSettings({ tableFontFamily: legacyDataGridFontFamily }).tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
+    expect(normalizeEditorSettings({ uiFontFamily: `"Aptos", ${legacyUiFontFamily}` }).uiFontFamily).toBe(`"Aptos", ${legacyUiFontFamily}`);
+    expect(normalizeEditorSettings({ uiFontFamily: "constructor", tableFontFamily: "__proto__" })).toMatchObject({ uiFontFamily: "constructor", tableFontFamily: "__proto__" });
+
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ uiFontFamily: legacyUiFontFamily, tableFontFamily: legacyDataGridFontFamily });
+    expect(settings.editorSettings.uiFontFamily).toBe(DEFAULT_UI_FONT_FAMILY);
+    expect(settings.editorSettings.tableFontFamily).toBe(DEFAULT_DATA_GRID_FONT_FAMILY);
   });
 
   it("defaults the editor font with CJK fallbacks and migrates legacy default presets", () => {
@@ -1032,6 +1075,17 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ globalQueryTimeoutSecs: 3601 }).globalQueryTimeoutSecs).toBe(3600);
     expect(normalizeEditorSettings({ connectTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).connectTimeoutInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({ queryTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).queryTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({}).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: -1 }).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: 3601 }).globalWriteTimeoutSecs).toBe(3600);
+    expect(normalizeEditorSettings({}).globalIdleDisconnectSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalIdleDisconnectSecs: 90_000 }).globalIdleDisconnectSecs).toBe(86400);
+    expect(normalizeEditorSettings({}).globalKeepaliveIntervalSecs).toBe(30);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 0 }).globalKeepaliveIntervalSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 9999 }).globalKeepaliveIntervalSecs).toBe(3600);
+    expect(normalizeEditorSettings({ writeTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).writeTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ idleDisconnectInheritConnectionIds: ["one", "one", " ", "two"] }).idleDisconnectInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ keepaliveIntervalInheritConnectionIds: ["one", "one", " ", "two"] }).keepaliveIntervalInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({}).timeoutInheritanceMigrationVersion).toBe(0);
     expect(normalizeEditorSettings({ queryTimeoutInheritanceMigrationVersion: 1 } as any).timeoutInheritanceMigrationVersion).toBe(1);
     expect(normalizeEditorSettings({ timeoutInheritanceMigrationVersion: 2 }).timeoutInheritanceMigrationVersion).toBe(2);
@@ -1644,6 +1698,50 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("lists APINebula first among the sponsored partner presets", () => {
+    const preset = getAiProviderPresetOption("apinebula");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS[0]).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "apinebula",
+      label: "APINebula",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://apinebula.ai/v1",
+      requiresApiKey: true,
+      apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+      descriptionKey: "ai.apinebulaDescription",
+      badgeKey: "ai.apinebulaSponsored",
+    });
+    expect(getAiProviderPreset("openai-compatible", "https://apinebula.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://APINEBULA.AI/v1/ ")).toBe("apinebula");
+  });
+
+  it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
+    const preset = getAiProviderPresetOption("x6ai");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(preset).toMatchObject({
+      id: "x6ai",
+      label: "x6.ai",
+      iconPath: "/icons/ai/x6ai.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://api.x6.ai/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      apiKeyUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      descriptionKey: "ai.x6aiDescription",
+      badgeKey: "ai.x6aiSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
+  });
+
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-CN")).toBe("https://api.minimaxi.com/v1");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-TW")).toBe("https://api.minimax.io/v1");
@@ -1655,6 +1753,29 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "zh-CN")).toBe("https://open.bigmodel.cn/api/paas/v4");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "zh-TW")).toBe("https://api.z.ai/api/paas/v4");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.zhipu, "en")).toBe("https://api.z.ai/api/paas/v4");
+  });
+
+  it("offers a Zhipu Coding Plan variant that stays on the zhipu provider", () => {
+    const preset = getAiProviderPresetOption("zhipu-coding-plan");
+
+    expect(AI_PROVIDER_VARIANT_PRESETS).toContain(preset);
+    expect(preset).toMatchObject({
+      id: "zhipu-coding-plan",
+      provider: "zhipu",
+      endpoint: "https://open.bigmodel.cn/api/coding/paas/v4",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+    });
+    expect(getAiProviderPresetDefaultEndpoint(preset, "zh-CN")).toBe("https://open.bigmodel.cn/api/coding/paas/v4");
+    expect(getAiProviderPresetDefaultEndpoint(preset, "en")).toBe("https://api.z.ai/api/coding/paas/v4");
+
+    // Saved configs map back to the variant by endpoint, in either region, and the plain Zhipu endpoints stay on the plain preset.
+    expect(getAiProviderPresetId("zhipu", "https://open.bigmodel.cn/api/coding/paas/v4/")).toBe("zhipu-coding-plan");
+    expect(getAiProviderPresetId("zhipu", " HTTPS://API.Z.AI/api/coding/paas/v4 ")).toBe("zhipu-coding-plan");
+    expect(getAiProviderPresetId("zhipu", "https://open.bigmodel.cn/api/paas/v4")).toBe("zhipu");
+    expect(getAiProviderPreset("zhipu", "https://api.z.ai/api/paas/v4")).toBe(AI_PROVIDER_PRESETS.zhipu);
+    expect(normalizeAiConfig({ endpoint: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3" }).provider).toBe("zhipu");
   });
 
   it("keeps the CC-SWITCH provider entry UI-only", () => {
@@ -2006,6 +2127,46 @@ describe("settingsStore persisted settings initialization", () => {
     expect(store.editorSettings.compactTabTitle).toBe(false);
     await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledTimes(2));
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ compactTabTitle: false, compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION }));
+  });
+
+  it("migrates the legacy 500ms completion delay to the 50ms default but keeps deliberate values", () => {
+    const stamp = { completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION };
+    expect(DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs).toBe(50);
+    // Fresh blobs take the new default and the marker.
+    expect(normalizeEditorSettings({})).toMatchObject({ completionAutoActivationDelayMs: 50, ...stamp });
+    // An unstamped 500 is the old default rather than a choice.
+    expect(normalizeEditorSettings({ completionAutoActivationDelayMs: 500 })).toMatchObject({ completionAutoActivationDelayMs: 50, ...stamp });
+    // Any other unstamped value was set on purpose, including 0 and values near 500.
+    for (const value of [0, 100, 499, 501, 2000]) {
+      expect(normalizeEditorSettings({ completionAutoActivationDelayMs: value })).toMatchObject({ completionAutoActivationDelayMs: value, ...stamp });
+    }
+    // A stamped 500 is an explicit choice and survives.
+    expect(normalizeEditorSettings({ completionAutoActivationDelayMs: 500, ...stamp }).completionAutoActivationDelayMs).toBe(500);
+  });
+
+  it("persists the migrated completion delay and keeps a later explicit 500", async () => {
+    const loadEditorSettings = vi.fn().mockResolvedValueOnce({
+      completionAutoActivationDelayMs: 500,
+      executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
+      sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
+      dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
+    });
+    const saveEditorSettings = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
+
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(50);
+    await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledOnce());
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ completionAutoActivationDelayMs: 50, completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION }));
+
+    // Choosing 500 again must stick now that the marker is stamped.
+    store.updateEditorSettings({ completionAutoActivationDelayMs: 500 });
+    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(500);
+    await vi.waitFor(() => expect(saveEditorSettings).toHaveBeenCalledTimes(2));
+    expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ completionAutoActivationDelayMs: 500, completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION }));
   });
 
   it("does not re-migrate an already stamped compact tab title", async () => {
@@ -2481,6 +2642,7 @@ describe("settingsStore editor settings persistence", () => {
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockRejectedValueOnce(new Error("save failed")).mockResolvedValueOnce(undefined);
     vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
@@ -2531,6 +2693,7 @@ describe("settingsStore editor settings persistence", () => {
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockImplementationOnce(
       () =>
@@ -2570,6 +2733,7 @@ describe("settingsStore editor settings persistence", () => {
       sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
       welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION,
       compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
+      completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
     });
     const saveEditorSettings = vi.fn().mockImplementationOnce(
       () =>

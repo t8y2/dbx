@@ -148,7 +148,7 @@ vi.mock("@codemirror/lang-sql", () => ({ sql: () => [] }));
 vi.mock("codemirror", () => ({ basicSetup: [] }));
 
 import DataTransferDialog from "@/components/transfer/DataTransferDialog.vue";
-import { useExportTracker } from "@/composables/useExportTracker";
+import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 
 const apps: App[] = [];
 
@@ -607,6 +607,99 @@ describe("DataTransferDialog Re-execution (#13621 / P1 review)", () => {
     // Form remains open and prefilled with the task configuration
     expect(state.open).toBe(true);
     expect(state.taskId).toBeNull();
+  });
+
+  it.each(["cold", "mounted"] as const)("restores a %s retry and preserves the next normal prefill", async (entry) => {
+    const tracker = useExportTracker();
+    const task = tracker.addDataTransferTask(`failed-${entry}`, "failed transfer", 1);
+    task.status = "Error";
+    task.dataTransferRequest = {
+      transferId: task.exportId,
+      sourceConnectionId: sourceConnection.id,
+      sourceDatabase: "postgres",
+      sourceSchema: "public",
+      targetConnectionId: targetConnection.id,
+      targetDatabase: "tenant",
+      targetSchema: "public",
+      tables: ["orders"],
+      createTable: true,
+      content: "structureAndData",
+      objects: [{ objectType: "TABLE", names: ["orders"] }],
+      mode: "overwrite",
+      targetTableNameCase: "preserve",
+      quoteTargetColumnNames: true,
+      batchSize: 500,
+      dropTargetBeforeCreate: false,
+      dropTargetConfirmed: false,
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const state = reactive({
+      open: entry === "cold",
+      reexecuteTask: (entry === "cold" ? task : null) as ExportTask | null,
+      prefill: false,
+    });
+    const app = createApp({
+      render: () =>
+        h(TooltipProvider, {}, () =>
+          h(DataTransferDialog, {
+            open: state.open,
+            reexecuteTask: state.reexecuteTask,
+            "onUpdate:open": (v: boolean) => (state.open = v),
+            "onUpdate:reexecuteTask": (v: ExportTask | null) => (state.reexecuteTask = v),
+            ...(state.prefill && {
+              prefillConnectionId: sourceConnection.id,
+              prefillDatabase: "postgres",
+              prefillSchema: "public",
+              prefillTables: ["users"],
+              prefillTargetConnectionId: targetConnection.id,
+              prefillTargetDatabase: "tenant",
+              prefillTargetSchema: "public",
+            }),
+          }),
+        ),
+    });
+    apps.push(app);
+    app.use(i18n);
+    app.mount(host);
+    await nextTick();
+
+    if (entry === "mounted") {
+      state.open = true;
+      state.reexecuteTask = task;
+    }
+
+    await vi.waitFor(() => {
+      expect(calls.preview).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          tables: ["orders"],
+          sourceConnectionId: sourceConnection.id,
+          targetConnectionId: targetConnection.id,
+          dropTargetConfirmed: false,
+        }),
+      );
+      expect(document.body.textContent).toContain(i18n.global.t("transfer.startConfirmTitle"));
+    });
+    expect(state.reexecuteTask).toBeNull();
+    expect(calls.start).not.toHaveBeenCalled();
+
+    const confirmTitle = [...document.body.querySelectorAll('[data-slot="dialog-title"]')].find((title) => title.textContent === i18n.global.t("transfer.startConfirmTitle"));
+    const cancel = confirmTitle?.closest('[data-slot="dialog-content"]')?.querySelector<HTMLButtonElement>('button[data-variant="outline"]');
+    expect(cancel).not.toBeNull();
+    cancel!.click();
+    state.open = false;
+    await nextTick();
+    state.prefill = true;
+    state.open = true;
+
+    await vi.waitFor(() => {
+      const users = document.body.querySelector<HTMLInputElement>('[data-test="item-TABLE-users"] input');
+      const orders = document.body.querySelector<HTMLInputElement>('[data-test="item-TABLE-orders"] input');
+      expect(users?.checked).toBe(true);
+      expect(orders?.checked).toBe(false);
+    });
+    expect(calls.start).not.toHaveBeenCalled();
   });
 
   it("does not reuse executed OracleRoutineDeployment instance", async () => {

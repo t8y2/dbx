@@ -58,6 +58,10 @@ impl From<&ConnectionConfig> for ConnectionSummary {
     }
 }
 
+/// `bridge_request` error when the desktop app cannot be reached. Any other
+/// bridge error is the app's own reply, e.g. a failed statement.
+pub const DBX_NOT_RUNNING_MESSAGE: &str = "DBX is not running. Please start DBX first.";
+
 pub(crate) fn legacy_mcp_allow_writes() -> Option<bool> {
     parse_legacy_mcp_allow_writes(&std::env::var("DBX_MCP_ALLOW_WRITES").ok()?)
 }
@@ -74,6 +78,13 @@ fn parse_legacy_mcp_allow_writes(value: &str) -> Option<bool> {
 
 fn effective_mcp_policy(state: McpGlobalPolicyState) -> McpGlobalPolicy {
     effective_mcp_policy_with_legacy_allow_writes(state, legacy_mcp_allow_writes())
+}
+
+/// When `DBX_MCP_ALLOW_WRITES=0` forces a read-only CLI run, treat the policy
+/// as configured so `resolve_plugin_connection` cannot widen a writable plugin
+/// connection back up to `Write` on a fresh install with no saved MCP policy.
+fn effective_mcp_policy_configured(configured: bool, legacy_allow_writes: Option<bool>) -> bool {
+    legacy_allow_writes == Some(false) || configured
 }
 
 fn effective_mcp_access_policy(
@@ -397,6 +408,19 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, sql, max_rows, timeout_secs);
         Err("SQL queries are not supported by this backend.".to_string())
     }
+    /// Acquire a read-only estimated execution plan for `sql` without executing
+    /// the statement (`mode = "estimated"` only; never `EXPLAIN ANALYZE`).
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let _ = (connection, database, schema, sql, timeout_secs);
+        Err("Execution plan inspection is not supported by this backend.".to_string())
+    }
     async fn open_transaction_owner(
         &self,
         connection: &ConnectionConfig,
@@ -530,7 +554,7 @@ pub trait DbxBackend: Send + Sync {
     }
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
-        Err("DBX is not running. Please start DBX first.".to_string())
+        Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
@@ -1362,7 +1386,9 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
-        self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true)
+        let configured =
+            self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
+        effective_mcp_policy_configured(configured, legacy_mcp_allow_writes())
     }
 
     async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
@@ -1639,13 +1665,32 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&self.state, request).await
+    }
+
     async fn execute_batch(
         &self,
         connection: &ConnectionConfig,
         database: &str,
         schema: Option<&str>,
         sql: &str,
-        options: dbx_core::query::QueryExecutionOptions,
+        mut options: dbx_core::query::QueryExecutionOptions,
     ) -> Result<Vec<BatchStatementResult>, String> {
         if let Some(wait) = self.detached_write_wait(&connection.id, sql, options.timeout_secs).await {
             let state = self.state.clone();
@@ -1671,20 +1716,71 @@ impl DbxBackend for LocalBackend {
                 Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
             };
         }
+        // Register the batch execution so cancellation (dropped MCP request) or
+        // read-query timeouts immediately interrupt the underlying database
+        // driver (SQLite interrupt handle, MySQL KILL QUERY, etc.).
+        let execution_id = format!("mcp-batch-exec-{}", uuid::Uuid::new_v4());
+        let registered = self.state.running_queries.register_task(
+            execution_id.clone(),
+            dbx_core::query_cancel::RunningTaskMetadata::query(
+                connection.id.clone(),
+                database.to_string(),
+                options.client_session_id.clone(),
+            ),
+        );
+        let cancel_token = registered.token();
+        let is_read_only_batch =
+            !dbx_core::query::statement_outlives_read_timeout_budget(sql, Some(connection.db_type));
+        struct BatchCancelOnDrop {
+            running_queries: dbx_core::query_cancel::RunningQueries,
+            execution_id: Option<String>,
+        }
+        impl Drop for BatchCancelOnDrop {
+            fn drop(&mut self) {
+                if let Some(execution_id) = self.execution_id.take() {
+                    let _ = self.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        let mut cancel_guard = BatchCancelOnDrop {
+            running_queries: self.state.running_queries.clone(),
+            execution_id: is_read_only_batch.then(|| execution_id.clone()),
+        };
+        let batch_deadline_secs = is_read_only_batch.then_some(options.timeout_secs).flatten().filter(|secs| *secs > 0);
+        options.execution_id = Some(execution_id.clone());
         // The multi-statement executor dispatches across every database engine
         // and produces a very large future. Boxing it keeps the async-trait
         // implementation below Rust's type-layout recursion limit (query depth
         // overflow reported at this async block) without changing behaviour.
-        let results = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+        let batch_future = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
             &self.state,
             &connection.id,
             database,
             sql,
             schema,
-            None,
+            Some(cancel_token),
             options,
-        ))
-        .await?;
+        ));
+        let executed = match batch_deadline_secs {
+            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), batch_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                    Err(format!("Query timed out after {secs} seconds"))
+                }
+            },
+            None => batch_future.await,
+        };
+        if is_read_only_batch {
+            if let Err(ref error) = executed {
+                if dbx_core::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        cancel_guard.execution_id = None;
+        drop(registered);
+        let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
     }
 
@@ -1878,13 +1974,13 @@ impl DbxBackend for LocalBackend {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         let response = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}{}", port.trim(), path))
             .json(&body)
             .send()
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         if response.status().is_success() {
             Ok(())
         } else {
@@ -1921,6 +2017,9 @@ impl DbxBackend for WebBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
+        if legacy_mcp_allow_writes() == Some(false) {
+            return true;
+        }
         // Same source as `load_mcp_global_policy` and as LocalBackend: the
         // enforced global policy state's `configured` flag. Transport or
         // parse failures count as configured — unreadable hides, never widens.
@@ -2162,6 +2261,31 @@ impl DbxBackend for WebBackend {
         .json()
         .await
         .map_err(|error| format!("Invalid query response: {error}"))
+    }
+
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        self.ensure_connected(connection).await?;
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        let body = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+        self.request(reqwest::Method::POST, "/api/query/plugin-estimated-plan", Some(body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid estimated plan response: {error}"))
     }
 
     async fn execute_batch(
@@ -3798,6 +3922,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_read_only_override_prevents_unconfigured_plugin_write_widening() {
+        assert!(effective_mcp_policy_configured(false, Some(false)));
+        assert!(effective_mcp_policy_configured(true, Some(false)));
+        assert!(!effective_mcp_policy_configured(false, None));
+        assert!(!effective_mcp_policy_configured(false, Some(true)));
+        assert!(effective_mcp_policy_configured(true, None));
+    }
+
+    #[test]
     fn legacy_allow_writes_parser_fails_closed_for_unknown_values() {
         assert_eq!(parse_legacy_mcp_allow_writes("1"), Some(true));
         assert_eq!(parse_legacy_mcp_allow_writes("yes"), Some(false));
@@ -4453,6 +4586,83 @@ mod tests {
         assert_eq!(result.messages[0].payload_base64, "/w==");
         assert_eq!(result.messages[0].message_id.as_deref(), Some("2:17"));
         assert_eq!(result.messages[0].headers.get("type").map(String::as_str), Some("binary"));
+        server.join().unwrap();
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn web_peek_messages_forwards_rabbitmq_namespace_and_preserves_delivery_metadata() {
+        use dbx_core::mq::{PeekMessagesOptions, TopicRef};
+        use std::io::BufRead;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /api/mq/subscriptions/peek-messages HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["connectionId"], "rabbit-peek");
+            assert_eq!(body["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(body["topic"]["namespace"], "/orders");
+            assert_eq!(body["topic"]["topic"], "orders.dlq");
+            assert_eq!(body["count"], 5);
+            let response = r#"{"messages":[{"position":1,"messageId":"42","key":"orders.failed","exchange":"orders.dlx","redelivered":true,"payloadBase64":"e30=","payloadText":"{}"}],"incomplete":false}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let backend =
+            WebBackend::new_with_config(format!("http://{address}"), String::new(), None, None, None, false, None)
+                .unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = new_connection_config(
+            "rabbit-peek".into(),
+            "RabbitMQ".into(),
+            DatabaseType::MessageQueue,
+            "localhost".into(),
+            5672,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let result = backend
+            .peek_messages(
+                &connection,
+                TopicRef {
+                    tenant: "_rabbitmq".into(),
+                    namespace: "/orders".into(),
+                    topic: "orders.dlq".into(),
+                    ..Default::default()
+                },
+                5,
+                PeekMessagesOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.messages[0].exchange.as_deref(), Some("orders.dlx"));
+        assert_eq!(result.messages[0].redelivered, Some(true));
+        assert_eq!(result.messages[0].key.as_deref(), Some("orders.failed"));
+        assert_eq!(result.messages[0].payload_text.as_deref(), Some("{}"));
         server.join().unwrap();
     }
 

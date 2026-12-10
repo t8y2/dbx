@@ -17,10 +17,12 @@ const pull = {
 function run(overrides = {}) {
   return {
     id: 100,
+    run_number: 100,
     workflow_id: 10,
     event: "pull_request",
+    repository: { id: 1 },
     head_branch: "fix/ci",
-    head_repository: { id: 2 },
+    head_repository: pull.head.repo,
     head_sha: "old",
     status: "pending",
     created_at: "2026-10-02T00:00:00Z",
@@ -29,12 +31,23 @@ function run(overrides = {}) {
   };
 }
 
-async function invoke({ pages = [[run()]], pulls = [pull], history = [[pull]], historyError, cancelError, completed = true, readError } = {}) {
+async function invoke({
+  incoming = run({ id: 200, run_number: 200, head_sha: "new" }),
+  pages = [[run()]],
+  pulls = [pull],
+  history = [[pull]],
+  historyError,
+  cancelError,
+  completed = true,
+  readError,
+} = {}) {
   const cancelled = [];
   let reads = 0;
   let listed = false;
+  let historyReads = 0;
   const actions = {
     getWorkflow: async (args) => {
+      if (args.workflow_id === "pr-closed.yml") return { data: { id: 20 } };
       assert.deepEqual(args, { ...repo, workflow_id: "ci.yml" });
       return { data: { id: 10 } };
     },
@@ -64,6 +77,7 @@ async function invoke({ pages = [[run()]], pulls = [pull], history = [[pull]], h
     },
     paginate: async (method, args) => {
       if (method === listPulls) {
+        historyReads++;
         assert.deepEqual(args, { ...repo, state: "all", head: "contributor:fix/ci", per_page: 100 });
         if (historyError) throw historyError;
         return history.flat();
@@ -74,22 +88,25 @@ async function invoke({ pages = [[run()]], pulls = [pull], history = [[pull]], h
       return pages.flat();
     },
   };
-  await execute(github, { repo, payload: { repository: { id: 1 }, pull_request: structuredClone(pull) } }, { info() {} });
-  return { cancelled, reads, listed };
+  await execute(github, { repo, payload: { repository: { id: 1 }, workflow_run: incoming } }, { info() {} });
+  return { cancelled, reads, listed, historyReads };
 }
 
-test("cancels old active CI runs from all pages, including fork runs without PR metadata", async () => {
+test("a pending fork CI request without PR metadata cancels older runs from all pages", async () => {
   const pages = [
     [run(), run({ id: 101, status: "in_progress", pull_requests: [{ number: 42 }] })],
     [run({ id: 102, status: "queued" }), run({ id: 103, head_sha: "new" })],
     [run({ id: 104, status: "waiting" }), run({ id: 105, status: "requested" })],
   ];
-  assert.deepEqual((await invoke({ pages })).cancelled, [100, 101, 102, 104, 105]);
+  const result = await invoke({ pages });
+  assert.deepEqual(result.cancelled, [100, 101, 102, 104, 105]);
+  assert.equal(result.historyReads, 1);
 });
 
 test("preserves other PRs, workflows, repositories, branches, completed runs and the latest commit", async () => {
   const variants = [
     { pull_requests: [{ number: 44 }] },
+    { pull_requests: [{ number: 42 }, { number: 44 }] },
     { workflow_id: 11 },
     { event: "push" },
     { head_repository: { id: 3 } },
@@ -98,17 +115,41 @@ test("preserves other PRs, workflows, repositories, branches, completed runs and
     { status: "completed" },
     { head_sha: "new" },
     { head_sha: undefined },
+    { run_number: 201 },
+    { run_number: undefined },
     { status: undefined },
     { pull_requests: undefined },
   ];
   assert.deepEqual((await invoke({ pages: [variants.map((value, index) => run({ id: index, ...value }))] })).cancelled, []);
 });
 
+test("ignores requests from another repository, another workflow or a non-PR event", async () => {
+  const variants = [
+    { repository: { id: 2 } },
+    { workflow_id: 11 },
+    { event: "push" },
+    { head_repository: null },
+    { head_branch: null },
+    { head_sha: undefined },
+    { run_number: undefined },
+    { pull_requests: undefined },
+    { pull_requests: [{ number: 42 }, { number: 44 }] },
+  ];
+  for (const value of variants) {
+    const incoming = run({ id: 200, run_number: 200, head_sha: "new", ...value });
+    assert.deepEqual(await invoke({ incoming }), { cancelled: [], reads: 0, listed: false, historyReads: 0 });
+  }
+});
+
 test("does not infer run ownership when an older PR is reopened after its branch was reused", async () => {
   const other = { ...pull, number: 44, state: "closed", created_at: "2026-10-02T00:00:00Z", base: { ...pull.base, ref: "release" } };
   const history = [[pull], [other]];
   assert.deepEqual((await invoke({ history })).cancelled, []);
-  assert.deepEqual((await invoke({ history, pages: [[run({ pull_requests: [{ number: 42 }] })]] })).cancelled, [100]);
+  const incoming = run({ id: 200, run_number: 200, head_sha: "new", pull_requests: [{ number: 42 }] });
+  assert.deepEqual((await invoke({ incoming, history })).cancelled, []);
+  const result = await invoke({ incoming, history, pages: [[run({ pull_requests: [{ number: 42 }] })]] });
+  assert.deepEqual(result.cancelled, [100]);
+  assert.equal(result.historyReads, 0);
 });
 
 test("branch uniqueness is scoped to the source repository and fails closed on missing identity", async () => {
@@ -155,9 +196,32 @@ test("accepts a cancel conflict only when the run has finished", async () => {
   await assert.rejects(invoke({ cancelError: Object.assign(new Error("forbidden"), { status: 403 }) }), /forbidden/);
 });
 
-test("the privileged workflow only handles main PR synchronization and never executes PR code", () => {
-  assert.match(workflow, /pull_request_target:\n    types: \[synchronize\]\n    branches: \[main\]/);
+const closeSignal = run({ name: "PR closed", workflow_id: 20, run_number: 1 });
+const closedPull = { ...pull, state: "closed" };
+
+test("close cancels old and current PR runs, including pending fork runs", async () => {
+  const pages = [[run(), run({ id: 101, status: "in_progress", head_sha: "new" }),
+    run({ id: 102, event: "push" }), run({ id: 103, pull_requests: [{ number: 43 }] })]];
+  const result = await invoke({ incoming: closeSignal, pulls: [closedPull], pages });
+  assert.deepEqual(result.cancelled, [100, 101]);
+});
+
+test("close preserves reopened PRs, reused branches and unrelated workflows", async () => {
+  assert.deepEqual((await invoke({ incoming: closeSignal, pulls: [closedPull, pull] })).cancelled, []);
+  const history = [[closedPull, { ...pull, number: 43 }]];
+  assert.deepEqual((await invoke({ incoming: closeSignal, pulls: [closedPull], history })).cancelled, []);
+  const incoming = { ...closeSignal, workflow_id: 30 };
+  assert.deepEqual((await invoke({ incoming, pulls: [closedPull] })).cancelled, []);
+});
+
+test("the privileged workflow only handles PR requests and never executes PR code", () => {
+  const signal = readFileSync(new URL("../workflows/pr-closed.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  assert.match(signal, /name: PR closed\n/);
+  assert.match(signal, /pull_request:\n    branches: \[ main \]\n    types: \[closed\]/);
+  assert.match(signal, /permissions: \{\}/);
+  assert.match(workflow, /workflow_run:\n    workflows: \[CI, PR closed\]\n    types: \[requested\]/);
+  assert.match(workflow, /if: github\.event\.workflow_run\.event == 'pull_request'/);
   assert.match(workflow, /permissions:\n  actions: write\n  pull-requests: read\n/);
-  assert.doesNotMatch(workflow, /actions\/checkout|\brun:|secrets\.|workflow_run:|force-cancel|forceCancelWorkflowRun|\$\{\{/);
-  assert.equal((workflow.match(/uses:/g) ?? []).length, 1);
+  assert.doesNotMatch(workflow, /\brun:|secrets\.|pull_request_target:|force-cancel|forceCancelWorkflowRun|\$\{\{/);
+  assert.deepEqual(workflow.match(/uses: .+/g), ["uses: actions/github-script@v9"]);
 });

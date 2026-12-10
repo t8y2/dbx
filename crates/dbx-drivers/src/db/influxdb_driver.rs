@@ -899,6 +899,7 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
     // Default a short window: unbounded InfluxQL click-to-open hangs on large 2.x buckets
     // (see t8y2/dbx#6791 / #15673 tradeoff). Prefer recent points over a full scan.
     let mut range_start = "-15m".to_string();
+    let mut tag_filters: Vec<(String, String)> = Vec::new();
     if let Some(where_idx) = rest_lower.find(" where ") {
         let after_where = rest[where_idx + " where ".len()..].trim_start();
         let where_lower = after_where.to_ascii_lowercase();
@@ -907,13 +908,12 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
             .filter_map(|marker| where_lower.find(marker))
             .min()
             .unwrap_or(after_where.len());
-        let predicate = after_where[..where_end].trim().trim_start_matches('(').trim_end_matches(')');
-        if let Some(duration) = parse_influxql_relative_time_predicate(predicate) {
+        let predicate = after_where[..where_end].trim();
+        let (time_range, tags) = parse_simple_influxql_where(predicate)?;
+        if let Some(duration) = time_range {
             range_start = duration;
-        } else if !predicate.is_empty() {
-            // Non-time predicates are not rewritten — keep InfluxQL semantics.
-            return None;
         }
+        tag_filters = tags;
     }
 
     // Cap hard: Flux long-form multiplies rows by field count (hundreds on paas_history).
@@ -926,13 +926,127 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
         }
     }
 
-    Some(format!(
-        "from(bucket: \"{}\")\n  |> range(start: {})\n  |> filter(fn: (r) => r._measurement == \"{}\")\n  |> limit(n: {})",
+    let mut flux = format!(
+        "from(bucket: \"{}\")\n  |> range(start: {})\n  |> filter(fn: (r) => r._measurement == \"{}\")",
         escape_flux_string(bucket),
         range_start,
         escape_flux_string(&measurement),
-        limit_n
-    ))
+    );
+    for (tag, value) in tag_filters {
+        flux.push_str(&format!(
+            "\n  |> filter(fn: (r) => {} == \"{}\")",
+            flux_record_tag_expr(&tag),
+            escape_flux_string(&value),
+        ));
+    }
+    flux.push_str(&format!("\n  |> limit(n: {limit_n})"));
+    Some(flux)
+}
+
+/// Split a simple WHERE into an optional relative time window plus tag equalities.
+///
+/// Supports `AND`-joined atoms of the form:
+/// - `time > now() - 1h` / `time >= now()-5m`
+/// - `device = 'x'` / `"device"='x'`
+///
+/// Anything else (OR, comparisons on fields, functions, …) returns `None` so the
+/// caller can fall back to InfluxQL.
+fn parse_simple_influxql_where(predicate: &str) -> Option<(Option<String>, Vec<(String, String)>)> {
+    let predicate = predicate.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    if predicate.is_empty() {
+        return Some((None, Vec::new()));
+    }
+
+    let mut time_range = None;
+    let mut tags = Vec::new();
+    for part in split_influxql_and_clauses(predicate) {
+        let part = part.trim().trim_start_matches('(').trim_end_matches(')').trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(duration) = parse_influxql_relative_time_predicate(part) {
+            time_range = Some(duration);
+            continue;
+        }
+        if let Some((tag, value)) = parse_influxql_tag_equality(part) {
+            tags.push((tag, value));
+            continue;
+        }
+        return None;
+    }
+    Some((time_range, tags))
+}
+
+fn split_influxql_and_clauses(predicate: &str) -> Vec<&str> {
+    let lower = predicate.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let bytes = predicate.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch == '(' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+        if depth == 0 && lower[i..].starts_with(" and ") {
+            parts.push(predicate[start..i].trim());
+            i += " and ".len();
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    parts.push(predicate[start..].trim());
+    parts
+}
+
+fn parse_influxql_tag_equality(predicate: &str) -> Option<(String, String)> {
+    let predicate = predicate.trim();
+    let eq = predicate.find('=')?;
+    let left = predicate[..eq].trim();
+    let right = predicate[eq + 1..].trim();
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    // Reject other operators that contain '=' (`!=`, `=~`, …) by requiring a bare `=`.
+    if left.ends_with('!') || left.ends_with('~') || left.ends_with('<') || left.ends_with('>') {
+        return None;
+    }
+    let tag = unquote_influxql_identifier(left);
+    if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let value = unquote_influxql_string_literal(right)?;
+    Some((tag, value))
+}
+
+fn unquote_influxql_string_literal(token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.len() >= 2 {
+        let bytes = token.as_bytes();
+        let quote = bytes[0];
+        if (quote == b'\'' || quote == b'"') && bytes[token.len() - 1] == quote {
+            let inner = &token[1..token.len() - 1];
+            return Some(inner.replace("\\'", "'").replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
+    }
+    None
+}
+
+fn flux_record_tag_expr(tag: &str) -> String {
+    if tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        format!("r.{tag}")
+    } else {
+        format!("r[\"{}\"]", escape_flux_string(tag))
+    }
 }
 
 fn split_influxql_identifier(input: &str) -> Option<(&str, &str)> {
@@ -1564,10 +1678,34 @@ mod tests {
     }
 
     #[test]
-    fn does_not_rewrite_non_time_predicates() {
+    fn rewrites_tag_equality_with_default_time_window() {
+        let flux = rewrite_simple_influxql_select_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" where device='IHU_E12012548000066'",
+        )
+        .unwrap();
+        assert!(flux.contains("range(start: -15m)"));
+        assert!(flux.contains("r.device == \"IHU_E12012548000066\""));
+        assert!(flux.contains("limit(n: 50)"));
+    }
+
+    #[test]
+    fn rewrites_tag_and_relative_time() {
+        let flux = rewrite_simple_influxql_select_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" WHERE \"device\" = 'x' AND time > now() - 1h LIMIT 10;",
+        )
+        .unwrap();
+        assert!(flux.contains("range(start: -1h)"));
+        assert!(flux.contains("r.device == \"x\""));
+        assert!(flux.contains("limit(n: 10)"));
+    }
+
+    #[test]
+    fn does_not_rewrite_complex_predicates() {
         assert!(rewrite_simple_influxql_select_to_flux(
             "paas_bucket",
-            "SELECT * FROM \"paas_history\" WHERE device = 'x' LIMIT 10;",
+            "SELECT * FROM \"paas_history\" WHERE device = 'x' OR device = 'y' LIMIT 10;",
         )
         .is_none());
     }

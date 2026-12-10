@@ -15684,6 +15684,62 @@ async fn postgres_object_source_catalog_caps(pool: &deadpool_postgres::Pool) -> 
     }
 }
 
+fn postgres_view_source_fallback_sqls(
+    schema: &str,
+    name: &str,
+    object_type: &db::ObjectSourceKind,
+    signature: Option<&str>,
+    isolate_view_search_path: bool,
+    caps: PostgresCatalogCaps,
+    primary_err: &str,
+) -> Vec<(&'static str, String)> {
+    let mut fallbacks = Vec::new();
+    if postgres_missing_relispopulated_error(primary_err) {
+        fallbacks.push((
+            "relispopulated",
+            postgres_object_source_sql_inner(
+                schema,
+                name,
+                object_type,
+                signature,
+                false,
+                false,
+                isolate_view_search_path,
+                caps,
+            ),
+        ));
+        if isolate_view_search_path {
+            fallbacks.push((
+                "relispopulated without search_path isolation",
+                postgres_object_source_sql_inner(schema, name, object_type, signature, false, false, false, caps),
+            ));
+        }
+    } else if isolate_view_search_path {
+        // Distributed/compatible forks (such as Postgres-XL) may reject the CTE
+        // `set_config('search_path', '', true)` guard or treat `''` as NULL.
+        fallbacks.push((
+            "without search_path isolation",
+            postgres_object_source_sql_inner(schema, name, object_type, signature, true, false, false, caps),
+        ));
+    }
+    if matches!(object_type, db::ObjectSourceKind::View) {
+        if isolate_view_search_path {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, true)));
+            fallbacks.push((
+                "pg_views without search_path isolation",
+                postgres_view_source_fallback_sql_inner(schema, name, false),
+            ));
+        } else {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, false)));
+        }
+    }
+    fallbacks
+}
+
+fn postgres_legacy_signature_fallback_trigger(err: &str) -> bool {
+    err == "Object source not found" || err.to_ascii_lowercase().contains("pg_get_function_identity_arguments")
+}
+
 async fn postgres_object_source(
     pool: &deadpool_postgres::Pool,
     schema: &str,
@@ -15714,23 +15770,46 @@ async fn postgres_object_source(
     match db::postgres::execute_query(pool, &sql).await.and_then(first_string_cell) {
         Ok(source) => Ok(source),
         Err(primary_err)
-            if postgres_missing_relispopulated_error(&primary_err)
-                && matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
+            if matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
         {
-            let fallback_sql = postgres_object_source_sql_inner(
+            let mut errors = vec![primary_err];
+            for (label, fallback_sql) in postgres_view_source_fallback_sqls(
                 schema,
                 name,
                 object_type,
                 signature,
-                false,
-                false,
                 isolate_view_search_path,
                 caps,
-            );
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; relispopulated fallback failed: {fallback_err}"))
+                &errors[0],
+            ) {
+                match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                    Ok(source) => return Ok(source),
+                    Err(fallback_err) => {
+                        let retry_without_relispopulated = label == "without search_path isolation"
+                            && postgres_missing_relispopulated_error(&fallback_err);
+                        errors.push(format!("{label} fallback failed: {fallback_err}"));
+                        if retry_without_relispopulated {
+                            let compat_sql = postgres_object_source_sql_inner(
+                                schema,
+                                name,
+                                object_type,
+                                signature,
+                                false,
+                                false,
+                                false,
+                                caps,
+                            );
+                            match db::postgres::execute_query(pool, &compat_sql).await.and_then(first_string_cell) {
+                                Ok(source) => return Ok(source),
+                                Err(compat_err) => {
+                                    errors.push(format!("relispopulated fallback failed: {compat_err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(errors.join("; "))
         }
         Err(primary_err)
             if unwrap_opengauss_record
@@ -15763,14 +15842,32 @@ async fn postgres_object_source(
                 && matches!(object_type, db::ObjectSourceKind::Function | db::ObjectSourceKind::Procedure) =>
         {
             let fallback_sql = postgres_function_object_source_sql_without_prokind(schema, name, signature, false);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; prokind fallback failed: {fallback_err}"))
+            match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                Ok(source) => Ok(source),
+                Err(fallback_err)
+                    if signature.is_some() && postgres_legacy_signature_fallback_trigger(&fallback_err) =>
+                {
+                    let legacy_sql = postgres_function_object_source_sql_with_legacy_signature(
+                        schema,
+                        name,
+                        object_type,
+                        signature,
+                        false,
+                    );
+                    db::postgres::execute_query(pool, &legacy_sql).await.and_then(first_string_cell).map_err(
+                        |legacy_err| {
+                            format!(
+                                "{primary_err}; prokind fallback failed: {fallback_err}; legacy signature fallback failed: {legacy_err}"
+                            )
+                        },
+                    )
+                }
+                Err(fallback_err) => Err(format!("{primary_err}; prokind fallback failed: {fallback_err}")),
+            }
         }
         Err(primary_err)
             if !unwrap_opengauss_record
-                && primary_err == "Object source not found"
+                && postgres_legacy_signature_fallback_trigger(&primary_err)
                 && signature.is_some()
                 && matches!(object_type, db::ObjectSourceKind::Procedure | db::ObjectSourceKind::Function) =>
         {
@@ -15785,13 +15882,6 @@ async fn postgres_object_source(
                 .await
                 .and_then(first_string_cell)
                 .map_err(|fallback_err| format!("{primary_err}; legacy signature fallback failed: {fallback_err}"))
-        }
-        Err(primary_err) if matches!(object_type, db::ObjectSourceKind::View) => {
-            let fallback_sql = postgres_view_source_fallback_sql_inner(schema, name, isolate_view_search_path);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; fallback failed: {fallback_err}"))
         }
         Err(err) => Err(err),
     }

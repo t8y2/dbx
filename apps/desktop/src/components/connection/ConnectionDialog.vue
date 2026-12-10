@@ -2719,7 +2719,7 @@ async function installSqlServerLegacyCompatibilityComponentIfNeeded(): Promise<b
 
 async function setSqlServerDriverMode(mode: "auto" | "legacy") {
   if (form.value.db_type !== "sqlserver") return;
-  if (mode === "legacy" && sqlServerUsesWindowsAuthentication(form.value)) return;
+  if (mode === "legacy" && sqlServerWindowsAuthModeSelected.value) return;
   // The connection test may still be using the previous compatibility mode.
   resetTestState();
   if (mode === "auto") {
@@ -4951,7 +4951,7 @@ async function testConnection() {
     }
     const rawMessage = initialRawMessage;
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
-    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && isSqlServerTlsHandshakeFailure(message);
+    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !["windows", "windows-credentials"].includes(sqlServerAuthentication(config.url_params)) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
       configTab.value = "advanced";
     }
@@ -10006,7 +10006,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
                       <div class="col-span-3 flex items-center gap-2">
                         <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'outline' : 'default'" :disabled="agentInstallRunning" @click="setSqlServerDriverMode('auto')">{{ t("connection.mongoDriverAuto") }}</Button>
-                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning || sqlServerWindowsAuthSelected" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
+                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning || sqlServerWindowsAuthModeSelected" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
                         <Tooltip>
                           <TooltipTrigger as-child>
                             <CircleHelp class="h-3.5 w-3.5 cursor-help text-muted-foreground hover:text-foreground" />

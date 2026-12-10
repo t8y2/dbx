@@ -1742,6 +1742,8 @@ export default withEnglishFallback({
     sqlServerAuthentication: "身分驗證",
     sqlServerAuthSql: "SQL Server",
     sqlServerAuthWindows: "Windows（目前帳戶，NTLM）",
+    sqlServerAuthWindowsCredentials: "Windows（指定帳戶）",
+    sqlServerWindowsCredentialsHint: "請輸入 DOMAIN\\user 格式的 Windows 帳戶，不支援 user{'@'}domain UPN 格式。僅支援 NTLM，不支援 Kerberos。預設要求 TLS 加密並驗證伺服器憑證。",
     sqlServerWindowsAuthHint: "使用執行 DBX 的 Windows 帳戶連線。目前僅支援 NTLM，不支援 Kerberos；要求使用 Kerberos 或已停用 NTLM 的環境無法使用此選項。帳戶必須具有 SQL Server 登入權限。 預設要求 TLS 加密並驗證伺服器憑證，不會降級為明文。",
     sqlServerWindowsAuthUnsupported: "Windows 身分驗證僅支援 Windows 桌面用戶端。",
     sqlServerWindowsAuthNativeOnly: "Windows 身分驗證需要預設驅動程式，請先關閉舊版相容模式。",

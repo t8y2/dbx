@@ -2249,6 +2249,8 @@ export default withEnglishFallback({
     sqlServerAuthentication: "身份验证",
     sqlServerAuthSql: "SQL Server",
     sqlServerAuthWindows: "Windows（当前账户，NTLM）",
+    sqlServerAuthWindowsCredentials: "Windows（指定账户）",
+    sqlServerWindowsCredentialsHint: "请输入 DOMAIN\\user 格式的 Windows 账户，不支持 user{'@'}domain UPN 格式。仅支持 NTLM，不支持 Kerberos。默认要求 TLS 加密并校验服务器证书。",
     sqlServerWindowsAuthHint: "使用运行 DBX 的 Windows 账户连接。目前仅支持 NTLM，不支持 Kerberos；需要 Kerberos 或已禁用 NTLM 的环境无法使用此选项。账户必须具有 SQL Server 登录权限。 默认要求 TLS 加密并校验服务端证书，不会降级到明文。",
     sqlServerWindowsAuthUnsupported: "Windows 身份验证仅支持 Windows 桌面客户端。",
     sqlServerWindowsAuthNativeOnly: "Windows 身份验证需要默认驱动，请先关闭旧版兼容模式。",

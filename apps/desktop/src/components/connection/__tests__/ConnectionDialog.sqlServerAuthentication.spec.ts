@@ -246,6 +246,8 @@ describe("SQL Server Windows authentication", () => {
   it("saves explicit Windows credentials and keeps the strict TLS controls visible", async () => {
     await mountDialog(sqlServerConnection({ url_params: "sqlserverAuth=windows-credentials" }));
     expect(buttonByText("Windows (explicit account)")?.getAttribute("aria-pressed")).toBe("true");
+    expect(buttonByText("Legacy")?.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Only NTLM is supported");
     expect([...document.querySelectorAll<HTMLInputElement>("input")].some((input) => input.value === "dbx_test")).toBe(true);
     expect(document.querySelector('input[type="password"]')).toBeTruthy();
     expect(document.querySelector('input[aria-label="Skip server certificate verification (keep TLS)"]')?.checked).toBe(false);

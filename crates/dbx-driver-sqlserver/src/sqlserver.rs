@@ -655,8 +655,7 @@ enum SqlServerAuthenticationMode {
     Entra(crate::entra::EntraAuth),
 }
 
-const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
-    "SQL Server Windows authentication requires DBX to run on Windows and uses the current Windows account.";
+const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str = "SQL Server Windows authentication requires DBX to run on Windows.";
 
 impl SqlServerAuthenticationMode {
     /// Resolved after the TLS policy, so an invalid configuration never opens a browser sign-in.

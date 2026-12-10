@@ -119,6 +119,7 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
@@ -719,6 +720,7 @@ const queryEditorObjectSourceTarget = ref<{
 } | null>(null);
 const showSaveSqlDialog = ref(false);
 const saveSqlDialogTabId = ref<string | null>(null);
+const saveSqlObjectSourcePayload = ref<ObjectSourceSavePayload | null>(null);
 const sqlLibrarySaveFeedbackId = ref(0);
 const saveSqlConfirmButtonRef = ref<HTMLElement | { $el?: HTMLElement } | null>(null);
 const sqlLibraryFlyAnimation = ref<{
@@ -1434,6 +1436,9 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   compressSql: compressActiveSql,
   toggleSqlKeywordCase,
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
+  saveObjectSourceLocal: (tabId: string) => void saveObjectSourceTabToLocal(tabId),
+  saveObjectSourceToLibrary: (tabId: string) => openObjectSourceSaveToLibraryDialogForTab(tabId),
+  saveObjectSourcePayloadToLibrary: (payload: ObjectSourceSavePayload) => openObjectSourceSaveToLibraryDialog(payload),
   saveRoutineToDatabase: (tabId: string) => void saveRoutineToDatabase(tabId),
   saveAllTabs: (tabIds?: string[]) => void handleSaveAllTabs(tabIds),
   openRecentTables: () => {
@@ -2019,10 +2024,10 @@ const saveSqlFolders = computed(() => {
   }));
 });
 const newSaveSqlFolderName = computed(() => {
-  const tab = saveSqlDialogTab();
-  if (!tab) return undefined;
-  const database = defaultSaveSqlFolderName(tab);
-  if (!database || savedSqlStore.listFolders(tab.connectionId).some((folder) => folder.name === database)) return undefined;
+  const context = saveSqlDialogFolderContext();
+  if (!context) return undefined;
+  const database = defaultSaveSqlFolderNameForContext(context);
+  if (!database || savedSqlStore.listFolders(context.connectionId).some((folder) => folder.name === database)) return undefined;
   return database;
 });
 
@@ -2605,6 +2610,12 @@ function saveSqlDialogTab(): QueryTab | undefined {
   return saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
 }
 
+function saveSqlDialogFolderContext(): { connectionId: string; database: string; catalog?: string; schema?: string } | undefined {
+  if (saveSqlObjectSourcePayload.value) return saveSqlObjectSourcePayload.value;
+  const tab = saveSqlDialogTab();
+  return tab?.mode === "query" ? tab : undefined;
+}
+
 function notifySqlLibrarySaved() {
   sqlLibrarySaveFeedbackId.value += 1;
   toast(t("savedSql.saved"), 2000);
@@ -2678,6 +2689,7 @@ function cancelPendingSaveAndClose() {
   invalidateSaveSqlFolderSelection();
   showSaveSqlDialog.value = false;
   saveSqlDialogTabId.value = null;
+  saveSqlObjectSourcePayload.value = null;
   pendingSaveAndCloseTabId.value = null;
   pendingPrevActiveTabId.value = null;
   pendingSaveShouldCloseTab.value = true;
@@ -2884,14 +2896,26 @@ function savedSqlTargetForSave(tab: QueryTab) {
   });
 }
 
+function defaultSaveSqlFolderNameForContext(context: { connectionId: string; database: string } | undefined): string | undefined {
+  return context && context.database.trim() && connectionStore.getConfig(context.connectionId) ? context.database : undefined;
+}
+
 function defaultSaveSqlFolderName(tab: QueryTab): string | undefined {
-  return tab.mode === "query" && tab.database.trim() && connectionStore.getConfig(tab.connectionId) ? tab.database : undefined;
+  return tab.mode === "query" ? defaultSaveSqlFolderNameForContext(tab) : undefined;
+}
+
+function resetSaveSqlFolderForContext(context: { connectionId: string; database: string }) {
+  const database = defaultSaveSqlFolderNameForContext(context);
+  const folder = database ? savedSqlStore.listFolders(context.connectionId).find((candidate) => candidate.name === database) : undefined;
+  resetSaveSqlFolderSelection(folder?.id ?? (database ? DATABASE_SAVED_SQL_FOLDER : ROOT_SAVED_SQL_FOLDER));
 }
 
 function resetSaveSqlFolderForTab(tab: QueryTab) {
-  const database = defaultSaveSqlFolderName(tab);
-  const folder = database ? savedSqlStore.listFolders(tab.connectionId).find((candidate) => candidate.name === database) : undefined;
-  resetSaveSqlFolderSelection(folder?.id ?? (database ? DATABASE_SAVED_SQL_FOLDER : ROOT_SAVED_SQL_FOLDER));
+  if (tab.mode !== "query") {
+    resetSaveSqlFolderSelection(ROOT_SAVED_SQL_FOLDER);
+    return;
+  }
+  resetSaveSqlFolderForContext(tab);
 }
 
 /**
@@ -3077,6 +3101,7 @@ async function handleSaveTab(tabId: string) {
   // No existing saved SQL — open save dialog, then close after save
   const prevActive = queryStore.activeTabId;
   queryStore.activateTab(tabId);
+  saveSqlObjectSourcePayload.value = null;
   saveSqlDialogTabId.value = tabId;
   resetSaveSqlFolderForTab(tab);
   setAutoSaveSqlName(tab);
@@ -3088,9 +3113,14 @@ async function handleSaveTab(tabId: string) {
 async function openSaveSqlDialog(tabId?: string) {
   const tab = tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
   if (!tab || !canSaveSqlTab(tab) || isObjectDependencySection(tab)) return;
+  saveSqlObjectSourcePayload.value = null;
   saveSqlDialogTabId.value = tab.id;
   if (tab.objectSource) {
     await saveActiveObjectSource(tab);
+    return;
+  }
+  if (resolveObjectSourceTabTarget(tab)) {
+    openObjectSourceSaveToLibraryDialogForTab(tab.id);
     return;
   }
   if (await saveExternalSqlPath(tab)) return;
@@ -3122,6 +3152,79 @@ async function openSaveSqlDialog(tabId?: string) {
   showSaveSqlDialog.value = true;
 }
 
+function resolveObjectSourceSavePayloadForTab(tab: QueryTab | undefined): ObjectSourceSavePayload | undefined {
+  if (!tab || !tab.sql.trim() || (tab.sourceLoad && !tab.sourceLoad.error)) return undefined;
+  const target = resolveObjectSourceTabTarget(tab);
+  if (!target) return undefined;
+  const connection = connectionStore.getConfig(tab.connectionId);
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+  return {
+    connectionId: tab.connectionId,
+    database: tab.database,
+    catalog: tab.catalog,
+    schema: target.schema || tab.schema || tab.database,
+    name: target.name,
+    objectType: target.objectType,
+    signature: target.signature,
+    sql: tab.sql,
+    databaseType,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId),
+  };
+}
+
+async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, preferredFileName?: string): Promise<boolean> {
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return false;
+  const defaultName = objectSourceExportFileName(payload.name, payload.objectType);
+  const fileName = preferredFileName?.trim() ? savedSqlExportFileName(preferredFileName.trim()) : defaultName;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName,
+      sql: replayableSql,
+    });
+    if (result === "cancelled") return false;
+    toast(t("savedSql.saved"), 2000);
+    return true;
+  } catch (error: unknown) {
+    const message = error && typeof error === "object" && "message" in error ? (error as { message?: unknown }).message : undefined;
+    toast(t("toolbar.sqlSaveFailed", { message: message || String(error) }), 5000);
+    return false;
+  }
+}
+
+async function saveObjectSourceTabToLocal(tabId?: string): Promise<boolean> {
+  const tab = tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
+  const payload = resolveObjectSourceSavePayloadForTab(tab);
+  if (!payload) return false;
+  return saveObjectSourcePayloadToLocal(payload);
+}
+
+function openObjectSourceSaveToLibraryDialog(payload: ObjectSourceSavePayload) {
+  if (!payload.sql.trim()) return;
+  saveSqlDialogTabId.value = null;
+  saveSqlObjectSourcePayload.value = payload;
+  resetSaveSqlFolderForContext(payload);
+  const suggested = objectSourceExportFileName(payload.name, payload.objectType);
+  saveSqlName.value = suggested;
+  autoGeneratedSaveSqlName.value = suggested;
+  showSaveSqlDialog.value = true;
+}
+
+function openObjectSourceSaveToLibraryDialogForTab(tabId?: string) {
+  const tab = tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
+  const payload = resolveObjectSourceSavePayloadForTab(tab);
+  if (!payload) return;
+  openObjectSourceSaveToLibraryDialog(payload);
+}
+
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
   return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
 }
@@ -3129,8 +3232,8 @@ async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
 function saveSqlFolderDisplayName(id: string) {
   if (id === ROOT_SAVED_SQL_FOLDER) return t("savedSql.rootFolder");
   if (id === DATABASE_SAVED_SQL_FOLDER) {
-    const tab = saveSqlDialogTab();
-    return tab ? (defaultSaveSqlFolderName(tab) ?? t("savedSql.rootFolder")) : t("savedSql.rootFolder");
+    const context = saveSqlDialogFolderContext();
+    return context ? (defaultSaveSqlFolderNameForContext(context) ?? t("savedSql.rootFolder")) : t("savedSql.rootFolder");
   }
   const folder = saveSqlFolders.value.find((f) => f.id === id);
   return folder?.displayName ?? id;
@@ -3149,9 +3252,9 @@ async function handleSaveSqlFolderSelect(value: string) {
     await selectSaveSqlFolder(value);
     return;
   }
-  const tab = saveSqlDialogTab();
-  if (!tab) return;
-  const target = savedSqlTargetForSave(tab);
+  const context = saveSqlDialogFolderContext();
+  if (!context) return;
+  const target = savedSqlDefaultTargetForWrite(context);
   await selectSaveSqlFolder(
     value,
     async () => (await savedSqlStore.createFolder(target.connectionId, value)).id,
@@ -3170,8 +3273,8 @@ async function handleStartCreatingSaveSqlFolder() {
 async function handleSaveSqlNewFolderConfirm(): Promise<boolean> {
   const name = saveSqlNewFolderName.value.trim();
   if (!name || saveSqlFolderCreationPending.value) return false;
-  const tab = saveSqlDialogTab();
-  if (!tab) return false;
+  const context = saveSqlDialogFolderContext();
+  if (!context) return false;
 
   const existingFolder = saveSqlFolders.value.find((f) => f.displayName === name || f.name === name);
   if (existingFolder) {
@@ -3180,7 +3283,7 @@ async function handleSaveSqlNewFolderConfirm(): Promise<boolean> {
     return true;
   }
 
-  const target = savedSqlTargetForSave(tab);
+  const target = savedSqlDefaultTargetForWrite(context);
   return await confirmCreateSaveSqlFolder(
     async (folderName) => {
       const created = await savedSqlStore.createFolder(target.connectionId, folderName);
@@ -3214,26 +3317,38 @@ async function confirmSaveSqlToLibrary() {
       cancelCreateSaveSqlFolder();
     }
   }
-  const tab = saveSqlDialogTab();
+  const objectPayload = saveSqlObjectSourcePayload.value;
+  const tab = objectPayload ? undefined : saveSqlDialogTab();
   const name = saveSqlName.value.trim();
-  if (!tab || !tab.sql.trim() || !name) return;
+  if ((!objectPayload && (!tab || !tab.sql.trim())) || (objectPayload && !objectPayload.sql.trim()) || !name) return;
+  const folderContext = objectPayload ?? tab!;
   if (saveSqlFolderId.value === DATABASE_SAVED_SQL_FOLDER) {
     const selected = await selectSaveSqlFolder(
       DATABASE_SAVED_SQL_FOLDER,
-      async () => (await savedSqlStore.ensureDatabaseFolder(tab.connectionId, defaultSaveSqlFolderName(tab))) ?? ROOT_SAVED_SQL_FOLDER,
+      async () => (await savedSqlStore.ensureDatabaseFolder(folderContext.connectionId, defaultSaveSqlFolderNameForContext(folderContext))) ?? ROOT_SAVED_SQL_FOLDER,
       (error: unknown) => toast(t("savedSql.createFolderFailed", { message: savedSqlErrorMessage(error, t) }), 5000),
     );
     if (!selected) return;
   }
   const flyOrigin = elementCenter(saveSqlConfirmButtonElement());
-  const target = savedSqlTargetForSave(tab);
-  const sql = await formattedSqlForSave(tab);
+  const target = objectPayload ? savedSqlDefaultTargetForWrite(objectPayload) : savedSqlTargetForSave(tab!);
+  const sql = objectPayload
+    ? buildReplayableObjectSourceSql({
+        databaseType: objectPayload.databaseType,
+        objectType: objectPayload.objectType,
+        schema: objectPayload.schema,
+        name: objectPayload.name,
+        source: objectPayload.sql,
+        identifierQuote: objectPayload.identifierQuote,
+      })
+    : await formattedSqlForSave(tab!);
+  if (!sql.trim()) return;
   let saveName = defaultSavedSqlName(name);
   let adjusted = false;
   for (let attempt = 0; ; attempt++) {
     try {
       const saved = await savedSqlStore.saveFile({
-        id: tab.savedSqlId,
+        id: objectPayload ? undefined : tab!.savedSqlId,
         connectionId: target.connectionId,
         folderId: selectedSaveSqlFolderId(),
         name: saveName,
@@ -3242,10 +3357,13 @@ async function confirmSaveSqlToLibrary() {
         schema: target.schema,
         sql,
       });
-      queryStore.linkSavedSql(tab.id, saved.id, saved.name);
-      queryStore.markTabClean(tab);
+      if (!objectPayload && tab) {
+        queryStore.linkSavedSql(tab.id, saved.id, saved.name);
+        queryStore.markTabClean(tab);
+      }
       showSaveSqlDialog.value = false;
       saveSqlDialogTabId.value = null;
+      saveSqlObjectSourcePayload.value = null;
       closePendingSavedTab();
       if (!adjusted) void notifyNewSqlLibrarySaved(flyOrigin);
       else {
@@ -3295,6 +3413,15 @@ async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): 
 }
 
 async function saveActiveSqlAsLocalFile() {
+  if (saveSqlObjectSourcePayload.value) {
+    const saved = await saveObjectSourcePayloadToLocal(saveSqlObjectSourcePayload.value, saveSqlName.value);
+    if (saved) {
+      invalidateSaveSqlFolderSelection();
+      showSaveSqlDialog.value = false;
+      saveSqlObjectSourcePayload.value = null;
+    }
+    return;
+  }
   const tab = saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
   if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value);
 }
@@ -6569,6 +6696,7 @@ onUnmounted(() => {
               invalidateSaveSqlFolderSelection();
               autoGeneratedSaveSqlName = null;
               saveSqlDialogTabId = null;
+              saveSqlObjectSourcePayload = null;
               if (pendingSaveAndCloseTabId) cancelPendingSaveAndClose();
             }
           }
@@ -6639,9 +6767,9 @@ onUnmounted(() => {
             </div>
           </div>
           <DialogFooter>
-            <Button v-if="isDesktop" variant="secondary" @click="saveActiveSqlAsLocalFile">{{ t("savedSql.saveToFile") }}</Button>
+            <Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile">{{ t("savedSql.saveToFile") }}</Button>
             <Button variant="outline" @click="cancelPendingSaveAndClose()">{{ t("dangerDialog.cancel") }}</Button>
-            <Button ref="saveSqlConfirmButtonRef" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
+            <Button ref="saveSqlConfirmButtonRef" data-test="save-sql-dialog-confirm" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -5975,6 +5975,37 @@ func TestTestConnectionHonorsConfiguredTimeout(t *testing.T) {
 	}
 }
 
+// connect is the entry the desktop app uses and has its own 15s legacy
+// default, so the same silent listener has to prove that path honors the
+// configured budget too.
+func TestConnectHonorsConfiguredTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	params := map[string]json.RawMessage{
+		"host":                 json.RawMessage(`"127.0.0.1"`),
+		"port":                 json.RawMessage(strconv.Itoa(port)),
+		"database":             json.RawMessage(`"ORCLPDB1"`),
+		"username":             json.RawMessage(`"u"`),
+		"password":             json.RawMessage(`"p"`),
+		"connect_timeout_secs": json.RawMessage(`1`),
+	}
+	started := time.Now()
+	if _, _, err := newServer().dispatch("connect", params); err == nil {
+		t.Fatal("connect against a silent listener must fail")
+	}
+	elapsed := time.Since(started)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("connect returned after %v, want it to wait for the configured 1s budget", elapsed)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("connect waited %v, want about the configured 1s budget", elapsed)
+	}
+}
+
 func TestBuildDSNCarriesConfiguredConnectTimeout(t *testing.T) {
 	dsn := buildDSN(connectParams{
 		Host:               "db.example.com",

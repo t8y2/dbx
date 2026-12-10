@@ -10996,6 +10996,8 @@ export default withEnglishFallback({
     tabGroupNone: "不分组",
     tabGroupDatabaseType: "按数据库类型分组",
     tabGroupDatabase: "按数据库分组",
+    tabGroupDatabaseConnectionPrefix: "数据库分组显示连接名前缀",
+    tabGroupDatabaseConnectionPrefixDescription: "仅在标签页按数据库分组时生效。",
     tabGroupConnection: "按连接分组",
     tabGroupSidebar: "按连接、库和表分组",
     tabGroupRows: "分组行数",

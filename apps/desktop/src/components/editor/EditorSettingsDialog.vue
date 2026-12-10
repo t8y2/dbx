@@ -933,6 +933,7 @@ const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlace
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
+const editTabGroupDatabaseConnectionPrefix = ref(settingsStore.editorSettings.tabGroupDatabaseConnectionPrefix);
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
@@ -1492,6 +1493,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
     tabGroupMode: editTabGroupMode.value,
+    tabGroupDatabaseConnectionPrefix: editTabGroupDatabaseConnectionPrefix.value,
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
@@ -2360,6 +2362,7 @@ function syncEditorSettingsDraftFromStore() {
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
+  editTabGroupDatabaseConnectionPrefix.value = settingsStore.editorSettings.tabGroupDatabaseConnectionPrefix;
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
@@ -2567,6 +2570,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
   tabGroupMode: editTabGroupMode,
+  tabGroupDatabaseConnectionPrefix: editTabGroupDatabaseConnectionPrefix,
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
@@ -3284,6 +3288,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
+    editTabGroupDatabaseConnectionPrefix.value = DEFAULT_EDITOR_SETTINGS.tabGroupDatabaseConnectionPrefix;
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
@@ -10205,6 +10210,13 @@ onUnmounted(() => {
                         <SelectItem value="sidebar">{{ t("settings.tabGroupSidebar") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div data-settings-search-id="appearance-tab-group-connection-prefix" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-tab-group-connection-prefix')]">
+                    <div class="space-y-1">
+                      <Label for="tab-group-database-connection-prefix">{{ t("settings.tabGroupDatabaseConnectionPrefix") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("settings.tabGroupDatabaseConnectionPrefixDescription") }}</p>
+                    </div>
+                    <Switch id="tab-group-database-connection-prefix" v-model="editTabGroupDatabaseConnectionPrefix" :disabled="editTabGroupMode !== 'database'" />
                   </div>
                   <div class="space-y-2">
                     <Label>{{ t("settings.tabGroupRows") }}</Label>

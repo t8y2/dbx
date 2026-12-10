@@ -8691,6 +8691,8 @@ export default withEnglishFallback({
     tabGroupNone: "不分組",
     tabGroupDatabaseType: "依資料庫類型分組",
     tabGroupDatabase: "依資料庫分組",
+    tabGroupDatabaseConnectionPrefix: "資料庫群組顯示連線名稱前綴",
+    tabGroupDatabaseConnectionPrefixDescription: "僅在分頁依資料庫分組時生效。",
     tabGroupConnection: "依連線分組",
     tabGroupSidebar: "依連線、資料庫與資料表分組",
     tabGroupRows: "分組行數",

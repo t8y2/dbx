@@ -264,7 +264,7 @@ pub async fn export_sql_file_failure_log(
     Ok(SqlFileFailureLogExportPayload { records: summary.records, bytes: summary.bytes, format: format_name })
 }
 
-/// Derived TXT/CSV text for the clipboard, capped so a huge log cannot be
+/// Derived TXT/CSV/SQL text for the clipboard, capped so a huge log cannot be
 /// pushed into the clipboard (and into the frontend) by accident.
 #[tauri::command]
 pub async fn read_sql_file_failure_log_text(

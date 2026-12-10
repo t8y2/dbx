@@ -619,6 +619,7 @@ pub async fn sql_file_failure_log_download(
     let content_type = match format {
         SqlFileFailureLogFormat::Txt => "text/plain; charset=utf-8",
         SqlFileFailureLogFormat::Csv => "text/csv; charset=utf-8",
+        SqlFileFailureLogFormat::Sql => "application/sql; charset=utf-8",
     };
     let file_name = format!("sql-file-failures.{}", format.extension());
     Response::builder()
@@ -1059,6 +1060,80 @@ mod tests {
         let response =
             sql_file_failure_log_info(State(state), AxumPath("exec-anon".to_string()), headers).await.unwrap();
         assert!(response.0.is_none());
+    }
+
+    #[tokio::test]
+    async fn failure_log_download_and_text_support_sql_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let log_dir = directory.path().join("sql-file-logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let path = log_dir.join("exec-sql.jsonl");
+        let meta = serde_json::json!({
+            "type": "meta",
+            "executionId": "exec-sql",
+            "connectionId": "conn-1",
+            "database": "shop",
+            "startedAtMs": 1_760_000_000_000_i64,
+            "files": [{ "index": 0, "name": "seed.sql", "path": "/tmp/seed.sql" }],
+            "maxStatementBytes": 4_194_304,
+            "maxTotalBytes": 209_715_200_u64
+        });
+        let failure = serde_json::json!({
+            "type": "failure",
+            "fileIndex": 0,
+            "fileName": "seed.sql",
+            "fileStatementIndex": 2,
+            "statementIndex": 2,
+            "sql": "INSERT INTO users (id) VALUES (1)",
+            "sqlTruncated": false,
+            "error": "duplicate key value violates unique constraint\nDETAIL: Key (id)=(1) already exists.",
+            "recordedAtMs": 1_760_000_000_100_i64
+        });
+        std::fs::write(&path, format!("{meta}\n{failure}\n")).unwrap();
+        let handle = dbx_core::sql_file_import::SqlFileFailureLogHandle::unavailable("test".to_string());
+        state.sql_file_failure_logs.register(
+            ANONYMOUS_FAILURE_LOG_OWNER,
+            "exec-sql",
+            Some(path),
+            handle.status_probe(),
+        );
+
+        let response = sql_file_failure_log_download(
+            State(state.clone()),
+            AxumPath("exec-sql".to_string()),
+            Query(SqlFileFailureLogDownloadQuery { format: Some("sql".to_string()) }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "application/sql; charset=utf-8");
+        assert!(response
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("sql-file-failures.sql"));
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("-- Error: duplicate key value violates unique constraint\n"));
+        assert!(body.contains("-- DETAIL: Key (id)=(1) already exists.\n"));
+        assert!(body.contains("INSERT INTO users (id) VALUES (1);\n"));
+
+        let text_response = sql_file_failure_log_text(
+            State(state),
+            HeaderMap::new(),
+            Json(SqlFileFailureLogTextRequest {
+                execution_id: "exec-sql".to_string(),
+                format: Some("sql".to_string()),
+                keys: Some(vec![SqlFileFailureLogKey { file_index: 0, statement_index: 2 }]),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!text_response.0.too_large);
+        assert!(text_response.0.text.as_deref().unwrap().contains("INSERT INTO users (id) VALUES (1);\n"));
     }
 
     #[test]

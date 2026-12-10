@@ -51,6 +51,7 @@ const placementKeys = {
 } satisfies Record<MenuPlacement, string>;
 
 function setPlacement(id: Id, placement: unknown) {
+  if (saving.value || props.model.isFixed(id)) return;
   if (placement !== "top" && placement !== "group" && placement !== "hidden") return;
   if (placement === props.model.placement(id, draft.value)) return;
   const previousOrder = primary.value;
@@ -58,9 +59,11 @@ function setPlacement(id: Id, placement: unknown) {
     placements: { ...draft.value.placements, [id]: placement },
     order: placement === "top" ? [...previousOrder, id] : previousOrder.filter((entry) => entry !== id),
   });
+  endDrag();
 }
 
 function move(from: number, to: number) {
+  if (saving.value) return;
   const next = [...primary.value];
   if (from < 0 || from >= next.length || to < 0 || to >= next.length || from === to) return;
   next.splice(to, 0, next.splice(from, 1)[0]!);
@@ -68,6 +71,10 @@ function move(from: number, to: number) {
 }
 
 function startDrag(event: DragEvent, id: Id) {
+  if (saving.value) {
+    event.preventDefault();
+    return;
+  }
   dragging.value = id;
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = "move";
@@ -76,7 +83,7 @@ function startDrag(event: DragEvent, id: Id) {
 }
 
 function allowDrop(event: DragEvent, id: Id) {
-  if (!dragging.value) return;
+  if (!dragging.value || saving.value) return;
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
   dropTarget.value = id;
@@ -88,7 +95,7 @@ function endDrag() {
 }
 
 function drop(event: DragEvent, id: Id) {
-  if (!dragging.value) return;
+  if (!dragging.value || saving.value) return;
   event.preventDefault();
   move(primary.value.indexOf(dragging.value), primary.value.indexOf(id));
   endDrag();

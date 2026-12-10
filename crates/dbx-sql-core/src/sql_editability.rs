@@ -43,6 +43,8 @@ pub struct EditableQueryColumn {
     #[serde(default, skip_serializing_if = "is_false")]
     pub star: bool,
     pub result_name: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub result_name_quoted: bool,
     pub expression: String,
 }
 
@@ -299,13 +301,18 @@ fn parse_select_column(column: &str, sources: &[FromSource]) -> Option<EditableQ
         None
     };
     let source_key = qualifier.as_deref().and_then(|qualifier| source_key_for_qualifier(sources, qualifier));
+    let (result_name, result_name_quoted) = match alias {
+        Some(alias) => (alias.value, alias.quoted),
+        None => (source_name.clone(), source_name_part.quoted),
+    };
     Some(EditableQueryColumn {
-        source_name: Some(source_name.clone()),
+        source_name: Some(source_name),
         source_name_quoted: source_name_part.quoted,
         source_qualifier: qualifier,
         source_key,
         star: false,
-        result_name: alias.unwrap_or(source_name),
+        result_name,
+        result_name_quoted,
         expression: column[..source.end].trim().to_string(),
     })
 }
@@ -332,6 +339,7 @@ fn parse_star_select_column(column: &str, sources: &[FromSource]) -> Option<Edit
             source_key,
             star: true,
             result_name: "*".to_string(),
+            result_name_quoted: false,
             expression: trimmed.to_string(),
         });
     }
@@ -352,6 +360,7 @@ fn parse_star_select_column(column: &str, sources: &[FromSource]) -> Option<Edit
         source_key,
         star: true,
         result_name: "*".to_string(),
+        result_name_quoted: false,
         expression: trimmed.to_string(),
     })
 }
@@ -359,8 +368,11 @@ fn parse_star_select_column(column: &str, sources: &[FromSource]) -> Option<Edit
 fn parse_computed_select_column(column: &str) -> Option<EditableQueryColumn> {
     let alias = parse_expression_alias(column).or_else(|| {
         let expression = column.trim();
-        looks_like_computed_expression(expression)
-            .then(|| ExpressionAlias { expression: expression.to_string(), result_name: expression.to_string() })
+        looks_like_computed_expression(expression).then(|| ExpressionAlias {
+            expression: expression.to_string(),
+            result_name: expression.to_string(),
+            result_name_quoted: false,
+        })
     })?;
     Some(EditableQueryColumn {
         source_name: None,
@@ -369,6 +381,7 @@ fn parse_computed_select_column(column: &str) -> Option<EditableQueryColumn> {
         source_key: None,
         star: false,
         result_name: alias.result_name,
+        result_name_quoted: alias.result_name_quoted,
         expression: alias.expression,
     })
 }
@@ -377,6 +390,7 @@ fn parse_computed_select_column(column: &str) -> Option<EditableQueryColumn> {
 struct ExpressionAlias {
     expression: String,
     result_name: String,
+    result_name_quoted: bool,
 }
 
 fn parse_expression_alias(column: &str) -> Option<ExpressionAlias> {
@@ -403,7 +417,7 @@ fn parse_expression_alias(column: &str) -> Option<ExpressionAlias> {
         if expression.is_empty() {
             return None;
         }
-        return Some(ExpressionAlias { expression, result_name: alias.value });
+        return Some(ExpressionAlias { expression, result_name: alias.value, result_name_quoted: alias.quoted });
     }
 
     if let Some(index) = last_top_level_whitespace_start(trimmed_end) {
@@ -416,7 +430,11 @@ fn parse_expression_alias(column: &str) -> Option<ExpressionAlias> {
                 && (alias.quoted || !is_reserved_implicit_alias(&alias.value))
                 && looks_like_computed_expression(expression)
             {
-                return Some(ExpressionAlias { expression: expression.to_string(), result_name: alias.value });
+                return Some(ExpressionAlias {
+                    expression: expression.to_string(),
+                    result_name: alias.value,
+                    result_name_quoted: alias.quoted,
+                });
             }
         }
     }
@@ -567,7 +585,7 @@ fn is_reserved_implicit_alias(alias: &str) -> bool {
     )
 }
 
-fn parse_column_alias(rest: &str) -> Option<Option<String>> {
+fn parse_column_alias(rest: &str) -> Option<Option<Identifier>> {
     let trimmed = rest.trim();
     if trimmed.is_empty() {
         return Some(None);
@@ -577,7 +595,7 @@ fn parse_column_alias(rest: &str) -> Option<Option<String>> {
     if alias.end != alias_text.len() {
         return None;
     }
-    Some(Some(alias.value))
+    Some(Some(alias))
 }
 
 fn read_select_alias(text: &str) -> Option<Identifier> {
@@ -1857,7 +1875,7 @@ mod tests {
                 result.analysis.unwrap().columns,
                 vec![
                     column(Some("id"), false, None, None, "id", "id"),
-                    column(Some("report_type"), false, None, None, result_name, "report_type"),
+                    quoted_result(column(Some("report_type"), false, None, None, result_name, "report_type")),
                 ],
                 "{sql}"
             );
@@ -1881,7 +1899,7 @@ mod tests {
             assert!(computed.editable, "{sql}");
             assert_eq!(
                 computed.analysis.unwrap().columns[1],
-                column(None, false, None, None, "固定值", "'constant'"),
+                quoted_result(column(None, false, None, None, "固定值", "'constant'")),
                 "{sql}"
             );
         }
@@ -1893,6 +1911,40 @@ mod tests {
         ] {
             assert!(analyze_editable_query_editability(sql).editable, "{sql}");
         }
+    }
+
+    #[test]
+    fn tracks_quoted_result_labels_separately_from_unquoted_projections() {
+        let mixed_star = analyze_editable_query_editability("select column1,table_name.* from table_name");
+        assert!(mixed_star.editable);
+        let mixed_analysis = mixed_star.analysis.unwrap();
+        assert_eq!(
+            mixed_analysis.columns,
+            vec![
+                column(Some("column1"), false, None, None, "column1", "column1"),
+                star_column(Some("table_name"), Some("table_name:0"), "table_name.*"),
+            ]
+        );
+        let serialized = serde_json::to_value(&mixed_analysis.columns[0]).unwrap();
+        assert!(serialized.get("resultNameQuoted").is_none());
+
+        let quoted = analyze_editable_query_editability(
+            r#"select "column1", column1 as c1, column1 as "c1", "column1" as c2, 1 + 1 as "total" from table_name"#,
+        );
+        assert!(quoted.editable);
+        let quoted_columns = quoted.analysis.unwrap().columns;
+        assert_eq!(
+            quoted_columns,
+            vec![
+                quoted_result(column(Some("column1"), true, None, None, "column1", r#""column1""#)),
+                column(Some("column1"), false, None, None, "c1", "column1"),
+                quoted_result(column(Some("column1"), false, None, None, "c1", "column1")),
+                column(Some("column1"), true, None, None, "c2", r#""column1""#),
+                quoted_result(column(None, false, None, None, "total", "1 + 1")),
+            ]
+        );
+        assert_eq!(serde_json::to_value(&quoted_columns[0]).unwrap()["resultNameQuoted"], serde_json::json!(true));
+        assert!(serde_json::to_value(&quoted_columns[3]).unwrap().get("resultNameQuoted").is_none());
     }
 
     #[test]
@@ -1917,8 +1969,14 @@ mod tests {
             source_key: source_key.map(str::to_string),
             star: false,
             result_name: result_name.to_string(),
+            result_name_quoted: source_name_quoted && source_name == Some(result_name),
             expression: expression.to_string(),
         }
+    }
+
+    fn quoted_result(mut column: EditableQueryColumn) -> EditableQueryColumn {
+        column.result_name_quoted = true;
+        column
     }
 
     fn star_column(source_qualifier: Option<&str>, source_key: Option<&str>, expression: &str) -> EditableQueryColumn {
@@ -1929,6 +1987,7 @@ mod tests {
             source_key: source_key.map(str::to_string),
             star: true,
             result_name: "*".to_string(),
+            result_name_quoted: false,
             expression: expression.to_string(),
         }
     }

@@ -16440,6 +16440,69 @@ mod tests {
     }
 
     #[test]
+    fn postgres_metadata_queries_qualify_text_parameter_casts_for_kingbase_sqlserver_mode() {
+        // KingbaseES in SQL Server compatibility mode resolves unqualified `text`
+        // (and `text[]`) to `sys.text` (OID 6075), which tokio-postgres rejects
+        // when binding Rust `&str`/`&[&str]`/`&[String]` parameters (#16618).
+        let opengauss_routines_sql = opengauss_completion_routines_sql(true);
+        let queries: [(&str, &str, &str); 14] = [
+            ("POSTGRES_COLUMNS_SQL", POSTGRES_COLUMNS_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_COLUMNS_COMPAT_SQL", POSTGRES_COLUMNS_COMPAT_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL, "$1::pg_catalog.text"),
+            (
+                "GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL",
+                GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL,
+                "$1::pg_catalog.text",
+            ),
+            ("postgres_relation_case_insensitive_sql", postgres_relation_case_insensitive_sql(), "$1::pg_catalog.text"),
+            ("POSTGRES_INDEXES_SQL", POSTGRES_INDEXES_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_INDEXES_COMPAT_SQL", POSTGRES_INDEXES_COMPAT_SQL, "$1::pg_catalog.text"),
+            (
+                "postgres_foreign_keys_for_relations_sql",
+                postgres_foreign_keys_for_relations_sql(),
+                "unnest($1::pg_catalog.text[], $2::pg_catalog.text[])",
+            ),
+            (
+                "postgres_foreign_keys_for_relations_compat_sql",
+                postgres_foreign_keys_for_relations_compat_sql(),
+                "generate_subscripts($1::pg_catalog.text[], 1)",
+            ),
+            ("database_storage_sql", database_storage_sql(), "$1::pg_catalog.text[]"),
+            ("postgres_completion_tables_sql", postgres_completion_tables_sql(), "$3::pg_catalog.text[]"),
+            ("postgres_completion_routines_sql", postgres_completion_routines_sql(true), "$3::pg_catalog.text[]"),
+            ("opengauss_completion_routines_sql", &opengauss_routines_sql, "$3::pg_catalog.text[]"),
+            ("postgres_completion_sequences_sql", postgres_completion_sequences_sql(), "$1::pg_catalog.text"),
+        ];
+
+        for (name, sql, expected_cast) in queries {
+            assert!(sql.contains(expected_cast), "{name} must qualify {expected_cast}: {sql}");
+            for unqualified in ["$1::text", "$2::text", "$3::text"] {
+                assert!(
+                    !sql.contains(unqualified),
+                    "{name} must not leave unqualified parameter cast `{unqualified}`: {sql}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn postgres_text_param_binding_rejects_kingbase_sys_text_and_accepts_pg_catalog_text() {
+        use tokio_postgres::types::{Kind, ToSql};
+
+        let sys_text = Type::new("text".to_string(), 6075, Kind::Simple, "sys".to_string());
+        let sys_text_array = Type::new("_text".to_string(), 6076, Kind::Array(sys_text.clone()), "sys".to_string());
+
+        assert!(!<&str as ToSql>::accepts(&sys_text));
+        assert!(<&str as ToSql>::accepts(&Type::TEXT));
+        assert!(!<Option<&str> as ToSql>::accepts(&sys_text));
+        assert!(<Option<&str> as ToSql>::accepts(&Type::TEXT));
+        assert!(!<&[&str] as ToSql>::accepts(&sys_text_array));
+        assert!(<&[&str] as ToSql>::accepts(&Type::TEXT_ARRAY));
+        assert!(!<&[String] as ToSql>::accepts(&sys_text_array));
+        assert!(<&[String] as ToSql>::accepts(&Type::TEXT_ARRAY));
+    }
+
+    #[test]
     fn postgres_single_relation_metadata_does_not_build_the_name_with_pipes() {
         // openGauss B (MySQL) mode without `pipes_as_concat` reads `||` as logical OR, so
         // `quote_ident($1) || '.' || quote_ident($2)` became a boolean and the regclass

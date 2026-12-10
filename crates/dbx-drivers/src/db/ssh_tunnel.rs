@@ -5195,4 +5195,93 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
 
         server_task.abort();
     }
+
+    #[tokio::test]
+    async fn connect_and_authenticate_accepts_inline_private_key_with_crlf_and_bom() {
+        let _guard = prompt_test_lock().lock().await;
+        ssh_prompt::clear_ssh_prompt_gateway();
+
+        let rsa = openssl::rsa::Rsa::generate(2048).expect("generate 2048-bit RSA key");
+        let passphrase = "inline-key-passphrase";
+        let encrypted_pem = String::from_utf8(
+            rsa.private_key_to_pem_passphrase(openssl::symm::Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let expected_client_pub = decode_ssh_private_key(&encrypted_pem, Some(passphrase))
+            .expect("decode encrypted RSA key")
+            .public_key()
+            .clone();
+
+        // Simulate Windows clipboard paste with UTF-8 BOM, CRLF endings, and surrounding whitespace.
+        let pasted_pem = format!("\u{FEFF}  {}  \r\n", encrypted_pem.replace('\n', "\r\n"));
+
+        let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
+        let config = Arc::new(server::Config { keys: vec![server_key], ..Default::default() });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test ssh listener");
+        let port = listener.local_addr().unwrap().port();
+        let mut srv = AcceptExpectedPublicKeyServer { expected_key: expected_client_pub };
+        let server_task = tokio::spawn(async move {
+            let _ = srv.run_on_socket(config, &listener).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let known_hosts_path = dir.path().join("known_hosts");
+        HostKeyVerifier::new(known_hosts_path.clone()).learn("127.0.0.1", port, &test_server_public_key()).unwrap();
+
+        // Inline private key authenticates directly without touching disk — even when
+        // key_path points to a non-existent path (inline takes precedence).
+        for auth_method in ["key", "key+password", ""] {
+            let session = connect_and_authenticate(
+                "127.0.0.1",
+                port,
+                "127.0.0.1",
+                port,
+                "user",
+                "",
+                "/nonexistent/path/that/must/not/be/read",
+                &pasted_pem,
+                passphrase,
+                false,
+                "",
+                "",
+                auth_method,
+                5,
+                &known_hosts_path,
+                "",
+            )
+            .await
+            .unwrap_or_else(|err| panic!("inline RSA key should authenticate for auth_method={auth_method:?}: {err}"));
+            drop(session);
+        }
+
+        // Wrong passphrase must fail cleanly and never echo raw PEM material.
+        let wrong_err = match connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "user",
+            "",
+            "",
+            &pasted_pem,
+            "wrong-passphrase",
+            false,
+            "",
+            "",
+            "key",
+            5,
+            &known_hosts_path,
+            "",
+        )
+        .await
+        {
+            Ok(_) => panic!("wrong passphrase must fail"),
+            Err(err) => err,
+        };
+        assert!(wrong_err.contains("Failed to load SSH key:"), "{wrong_err}");
+        assert!(wrong_err.contains("Invalid passphrase"), "{wrong_err}");
+        assert!(!wrong_err.contains("BEGIN RSA PRIVATE KEY"), "{wrong_err}");
+
+        server_task.abort();
+    }
 }

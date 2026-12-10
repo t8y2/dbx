@@ -5903,4 +5903,64 @@ mod tests {
         let err = super::rewrite_jdbc_url_host(url, "127.0.0.1", 11521).unwrap_err();
         assert!(err.contains("single ADDRESS entry"), "{err}");
     }
+
+    #[test]
+    fn ssh_tunnel_private_key_is_redacted_in_debug_and_cleared_by_scrub_secrets() {
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSUPER-SECRET-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----";
+        let mut layer: super::TransportLayerConfig = serde_json::from_value(serde_json::json!({
+            "type": "ssh",
+            "id": "ssh-inline",
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "deploy",
+            "password": "ssh-password-secret",
+            "private_key": pem,
+            "key_passphrase": "passphrase-secret",
+            "auth_method": "key"
+        }))
+        .unwrap();
+
+        let debug_layer = format!("{layer:?}");
+        assert!(!debug_layer.contains("SUPER-SECRET-KEY-BODY"), "{debug_layer}");
+        assert!(!debug_layer.contains("ssh-password-secret"), "{debug_layer}");
+        assert!(!debug_layer.contains("passphrase-secret"), "{debug_layer}");
+        assert!(debug_layer.contains("[REDACTED]"), "{debug_layer}");
+
+        let config: super::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "conn-1",
+            "name": "Prod",
+            "db_type": "postgres",
+            "host": "db.internal",
+            "port": 5432,
+            "username": "app",
+            "password": "db-password",
+            "transport_layers": [layer.clone()]
+        }))
+        .unwrap();
+        let debug_config = format!("{config:?}");
+        assert!(!debug_config.contains("SUPER-SECRET-KEY-BODY"), "{debug_config}");
+        assert!(!debug_config.contains("db-password"), "{debug_config}");
+
+        layer.scrub_secrets();
+        let scrubbed_json = serde_json::to_string(&layer).unwrap();
+        assert!(!scrubbed_json.contains("SUPER-SECRET-KEY-BODY"));
+        assert!(!scrubbed_json.contains("private_key"));
+    }
+
+    #[test]
+    fn ssh_tunnel_config_defaults_missing_private_key_and_omits_empty_field() {
+        let layer: super::TransportLayerConfig = serde_json::from_value(serde_json::json!({
+            "type": "ssh",
+            "id": "legacy-ssh",
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "deploy",
+            "key_path": "~/.ssh/id_ed25519",
+            "auth_method": "key"
+        }))
+        .unwrap();
+        let super::TransportLayerConfig::Ssh(ssh) = &layer else { unreachable!() };
+        assert!(ssh.private_key.is_empty());
+        assert!(!serde_json::to_string(&layer).unwrap().contains("private_key"));
+    }
 }

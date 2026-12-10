@@ -1024,6 +1024,70 @@ mod tests {
         host.identity_files = vec![first.to_string_lossy().into_owned()];
         assert_eq!(apply_host_entry(&ssh, host).ssh_agent_key_fingerprint, "SHA256:explicit");
     }
+
+    #[test]
+    fn inline_private_key_skips_default_identity_and_ssh_config_identity_file() {
+        let mut ssh = config("bastion");
+        ssh.auth_method = "key".to_string();
+        ssh.private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\ninline\n-----END OPENSSH PRIVATE KEY-----".to_string();
+
+        let with_default_probe = apply_default_identity_file_with(ssh.clone(), |_| true);
+        assert!(with_default_probe.key_path.is_empty());
+        assert_eq!(with_default_probe.private_key, ssh.private_key);
+
+        let entry = SshConfigHostEntry {
+            alias: "bastion".to_string(),
+            host_name: Some("10.0.0.10".to_string()),
+            port: Some(2222),
+            user: Some("ops".to_string()),
+            identity_file: Some("~/.ssh/from_config".to_string()),
+            identity_files: vec!["~/.ssh/from_config".to_string()],
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let applied = apply_host_entry(&ssh, entry);
+        assert_eq!(applied.host, "10.0.0.10");
+        assert!(applied.key_path.is_empty());
+        assert_eq!(applied.private_key, ssh.private_key);
+    }
+
+    #[test]
+    fn proxy_jump_hop_inherits_inline_private_key_unless_jump_declares_identity_file() {
+        let mut leaf = config("target");
+        leaf.auth_method = "key".to_string();
+        leaf.private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nleaf\n-----END OPENSSH PRIVATE KEY-----".to_string();
+
+        let jump_without_identity = SshConfigHostEntry {
+            alias: "jump-a".to_string(),
+            host_name: Some("10.0.1.1".to_string()),
+            port: None,
+            user: None,
+            identity_file: None,
+            identity_files: Vec::new(),
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let hop_inherited = jump_hop_from_entry(&leaf, jump_without_identity);
+        assert_eq!(hop_inherited.private_key, leaf.private_key);
+        assert!(hop_inherited.key_path.is_empty());
+
+        let jump_with_identity = SshConfigHostEntry {
+            alias: "jump-b".to_string(),
+            host_name: Some("10.0.1.2".to_string()),
+            port: None,
+            user: None,
+            identity_file: Some("~/.ssh/jump_key".to_string()),
+            identity_files: vec!["~/.ssh/jump_key".to_string()],
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let hop_explicit = jump_hop_from_entry(&leaf, jump_with_identity);
+        assert_eq!(hop_explicit.key_path, "~/.ssh/jump_key");
+        assert!(hop_explicit.private_key.is_empty());
+    }
 }
 
 #[cfg(test)]

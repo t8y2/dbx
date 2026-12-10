@@ -13892,6 +13892,72 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    #[tokio::test]
+    async fn ssh_inline_private_key_is_encrypted_at_rest_for_connections_and_tunnel_profiles() {
+        let path = temp_db_path("ssh-inline-private-key-at-rest");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSTORAGE-SECRET-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----";
+
+        // 1. Shared tunnel profile with inline private key
+        let mut profile = ssh_profile("ssh-inline-profile", "");
+        if let TransportLayerConfig::Ssh(ssh) = &mut profile {
+            ssh.auth_method = "key".to_string();
+            ssh.private_key = pem.to_string();
+            ssh.key_passphrase = "profile-passphrase".to_string();
+        }
+        storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+
+        let raw_profile = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM tunnel_profiles WHERE id = 'ssh-inline-profile'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw_profile.contains("STORAGE-SECRET-KEY-BODY"));
+        assert!(!raw_profile.contains("profile-passphrase"));
+        assert_eq!(storage.load_tunnel_profiles().await.unwrap(), vec![profile.clone()]);
+
+        // Preserving secrets keeps the inline private key when scrubbed metadata is written.
+        let mut scrubbed_profile = profile.clone();
+        scrubbed_profile.scrub_secrets();
+        storage.save_tunnel_profiles_preserving_secrets(&[scrubbed_profile]).await.unwrap();
+        assert_eq!(storage.load_tunnel_profiles().await.unwrap(), vec![profile.clone()]);
+
+        // 2. Per-connection SSH transport layer with inline private key
+        let mut connection = plain_connection("conn-ssh-inline", "db-pass");
+        connection.transport_layers = vec![profile.clone()];
+        storage.save_connections(std::slice::from_ref(&connection)).await.unwrap();
+
+        let raw_connection = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM connections WHERE id = 'conn-ssh-inline'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw_connection.contains("STORAGE-SECRET-KEY-BODY"));
+        let encrypted_key = storage
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT secret_enc FROM connection_secrets WHERE connection_id = 'conn-ssh-inline' AND key = 'transport_layers.ssh-inline-profile.ssh_private_key'",
+                    [],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(encrypted_key.is_some_and(|value| value.starts_with("dbxenc1.")));
+        assert_eq!(storage.load_connections().await.unwrap(), vec![connection]);
+
+        let _ = std::fs::remove_file(path);
+    }
+
     fn plain_connection(id: &str, password: &str) -> ConnectionConfig {
         serde_json::from_value::<ConnectionConfig>(serde_json::json!({
             "id": id,

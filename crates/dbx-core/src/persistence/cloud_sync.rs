@@ -6161,6 +6161,112 @@ mod tests {
         assert_eq!(target.load_tunnel_profiles().await.unwrap(), vec![profile]);
     }
 
+    #[tokio::test]
+    async fn sync_snapshot_round_trips_inline_ssh_private_keys_and_clears_stale_local_key_paths() {
+        let source = crate::persistence::test_storage::open(&temp_db_path("ssh-inline-sync-src")).await.unwrap();
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSYNC-INLINE-SECRET-KEY\n-----END OPENSSH PRIVATE KEY-----";
+
+        let profile = TransportLayerConfig::Ssh(SshTunnelConfig {
+            id: "profile-inline".to_string(),
+            name: "Bastion Inline".to_string(),
+            host: "bastion.example.com".to_string(),
+            user: "deploy".to_string(),
+            auth_method: "key".to_string(),
+            private_key: pem.to_string(),
+            key_passphrase: "inline-passphrase".to_string(),
+            ..ssh_profile_defaults()
+        });
+        let connection: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "conn-inline",
+            "name": "Prod DB",
+            "db_type": "postgres",
+            "host": "db.internal",
+            "port": 5432,
+            "username": "app",
+            "password": "db-password",
+            "transport_layers": [{
+                "type": "ssh",
+                "id": "layer-inline",
+                "host": "bastion.example.com",
+                "port": 22,
+                "user": "deploy",
+                "auth_method": "key",
+                "private_key": pem,
+                "key_passphrase": "layer-passphrase"
+            }]
+        }))
+        .unwrap();
+
+        source.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+        source.save_connections(std::slice::from_ref(&connection)).await.unwrap();
+
+        let catalog = describe_local_sync_state(&source, None, None).await.unwrap();
+        assert!(catalog.connection_secrets.contains(&"conn-inline".to_string()));
+
+        let snapshot = build_sync_snapshot(&source, "test-version", None, Some("sync-pass")).await.unwrap();
+        let public_connections_json = serde_json::to_string(&snapshot.connections).unwrap();
+        let public_profiles_json = serde_json::to_string(&snapshot.tunnel_profiles).unwrap();
+        assert!(!public_connections_json.contains("SYNC-INLINE-SECRET-KEY"));
+        assert!(!public_profiles_json.contains("SYNC-INLINE-SECRET-KEY"));
+
+        // Destination previously used local file paths on both the profile and connection.
+        let target = crate::persistence::test_storage::open(&temp_db_path("ssh-inline-sync-dst")).await.unwrap();
+        let old_profile = TransportLayerConfig::Ssh(SshTunnelConfig {
+            id: "profile-inline".to_string(),
+            name: "Bastion Inline".to_string(),
+            host: "bastion.example.com".to_string(),
+            user: "deploy".to_string(),
+            auth_method: "key".to_string(),
+            key_path: "C:\\Users\\other\\.ssh\\old_rsa".to_string(),
+            ..ssh_profile_defaults()
+        });
+        let mut old_connection = connection.clone();
+        if let TransportLayerConfig::Ssh(ssh) = &mut old_connection.transport_layers[0] {
+            ssh.private_key.clear();
+            ssh.key_path = "C:\\Users\\other\\.ssh\\old_conn_rsa".to_string();
+        }
+        target.save_tunnel_profiles(&[old_profile]).await.unwrap();
+        target.save_connections(&[old_connection]).await.unwrap();
+
+        apply_sync_snapshot(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: Some("sync-pass"), restore_secrets: true },
+        )
+        .await
+        .unwrap();
+
+        let restored_profiles = target.load_tunnel_profiles().await.unwrap();
+        assert_eq!(restored_profiles, vec![profile.clone()]);
+        let TransportLayerConfig::Ssh(restored_profile) = &restored_profiles[0] else { unreachable!() };
+        assert!(restored_profile.key_path.is_empty());
+        assert_eq!(restored_profile.private_key, pem);
+
+        let restored_connections = target.load_connections().await.unwrap();
+        let TransportLayerConfig::Ssh(restored_layer) = &restored_connections[0].transport_layers[0] else {
+            unreachable!()
+        };
+        assert!(restored_layer.key_path.is_empty());
+        assert_eq!(restored_layer.private_key, pem);
+        assert_eq!(restored_layer.key_passphrase, "layer-passphrase");
+
+        // Metadata-only restore must keep the existing local inline private key intact.
+        let metadata_only = build_sync_snapshot(&source, "test-version", None, None).await.unwrap();
+        apply_sync_snapshot(
+            &target,
+            &metadata_only,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+        )
+        .await
+        .unwrap();
+        assert_eq!(target.load_tunnel_profiles().await.unwrap(), vec![profile]);
+        let preserved_connections = target.load_connections().await.unwrap();
+        let TransportLayerConfig::Ssh(preserved_layer) = &preserved_connections[0].transport_layers[0] else {
+            unreachable!()
+        };
+        assert_eq!(preserved_layer.private_key, pem);
+    }
+
     // ---- AI configs sync tests ----
 
     #[tokio::test]

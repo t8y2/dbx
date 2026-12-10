@@ -20,7 +20,8 @@ import { createSqlWindowTreeParser } from "@/lib/editor/codemirrorSqlWindowTree"
 import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { graphQueryLanguage, isGraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
 import { getGraphFunctionSignatureHelp } from "@/lib/graph/graphSignatureHelp";
-import { sqlSemanticTableNameSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import { sqlSemanticHighlightSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import type { SqlSemanticHighlightSpan, SqlSemanticHighlightTokenKind } from "@/lib/sql/semantic/types";
 import { queryEditorCommentTokens, queryEditorLineCommentToken, queryEditorWordLanguageData } from "@/lib/editor/queryEditorLineComment";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { createShellLineCommentHighlight } from "@/lib/editor/codemirrorShellLineCommentHighlight";
@@ -537,6 +538,27 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
 
   const refreshSqlSemanticHighlightEffect = StateEffect.define<null>();
 
+  const semanticHighlightMarks: Record<SqlSemanticHighlightTokenKind, ReturnType<typeof Decoration.mark>> = {
+    table: Decoration.mark({
+      class: "cm-sql-table-name",
+      attributes: {
+        "data-sql-token": "table",
+      },
+    }),
+    schema: Decoration.mark({
+      class: "cm-sql-schema-name",
+      attributes: {
+        "data-sql-token": "schema",
+      },
+    }),
+    alias: Decoration.mark({
+      class: "cm-sql-table-alias",
+      attributes: {
+        "data-sql-token": "alias",
+      },
+    }),
+  };
+
   codeMirrorRuntime.buildSqlSemanticHighlightExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
     return [
@@ -555,7 +577,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           private cachedWindows: Array<{
             from: number;
             to: number;
-            spans: Array<{ start: number; end: number }>;
+            spans: SqlSemanticHighlightSpan[];
           }> = [];
 
           constructor(private currentView: import("@codemirror/view").EditorView) {
@@ -613,7 +635,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const windows: Array<{
               from: number;
               to: number;
-              spans: Array<{ start: number; end: number }>;
+              spans: SqlSemanticHighlightSpan[];
             }> = [];
             const pendingWindows: Array<{ from: number; to: number }> = [];
             const rangesToHighlight = shouldPrewarmFullDocument ? [{ from: 0, to: sql.length }] : currentView.visibleRanges;
@@ -654,9 +676,10 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                 for (const window of pendingWindows) {
                   const windowSql = sql.slice(window.from, window.to);
                   const windowTree = parseWindowTree(windowSql);
-                  const spans = sqlSemanticTableNameSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
+                  const spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
                     start: span.start + window.from,
                     end: span.end + window.from,
+                    kind: span.kind,
                   }));
                   const entry = { ...window, spans };
                   this.cachedWindows.push(entry);
@@ -692,7 +715,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                   for (const window of pendingWindows) {
                     const entry = {
                       ...window,
-                      spans: sqlSemanticTableNameSpansForSyntaxTree(sql, window, tree, highlightOptions),
+                      spans: sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions),
                     };
                     this.cachedWindows.push(entry);
                     windows.push(entry);
@@ -705,16 +728,9 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             }
 
             const allRanges = windows.flatMap((window) => window.spans);
-            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
+            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
             return Decoration.set(
-              ranges.map((range) =>
-                Decoration.mark({
-                  class: "cm-sql-table-name",
-                  attributes: {
-                    "data-sql-token": "table",
-                  },
-                }).range(range.start, range.end),
-              ),
+              ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
               true,
             );
           }

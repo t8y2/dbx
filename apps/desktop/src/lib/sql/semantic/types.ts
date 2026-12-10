@@ -6,6 +6,12 @@ export interface SqlSemanticSpan {
   end: number;
 }
 
+export type SqlSemanticHighlightTokenKind = "table" | "schema" | "alias";
+
+export interface SqlSemanticHighlightSpan extends SqlSemanticSpan {
+  kind: SqlSemanticHighlightTokenKind;
+}
+
 export type SqlSemanticConfidence = "high" | "medium" | "low";
 
 export type SqlSemanticStatementKind = "select" | "insert" | "update" | "delete" | "call" | "unknown";

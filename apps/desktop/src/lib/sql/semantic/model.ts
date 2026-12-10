@@ -7,6 +7,7 @@ import type {
   SqlSemanticCteOutputColumn,
   SqlSemanticCteStar,
   SqlSemanticCursorIntent,
+  SqlSemanticHighlightSpan,
   SqlSemanticIdentifierPart,
   SqlSemanticModel,
   SqlSemanticProjection,
@@ -24,7 +25,46 @@ const TABLE_FUNCTION_NAMES = new Set(["table", "xmltable", "json_table", "the", 
 const JOIN_MODIFIERS = new Set(["left", "right", "inner", "outer", "cross", "full", "natural"]);
 const CLAUSE_BOUNDARIES = new Set(["where", "group", "having", "order", "limit", "offset", "union", "intersect", "except", "on", "set", "values", "returning"]);
 const FROM_CLAUSE_BOUNDARIES = new Set([...CLAUSE_BOUNDARIES, "window", "qualify", "fetch", "for", "connect", "start", "model"].filter((item) => item !== "on"));
-const ALIAS_BLACKLIST = new Set([...FROM_CLAUSE_BOUNDARIES, "on", "join", "straight_join", "left", "right", "inner", "outer", "cross", "full", "natural", "as", "select", "from", "with"]);
+const ALIAS_BLACKLIST = new Set([
+  ...FROM_CLAUSE_BOUNDARIES,
+  "on",
+  "join",
+  "straight_join",
+  "left",
+  "right",
+  "inner",
+  "outer",
+  "cross",
+  "full",
+  "natural",
+  "as",
+  "select",
+  "from",
+  "with",
+  "using",
+  "when",
+  "into",
+  "lateral",
+  "tablesample",
+  "pivot",
+  "unpivot",
+  "apply",
+  "semi",
+  "anti",
+  "default",
+  "then",
+  "else",
+  "end",
+  "and",
+  "or",
+  "not",
+]);
+const MYSQL_INDEX_HINT_VERBS = new Set(["use", "force", "ignore"]);
+const MYSQL_INDEX_HINT_TARGETS = new Set(["index", "key"]);
+const SET_OPERATORS = new Set(["union", "intersect", "except"]);
+const CASE_INSENSITIVE_ALIAS_DIALECTS = new Set(["mysql", "sqlserver", "sqlite"]);
+const STATEMENT_BLOCK_BOUNDARIES = new Set(["select", "update", "delete", "merge", "insert", "with"]);
+const MAX_HIGHLIGHT_BLOCKS_PER_STATEMENT = 256;
 const TABLE_TARGET_MODIFIERS = new Set(["lateral", "only"]);
 const TABLE_FUNCTION_INTRODUCERS = new Set(["from", "join", "straight_join", "apply"]);
 const TOP_LEVEL_STATEMENT_WORDS = new Set(["select", "insert", "delete", "merge", "create", "alter", "drop", "truncate", "call", "exec", "execute", "grant", "revoke"]);
@@ -147,21 +187,37 @@ function updateIntroducesMutationTarget(tokens: readonly SqlSemanticToken[], upd
   return true;
 }
 
-/**
- * Finds concrete table-name tokens for visual highlighting without consulting
- * metadata. Only the final identifier in a qualified name is returned, so
- * schemas/catalogs and aliases keep the regular identifier color.
- */
-export function sqlSemanticTableNameSpans(sql: string, options: SqlSemanticBuildOptions = {}): SqlSemanticSpan[] {
-  const dialect = sqlSemanticDialectFor(options);
-  const tokens = significantTokens(tokenizeSqlSemantic(sql, dialect.id));
-  const spans: SqlSemanticSpan[] = [];
+interface SemanticHighlightAliasBlock {
+  start: number;
+  end: number;
+  depth: number;
+  parent?: SemanticHighlightAliasBlock;
+  aliases: Map<string, SqlSemanticSpan | null>;
+}
+
+function isBracedPlaceholderStart(tokens: readonly SqlSemanticToken[], index: number): boolean {
+  const token = tokens[index];
+  return (token?.text === "$" || token?.text === "#") && tokens[index + 1]?.text === "{";
+}
+
+function aliasHighlightKey(token: SqlSemanticToken, dialect: SqlSemanticDialectAdapter): string {
+  const name = dialect.normalizeIdentifier(unquoteSqlSemanticIdentifier(token), token.kind === "quoted_identifier");
+  return CASE_INSENSITIVE_ALIAS_DIALECTS.has(dialect.id) ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name;
+}
+
+function collectTableAndSchemaSpans(tokens: readonly SqlSemanticToken[], dialect: SqlSemanticDialectAdapter): { spans: SqlSemanticHighlightSpan[]; sourceTokenStarts: Set<number> } {
+  const spans: SqlSemanticHighlightSpan[] = [];
   const seen = new Set<string>();
+  const sourceTokenStarts = new Set<number>();
   const commaContinuesTableListByDepth = new Map<number, boolean>();
 
   for (let index = 0; index < tokens.length; index += 1) {
     const item = tokens[index];
     if (!item) continue;
+    if (item.text === ";") {
+      commaContinuesTableListByDepth.clear();
+      continue;
+    }
     const commaContinuesTableList = item.text === "," && commaContinuesTableListByDepth.get(item.depth) === true;
     if (item.kind === "word") {
       if (item.normalized === "from") commaContinuesTableListByDepth.set(item.depth, true);
@@ -173,19 +229,249 @@ export function sqlSemanticTableNameSpans(sql: string, options: SqlSemanticBuild
     let target = index + 1;
     while (TABLE_TARGET_MODIFIERS.has(tokens[target]?.normalized ?? "")) target += 1;
     target = sqlServerMaintenanceTableTarget(tokens, target, item?.normalized ?? "", dialect);
-    if (tokens[target]?.text === "(") continue;
+    if (tokens[target]?.text === "(" || isBracedPlaceholderStart(tokens, target)) continue;
 
     const qualified = readQualifiedName(tokens, target, dialect);
-    const followedByParenthesis = qualified && tokens[qualified.nextIndex]?.text === "(";
-    if (!qualified || tokens[target]?.depth !== item?.depth || (followedByParenthesis && (!introduced || TABLE_FUNCTION_INTRODUCERS.has(item.normalized)))) continue;
-    const tablePart = qualified.name.parts[qualified.name.parts.length - 1];
-    if (!tablePart) continue;
-    const key = `${tablePart.span.start}:${tablePart.span.end}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    spans.push(tablePart.span);
+    if (!qualified || tokens[target]?.depth !== item?.depth) continue;
+    const followedByParenthesis = tokens[qualified.nextIndex]?.text === "(";
+    const isTableFunctionCall = followedByParenthesis && (!introduced || TABLE_FUNCTION_INTRODUCERS.has(item.normalized));
+
+    for (let partIndex = 0; partIndex < qualified.name.parts.length; partIndex += 1) {
+      const part = qualified.name.parts[partIndex];
+      if (!part || !part.raw) continue;
+      sourceTokenStarts.add(part.span.start);
+      const isLastPart = partIndex === qualified.name.parts.length - 1;
+      if (isLastPart && isTableFunctionCall) continue;
+      const key = `${part.span.start}:${part.span.end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      spans.push({ start: part.span.start, end: part.span.end, kind: isLastPart ? "table" : "schema" });
+    }
   }
 
+  return { spans, sourceTokenStarts };
+}
+
+function splitTopLevelStatementTokenRanges(tokens: readonly SqlSemanticToken[]): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const item = tokens[index];
+    if (item?.kind === "punctuation" && item.text === ";" && item.depth === 0) {
+      if (index > start) ranges.push({ start, end: index });
+      start = index + 1;
+    }
+  }
+  if (start < tokens.length) ranges.push({ start, end: tokens.length });
+  return ranges;
+}
+
+function findSemanticHighlightBlockEnd(tokens: readonly SqlSemanticToken[], startIndex: number, starter: string): number {
+  const startDepth = tokens[startIndex]?.depth ?? 0;
+  let end = startIndex + 1;
+  while (end < tokens.length) {
+    const next = tokens[end]!;
+    if (next.depth < startDepth) break;
+    if (next.depth === startDepth && next.kind === "word") {
+      if (starter === "select") {
+        if (SET_OPERATORS.has(next.normalized) || (STATEMENT_BLOCK_BOUNDARIES.has(next.normalized) && next.normalized !== "select")) break;
+      } else if (starter === "insert") {
+        if (STATEMENT_BLOCK_BOUNDARIES.has(next.normalized) && (next.normalized !== "update" || updateIntroducesMutationTarget(tokens, end))) break;
+      } else if (starter === "merge") {
+        if (next.normalized === "select" || next.normalized === "merge" || next.normalized === "with") break;
+      } else if (STATEMENT_BLOCK_BOUNDARIES.has(next.normalized)) {
+        break;
+      }
+    }
+    end += 1;
+  }
+  return end;
+}
+
+function collectStatementAliasSpans(stmtTokens: readonly SqlSemanticToken[], dialect: SqlSemanticDialectAdapter, options: SqlSemanticBuildOptions, sourceTokenStarts: Set<number>): SqlSemanticHighlightSpan[] {
+  if (dialect.id === "soql" || stmtTokens.length === 0) return [];
+  const tokensByStart = new Map(stmtTokens.map((item) => [item.span.start, item]));
+  const blocks: SemanticHighlightAliasBlock[] = [];
+
+  for (let index = 0; index < stmtTokens.length; index += 1) {
+    const token = stmtTokens[index]!;
+    if (token.kind !== "word") continue;
+    const word = token.normalized;
+    const prevWord = stmtTokens[index - 1]?.kind === "word" ? stmtTokens[index - 1]!.normalized : "";
+    let isBlockStarter = false;
+    if (word === "select" || word === "merge") {
+      isBlockStarter = true;
+    } else if (word === "update") {
+      isBlockStarter = updateIntroducesMutationTarget(stmtTokens, index) && sqlServerMaintenanceTableTarget(stmtTokens, index + 1, "update", dialect) === index + 1;
+    } else if (word === "delete") {
+      isBlockStarter = prevWord !== "on" && prevWord !== "then";
+    } else if (word === "insert") {
+      isBlockStarter = prevWord !== "then";
+    }
+    if (!isBlockStarter) continue;
+    if (blocks.length >= MAX_HIGHLIGHT_BLOCKS_PER_STATEMENT) break;
+
+    const end = findSemanticHighlightBlockEnd(stmtTokens, index, word);
+    const groupedScopes: SqlSemanticGroupedSourceScope[] = [];
+    const sources = sqlSemanticQueryBlockSources(stmtTokens.slice(index, end), options, groupedScopes);
+    const scopes = [
+      { start: index, end, depth: token.depth, sources },
+      ...groupedScopes.map((scope) => {
+        let groupStart = index;
+        while (groupStart < end && stmtTokens[groupStart]!.span.start < scope.span.start) groupStart += 1;
+        let groupEnd = groupStart;
+        while (groupEnd < end && stmtTokens[groupEnd]!.span.start < scope.span.end) groupEnd += 1;
+        return { start: groupStart, end: groupEnd, depth: scope.depth, sources: scope.sources };
+      }),
+    ];
+
+    for (const scope of scopes) {
+      if (scope.start < 0 || scope.end <= scope.start) continue;
+      if (blocks.length >= MAX_HIGHLIGHT_BLOCKS_PER_STATEMENT) break;
+      const block: SemanticHighlightAliasBlock = { start: scope.start, end: scope.end, depth: scope.depth, aliases: new Map() };
+      for (const source of scope.sources) {
+        if (source.qualifiedName) {
+          for (const part of source.qualifiedName.parts) {
+            if (part.raw) sourceTokenStarts.add(part.span.start);
+          }
+        }
+        if (!source.aliasSpan) continue;
+        const declaration = tokensByStart.get(source.aliasSpan.start);
+        if (!declaration) continue;
+        const key = aliasHighlightKey(declaration, dialect);
+        if (block.aliases.has(key)) block.aliases.set(key, null);
+        else block.aliases.set(key, source.aliasSpan);
+      }
+      // Unaliased local tables shadow outer aliases with the same name without
+      // clobbering a local FROM/JOIN alias in the same block (e.g. `UPDATE u SET ... FROM users u`).
+      for (const source of scope.sources) {
+        if (source.aliasSpan) continue;
+        const parts = source.qualifiedName?.parts;
+        const localName = parts?.[parts.length - 1];
+        const localToken = localName && tokensByStart.get(localName.span.start);
+        if (!localToken) continue;
+        const key = aliasHighlightKey(localToken, dialect);
+        if (!block.aliases.has(key)) block.aliases.set(key, null);
+      }
+      blocks.push(block);
+    }
+  }
+
+  if (blocks.length === 0) return [];
+
+  blocks.sort((left, right) => left.start - right.start || right.end - left.end);
+  const parentStack: SemanticHighlightAliasBlock[] = [];
+  for (const block of blocks) {
+    while (parentStack.length > 0) {
+      const top = parentStack[parentStack.length - 1]!;
+      if (top.end >= block.end && top.depth < block.depth) break;
+      parentStack.pop();
+    }
+    block.parent = parentStack[parentStack.length - 1];
+    parentStack.push(block);
+  }
+
+  const spans: SqlSemanticHighlightSpan[] = [];
+  for (const block of blocks) {
+    for (const declaration of block.aliases.values()) {
+      if (declaration) spans.push({ start: declaration.start, end: declaration.end, kind: "alias" });
+    }
+  }
+
+  let nextBlockIndex = 0;
+  const activeBlocks: SemanticHighlightAliasBlock[] = [];
+  let inBracedPlaceholder = false;
+
+  for (let index = 0; index < stmtTokens.length; index += 1) {
+    const token = stmtTokens[index]!;
+    if (token.text === "{" && (stmtTokens[index - 1]?.text === "$" || stmtTokens[index - 1]?.text === "#")) {
+      inBracedPlaceholder = true;
+      continue;
+    }
+    if (inBracedPlaceholder) {
+      if (token.text === "}") inBracedPlaceholder = false;
+      continue;
+    }
+
+    while (nextBlockIndex < blocks.length && blocks[nextBlockIndex]!.start <= index) {
+      activeBlocks.push(blocks[nextBlockIndex]!);
+      nextBlockIndex += 1;
+    }
+    while (activeBlocks.length > 0 && activeBlocks[activeBlocks.length - 1]!.end <= index) {
+      activeBlocks.pop();
+    }
+
+    if (index + 2 >= stmtTokens.length) continue;
+    const qualifier = token;
+    const dot = stmtTokens[index + 1];
+    const column = stmtTokens[index + 2];
+    if (!tokenIsIdentifier(qualifier) || dot?.text !== "." || !column || (column.text !== "*" && !tokenIsIdentifier(column))) continue;
+    // Do not mistake schema.table.column or a qualified function call for alias.column.
+    if (stmtTokens[index - 1]?.text === "." || stmtTokens[index + 3]?.text === "." || stmtTokens[index + 3]?.text === "(") continue;
+    if (sourceTokenStarts.has(qualifier.span.start)) continue;
+
+    let block: SemanticHighlightAliasBlock | undefined;
+    for (let cursor = activeBlocks.length - 1; cursor >= 0; cursor -= 1) {
+      if (index < activeBlocks[cursor]!.end) {
+        block = activeBlocks[cursor];
+        break;
+      }
+    }
+    if (!block) continue;
+
+    const key = aliasHighlightKey(qualifier, dialect);
+    let owner: SemanticHighlightAliasBlock | undefined = block;
+    while (owner && !owner.aliases.has(key)) owner = owner.parent;
+    if (!owner?.aliases.get(key)) continue;
+
+    spans.push({ start: qualifier.span.start, end: qualifier.span.end, kind: "alias" });
+  }
+
+  return spans;
+}
+
+/**
+ * Finds concrete table-name tokens for visual highlighting without consulting
+ * metadata. Only the final identifier in a qualified name is returned, so
+ * schemas/catalogs and aliases keep the regular identifier color.
+ */
+export function sqlSemanticTableNameSpans(sql: string, options: SqlSemanticBuildOptions = {}): SqlSemanticSpan[] {
+  const dialect = sqlSemanticDialectFor(options);
+  const tokens = significantTokens(tokenizeSqlSemantic(sql, dialect.id));
+  return collectTableAndSchemaSpans(tokens, dialect)
+    .spans.filter((span) => span.kind === "table")
+    .map(({ start, end }) => ({ start, end }));
+}
+
+/**
+ * Finds semantic highlight spans for table names, schema/catalog qualifiers,
+ * and table aliases (declarations and alias qualifiers on column references)
+ * without consulting database metadata. Each statement is scoped independently
+ * so aliases never leak across `;` boundaries.
+ */
+export function sqlSemanticHighlightSpans(sql: string, options: SqlSemanticBuildOptions = {}): SqlSemanticHighlightSpan[] {
+  const dialect = sqlSemanticDialectFor(options);
+  const tokens = significantTokens(
+    tokenizeSqlSemantic(sql, dialect.id, {
+      mysqlDashCommentRequiresWhitespace: dialect.id === "mysql",
+      mysqlBackslashEscape: dialect.id === "mysql",
+      mysqlDoubleQuoteIsString: dialect.id === "mysql",
+    }),
+  );
+  const { spans, sourceTokenStarts } = collectTableAndSchemaSpans(tokens, dialect);
+  const seen = new Set(spans.map((span) => `${span.start}:${span.end}`));
+
+  for (const statementRange of splitTopLevelStatementTokenRanges(tokens)) {
+    const stmtTokens = tokens.slice(statementRange.start, statementRange.end);
+    for (const aliasSpan of collectStatementAliasSpans(stmtTokens, dialect, options, sourceTokenStarts)) {
+      const key = `${aliasSpan.start}:${aliasSpan.end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      spans.push(aliasSpan);
+    }
+  }
+
+  spans.sort((left, right) => left.start - right.start || left.end - right.end);
   return spans;
 }
 
@@ -495,7 +781,9 @@ function aliasAfter(tokens: readonly SqlSemanticToken[], index: number, dialect:
   const aliasToken = tokens[cursor];
   if (tokenIsIdentifier(aliasToken)) {
     const alias = identifierPart(aliasToken, dialect).name;
-    if (!ALIAS_BLACKLIST.has(alias.toLowerCase())) {
+    const isQuoted = aliasToken.kind === "quoted_identifier";
+    const isIndexHint = !isQuoted && MYSQL_INDEX_HINT_VERBS.has(aliasToken.normalized) && tokens[cursor + 1]?.kind === "word" && MYSQL_INDEX_HINT_TARGETS.has(tokens[cursor + 1]!.normalized);
+    if (!isIndexHint && (isQuoted || !ALIAS_BLACKLIST.has(alias.toLowerCase()))) {
       const columns = options.allowCorrelationColumns === false ? null : correlationColumnsAfter(tokens, cursor + 1, dialect);
       return { alias, aliasSpan: aliasToken.span, columns: columns?.columns, nextIndex: columns?.nextIndex ?? cursor + 1 };
     }
@@ -639,6 +927,8 @@ function isPostgresLateralSource(state: ParseState, target: number, introducer: 
 
 function parseRowSource(state: ParseState, target: number, introducer: string, sourceIndex: number): { source: SqlSemanticRowSource; nextIndex: number } | null {
   if (isPostgresLateralSource(state, target, introducer)) target += 1;
+  if (state.tokens[target]?.kind === "word" && state.tokens[target]?.normalized === "only" && tokenIsIdentifier(state.tokens[target + 1]) && !ALIAS_BLACKLIST.has(state.tokens[target + 1]!.normalized)) target += 1;
+  if (isBracedPlaceholderStart(state.tokens, target)) return null;
   if (state.tokens[target]?.text === "(") return parseSubquerySource(state, target, introducer, sourceIndex);
   return parseTableFunctionSource(state, target, introducer, sourceIndex) ?? parseTableSource(state, target, introducer, sourceIndex);
 }
@@ -747,7 +1037,7 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
       }
 
       const separator = state.tokens[afterSources];
-      if (normalized !== "from" || separator?.text !== "," || separator.depth !== sourceDepth) break;
+      if ((normalized !== "from" && normalized !== "update" && normalized !== "using") || separator?.text !== "," || separator.depth !== sourceDepth) break;
       target = afterSources + 1;
     }
   }

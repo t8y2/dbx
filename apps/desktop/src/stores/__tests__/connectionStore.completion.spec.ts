@@ -2482,4 +2482,57 @@ describe("connectionStore completion assistant", () => {
     expect(completionAssistantSearch).toHaveBeenNthCalledWith(1, expect.objectContaining({ parent_name: "SYS_USER", parent_schema: "YJ1235", case_sensitive: false }));
     expect(completionAssistantSearch).toHaveBeenNthCalledWith(3, expect.objectContaining({ parent_name: "Sys_User", parent_schema: "YJ1235", case_sensitive: true }));
   });
+
+  it("resolves Dameng local completion caches across empty tab databases and falls back to login schema on assistant error (#16649)", async () => {
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("assistant unavailable"));
+    const listTables = vi.fn().mockResolvedValue([{ name: "SYS_USER", schema: "DBX_TEST", table_type: "TABLE" }]);
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+      listTables,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [damengConnection()];
+    store.connectedIds.add("dameng-1");
+    store.treeNodes = [
+      {
+        id: "dameng-1",
+        label: "Dameng",
+        type: "connection",
+        connectionId: "dameng-1",
+        children: [
+          {
+            id: "dameng-1:DMHR",
+            label: "DMHR",
+            type: "schema",
+            connectionId: "dameng-1",
+            database: "DMHR",
+            schema: "DMHR",
+            children: [
+              {
+                id: "dameng-1:DMHR:EMPLOYEE",
+                label: "EMPLOYEE",
+                type: "table",
+                connectionId: "dameng-1",
+                database: "DMHR",
+                schema: "DMHR",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    expect(store.lookupLocalCompletionSchemas("dameng-1", "")).toEqual(["DMHR"]);
+    expect(store.lookupLocalCompletionTables("dameng-1", "", "employee", 50, "dmhr")).toEqual([{ name: "EMPLOYEE", schema: "DMHR", type: "table" }]);
+    expect(store.lookupLocalCompletionTables("dameng-1", "OTHER_SCHEMA", "employee", 50)).toEqual([{ name: "EMPLOYEE", schema: "DMHR", type: "table" }]);
+
+    const fallbackTables = await store.listCompletionTables("dameng-1", "", "sys_user", 50, undefined, false, undefined);
+    expect(listTables).toHaveBeenCalledWith("dameng-1", "", "DBX_TEST", "sys_user", 50);
+    expect(fallbackTables).toEqual([{ name: "SYS_USER", schema: "DBX_TEST", type: "table" }]);
+  });
 });

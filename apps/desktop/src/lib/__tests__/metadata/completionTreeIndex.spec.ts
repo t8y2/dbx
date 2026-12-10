@@ -116,4 +116,69 @@ describe("completionTreeIndex", () => {
 
     expect(completionTablesFromTree(tree, "tdengine", "issue_5685")).toEqual([{ name: "test_tb", schema: undefined, type: "table", tableType: "STABLE" }]);
   });
+
+  it("matches connection-root-schema Dameng tree nodes across database labels when matchAnyDatabase is enabled", () => {
+    const tree: TreeNode[] = [
+      {
+        id: "dm-conn",
+        label: "Dameng",
+        type: "connection",
+        connectionId: "dm-1",
+        children: [
+          {
+            id: "dm-1:SYSDBA",
+            label: "SYSDBA",
+            type: "schema",
+            connectionId: "dm-1",
+            database: "SYSDBA",
+            schema: "SYSDBA",
+            children: [
+              {
+                id: "dm-1:SYSDBA:SYS_USER",
+                label: "SYS_USER",
+                type: "table",
+                connectionId: "dm-1",
+                database: "SYSDBA",
+                schema: "SYSDBA",
+              },
+            ],
+          },
+          {
+            id: "dm-1:DMHR",
+            label: "DMHR",
+            type: "schema",
+            connectionId: "dm-1",
+            database: "DMHR",
+            schema: "DMHR",
+            children: [
+              {
+                id: "dm-1:DMHR:EMPLOYEE",
+                label: "EMPLOYEE",
+                type: "table",
+                connectionId: "dm-1",
+                database: "DMHR",
+                schema: "DMHR",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "other-conn:SYSDBA:SYS_USER",
+        label: "OTHER_TABLE",
+        type: "table",
+        connectionId: "dm-2",
+        database: "SYSDBA",
+        schema: "SYSDBA",
+      },
+    ];
+
+    expect(completionSchemasFromTree(tree, "dm-1", "")).toEqual([]);
+    expect(completionSchemasFromTree(tree, "dm-1", "", { matchAnyDatabase: true })).toEqual(["SYSDBA", "DMHR"]);
+    expect(completionTablesFromTree(tree, "dm-1", "", undefined, undefined, { matchAnyDatabase: true })).toEqual([
+      { name: "SYS_USER", schema: "SYSDBA", type: "table" },
+      { name: "EMPLOYEE", schema: "DMHR", type: "table" },
+    ]);
+    expect(completionTablesFromTree(tree, "dm-1", "", "dmhr", undefined, { matchAnyDatabase: true })).toEqual([{ name: "EMPLOYEE", schema: "DMHR", type: "table" }]);
+  });
 });

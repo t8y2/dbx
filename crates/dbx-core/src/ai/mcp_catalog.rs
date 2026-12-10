@@ -99,6 +99,26 @@ const NON_SQL_SESSION: &[DatabaseType] = &[DatabaseType::Redis, DatabaseType::Mo
 const SQL_QUERY: McpCoverage =
     McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: NON_SQL_SESSION };
 
+/// Connection types whose dialect has an unconditional estimated execution
+/// plan strategy in `dbx_sql_core::query_execution_sql::estimated_plan_strategy`.
+/// Explicit profile-gated connections (Huawei GaussDB DWS, Oracle custom JDBC)
+/// are also recognized dynamically by the MCP server.
+const EXPLAIN_QUERY: McpCoverage = McpCoverage::Types(&[
+    DatabaseType::Mysql,
+    DatabaseType::Postgres,
+    DatabaseType::Sqlite,
+    DatabaseType::SqlServer,
+    DatabaseType::Oracle,
+    DatabaseType::OceanbaseOracle,
+    DatabaseType::Doris,
+    DatabaseType::DuckDb,
+    DatabaseType::OpenGauss,
+    DatabaseType::Dameng,
+    DatabaseType::Db2,
+    DatabaseType::Xugu,
+    DatabaseType::Questdb,
+]);
+
 // Both MCP backends implement these reads through MongoDB collection listing and field sampling.
 const TABLE_METADATA: McpCoverage = McpCoverage::Capability {
     capability: DatabaseCapability::MetadataBrowse,
@@ -143,6 +163,8 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     // Static Read: the handler rejects writes before dispatch, so the settings
     // UI can grant this tool without the per-call SQL classifier.
     tool("dbx_query", "sql.query", Read, SQL_QUERY),
+    // Static Read: estimated execution plan only; never executes writes or EXPLAIN ANALYZE.
+    tool("dbx_explain_query", "sql.query", Read, EXPLAIN_QUERY),
     classified(
         "dbx_execute_batch",
         "sql.query",
@@ -534,6 +556,20 @@ mod tests {
 
         assert_eq!(descriptor("dbx_begin_transaction").unwrap().coverage.database_types(), vec![DatabaseType::Mysql]);
         assert!(descriptor("dbx_add_connection").unwrap().coverage.database_types().is_empty());
+
+        let explain = descriptor("dbx_explain_query").unwrap();
+        assert_eq!(explain.toolset, "sql.query");
+        assert_eq!(explain.access, McpAccessLevel::Read);
+        assert_eq!(explain.access_mode, McpAccessMode::Static);
+        let explain_types = explain.coverage.database_types().into_iter().collect::<HashSet<_>>();
+        let expected_explain_types = database_manifest::entries()
+            .iter()
+            .map(|entry| entry.db_type)
+            .filter(|db_type| {
+                mcp_reachable(db_type) && crate::query_execution_sql::supports_explain_plan(Some(*db_type))
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(explain_types, expected_explain_types);
     }
 
     #[test]

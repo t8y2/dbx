@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod backend;
 pub mod diagnostics;
+pub mod explain;
 pub mod http;
 pub mod http_auth;
 pub mod paths;

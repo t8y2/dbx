@@ -1809,7 +1809,7 @@ pub fn is_connection_error(err: &str) -> bool {
         || is_os_connection_error(&lower)
 }
 
-pub(crate) fn is_dbx_query_timeout_error(lower: &str) -> bool {
+pub fn is_dbx_query_timeout_error(lower: &str) -> bool {
     lower.starts_with("query timed out after ")
 }
 
@@ -2466,16 +2466,40 @@ async fn do_execute_typed(
             let p = p.clone();
             let max_rows = options.max_rows;
             // SQLite execution runs in spawn_blocking, so cancelling only the
-            // awaitable future leaves the pooled connection occupied. Interrupt
-            // the native statement as soon as the shared cancellation registry
-            // receives the request so the same client session can run again.
-            if let Some(execution_id) = options.execution_id.as_deref() {
-                if let Ok(interrupt) = p.with_connection(|conn| Ok(conn.get_interrupt_handle())) {
-                    state.running_queries.register_interrupt(execution_id, move || interrupt.interrupt());
+            // awaitable future leaves the pooled connection occupied. Capture
+            // the native interrupt handle up front so explicit cancellations,
+            // read timeouts, and dropped futures all interrupt the running
+            // statement immediately and release the pooled connection.
+            let interrupt = p.with_connection(|conn| Ok(conn.get_interrupt_handle())).ok().map(Arc::new);
+            if let (Some(execution_id), Some(interrupt_for_cancel)) =
+                (options.execution_id.as_deref(), interrupt.clone())
+            {
+                state.running_queries.register_interrupt(execution_id, move || interrupt_for_cancel.interrupt());
+            }
+            struct SqliteInterruptGuard {
+                interrupt: Option<Arc<rusqlite::InterruptHandle>>,
+            }
+            impl Drop for SqliteInterruptGuard {
+                fn drop(&mut self) {
+                    if let Some(interrupt) = self.interrupt.take() {
+                        interrupt.interrupt();
+                    }
                 }
             }
-            wait_for_query_opt(cancel_token, query_timeout, db::sqlite::execute_query_with_max_rows(&p, sql, max_rows))
-                .await
+            let mut drop_guard = SqliteInterruptGuard { interrupt: interrupt.clone() };
+            let result = wait_for_query_opt(
+                cancel_token,
+                query_timeout,
+                db::sqlite::execute_query_with_max_rows(&p, sql, max_rows),
+            )
+            .await;
+            let timed_out_or_canceled = result.as_ref().err().is_some_and(|error| {
+                error == QUERY_CANCELED || is_dbx_query_timeout_error(&error.to_ascii_lowercase())
+            });
+            if !timed_out_or_canceled {
+                drop_guard.interrupt = None;
+            }
+            result
         }
         PoolKind::Rqlite(client) => {
             let client = client.clone();

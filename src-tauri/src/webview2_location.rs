@@ -310,12 +310,14 @@ mod tests {
 
     #[test]
     fn accepts_application_and_edgewebview_location_shapes() {
-        let application = Path::new(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application");
-        assert_eq!(application_root_from_location(application), Some(application.to_path_buf()));
-        let parent = Path::new(r"C:\Program Files (x86)\Microsoft\EdgeWebView");
-        assert_eq!(application_root_from_location(parent), Some(parent.join("Application")));
+        // The shape is read from the last component, so the fixtures are built with host
+        // separators: a Windows literal is one single component on the Linux CI hosts.
+        let parent = Path::new(r"C:\Program Files (x86)").join("Microsoft").join("EdgeWebView");
+        let application = parent.join("Application");
+        assert_eq!(application_root_from_location(&application), Some(application.clone()));
+        assert_eq!(application_root_from_location(&parent), Some(application));
         // Unrecognized shapes are ignored so the environment fallbacks still apply.
-        assert_eq!(application_root_from_location(Path::new(r"C:\Temp")), None);
+        assert_eq!(application_root_from_location(&parent.with_file_name("Temp")), None);
         assert_eq!(application_root_from_location(Path::new("")), None);
     }
 

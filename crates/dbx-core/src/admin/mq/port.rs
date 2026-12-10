@@ -57,6 +57,12 @@ pub trait MessageQueueAdmin: Send + Sync {
     async fn delete_topic(&self, topic: &TopicRef, force: bool) -> Result<(), String>;
     async fn update_partitions(&self, topic: &TopicRef, partitions: u32) -> Result<(), String>;
     async fn get_topic_stats(&self, topic: &TopicRef) -> Result<TopicStats, String>;
+    async fn get_topic_message_counts(
+        &self,
+        _topic_names: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>, String> {
+        Err("Topic message estimates are not supported by this MQ system".to_string())
+    }
     async fn get_topic_internal_stats(&self, topic: &TopicRef) -> Result<serde_json::Value, String>;
 
     async fn get_topic_route(&self, _topic: &TopicRef) -> Result<serde_json::Value, String> {

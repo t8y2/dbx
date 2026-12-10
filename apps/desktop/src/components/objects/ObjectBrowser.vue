@@ -3832,6 +3832,16 @@ function openTableImport(row: ObjectBrowserRow) {
   };
 }
 
+function openTableImportTarget(target: SqlObjectNavigationTarget) {
+  if (target.type !== "table" || !canOpenTableImport.value || connectionIsEffectivelyReadOnly(props.connection)) return;
+  connectionStore.tableImportSource = {
+    connectionId: props.connection.id,
+    database: target.database || props.database,
+    schema: target.schema || selectedSchema.value,
+    tableName: target.name,
+  };
+}
+
 function openDataCompare(row: ObjectBrowserRow) {
   connectionStore.dataCompareSource = {
     connectionId: props.connection.id,
@@ -8430,6 +8440,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 :package-source="sourcePackageIdentity"
                 force-word-wrap
                 @save="sourceSection === 'source' && saveSource()"
+                @import-table-data="openTableImportTarget"
                 @open-object-source="openPackageMemberSource"
               />
             </div>

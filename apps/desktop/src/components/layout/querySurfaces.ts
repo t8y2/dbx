@@ -115,6 +115,7 @@ export interface ContentAreaSurfaceEmits {
   viewTableData: [tabId: string, target: SqlObjectNavigationTarget];
   viewTableDdl: [tabId: string, target: SqlObjectNavigationTarget];
   editTableStructure: [tabId: string, target: SqlObjectNavigationTarget];
+  importTableData: [tabId: string, target: SqlObjectNavigationTarget];
   openObjectSource: [tabId: string, target: SqlObjectNavigationTarget, initialEditing: boolean];
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
   openObjectTable: [tabId: string, target: { tableName: string; schema?: string; tableType?: string; catalog?: string; comment?: string | null }];

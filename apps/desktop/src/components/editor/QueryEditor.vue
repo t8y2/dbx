@@ -101,7 +101,7 @@ import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sq
 import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 
-import { sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { isSqlRoutineCallNavigationCandidate, sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
 import { resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
 import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, editorDiagnosticColors, editorThemeAppearanceFor, loadEditorTheme, editorFontTheme, sqlCompletionTheme } from "@/lib/editor/editorThemes";
@@ -162,7 +162,8 @@ import { handleQueryEditorCompletionNavigation } from "@/lib/editor/queryEditorC
 import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
 import { createQueryEditorSelectionCaseShortcutBindings } from "@/lib/editor/queryEditorSelectionCaseShortcut";
 import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionShortcutHandler, createQueryEditorPostCompositionKeyGuard } from "@/lib/editor/queryEditorExecutionShortcut";
-import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste } from "@/lib/database/databaseFeatureSupport";
+import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
 import { normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
@@ -234,6 +235,7 @@ const emit = defineEmits<{
   viewTableData: [target: SqlObjectNavigationTarget];
   viewTableDdl: [target: SqlObjectNavigationTarget];
   editTableStructure: [target: SqlObjectNavigationTarget];
+  importTableData: [target: SqlObjectNavigationTarget];
   openObjectSource: [target: SqlObjectNavigationTarget, initialEditing: boolean];
   clickColumn: [columns: Array<{ name: string; table: string; schema?: string }>, error?: string | undefined];
   closeColumnPanel: [];
@@ -576,6 +578,7 @@ function insertStructurePeekValue(panel: StructurePeekPanelState, value: string,
 }
 
 const contextObjectTarget = ref<SqlObjectNavigationTarget | null>(null);
+const contextObjectIsRoutineCall = ref(false);
 
 interface SelectStarExpansionTarget {
   from: number;
@@ -1053,6 +1056,7 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   clearScheduledPreviewContextRefresh();
   // 预览按“右键点击处”解析当前语句（执行按光标处），右键处与光标一致时才直觉一致。
   syncContextMenuState(currentView, pos ?? undefined, pos ?? undefined);
+  contextObjectIsRoutineCall.value = false;
   if (pos == null) {
     contextObjectTarget.value = null;
     return;
@@ -1090,6 +1094,11 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
     contextObjectTarget.value = null;
     return;
   }
+
+  // Bound the slice so right-clicking in large SQL documents stays O(1) while still distinguishing routine calls from `INSERT INTO t(...)`.
+  const routineWindowFrom = Math.max(0, pos - 512);
+  const routineWindowTo = Math.min(sql.length, pos + 512);
+  contextObjectIsRoutineCall.value = isSqlRoutineCallNavigationCandidate(sql.slice(routineWindowFrom, routineWindowTo), pos - routineWindowFrom, resolveSqlDialectId(sqlCompletionDialectOptions()));
 
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
@@ -1330,6 +1339,13 @@ function openFindReplaceFromContextMenu() {
   openSearch();
 }
 
+function canImportTableDataForContextMenu(): boolean {
+  if (props.readOnly || props.hideExecutionControls || contextObjectIsRoutineCall.value || !props.connectionId || !props.database) return false;
+  const connection = connectionStore.getConfig(props.connectionId);
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? props.databaseType;
+  return supportsTableImport(databaseType) && !connectionIsEffectivelyReadOnly(connection);
+}
+
 function emitContextObjectAction(action: QueryContextObjectAction) {
   if (!contextObjectTarget.value) return;
   const route = queryContextObjectRoute(action, contextObjectTarget.value);
@@ -1344,6 +1360,10 @@ function emitContextObjectAction(action: QueryContextObjectAction) {
     case "editTableStructure":
       emit("editTableStructure", route.payload[0]);
       break;
+    case "importTableData":
+      if (!canImportTableDataForContextMenu() || route.payload[0].type !== "table") return;
+      emit("importTableData", route.payload[0]);
+      return;
     case "openObjectSource":
       emit("openObjectSource", route.payload[0], route.payload[1]);
       break;
@@ -1537,6 +1557,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     hasExecutionSelection: !!view.value && hasManualExecutionSelection(view.value),
     previewContextSql: previewContextSql.value,
     contextObjectTarget: contextObjectTarget.value,
+    canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),

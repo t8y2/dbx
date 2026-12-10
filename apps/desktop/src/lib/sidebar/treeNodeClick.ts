@@ -281,6 +281,7 @@ export function treeNodeRowDoubleClickAction(
   // Field and index rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.
+  if (type === "column" && dbType === "mongodb") return activation === "double" ? "locate-column" : "none";
   if (type === "column" || type === "index") return "open-structure-editor";
   if (activation === "double") {
     if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {

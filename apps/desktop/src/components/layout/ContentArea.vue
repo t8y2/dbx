@@ -4067,7 +4067,17 @@ defineExpose({
     <!-- Document mode: MongoDB collections and Elasticsearch indices -->
     <template v-else-if="activeTab.mode === 'mongo'">
       <div class="flex-1 min-h-0">
-        <DocumentBrowser ref="documentBrowserRef" :key="`${activeTab.id}:${activeTab.sql}`" :connection-id="activeTab.connectionId" :database="activeTab.database" :collection="activeTab.sql" :database-type="activeEffectiveDatabaseType" :table-meta="activeTab.tableMeta" :state-key="activeTab.id" />
+        <DocumentBrowser
+          ref="documentBrowserRef"
+          :key="`${activeTab.id}:${activeTab.sql}`"
+          :connection-id="activeTab.connectionId"
+          :database="activeTab.database"
+          :collection="activeTab.sql"
+          :database-type="activeEffectiveDatabaseType"
+          :table-meta="activeTab.tableMeta"
+          :state-key="activeTab.id"
+          :reveal-column-request="activeTab.gridRevealColumnRequest"
+        />
       </div>
     </template>
 

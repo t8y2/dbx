@@ -148,6 +148,7 @@ const props = defineProps<{
   tableMeta?: NonNullable<QueryTab["tableMeta"]>;
   /** Tab id; query conditions are cached per tab and restored on remount. */
   stateKey?: string;
+  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
 }>();
 
 type JsonRecord = Record<string, unknown>;
@@ -3264,6 +3265,7 @@ defineExpose({ focusSearch });
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
+      :reveal-column-request="props.revealColumnRequest"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"

@@ -32,6 +32,7 @@ export const MCP_TOOL_OPTIONS = [
   { name: "dbx_get_schema_context", labelKey: "settings.mcpToolGetSchemaContext" },
   { name: "dbx_search_schema", labelKey: "settings.mcpToolSearchSchema" },
   { name: "dbx_query", labelKey: "settings.mcpToolQuery" },
+  { name: "dbx_explain_query", labelKey: "settings.mcpToolExplainQuery" },
   { name: "dbx_execute_query", labelKey: "settings.mcpToolExecuteQuery" },
   { name: "dbx_execute_batch", labelKey: "settings.mcpToolExecuteBatch" },
   { name: "dbx_open_session", labelKey: "settings.mcpToolOpenSession" },

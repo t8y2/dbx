@@ -1850,4 +1850,52 @@ describe("useDataGridActions", () => {
     await actions.onSort(tab.id, "payload", 0, "asc");
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
   });
+
+  it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {
+    mocks.infiniteScroll = false;
+    mocks.queryResultMaxRowsEnabled = true;
+    mocks.queryResultMaxRows = 100_000;
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const tab = {
+      id: "tab-sql",
+      connectionId: "mysql-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultBaseSql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultPageLimit: 1000,
+      resultPageOffset: 99_000,
+      result: { columns: ["id"], rows: Array.from({ length: 1000 }, (_, index) => [99_001 + index]), affected_rows: 0, execution_time_ms: 1 },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 100_000, 1000);
+    await actions.onPaginate(tab.id, 149_000, 1000);
+
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      1,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 100_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+        preserveResultDuringExecution: true,
+        preserveTotalRowCountDuringExecution: true,
+      }),
+    );
+    expect(mocks.executeTabSql.mock.calls[0]?.[2]).not.toHaveProperty("appendResult");
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      2,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 149_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+      }),
+    );
+  });
 });

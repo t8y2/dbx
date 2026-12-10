@@ -19,4 +19,5 @@
 
 pub mod client;
 pub mod service;
+mod tls_key;
 pub use dbx_types::mqtt as types;

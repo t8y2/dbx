@@ -6,7 +6,7 @@ import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMo
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
@@ -19,6 +19,7 @@ const compiled = compileConnectionTreeTestScript([
   "globalIndexSearchQuery",
   "globalTableSearchScopes",
   "remoteSearchResults",
+  "isSidebarSearchLoading",
   "loadGlobalTableSearchIndexes",
   "loadGlobalRemoteSearchResults",
   "isGlobalTableIndexParent",
@@ -70,6 +71,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     collectSidebarRemoteSearchResults,
     findNodePathByIdentity,
     splitQualifiedTableQuery,
+    qualifiedTableQueryMatchesScope,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,
@@ -81,9 +83,12 @@ function fixture(display: "grouped" | "simple" = "grouped") {
   const scope = effectScope();
   const state = scope.run(
     () =>
-      new Function(...Object.keys(bindings), `${compiled}; return { globalTableSearchScopes, remoteSearchResults };`)(...Object.values(bindings)) as {
+      new Function(...Object.keys(bindings), `${compiled}; return { globalTableSearchScopes, remoteSearchResults, isGlobalIndexLoading, isRemoteSearchLoading, isSidebarSearchLoading };`)(...Object.values(bindings)) as {
         globalTableSearchScopes: Ref<SidebarRegexIndexScope[]>;
         remoteSearchResults: Ref<SidebarRemoteSearchResult[]>;
+        isGlobalIndexLoading: Ref<boolean>;
+        isRemoteSearchLoading: Ref<boolean>;
+        isSidebarSearchLoading: Ref<boolean>;
       },
   )!;
   cleanups.push(() => scope.stop());
@@ -131,6 +136,29 @@ test.each(["grouped", "simple"] as const)("aggregates same-name tables across co
   }
   expect(view.store.loadTreeNodeChildren).not.toHaveBeenCalled();
   expect(view.onError).not.toHaveBeenCalled();
+});
+
+test.each(["grouped", "simple"] as const)("qualified searches load only the matching schema in %s mode", async (display) => {
+  const view = fixture(display);
+  view.settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly = false;
+  view.databases.splice(
+    0,
+    view.databases.length,
+    ...Array.from({ length: 101 }, (_, index): TreeNode => {
+      const schema = `OWNER_${index}`;
+      return { id: `conn:${schema}`, label: schema, type: "schema", connectionId: "conn", database: schema, schema, children: [] };
+    }),
+  );
+  for (const index of [100, 50]) {
+    view.store.ensureSidebarTableSearchIndex.mockClear();
+    view.store.searchSidebarObjects.mockClear();
+    view.searchQuery.value = `owner_${index}.orders`;
+    await vi.advanceTimersByTimeAsync(350);
+    expect(view.store.ensureSidebarTableSearchIndex).toHaveBeenCalledTimes(1);
+    expect(view.store.searchSidebarObjects).toHaveBeenCalledTimes(1);
+    expect(view.globalTableSearchScopes.value.map((scope) => scope.database)).toEqual([`OWNER_${index}`]);
+    expect(view.store.searchSidebarObjects.mock.calls[0][0].database).toBe(`OWNER_${index}`);
+  }
 });
 
 test("opening a database on an inactive connection refreshes search without resetting on selection changes", async () => {
@@ -254,5 +282,148 @@ test("includes databases referenced by new editor tabs without opening other dat
   expect(view.globalTableSearchScopes.value.map((scope) => scope.database)).toEqual(["other"]);
   expect(view.store.ensureSidebarTableSearchIndex).toHaveBeenCalledOnce();
   expect(view.loadedIds.has(view.databases[0].id)).toBe(false);
+  expect(view.onError).not.toHaveBeenCalled();
+});
+
+test.each(["grouped", "simple"] as const)("tracks opened linked-server catalogs without scanning unopened linked servers in %s mode (#15665)", async (display) => {
+  const view = fixture(display);
+  view.store.getConfig = () => ({ db_type: "sqlserver" as const }) as unknown as { db_type: "mysql" };
+
+  const localSchema: TreeNode = reactive({
+    id: "conn:master:dbo",
+    label: "dbo",
+    type: "schema",
+    connectionId: "conn",
+    database: "master",
+    schema: "dbo",
+    children:
+      display === "grouped"
+        ? [
+            { id: "conn:master:dbo:__tables", label: "Tables", type: "group-tables", connectionId: "conn", database: "master", schema: "dbo", children: [] },
+            { id: "conn:master:dbo:__procedures", label: "Procedures", type: "group-procedures", connectionId: "conn", database: "master", schema: "dbo", children: [] },
+          ]
+        : [],
+  });
+  const localMaster: TreeNode = reactive({ id: "conn:master", label: "master", type: "database", connectionId: "conn", database: "master", children: [localSchema] });
+  const linkedSchemaA: TreeNode = reactive({
+    id: "conn:master:__dbx_sqlserver_linked__:SRV1|RemoteA|dbo",
+    label: "dbo",
+    type: "linked-server-schema",
+    connectionId: "conn",
+    database: "master",
+    schema: "__dbx_sqlserver_linked__:SRV1|RemoteA|dbo",
+    linkedServer: "SRV1",
+    linkedCatalog: "RemoteA",
+    linkedSchema: "dbo",
+    children:
+      display === "grouped"
+        ? [
+            {
+              id: "conn:master:__dbx_sqlserver_linked__:SRV1|RemoteA|dbo:__tables",
+              label: "Tables",
+              type: "group-tables",
+              connectionId: "conn",
+              database: "master",
+              schema: "__dbx_sqlserver_linked__:SRV1|RemoteA|dbo",
+              children: [],
+            },
+            {
+              id: "conn:master:__dbx_sqlserver_linked__:SRV1|RemoteA|dbo:__procedures",
+              label: "Procedures",
+              type: "group-procedures",
+              connectionId: "conn",
+              database: "master",
+              schema: "__dbx_sqlserver_linked__:SRV1|RemoteA|dbo",
+              children: [],
+            },
+          ]
+        : [],
+  });
+  const remoteCatalogA: TreeNode = reactive({
+    id: "conn:__linked_servers:SRV1:RemoteA",
+    label: "RemoteA",
+    type: "linked-server-catalog",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV1",
+    linkedCatalog: "RemoteA",
+    children: [],
+  });
+  const remoteCatalogB: TreeNode = reactive({
+    id: "conn:__linked_servers:SRV1:RemoteB",
+    label: "RemoteB",
+    type: "linked-server-catalog",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV1",
+    linkedCatalog: "RemoteB",
+    children: [],
+  });
+  const linkedServer1: TreeNode = reactive({
+    id: "conn:__linked_servers:SRV1",
+    label: "SRV1",
+    type: "linked-server",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV1",
+    children: [remoteCatalogA, remoteCatalogB],
+  });
+  const linkedServer2: TreeNode = reactive({
+    id: "conn:__linked_servers:SRV2",
+    label: "SRV2",
+    type: "linked-server",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV2",
+    children: [],
+  });
+  const linkedRoot: TreeNode = reactive({
+    id: "conn:__linked_servers",
+    label: "tree.linkedServers",
+    type: "linked-server-root",
+    connectionId: "conn",
+    database: "master",
+    children: [linkedServer1, linkedServer2],
+  });
+
+  view.databases.splice(0, view.databases.length, localMaster, linkedRoot);
+  view.loadedIds.add(localMaster.id);
+  view.loadedIds.add(localSchema.id);
+  view.loadedIds.add(linkedRoot.id);
+  view.loadedIds.add(linkedServer1.id);
+  view.queryStore.openDatabaseKeys.add("conn\x00master");
+  view.store.loadTreeNodeChildren.mockImplementation(() => new Promise(() => {}));
+
+  view.searchQuery.value = "late";
+  await vi.advanceTimersByTimeAsync(600);
+  await nextTick();
+
+  // Unopened linked-server catalogs and unexpanded linked servers must never be
+  // discovered even though a local "master" tab is open, and loading must stop.
+  expect(view.store.loadTreeNodeChildren).not.toHaveBeenCalled();
+  expect(view.globalTableSearchScopes.value.map((scope) => scope.schema)).toEqual(["dbo"]);
+  expect(view.remoteSearchResults.value.map((result) => result.schema)).toEqual(["dbo"]);
+  expect(view.isSidebarSearchLoading.value).toBe(false);
+
+  // Opening RemoteA dynamically brings ONLY RemoteA into scope.
+  remoteCatalogA.children = [linkedSchemaA];
+  view.loadedIds.add(remoteCatalogA.id);
+  view.loadedIds.add(linkedSchemaA.id);
+  await vi.advanceTimersByTimeAsync(600);
+  await nextTick();
+
+  expect(view.store.loadTreeNodeChildren).not.toHaveBeenCalled();
+  expect(view.globalTableSearchScopes.value.map((scope) => scope.schema).sort()).toEqual(["__dbx_sqlserver_linked__:SRV1|RemoteA|dbo", "dbo"]);
+  expect(view.remoteSearchResults.value.map((result) => result.schema).sort()).toEqual(["__dbx_sqlserver_linked__:SRV1|RemoteA|dbo", "dbo"]);
+  expect(view.isSidebarSearchLoading.value).toBe(false);
+
+  // Closing RemoteA removes it from scope even if its stale children remain.
+  view.loadedIds.delete(remoteCatalogA.id);
+  await vi.advanceTimersByTimeAsync(600);
+  await nextTick();
+
+  expect(view.globalTableSearchScopes.value.map((scope) => scope.schema)).toEqual(["dbo"]);
+  expect(view.remoteSearchResults.value.map((result) => result.schema)).toEqual(["dbo"]);
+  expect(view.isSidebarSearchLoading.value).toBe(false);
   expect(view.onError).not.toHaveBeenCalled();
 });

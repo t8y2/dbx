@@ -156,7 +156,12 @@ describe("forced schema refresh after an AI target change (#16609)", () => {
     const picker = useSchemaOptions();
     let resolveStale: ((names: string[]) => void) | undefined;
     listSchemas
-      .mockImplementationOnce(() => new Promise<string[]>((resolve) => { resolveStale = resolve; }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
       .mockResolvedValueOnce(["public", "reporting"]);
 
     const stale = picker.loadSchemaOptions("c1", "app");

@@ -1978,8 +1978,7 @@ describe("AiAssistant mount", () => {
     await settle();
 
     const schemaOptions = () => [...container.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')].map((button) => button.textContent?.trim() ?? "");
-    const schemaTrigger = () =>
-      [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.title === "public" || button.title === i18n.global.t("editor.selectSchema"));
+    const schemaTrigger = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.title === "public" || button.title === i18n.global.t("editor.selectSchema"));
 
     // Prime the shared cache with the old target's schema list.
     schemaTrigger()!.click();

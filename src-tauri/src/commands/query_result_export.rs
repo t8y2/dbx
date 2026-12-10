@@ -13,11 +13,19 @@ use dbx_core::query_result_export::StagedExportTarget;
 use dbx_core::table_export::ExportStatus;
 pub use dbx_core::table_export::TableExportProgress;
 
-/// Allocate a temporary XLSX destination and remove files older than one week.
+/// Extensions the query-result exporter can write to a temporary file.
+/// Keep in sync with `FORMAT_META` in `apps/desktop/src/composables/useDataGridExport.ts`
+/// plus `zip` for split SQL exports.
+fn temporary_export_extension_allowed(extension: &str) -> bool {
+    let extension = extension.trim().trim_start_matches('.');
+    matches!(extension, "csv" | "json" | "md" | "sql" | "txt" | "xlsx" | "html" | "zip")
+}
+
+/// Allocate a temporary export destination and remove files older than one week.
 #[tauri::command]
 pub async fn create_query_result_temp_file(extension: String) -> Result<String, String> {
     let extension = extension.trim().trim_start_matches('.');
-    if !matches!(extension, "xlsx" | "html") {
+    if !temporary_export_extension_allowed(extension) {
         return Err("unsupported temporary export extension".to_string());
     }
     let dir = std::env::temp_dir().join("dbx-query-results");
@@ -321,6 +329,22 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(destination).expect("read destination"), "original");
     }
+
+    #[test]
+    fn temporary_export_extension_allowed_accepts_every_frontend_export_format() {
+        for extension in ["csv", "json", "md", "sql", "txt", "xlsx", "html", "zip"] {
+            assert!(temporary_export_extension_allowed(extension), "expected {extension} to be allowed");
+        }
+    }
+
+    #[test]
+    fn temporary_export_extension_allowed_normalizes_dot_prefix_but_rejects_unknown_extensions() {
+        assert!(temporary_export_extension_allowed(".csv"));
+        assert!(temporary_export_extension_allowed(" csv "));
+        for extension in ["exe", "../evil", "", ".", "csv.exe", "CSV"] {
+            assert!(!temporary_export_extension_allowed(extension), "expected {extension:?} to be rejected");
+        }
+    }
 }
 
 #[tauri::command]
@@ -425,10 +449,9 @@ pub async fn open_query_result_temp_file(app: AppHandle, path: String) -> Result
     use tauri_plugin_opener::OpenerExt;
     let root = std::fs::canonicalize(std::env::temp_dir().join("dbx-query-results")).map_err(|e| e.to_string())?;
     let resolved = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
-    if resolved.parent() != Some(root.as_path())
-        || !matches!(resolved.extension().and_then(|e| e.to_str()), Some("xlsx") | Some("html"))
-        || !resolved.is_file()
-    {
+    let extension_allowed =
+        resolved.extension().and_then(|extension| extension.to_str()).is_some_and(temporary_export_extension_allowed);
+    if resolved.parent() != Some(root.as_path()) || !extension_allowed || !resolved.is_file() {
         return Err("invalid temporary query result path".to_string());
     }
     app.opener().open_path(resolved.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())

@@ -46,7 +46,7 @@ cat >"$work_dir/pom.xml" <<EOF
 </project>
 EOF
 
-mvn -B -ntp -e -f "$work_dir/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DoutputDirectory="$work_dir/lib"
+bash "$module_dir/scripts/copy-dependencies.sh" "$work_dir"
 
 mkdir -p "$work_dir/conf"
 for component in namesrv broker; do

@@ -4275,7 +4275,7 @@ async fn list_tables_filtered_by_kind(
             // The pagination literals make this SQL vary by page. Use an unnamed
             // typed query so each load stays one round trip without growing the
             // statement cache.
-            let roots = client.query_typed(&roots_sql, &root_params).await.map_err(|e| e.to_string())?;
+            let roots = client.query_typed(&roots_sql, &root_params).await.map_err(pg_error_to_string_plain)?;
             let partitioned_roots: Vec<i64> =
                 roots.iter().filter_map(|row| row.try_get::<_, Option<i64>>(5).ok().flatten()).collect();
             let mut tables: Vec<TableInfo> = roots.iter().map(postgres_table_info_from_row).collect();
@@ -4284,7 +4284,7 @@ async fn list_tables_filtered_by_kind(
                 let descendant_params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
                     [(&schema, Type::VARCHAR), (&partitioned_roots, Type::INT8_ARRAY)];
                 let descendants =
-                    client.query_typed(&descendants_sql, &descendant_params).await.map_err(|e| e.to_string())?;
+                    client.query_typed(&descendants_sql, &descendant_params).await.map_err(pg_error_to_string_plain)?;
                 tables.extend(descendants.iter().map(postgres_table_info_from_row));
             }
             return Ok(tables);
@@ -4297,7 +4297,7 @@ async fn list_tables_filtered_by_kind(
     };
     // The pagination literals make this SQL vary by page. Use an unnamed typed
     // query so each load stays one round trip without growing the statement cache.
-    let rows = client.query_typed(&sql, params).await.map_err(|e| e.to_string())?;
+    let rows = client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?;
 
     Ok(rows.iter().map(postgres_table_info_from_row).collect())
 }
@@ -5053,7 +5053,7 @@ pub async fn get_partition_relation_stats(
     let owned: Vec<i64> = oids.to_vec();
     let rows = postgres_query_cached(client, postgres_partition_relation_stats_sql(), &[&owned])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
@@ -6309,7 +6309,7 @@ pub async fn get_table_comments_for_relations(
     let client = &EncodingClient::new(&client);
     let rows = postgres_query_cached(client, postgres_table_comments_for_relations_sql(), &[&oids])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Option<String>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -6332,7 +6332,7 @@ pub async fn list_trigger_definitions_for_relations(
     } else {
         postgres_trigger_definitions_for_relations_sql_without_tgparentid()
     };
-    let rows = postgres_query_cached(client, sql, &[&oids]).await.map_err(|e| e.to_string())?;
+    let rows = postgres_query_cached(client, sql, &[&oids]).await.map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Vec<String>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -6374,7 +6374,7 @@ pub async fn list_check_constraints_for_relations(
     let client = &EncodingClient::new(&client);
     let rows = postgres_query_cached(client, postgres_check_constraints_for_relations_sql(), &[&oids])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Vec<(String, String)>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -9034,7 +9034,7 @@ pub async fn list_object_statistics(pool: &Pool, schema: &str) -> Result<Vec<Obj
             );
             postgres_query_cached(client, POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL, &[&schema])
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(pg_error_to_string_plain)?
         }
     };
     Ok(rows

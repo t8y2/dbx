@@ -107,6 +107,10 @@ pub struct SqlUnknownQualifier {
 pub struct SqlReferenceScope {
     pub id: usize,
     pub parent_id: Option<usize>,
+    /// SQL Server scopes can check bare joined columns only when every source
+    /// is represented by a directly resolvable table reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_table_sources_only: Option<bool>,
 }
 
 /// A two-part qualified column reference (`alias.column`) captured for the
@@ -1543,6 +1547,16 @@ impl Analyzer {
                     self.visit_query_in_new_scope(query, None);
                 }
             }
+            Statement::If(conditional) if self.is_sqlserver => {
+                for block in std::iter::once(&conditional.if_block)
+                    .chain(&conditional.elseif_blocks)
+                    .chain(&conditional.else_block)
+                {
+                    for statement in block.statements() {
+                        self.visit_statement(statement);
+                    }
+                }
+            }
             Statement::Declare { stmts } if self.is_sqlserver => {
                 for declaration in stmts {
                     if let Some(query) = &declaration.for_query {
@@ -1557,7 +1571,11 @@ impl Analyzer {
     fn visit_query_in_new_scope(&mut self, query: &Query, parent_id: Option<usize>) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id,
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.cte_scope_stack.push(HashSet::new());
         self.visit_query(query);
@@ -1632,7 +1650,11 @@ impl Analyzer {
     fn visit_set_expr_in_child_scope(&mut self, set_expr: &SetExpr) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id: self.current_scope_id() });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id: self.current_scope_id(),
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.visit_set_expr(set_expr);
         self.scope_stack.pop();
@@ -1848,6 +1870,15 @@ impl Analyzer {
     }
 
     fn visit_table_factor(&mut self, factor: &TableFactor) {
+        if self.is_sqlserver {
+            let direct_table = matches!(factor, TableFactor::Table { name, args: None, .. }
+                if name.0.len() <= 3 && name.0.iter().all(|part| part.as_ident().is_some()) && !self.is_visible_cte(name));
+            if !direct_table {
+                if let Some(scope_id) = self.current_scope_id() {
+                    self.scopes[scope_id].direct_table_sources_only = Some(false);
+                }
+            }
+        }
         match factor {
             TableFactor::Table { name, alias, args, .. } => {
                 // Qualified names remain physical objects even when their final component matches a visible CTE.
@@ -2039,9 +2070,13 @@ impl Analyzer {
     fn visit_function_call_args(&mut self, name: &ObjectName, args: &FunctionArguments) {
         let sqlserver_datepart_function = self.is_sqlserver.then(|| sqlserver_datepart_function_name(name)).flatten();
         let mysql_timestamp_function = self.is_mysql && is_mysql_timestamp_function(name);
+        // The first argument of SQL Server's SELECT INTO IDENTITY function is a type.
+        let sqlserver_identity_function = self.is_sqlserver
+            && matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|ident| ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("IDENTITY")));
         self.visit_function_args_skipping(args, |index, arg| {
             index == 0
-                && ((mysql_timestamp_function && is_mysql_timestamp_unit(arg))
+                && (sqlserver_identity_function
+                    || (mysql_timestamp_function && is_mysql_timestamp_unit(arg))
                     || sqlserver_datepart_function
                         .is_some_and(|function_name| is_sqlserver_datepart_argument(function_name, arg)))
         });

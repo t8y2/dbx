@@ -322,6 +322,7 @@ import {
   type CanvasDevicePixelSize,
 } from "@/lib/dataGrid/canvasDataGridRenderer";
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
+import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
 import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground } from "@/lib/dataGrid/dataGridPaintTheme";
 import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
@@ -1340,11 +1341,18 @@ const transposeViewportWidth = ref(0);
 const { sortColumn: sortCol, sortColumnIndex: sortColIndex, sortDirection: sortDir, sortMode: localSortMode, setSort, clearSort } = useDataGridSort();
 const queryControlsRef = ref<InstanceType<typeof DataGridQueryControls>>();
 const searchBarRef = ref<{ focus: (select?: boolean) => void } | null>(null);
+const searchTarget = ref<DataGridSearchTarget>("data");
 const replaceOpen = ref(false);
 const replacementText = ref("");
 const replaceScope = ref<DataGridReplaceScope>("loaded");
 const replaceCaseSensitive = ref(false);
 const replaceColumn = ref(-1);
+watch(searchTarget, (target) => {
+  if (target === "columns" && replaceOpen.value) replaceOpen.value = false;
+});
+watch(replaceOpen, (open) => {
+  if (open && searchTarget.value !== "data") searchTarget.value = "data";
+});
 const dataGridSearch = useDataGridSearch({
   columns: () => props.result.columns,
   suggestionColumns: () => props.tableMeta?.columns.map((column) => column.name) ?? props.result.columns,
@@ -1355,9 +1363,17 @@ const dataGridSearch = useDataGridSearch({
     return preview ?? rowLowerTextCache.get(row.data, columnIndex);
   },
   getCellRawSearchText: (row, columnIndex) => (typeof row.data[columnIndex] === "string" ? (row.data[columnIndex] as string) : replaceOpen.value ? "" : String(row.data[columnIndex] ?? "")),
-  caseSensitive: () => replaceOpen.value && replaceCaseSensitive.value,
-  literalQuery: replaceOpen,
-  includeColumnMatches: () => !replaceOpen.value,
+  caseSensitive: () => (replaceOpen.value || searchTarget.value === "columns") && replaceCaseSensitive.value,
+  literalQuery: () => replaceOpen.value && searchTarget.value === "data",
+  searchTarget,
+  columnCandidates: () =>
+    buildVisibleColumnSearchCandidates({
+      columns: props.result.columns,
+      displayColumnNames: displayColumnNames.value,
+      visibleColumnIndexes: visibleColumnIndexes.value,
+      sourceColumns: props.sourceColumns,
+      columnComments: allColumnComments.value,
+    }),
   isCellSearchable: (row, columnIndex) => transposeIncludesRow(row.id) && (!replaceOpen.value || (canReplaceGridCell(row, columnIndex) && replacementCellInScope(row.id, columnIndex))),
   onNavigate: () => nextTick(scrollToCurrentMatch),
   // Same key as useDataGridEditor below: table data tabs use the tab id, query
@@ -2473,6 +2489,7 @@ function focusSearch(target: Element | null = null): boolean {
 
 function closeSearch() {
   replaceOpen.value = false;
+  searchTarget.value = "data";
   dataGridSearch.close();
 }
 
@@ -2504,13 +2521,16 @@ function handleGridFindShortcut(event: KeyboardEvent): boolean {
 const PAIRS: Record<string, string> = { "'": "'", '"': '"', "(": ")" };
 
 function onSearchKeydown(e: KeyboardEvent) {
-  if (replaceOpen.value) {
+  if (replaceOpen.value || searchTarget.value === "columns") {
     if (isCancelSearchShortcut(e)) {
       e.preventDefault();
       closeSearch();
     } else if (e.key === "Enter") {
       e.preventDefault();
       navigateMatch(e.shiftKey ? -1 : 1);
+    } else if (searchTarget.value === "columns" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      navigateMatch(e.key === "ArrowDown" ? 1 : -1);
     }
     return;
   }
@@ -6601,7 +6621,7 @@ const clientFilteredRows = computed(() => {
 const sortedRows = computed(() => {
   let indices = clientFilteredRows.value;
   const q = deferredClientSearchText.value;
-  if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value) {
+  if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data") {
     // Preserve the legacy Ctrl+F behavior when the user chooses row filtering.
     const rows = props.result.rows;
     indices = indices.filter((sourceIndex) => {
@@ -6885,6 +6905,15 @@ function cellIsCurrentMatch(displayRow: number, col: number): boolean {
 
 // Transpose view renders fields as rows; a column-name match (displayRow = -1)
 // maps to the field row header at the field's column index.
+function columnHeaderIsSearchMatch(col: number): boolean {
+  return searchMatchSet.value.has(dataGridSearchMatchKey(-1, col));
+}
+
+function columnHeaderIsCurrentMatch(col: number): boolean {
+  const m = currentSearchMatch.value;
+  return !!m && m.kind === "column" && m.col === col;
+}
+
 function transposeHeaderIsSearchMatch(fieldIndex: number): boolean {
   if (isScrolling.value) return false;
   return searchMatchSet.value.has(dataGridSearchMatchKey(-1, fieldIndex));
@@ -6959,17 +6988,11 @@ function scrollToCurrentMatch() {
     return;
   }
   const visibleColIdx = visibleColumnIndexes.value.indexOf(match.col);
-  if (visibleColIdx >= 0) scrollGridColumnIntoView(visibleColIdx);
   if (match.kind === "column") {
-    // Scroll to top so the column header is visible
-    const scrollEl = gridRef.value;
-    if (scrollEl) scrollEl.scrollTop = 0;
-    if (useCanvasGridRows.value) {
-      const scroller = canvasScrollerElement();
-      if (scroller) scroller.scrollTop = 0;
-    }
+    if (visibleColIdx >= 0) scrollGridColumnForSearch(visibleColIdx);
     return;
   }
+  if (visibleColIdx >= 0) scrollGridColumnIntoView(visibleColIdx);
   const scrollEl = gridRef.value;
   if (!scrollEl) return;
   if (useCanvasGridRows.value) {
@@ -7153,7 +7176,7 @@ const deleteRowDetails = computed(() => {
 });
 
 const hasVisibleRows = computed(() => displayRowCount.value > 0);
-const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
+const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data" && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
 const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : t("grid.noRows")));
 // A TDengine super table is never read without a condition (the SQL builder returns an empty
 // page), so an empty grid there means "add a condition", not "no data".
@@ -12525,6 +12548,27 @@ function scrollCellIntoView(rowIndex: number, colIndex: number, block: DataGridS
   });
 }
 
+function scrollGridColumnForSearch(visibleColIdx: number) {
+  const scroller = gridRef.value?.querySelector<HTMLElement>(".data-grid-scroller");
+  if (!scroller) return;
+  const frozenWidth = frozenColumnCount.value > 0 ? (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0) : 0;
+  const targetLeft = computeColumnSearchScrollLeft({
+    visibleColIdx,
+    frozenColumnCount: frozenColumnCount.value,
+    colLeft: columnContentOffsetLeft(visibleColIdx),
+    colWidth: renderedColumnWidths.value[visibleColIdx] ?? 0,
+    pinnedLeftWidth: rowNumberWidth.value + frozenWidth,
+    currentScrollLeft: scroller.scrollLeft,
+    viewportWidth: scroller.clientWidth,
+    scrollWidth: scroller.scrollWidth,
+  });
+  if (targetLeft === null) return;
+  scroller.scrollLeft = targetLeft;
+  updateGridHorizontalViewport(scroller);
+  if (headerRef.value) headerRef.value.scrollLeft = scroller.scrollLeft;
+  if (useCanvasGridRows.value) syncCanvasViewport();
+}
+
 function scrollGridColumnIntoView(visibleColIdx: number) {
   const scroller = gridRef.value?.querySelector<HTMLElement>(".data-grid-scroller");
   if (!scroller) return;
@@ -17379,6 +17423,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             <DataGridSearchBar
               ref="searchBarRef"
               v-model:text="searchText"
+              v-model:search-target="searchTarget"
               v-model:replace-open="replaceOpen"
               v-model:replacement-text="replacementText"
               v-model:replace-scope="replaceScope"
@@ -17764,7 +17809,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :visible-column-index="col.visibleColIdx"
                     :class="{ 'crosshair-column': !!crosshairTarget?.columnCrosshair && crosshairTarget.visibleColIdx === col.visibleColIdx }"
                     :selected="highlightedColumnIndex === col.actualColIdx || columnIsSelected(col.visibleColIdx)"
-                    :search-match="currentSearchMatch?.kind === 'column' && currentSearchMatch.col === col.actualColIdx"
+                    :search-match="columnHeaderIsSearchMatch(col.actualColIdx)"
+                    :search-current-match="columnHeaderIsCurrentMatch(col.actualColIdx)"
                     :dark="isDark"
                     :frozen="col.visibleColIdx < frozenColumnCount"
                     :frozen-separator="frozenColumnCount > 0 && col.visibleColIdx === frozenColumnCount - 1"

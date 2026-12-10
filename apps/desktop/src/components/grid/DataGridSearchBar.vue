@@ -4,6 +4,7 @@ import { useEventListener, useResizeObserver } from "@vueuse/core";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, GripVertical, Search, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { vNamingStyleSupport } from "@/directives/vNamingStyleSupport";
+import type { DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import type { DataGridReplaceScope } from "@/lib/dataGrid/dataGridReplace";
 import { isReplaceAllShortcut } from "@/lib/editor/replaceAllShortcut";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
@@ -29,6 +30,7 @@ const props = withDefaults(
 );
 
 const searchText = defineModel<string>("text", { default: "" });
+const searchTarget = defineModel<DataGridSearchTarget>("searchTarget", { default: "data" });
 const replaceOpen = defineModel<boolean>("replaceOpen", { default: false });
 const replacementText = defineModel<string>("replacementText", { default: "" });
 const replaceScope = defineModel<DataGridReplaceScope>("replaceScope", { default: "loaded" });
@@ -110,6 +112,18 @@ function onSuggestionMouseDown(event: MouseEvent, index: number) {
 function keepSearchInputFocused(event: MouseEvent) {
   // Pointer navigation should not move focus away from the search input; keyboard activation still uses click.
   event.preventDefault();
+}
+
+function setSearchTarget(target: DataGridSearchTarget) {
+  searchTarget.value = target;
+  if (target === "columns" && replaceOpen.value) replaceOpen.value = false;
+  searchInput.value?.focus();
+}
+
+function toggleReplaceOpen() {
+  const next = !replaceOpen.value;
+  if (next && searchTarget.value !== "data") searchTarget.value = "data";
+  replaceOpen.value = next;
 }
 
 /** Same gates as the Replace All button, mirrored for its keyboard accelerator. */
@@ -237,11 +251,37 @@ defineExpose({
           :title="t(replaceOpen ? 'editor.search.collapseReplace' : 'editor.search.expandReplace')"
           :aria-label="t(replaceOpen ? 'editor.search.collapseReplace' : 'editor.search.expandReplace')"
           :aria-expanded="replaceOpen"
-          @click="replaceOpen = !replaceOpen"
+          @click="toggleReplaceOpen"
         >
           <ChevronDown v-if="replaceOpen" class="w-3.5 h-3.5" />
           <ChevronRight v-else class="w-3.5 h-3.5" />
         </button>
+        <div data-grid-search-target role="radiogroup" :aria-label="t('grid.searchTarget')" class="inline-flex shrink-0 items-center rounded border border-border bg-muted/40 p-0.5 text-[11px] leading-none">
+          <button
+            data-grid-search-target-data
+            type="button"
+            role="radio"
+            :aria-checked="searchTarget === 'data'"
+            class="rounded-sm px-1.5 py-0.5 transition-colors"
+            :class="searchTarget === 'data' ? 'bg-background text-foreground font-medium shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+            @mousedown="keepSearchInputFocused"
+            @click="setSearchTarget('data')"
+          >
+            {{ t("grid.searchTargetData") }}
+          </button>
+          <button
+            data-grid-search-target-columns
+            type="button"
+            role="radio"
+            :aria-checked="searchTarget === 'columns'"
+            class="rounded-sm px-1.5 py-0.5 transition-colors"
+            :class="searchTarget === 'columns' ? 'bg-background text-foreground font-medium shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+            @mousedown="keepSearchInputFocused"
+            @click="setSearchTarget('columns')"
+          >
+            {{ t("grid.searchTargetColumns") }}
+          </button>
+        </div>
         <Search class="w-3.5 h-3.5 text-muted-foreground shrink-0" />
         <input
           ref="searchInput"
@@ -253,14 +293,14 @@ defineExpose({
           autocorrect="off"
           spellcheck="false"
           class="w-48 h-5 min-w-0 flex-1 text-xs bg-transparent outline-none placeholder:text-muted-foreground"
-          :placeholder="t('grid.search')"
+          :placeholder="searchTarget === 'columns' ? t('grid.searchColumnsPlaceholder') : t('grid.search')"
           @keydown="onSearchInputKeydown"
           @compositionstart="startComposition"
           @compositionend="endComposition"
           @keyup="clearCompositionEnd"
         />
         <button
-          v-if="replaceOpen"
+          v-if="replaceOpen || searchTarget === 'columns'"
           data-grid-replace-case
           type="button"
           class="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
@@ -268,6 +308,7 @@ defineExpose({
           :title="t('editor.search.caseSensitive')"
           :aria-label="t('editor.search.caseSensitive')"
           :aria-pressed="caseSensitive"
+          @mousedown="keepSearchInputFocused"
           @click="caseSensitive = !caseSensitive"
         >
           <CaseSensitive class="w-3.5 h-3.5" />
@@ -285,8 +326,8 @@ defineExpose({
             <span>{{ suggestion }}</span>
           </div>
         </div>
-        <span v-if="props.matchCount > 0" class="text-xs text-muted-foreground shrink-0">{{ props.currentMatchIndex + 1 }}/{{ props.matchCount }}</span>
-        <span v-else-if="props.hasDeferredSearchText" class="text-xs text-muted-foreground shrink-0">0</span>
+        <span v-if="props.matchCount > 0" data-grid-search-count class="text-xs text-muted-foreground tabular-nums shrink-0">{{ props.currentMatchIndex + 1 }}/{{ props.matchCount }}</span>
+        <span v-else-if="props.hasDeferredSearchText" data-grid-search-count class="text-xs text-muted-foreground tabular-nums shrink-0">0/0</span>
         <button
           type="button"
           class="text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none shrink-0"

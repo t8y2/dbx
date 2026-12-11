@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use crate::db::agent_driver::{AgentCallError, AgentDriverClient, AgentLaunchSpec};
 use crate::mq::auth::MqAuth;
-use crate::mq::config::MqAdminConfig;
+use crate::mq::config::{MqAdminConfig, MqConnectOverride};
 use crate::mq::port::MessageQueueAdmin;
 use crate::mq::types::*;
 
@@ -80,6 +80,11 @@ impl KafkaAdmin {
     }
 
     async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
+        if explicit_use_bootstrap_for_brokers(cfg) && configured_bootstrap_entry_count(cfg) > 1 {
+            return Err(
+                "Using the bootstrap address for broker connections requires exactly one bootstrap server".into()
+            );
+        }
         let mut client = AgentDriverClient::spawn(launch).await?;
         let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
@@ -690,7 +695,8 @@ impl MessageQueueAdmin for KafkaAdmin {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
-    if let Some(addresses) = configured_bootstrap_servers(cfg) {
+    let addresses = bootstrap_servers(cfg);
+    if !addresses.trim().is_empty() {
         return format!("Kafka bootstrap servers: {addresses}");
     }
     if let Some(addresses) = configured_zookeeper_servers(cfg) {
@@ -708,14 +714,73 @@ pub(crate) fn primary_endpoint(cfg: &MqAdminConfig) -> Option<(String, u16)> {
     split_endpoint_entries(ensemble).next().and_then(parse_host_port)
 }
 
-fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
-    !bootstrap_servers(cfg).trim().is_empty()
-        && cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+fn active_connect_override(cfg: &MqAdminConfig) -> Option<&MqConnectOverride> {
+    cfg.connect_override.as_ref().filter(|endpoint| !endpoint.host.trim().is_empty() && endpoint.port > 0)
 }
 
-/// Extract Kafka bootstrap servers from MqAdminConfig.extra.
+fn explicit_use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn has_bootstrap_controllers_property(extra: &serde_json::Value) -> bool {
+    extra
+        .get("properties")
+        .and_then(|properties| properties.get("bootstrap.controllers"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn configured_bootstrap_entry_count(cfg: &MqAdminConfig) -> usize {
+    configured_bootstrap_servers(cfg).map_or(0, |raw| split_endpoint_entries(raw).count())
+}
+
+fn override_retargets_single_bootstrap_endpoint(configured: &str, connect_override: &MqConnectOverride) -> bool {
+    let mut entries = split_endpoint_entries(configured);
+    let Some(first) = entries.next() else {
+        return false;
+    };
+    if entries.next().is_some() {
+        return false;
+    }
+    let Some((orig_host, orig_port)) = parse_host_port(first) else {
+        return false;
+    };
+    let override_host = unbracket_host(connect_override.host.trim());
+    !(orig_host.eq_ignore_ascii_case(override_host) && orig_port == connect_override.port)
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    let host = unbracket_host(host.trim());
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    let Some(configured) = configured_bootstrap_servers(cfg) else {
+        return false;
+    };
+    if explicit_use_bootstrap_for_brokers(cfg) {
+        return true;
+    }
+    if has_bootstrap_controllers_property(&cfg.extra) {
+        return false;
+    }
+    active_connect_override(cfg)
+        .is_some_and(|connect_override| override_retargets_single_bootstrap_endpoint(configured, connect_override))
+}
+
+/// Resolve Kafka bootstrap servers, applying any runtime tunnel connect override.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
-    configured_bootstrap_servers(cfg).unwrap_or("").to_string()
+    let Some(configured) = configured_bootstrap_servers(cfg) else {
+        return String::new();
+    };
+    if let Some(connect_override) = active_connect_override(cfg) {
+        return format_host_port(&connect_override.host, connect_override.port);
+    }
+    configured.to_string()
 }
 
 fn configured_bootstrap_servers(cfg: &MqAdminConfig) -> Option<&str> {
@@ -781,8 +846,15 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
         "PLAINTEXT"
     });
     let zookeeper_connect_string = configured_zookeeper_servers(cfg).unwrap_or("");
-    let properties =
+    let mut properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
+    if configured_bootstrap_servers(cfg).is_some() && active_connect_override(cfg).is_some() {
+        if let Some(map) = properties.as_object_mut() {
+            // Keep the tunneled bootstrap address authoritative; KafkaAgent lets
+            // properties["bootstrap.servers"] override the top-level field.
+            map.remove("bootstrap.servers");
+        }
+    }
     // 仅透传非空路径，空字段保持缺省，避免旧 agent（无 PEM 能力）收到无意义键。
     let mut tls = serde_json::json!({ "skip_verify": cfg.tls_skip_verify });
     if let Some(kafka_tls) = &cfg.tls {

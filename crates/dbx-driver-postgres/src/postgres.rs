@@ -7413,20 +7413,18 @@ pub fn redshift_procedure_source_sql(schema: &str, name: &str, signature: Option
 /// has no usable timestamp/stat columns, so created_at/updated_at are always
 /// NULL. Column order must match the relation and routine branches.
 ///
-/// `signature` is built with `concat()` rather than the `||` operator, for the
-/// same reason as the relation/index name probes (#13873): PostgreSQL-compatible
-/// kernels running with `pipes_as_concat` off (openGauss B/MySQL mode, and this
-/// KingbaseES V8R6 instance) do not treat `||` as text concatenation, so the
-/// `x || CASE ... END` expression was inferred as `boolean` and the `UNION ALL`
-/// with the `NULL::text` branches failed with
-/// `UNION types text and boolean cannot be matched` (#15128). The call stays
-/// the nested two-argument form rather than variadic `concat(a, b, c)` for the
-/// same reason as #13873/#14875: an Oracle-compatible GaussDB A mode exposes
-/// only the two-argument Oracle CONCAT. `concat()` always returns `text`.
-///
-/// The `CASE` result is cast to `text` explicitly because some PostgreSQL 9.4
-/// compatible kernels expose only `concat(text, text)` and cannot resolve the
-/// untyped `unknown` result (`concat(text, unknown) does not exist`, #15965).
+/// `signature` maps the six closed `typtype` codes directly to literal
+/// `pg_catalog.text` values instead of joining them with `||` or `concat()`:
+/// - PostgreSQL-compatible kernels with `pipes_as_concat` off (openGauss
+///   B/MySQL mode, KingbaseES V8R6) read `||` as logical OR and fail the
+///   `UNION ALL` with `UNION types text and boolean cannot be matched` (#15128);
+/// - PostgreSQL 9.0 predates `concat()` (introduced in 9.1), failing schema
+///   clicks with `function concat(text, unknown) does not exist` (#16819);
+/// - some PostgreSQL 9.4-compatible kernels and GaussDB A mode only expose a
+///   strict two-argument `concat(text, text)` (#14875, #15965);
+/// - explicit `::pg_catalog.text` matches the relation and routine `UNION ALL`
+///   branches even in KingbaseES SQL Server mode where bare `text` resolves to
+///   `sys.text` (#16104).
 fn list_object_custom_types_sql() -> &'static str {
     "SELECT t.typname AS object_name, \
        'TYPE' AS object_type, \
@@ -7435,16 +7433,19 @@ fn list_object_custom_types_sql() -> &'static str {
        NULL::text AS updated_at, \
        NULL::text AS parent_schema, \
        NULL::text AS parent_name, \
-       concat(concat(t.typtype::text, ':'), (CASE \
-         WHEN t.typtype = 'c' THEN CASE WHEN EXISTS ( \
+       CASE t.typtype \
+         WHEN 'c' THEN CASE WHEN EXISTS ( \
            SELECT 1 FROM pg_catalog.pg_attribute a \
            WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped \
-         ) THEN '1' ELSE '0' END \
-         WHEN t.typtype = 'e' THEN CASE WHEN EXISTS ( \
+         ) THEN 'c:1'::pg_catalog.text ELSE 'c:0'::pg_catalog.text END \
+         WHEN 'e' THEN CASE WHEN EXISTS ( \
            SELECT 1 FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid \
-         ) THEN '1' ELSE '0' END \
-         ELSE '0' \
-       END)::text) AS signature, \
+         ) THEN 'e:1'::pg_catalog.text ELSE 'e:0'::pg_catalog.text END \
+         WHEN 'b' THEN 'b:0'::pg_catalog.text \
+         WHEN 'd' THEN 'd:0'::pg_catalog.text \
+         WHEN 'r' THEN 'r:0'::pg_catalog.text \
+         WHEN 'm' THEN 'm:0'::pg_catalog.text \
+       END AS signature, \
        5 AS sort_order \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
@@ -18192,7 +18193,8 @@ mod tests {
         assert!(sql.contains("t.typrelid = 0 OR c.relkind = 'c'"));
         assert!(sql.contains("FROM pg_catalog.pg_attribute a"));
         assert!(sql.contains("FROM pg_catalog.pg_enum e"));
-        assert!(sql.contains("END)::text) AS signature"));
+        assert!(sql.contains("CASE t.typtype"));
+        assert!(sql.contains("END AS signature"));
         assert!(sql.contains("'TYPE' AS object_type"));
         assert!(sql.contains("5 AS sort_order"));
         assert!(sql.contains("n.nspname = $1"));
@@ -18282,21 +18284,24 @@ mod tests {
         assert!(sql.contains("NULL::text AS updated_at"));
         assert!(sql.contains("NULL::text AS parent_schema"));
         assert!(sql.contains("NULL::text AS parent_name"));
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
-        assert!(sql.contains("END)::text) AS signature"));
+        assert!(sql.contains("CASE t.typtype"));
+        assert!(sql.contains("'c:1'::pg_catalog.text"));
+        assert!(sql.contains("END AS signature"));
     }
 
     /// KingbaseES V8R6 resolves `x || CASE ... END` as a logical OR over boolean
-    /// operands, so `signature` was inferred as `boolean` and the `UNION ALL`
-    /// against the `NULL::text` branches failed with
-    /// `UNION types text and boolean cannot be matched` (#15128). The signature
-    /// must be built with `concat()` and explicitly cast back to `text`.
+    /// operands (#15128), PostgreSQL 9.0 predates `concat()` (#16819), and
+    /// KingbaseES SQL Server mode resolves bare `text` to `sys.text` (#16104).
+    /// Emit literal `pg_catalog.text` values directly so neither `||` nor
+    /// `concat()` is needed.
     #[test]
     fn list_objects_sql_custom_types_signature_avoids_the_boolean_or_reading() {
         let sql = list_objects_sql(true, true, false, true, false, false, true, false);
-        assert!(!sql.contains("|| ':'"), "the `||` concatenation is read as boolean OR on Kingbase: {sql}");
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"), "{sql}");
-        assert!(sql.contains("END)::text) AS signature"), "{sql}");
+        assert!(!sql.contains("||"), "the `||` concatenation is read as boolean OR on Kingbase: {sql}");
+        assert!(!sql.contains("concat("), "PostgreSQL 9.0 has no concat(): {sql}");
+        assert!(sql.contains("'c:1'::pg_catalog.text"), "{sql}");
+        assert!(sql.contains("'e:0'::pg_catalog.text"), "{sql}");
+        assert!(sql.contains("END AS signature"), "{sql}");
     }
 
     #[test]
@@ -18336,8 +18341,9 @@ mod tests {
         assert!(!sql.contains("pg_xact_commit_timestamp"), "{sql}");
         assert!(sql.contains("pg_catalog.pg_class"));
         assert!(sql.contains("NULL::text AS created_at"));
-        // The custom-type branch still runs and keeps its explicit text cast.
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
+        // The custom-type branch still runs with explicit pg_catalog.text literals and no concat().
+        assert!(sql.contains("CASE t.typtype"));
+        assert!(!sql.contains("concat("), "{sql}");
     }
 
     #[test]

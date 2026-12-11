@@ -58,7 +58,7 @@ import type { TableStructurePeekInsertKind } from "./TableStructurePeekDialog.vu
 import type { ColumnInfo } from "@/types/database";
 import { createColumnReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { cutQueryEditorLine } from "@/lib/editor/queryEditorCutLine";
-import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
+import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, rememberedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
@@ -533,9 +533,11 @@ function openSnippetQuickAddDialog() {
 
 function insertStructurePeekValue(panel: StructurePeekPanelState, value: string, kind: TableStructurePeekInsertKind) {
   if (!value) return;
-  // Insert into the focused query editor, or the last one if focus is inside peek chrome.
-  // Focus elsewhere (sidebar, etc.) → no-op.
-  const targetView = focusedQueryEditorView();
+  // Insert into the focused query editor, or — when the click landed on peek
+  // chrome — the editor that held the caret last. Selecting peek cell text moves
+  // focus to the document body, so the remembered view is the caret to insert at.
+  // With no editor ever focused the insert stays a no-op.
+  const targetView = focusedQueryEditorView() ?? rememberedQueryEditorView();
   if (!targetView || targetView.state.readOnly) return;
 
   const targetCtx = queryEditorInsertContext(targetView);
@@ -1574,7 +1576,7 @@ let lastEditLocations: QueryEditorLastEditLocations | null = null;
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   const Prec = codeMirrorRuntime.codeMirrorPrec;
-  const binding = (shortcut: string, run: (view: EditorViewType) => boolean) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run }] : []);
+  const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }] : []);
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
   // but bypass the picker so the keyboard shortcut always executes directly instead of popping a dialog.
   const executeBindings = props.hideExecutionControls
@@ -1700,8 +1702,10 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
-        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false),
-        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false),
+        // The indent commands handle the key in writable documents. When they
+        // decline in a read-only view, let Tab/Shift-Tab move focus normally.
+        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
+        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false, false),
         ...binding(shortcuts.insertLineBelow, insertLineBelow),
         ...binding(shortcuts.joinLines, joinQueryEditorLines),
         ...binding(shortcuts.duplicateLine, (view) => codeMirrorRuntime.codeMirrorCopyLineDown?.(view) ?? false),
@@ -1798,6 +1802,16 @@ function selectAllSelectionOccurrencesFromContextMenu() {
   if (!view.value) return;
   selectAllQueryEditorSelectionOccurrences(view.value);
   focusEditor();
+}
+
+function readOnlyExtensions(EditorView: typeof EditorViewType) {
+  const readOnly = !!props.readOnly;
+  return [
+    CodeMirrorEditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    // A non-editable content DOM needs a tab stop for Select All and Copy.
+    readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
 }
 
 function wordWrapExtension() {
@@ -2608,7 +2622,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         ),
         initializedRuntime.wordWrapComp.of(props.forceWordWrap || initialSettings.wordWrap ? EditorView.lineWrapping : []),
         initializedRuntime.showWhitespaceComp.of(showWhitespaceExtension(initialSettings.showWhitespace)),
-        initializedRuntime.readOnlyComp.of([EditorState.readOnly.of(!!props.readOnly), EditorView.editable.of(!props.readOnly)]),
+        initializedRuntime.readOnlyComp.of(readOnlyExtensions(EditorView)),
         initializedRuntime.indentComp.of(indentExtension()),
         // Alt+drag belongs exclusively to rectangular selection. Registering the
         // same gesture as an added cursor preserves the previous cursor.
@@ -2758,6 +2772,12 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     return {
       state,
       parent: editorElement,
+      dispatchTransactions(transactions, currentView) {
+        // History commands can skip state filters. Check before applying any
+        // part of the batch so a rejected edit cannot also advance history.
+        if (!documentState.isSyncingDocument() && transactions.some((tr) => tr.docChanged && tr.startState.readOnly)) return;
+        currentView.update(transactions);
+      },
       onReady() {
         if (!view.value) return;
         documentState.initializeDocument();
@@ -3105,7 +3125,7 @@ watch(
   () => {
     if (!view.value || !codeMirrorRuntime.readOnlyComp || !codeMirrorRuntime.editorViewModule) return;
     view.value.dispatch({
-      effects: codeMirrorRuntime.readOnlyComp.reconfigure([CodeMirrorEditorState.readOnly.of(!!props.readOnly), codeMirrorRuntime.editorViewModule.EditorView.editable.of(!props.readOnly)]),
+      effects: codeMirrorRuntime.readOnlyComp.reconfigure(readOnlyExtensions(codeMirrorRuntime.editorViewModule.EditorView)),
     });
   },
   // Reapply after per-tab cached EditorState restoration, even when the prop stays unchanged.

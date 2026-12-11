@@ -323,3 +323,299 @@ fn format_authority_host(host: &str) -> String {
         bare.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin_config(host: &str, port: u16, external: Option<serde_json::Value>) -> ConnectionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "s3-test",
+            "name": "S3 Test",
+            "db_type": "plugin",
+            "host": host,
+            "port": port,
+            "username": "ak",
+            "password": "",
+            "database": null,
+            "plugin_id": "io.github.t8y2.s3",
+            "plugin_connection_provider": "io.github.t8y2.s3.connection",
+            "plugin_connection_type": "s3",
+            "external_config": external
+        }))
+        .unwrap()
+    }
+
+    fn s3_provider() -> PluginConnectionProviderContribution {
+        serde_json::from_value(serde_json::json!({
+            "id": "io.github.t8y2.s3.connection",
+            "label": "S3 connection",
+            "database_type": "s3",
+            "fields": [
+                {
+                    "key": "endpoint_protocol",
+                    "label": "Endpoint protocol",
+                    "type": "select",
+                    "default": "https",
+                    "binding": "config",
+                    "required": true,
+                    "options": [
+                        { "value": "https", "label": "HTTPS" },
+                        { "value": "http", "label": "HTTP" }
+                    ]
+                },
+                {
+                    "key": "endpoint",
+                    "label": "Endpoint host",
+                    "type": "text",
+                    "default": "s3.amazonaws.com",
+                    "binding": "config",
+                    "required": true
+                }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn s3_schemeless_endpoint_uses_protocol_default_and_explicit_ports() {
+        let provider = s3_provider();
+        let cases = [
+            (
+                serde_json::json!({ "endpoint": "s3.amazonaws.com", "endpoint_protocol": "https" }),
+                "s3.amazonaws.com",
+                443,
+            ),
+            (serde_json::json!({ "endpoint": "s3.internal", "endpoint_protocol": "http" }), "s3.internal", 80),
+            (
+                serde_json::json!({ "endpoint": "minio.internal:9000", "endpoint_protocol": "http" }),
+                "minio.internal",
+                9000,
+            ),
+            (
+                serde_json::json!({ "endpoint": "minio.internal:9000", "endpoint_protocol": "https" }),
+                "minio.internal",
+                9000,
+            ),
+            (serde_json::json!({ "endpoint": "s3.internal/" , "endpoint_protocol": "http" }), "s3.internal", 80),
+            (serde_json::json!({ "endpoint": "s3.amazonaws.com" }), "s3.amazonaws.com", 443),
+        ];
+        for (external, expected_host, expected_port) in cases {
+            let config = plugin_config("", 0, Some(external.clone()));
+            assert_eq!(
+                resolve_plugin_remote_endpoint(&config, Some(&provider)).unwrap(),
+                Some((expected_host.to_string(), expected_port)),
+                "external={external}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_url_endpoint_handles_http_https_explicit_ports_and_protocol_override() {
+        let provider = s3_provider();
+        let cases = [
+            (serde_json::json!({ "endpoint": "http://minio.internal" }), None, "minio.internal", 80),
+            (serde_json::json!({ "endpoint": "https://s3.amazonaws.com" }), None, "s3.amazonaws.com", 443),
+            (
+                serde_json::json!({ "endpoint": "https://minio.internal:9443/prefix?a=1#frag" }),
+                None,
+                "minio.internal",
+                9443,
+            ),
+            (
+                serde_json::json!({ "endpoint": "http://s3.internal", "endpoint_protocol": "https" }),
+                Some(&provider),
+                "s3.internal",
+                443,
+            ),
+            (
+                serde_json::json!({ "endpoint": "http://s3.internal:80", "endpoint_protocol": "https" }),
+                Some(&provider),
+                "s3.internal",
+                80,
+            ),
+            (
+                serde_json::json!({ "endpoint": "https://s3.internal", "endpoint_protocol": "http" }),
+                Some(&provider),
+                "s3.internal",
+                80,
+            ),
+        ];
+        for (external, prov, expected_host, expected_port) in cases {
+            let config = plugin_config("", 0, Some(external.clone()));
+            assert_eq!(
+                resolve_plugin_remote_endpoint(&config, prov).unwrap(),
+                Some((expected_host.to_string(), expected_port)),
+                "external={external}"
+            );
+        }
+    }
+
+    #[test]
+    fn ipv6_endpoints_unbracket_for_tunnel_and_bracket_on_rewrite() {
+        let provider = s3_provider();
+        for (external, expected_host, expected_port) in [
+            (serde_json::json!({ "endpoint": "[::1]:9000", "endpoint_protocol": "http" }), "::1", 9000),
+            (serde_json::json!({ "endpoint": "[2001:db8::1]", "endpoint_protocol": "https" }), "2001:db8::1", 443),
+            (serde_json::json!({ "endpoint": "2001:db8::1", "endpoint_protocol": "https" }), "2001:db8::1", 443),
+            (serde_json::json!({ "endpoint": "http://[::1]:9000" }), "::1", 9000),
+            (serde_json::json!({ "endpoint": "https://[2001:db8::1]" }), "2001:db8::1", 443),
+        ] {
+            let config = plugin_config("", 0, Some(external.clone()));
+            assert_eq!(
+                resolve_plugin_remote_endpoint(&config, Some(&provider)).unwrap(),
+                Some((expected_host.to_string(), expected_port)),
+                "external={external}"
+            );
+        }
+
+        let schemeless = plugin_config(
+            "",
+            0,
+            Some(serde_json::json!({ "endpoint": "[2001:db8::1]:9000", "endpoint_protocol": "http" })),
+        );
+        assert_eq!(
+            rewrite_plugin_endpoint_for_tunnel(&schemeless, Some(&provider), "127.0.0.1", 54321).unwrap(),
+            Some(("endpoint".to_string(), "127.0.0.1:54321".to_string()))
+        );
+        assert_eq!(
+            rewrite_plugin_endpoint_for_tunnel(&schemeless, Some(&provider), "::1", 54321).unwrap(),
+            Some(("endpoint".to_string(), "[::1]:54321".to_string()))
+        );
+
+        let full_url =
+            plugin_config("", 0, Some(serde_json::json!({ "endpoint": "https://[2001:db8::1]:9443/v1?x=1#top" })));
+        assert_eq!(
+            rewrite_plugin_endpoint_for_tunnel(&full_url, None, "127.0.0.1", 54321).unwrap(),
+            Some(("endpoint".to_string(), "https://127.0.0.1:54321/v1?x=1#top".to_string()))
+        );
+        assert_eq!(
+            rewrite_plugin_endpoint_for_tunnel(&full_url, None, "::1", 54321).unwrap(),
+            Some(("endpoint".to_string(), "https://[::1]:54321/v1?x=1#top".to_string()))
+        );
+
+        let override_port_80 = plugin_config(
+            "",
+            0,
+            Some(serde_json::json!({ "endpoint": "http://minio.internal:9000", "endpoint_protocol": "https" })),
+        );
+        assert_eq!(
+            rewrite_plugin_endpoint_for_tunnel(&override_port_80, Some(&provider), "127.0.0.1", 80).unwrap(),
+            Some(("endpoint".to_string(), "https://127.0.0.1:80".to_string()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_and_unsafe_plugin_endpoints_with_clear_errors() {
+        let invalid_endpoints = [
+            "ftp://minio.internal:21",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:user@example.com",
+            "/etc/passwd",
+            "foo/bar",
+            "http://",
+            "https://:9000",
+            ":9000",
+            "minio.internal:0",
+            "http://minio.internal:0",
+            "minio.internal:99999",
+            "minio.internal:abc",
+            "minio.internal:",
+            "http://minio.internal:",
+            "minio.internal\n9000",
+            "minio.internal 9000",
+            "host1:9000,host2:9000",
+            "host1,host2",
+            "[::1",
+        ];
+        for raw in invalid_endpoints {
+            let config = plugin_config("", 0, Some(serde_json::json!({ "endpoint": raw })));
+            let err = resolve_plugin_remote_endpoint(&config, None).unwrap_err();
+            assert!(err.contains("Invalid plugin connection endpoint 'endpoint'"), "raw={raw:?} err={err}");
+        }
+
+        let bad_proto =
+            plugin_config("", 0, Some(serde_json::json!({ "endpoint": "s3.internal", "endpoint_protocol": "ftp" })));
+        let err = resolve_plugin_remote_endpoint(&bad_proto, None).unwrap_err();
+        assert!(err.contains("unsupported endpoint protocol"), "err={err}");
+    }
+
+    #[test]
+    fn respects_host_binding_manifest_defaults_visibility_and_blank_values() {
+        let provider = s3_provider();
+
+        // Non-empty config.host + port > 0 takes precedence and never rewrites external_config.
+        let host_bound = plugin_config("bastion.internal", 22, Some(serde_json::json!({ "endpoint": "s3.internal" })));
+        assert_eq!(
+            resolve_plugin_remote_endpoint(&host_bound, Some(&provider)).unwrap(),
+            Some(("bastion.internal".to_string(), 22))
+        );
+        assert_eq!(rewrite_plugin_endpoint_for_tunnel(&host_bound, Some(&provider), "127.0.0.1", 54321).unwrap(), None);
+
+        // Host-bound URL with port == 0 extracts host and port.
+        let host_url = plugin_config("https://s3.internal:9443", 0, None);
+        assert_eq!(resolve_plugin_remote_endpoint(&host_url, None).unwrap(), Some(("s3.internal".to_string(), 9443)));
+
+        // Explicit blank endpoint does not fall back to manifest default.
+        let blank = plugin_config("", 0, Some(serde_json::json!({ "endpoint": "   " })));
+        assert_eq!(resolve_plugin_remote_endpoint(&blank, Some(&provider)).unwrap(), None);
+
+        // Omitted or null endpoint uses visible manifest default.
+        let omitted = plugin_config("", 0, Some(serde_json::json!({})));
+        assert_eq!(
+            resolve_plugin_remote_endpoint(&omitted, Some(&provider)).unwrap(),
+            Some(("s3.amazonaws.com".to_string(), 443))
+        );
+        let null_endpoint = plugin_config("", 0, Some(serde_json::json!({ "endpoint": null })));
+        assert_eq!(
+            resolve_plugin_remote_endpoint(&null_endpoint, Some(&provider)).unwrap(),
+            Some(("s3.amazonaws.com".to_string(), 443))
+        );
+
+        // Conditional hidden endpoint is ignored.
+        let conditional_provider: PluginConnectionProviderContribution = serde_json::from_value(serde_json::json!({
+            "id": "cond.connection",
+            "label": "Conditional",
+            "database_type": "cond",
+            "fields": [
+                {
+                    "key": "mode",
+                    "label": "Mode",
+                    "type": "select",
+                    "default": "local",
+                    "options": [{ "value": "local", "label": "Local" }, { "value": "remote", "label": "Remote" }]
+                },
+                {
+                    "key": "endpoint",
+                    "label": "Endpoint",
+                    "type": "text",
+                    "visible_when": { "field": "mode", "one_of": ["remote"] }
+                }
+            ]
+        }))
+        .unwrap();
+        let hidden =
+            plugin_config("", 0, Some(serde_json::json!({ "mode": "local", "endpoint": "https://s3.internal:9000" })));
+        assert_eq!(resolve_plugin_remote_endpoint(&hidden, Some(&conditional_provider)).unwrap(), None);
+
+        // `endpoint` takes precedence over `url`; unrelated keys like `public_url_base` are ignored.
+        let multi_key = plugin_config(
+            "",
+            0,
+            Some(serde_json::json!({
+                "endpoint": "minio.internal:9000",
+                "endpoint_protocol": "http",
+                "url": "https://other.internal:8443",
+                "public_url_base": "https://cdn.example.com"
+            })),
+        );
+        assert_eq!(
+            resolve_plugin_remote_endpoint(&multi_key, None).unwrap(),
+            Some(("minio.internal".to_string(), 9000))
+        );
+        let unrelated_only =
+            plugin_config("", 0, Some(serde_json::json!({ "public_url_base": "https://cdn.example.com" })));
+        assert_eq!(resolve_plugin_remote_endpoint(&unrelated_only, None).unwrap(), None);
+    }
+}

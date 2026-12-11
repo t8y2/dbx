@@ -1655,6 +1655,84 @@ mod tests {
     }
 
     #[test]
+    fn connection_params_rewrites_hostless_endpoint_only_for_static_tunnels() {
+        let provider: PluginConnectionProviderContribution = serde_json::from_value(serde_json::json!({
+            "id": "io.github.t8y2.s3.connection",
+            "label": "S3 connection",
+            "database_type": "s3",
+            "fields": [
+                {
+                    "key": "endpoint_protocol",
+                    "label": "Endpoint protocol",
+                    "type": "select",
+                    "default": "https",
+                    "binding": "config",
+                    "options": [{ "value": "https", "label": "HTTPS" }, { "value": "http", "label": "HTTP" }]
+                },
+                {
+                    "key": "endpoint",
+                    "label": "Endpoint host",
+                    "type": "text",
+                    "default": "s3.amazonaws.com",
+                    "binding": "config"
+                }
+            ]
+        }))
+        .unwrap();
+
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "s3-conn",
+            "name": "Internal MinIO",
+            "db_type": "plugin",
+            "host": "",
+            "port": 0,
+            "username": "minioadmin",
+            "password": "",
+            "database": null,
+            "plugin_id": "io.github.t8y2.s3",
+            "plugin_connection_provider": "io.github.t8y2.s3.connection",
+            "plugin_connection_type": "s3",
+            "external_config": {
+                "endpoint_protocol": "http",
+                "endpoint": "minio.internal:9000"
+            }
+        }))
+        .unwrap();
+
+        // Direct (no tunnel): endpoint stays untouched.
+        let direct = plugin_connection_params(&config, &provider, "", 0, None).unwrap();
+        assert_eq!(direct["connection"]["external_config"]["endpoint"], "minio.internal:9000");
+        assert_eq!(direct["connection"]["external_config"]["endpoint_protocol"], "http");
+
+        // Static tunnel: ephemeral payload rewrites endpoint, saved config stays intact.
+        let tunneled = plugin_connection_params(&config, &provider, "127.0.0.1", 54321, None).unwrap();
+        assert_eq!(tunneled["runtime"]["host"], "127.0.0.1");
+        assert_eq!(tunneled["runtime"]["port"], 54321);
+        assert_eq!(tunneled["connection"]["external_config"]["endpoint"], "127.0.0.1:54321");
+        assert_eq!(tunneled["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        // SOCKS5 proxy route: logical endpoint stays untouched.
+        let proxy = PluginRuntimeProxy::socks5("127.0.0.1".to_string(), 1080, String::new(), String::new());
+        let proxied = plugin_connection_params(&config, &provider, "127.0.0.1", 54321, Some(&proxy)).unwrap();
+        assert_eq!(proxied["connection"]["external_config"]["endpoint"], "minio.internal:9000");
+
+        // Full URL endpoint preserves scheme and path when rewritten.
+        let mut url_config = config.clone();
+        url_config.external_config = Some(serde_json::json!({ "endpoint": "https://s3.internal:9443/v1" }));
+        let url_tunneled = plugin_connection_params(&url_config, &provider, "127.0.0.1", 54322, None).unwrap();
+        assert_eq!(url_tunneled["connection"]["external_config"]["endpoint"], "https://127.0.0.1:54322/v1");
+
+        // Host-bound connection preserves logical host and external_config.
+        let mut host_config = config;
+        host_config.host = "ssh.internal".to_string();
+        host_config.port = 22;
+        let host_tunneled = plugin_connection_params(&host_config, &provider, "127.0.0.1", 54323, None).unwrap();
+        assert_eq!(host_tunneled["connection"]["host"], "ssh.internal");
+        assert_eq!(host_tunneled["connection"]["external_config"]["endpoint"], "minio.internal:9000");
+    }
+
+    #[test]
     fn rejects_zero_port_for_port_bound_connection_field() {
         let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
             "id": "plugin-connection",

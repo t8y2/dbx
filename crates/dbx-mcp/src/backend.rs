@@ -3751,6 +3751,130 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn plugin_mcp_endpoint_only_plugin_tunnels_and_rewrites_endpoint() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_dir = plugins_dir.join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("unused.exe"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "unused.exe"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir_and_app_version(storage, plugins_dir, "0.7.0");
+        let backend = LocalBackend::from_app_state(Arc::new(state), dir.path().to_path_buf());
+
+        let proxy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let mut config = mutation_test_connection();
+        config.db_type = DatabaseType::Plugin;
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.external_config = Some(json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        config.transport_layers = serde_json::from_value(json!([{
+            "type": "proxy", "id": "test-proxy", "enabled": true,
+            "proxy_type": "socks5", "host": "127.0.0.1", "port": proxy_port
+        }]))
+        .unwrap();
+
+        let fake_proxy = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 2];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting[0], 5);
+                let mut methods = vec![0; greeting[1] as usize];
+                stream.read_exact(&mut methods).await.unwrap();
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 4];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..3], &[5, 1, 0]);
+                assert_eq!(request[3], 3);
+                let len = stream.read_u8().await.unwrap();
+                let mut host = vec![0; len as usize];
+                stream.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, b"minio.internal");
+                assert_eq!(stream.read_u16().await.unwrap(), 9000);
+                stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).await.unwrap();
+                let mut req = [0; 4];
+                stream.read_exact(&mut req).await.unwrap();
+                assert_eq!(&req, b"HEAD");
+                stream.write_all(b"OK\r\n").await.unwrap();
+            })
+            .await
+            .expect("S3 proxy tunnel was not exercised");
+        });
+
+        let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+        let runtime = &lifecycle["runtime"];
+        assert!(runtime.get("proxy").is_none());
+        assert_eq!(runtime["host"], "127.0.0.1");
+        let local_port = u16::try_from(runtime["port"].as_u64().unwrap()).unwrap();
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint"], format!("127.0.0.1:{local_port}"));
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+        client.write_all(b"HEAD").await.unwrap();
+        let mut reply = [0; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"OK\r\n");
+        drop(client);
+        fake_proxy.await.unwrap();
+        backend.state.reset_connection_transport_for_config(&config.id, &config).await;
+    }
+
     #[test]
     fn connection_summary_preserves_notes() {
         let mut config = mutation_test_connection();

@@ -7509,6 +7509,7 @@ export default {
     },
     routineWritePending: "The original request has not been confirmed as finished (operation {operationId}). The draft is preserved; saving again only checks the original request and does not resend it.",
     routineWriteUnverified: "The save has not been verified as successful (operation {operationId}). The draft is preserved; handle this according to the result below.",
+    routineWriteCommittedUnverified: "The save has not been verified as successful (operation {operationId}). The source was committed to the database; handle this according to the result below.",
     routineWriteDraftChanged: "The original request has been checked; the current draft has additional changes. Save again.",
     routineSaveSingleDefinition: "Saving a routine requires one complete definition. Check the target and source.",
     routineWriteAcknowledged: "The DDL was submitted; below is the readback result for the target object.",

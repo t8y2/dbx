@@ -5820,6 +5820,7 @@ export default withEnglishFallback({
     sourceSaveCommitted: "原始碼已提交，但目標物件未通過驗證：{message}",
     routineWritePending: "尚未確認原始請求已完成（作業 {operationId}）。草稿已保留；再次儲存只會核對原始請求，不會重新送出。",
     routineWriteUnverified: "尚未驗證儲存成功（作業 {operationId}）。草稿已保留，請依下方結果處理。",
+    routineWriteCommittedUnverified: "尚未驗證儲存成功（作業 {operationId}）。原始碼已提交至資料庫，請依下方結果處理。",
     routineWriteDraftChanged: "已核對原始請求；目前草稿另有修改，請重新儲存。",
     routineSaveSingleDefinition: "儲存例程需要一份完整定義，請檢查目標與原始碼。",
     routineWriteAcknowledged: "DDL 已送出；以下是目標物件的讀回結果。",

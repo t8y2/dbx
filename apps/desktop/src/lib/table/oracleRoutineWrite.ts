@@ -82,6 +82,9 @@ export function oracleRoutineWriteWasCommitted(error: unknown): boolean {
 export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation): void {
   if (oracleRoutineOperationVerified(operation)) return;
   const pending = operation.lifecycle === "running" || operation.lifecycle === "unproven";
+  // A committed write leaves the tab clean, so "the draft is kept" would describe
+  // the opposite of what the editor now shows.
+  const headlineKey = pending ? "objects.routineWritePending" : operation.dispatched && operation.acknowledged ? "objects.routineWriteCommittedUnverified" : "objects.routineWriteUnverified";
   const stateKey = operation.readback?.state === "invalid" ? "objects.routineReadbackInvalid" : operation.readback?.state === "missing" ? "objects.routineReadbackMissing" : operation.readback?.state === "definition-mismatch" ? "objects.routineReadbackMismatch" : null;
   const companion = operation.readback?.packageCompanion;
   const details = [
@@ -96,7 +99,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation):
   ]
     .filter(Boolean)
     .join("\n");
-  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(pending ? "objects.routineWritePending" : "objects.routineWriteUnverified", { operationId: operation.operationId })}${details ? `\n${details}` : ""}`);
+  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`);
 }
 
 /** Prepare BEFORE production confirmation, execute the exact approved draft

@@ -7477,6 +7477,7 @@ export default withEnglishFallback({
     },
     routineWritePending: "原请求尚未确认结束（操作 {operationId}）。草稿已保留；再次保存只核对原请求，不重发。",
     routineWriteUnverified: "尚未验证保存成功（操作 {operationId}）。草稿已保留，请根据下方结果处理。",
+    routineWriteCommittedUnverified: "尚未验证保存成功（操作 {operationId}）。源码已提交到数据库，请根据下方结果处理。",
     routineWriteDraftChanged: "原请求已核对；当前草稿另有修改，请重新保存。",
     routineSaveSingleDefinition: "保存例程需要一条完整定义，请检查目标和源码。",
     routineWriteAcknowledged: "DDL 已提交；以下为目标对象的读回结果。",

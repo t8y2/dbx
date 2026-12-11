@@ -129,7 +129,7 @@ describe("App object source tab Save handler", () => {
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
   });
 
-  it.each(["FUNCTION", "PACKAGE", "PACKAGE_BODY"] as const)("INVALID %s readback retains the actual dirty tab and compiler location", async (kind) => {
+  it.each(["FUNCTION", "PACKAGE", "PACKAGE_BODY"] as const)("INVALID %s readback commits the draft and keeps compiler locations", async (kind) => {
     const draft = openDraft(`InvalidReadback${kind}`, kind);
     vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
       const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
@@ -143,7 +143,9 @@ describe("App object source tab Save handler", () => {
     safety.confirm();
     await expect(pending).resolves.toBe(false);
     expect(draft.tab.sql).toBe(draft.sql);
-    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    // Oracle committed the DDL before reporting the errors, so the editor now holds
+    // exactly what the database holds and is no longer an unsaved draft.
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(false);
     expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
     // The DDL ran, so the operator is told the source was committed — not that the

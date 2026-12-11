@@ -605,9 +605,6 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                             indexName,
                             name -> new IndexBuilder(name, indexType, isUnique, isPrimary, filter)
                         );
-                        if (builder.filter == null && filter != null) {
-                            builder.filter = filter;
-                        }
                         String columnText = rs.getString("column_text");
                         if (rs.getObject("nkeyatts") != null && rs.getObject("key_position") != null
                             && rs.getInt("key_position") > rs.getInt("nkeyatts")) {
@@ -648,7 +645,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         private final String indexType;
         private final boolean isUnique;
         private final boolean isPrimary;
-        private String filter;
+        private final String filter;
         private final List<String> columns = new ArrayList<>();
         private final List<String> includedColumns = new ArrayList<>();
         private final List<Boolean> keyIsExpression = new ArrayList<>();

@@ -4218,6 +4218,9 @@ export default withEnglishFallback({
     executeProcedure: "Proseduru icra et",
     compileObject: "Kompilyasiya et",
     compileObjectSuccess: '"{name}" uğurla kompilyasiya edildi',
+    recompileObject: "Yenidən kompilyasiya et",
+    recompileObjectFailedTitle: "Kompilyasiya alınmadı",
+    recompileObjectFailedMessage: '"{name}" kompilyasiya edilə bilmədi:\n{message}',
     confirmExecuteProcedureTitle: "Proseduru icra et",
     confirmExecuteProcedureMessage: '"{name}" proseduru icra edilsin? Əvvəlcə parametr dəyərlərini doldura və ya dəyişdirə bilərsiniz.',
     loadingProcedureParameters: "Parametrlər yüklənir...",
@@ -5063,6 +5066,8 @@ export default withEnglishFallback({
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
     sourceSaveFailed: "Mənbəni yadda saxlamaq mümkün olmadı: {message}",
+    sourceSaveCommitted: "Mənbə təsdiqləndi, lakin hədəf obyekt yoxlanılmadı: {message}",
+    routineWriteCommittedUnverified: "Yadda saxlamağın uğurlu olduğu hələ təsdiqlənməyib (əməliyyat {operationId}). Mənbə verilənlər bazasına yazıldı; aşağıdakı nəticəyə uyğun hərəkət edin.",
     postgresViewColumnChangeHint:
       "PostgreSQL mövcud görünüş sütunlarını silmək, sıralarını, adlarını və ya növlərini dəyişmək üçün CREATE OR REPLACE VIEW əmrindən istifadə edə bilmir. Mövcud sütunların sayını, sırasını, adlarını və növlərini dəyişməz saxlayın; yeni sütunlar yalnız sona əlavə edilə bilər. Sütunun adını dəyişmək üçün ALTER VIEW ... RENAME COLUMN əmrindən istifadə edin. Sütunu silmək üçün asılılıqları nəzərdən keçirin və görünüşü əl ilə yenidən yaradın.",
     sourceReadOnly: "Bu mənbə yalnız oxuma üçündür və redaktə edilə bilməz.",

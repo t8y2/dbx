@@ -4192,6 +4192,9 @@ export default withEnglishFallback({
     executeProcedure: "Yordamı Çalıştır",
     compileObject: "Derle",
     compileObjectSuccess: '"{name}" başarıyla derlendi',
+    recompileObject: "Yeniden derle",
+    recompileObjectFailedTitle: "Derleme başarısız",
+    recompileObjectFailedMessage: '"{name}" derlenemedi:\n{message}',
     confirmExecuteProcedureTitle: "Yordamı Çalıştır",
     confirmExecuteProcedureMessage: '"{name}" yordamı çalıştırılsın mı? Önce parametre değerlerini doldurabilir veya değiştirebilirsiniz.',
     loadingProcedureParameters: "Parametreler yükleniyor...",
@@ -4968,6 +4971,8 @@ export default withEnglishFallback({
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
     sourceSaveFailed: "Kaynak kaydedilemedi: {message}",
+    sourceSaveCommitted: "Kaynak işlendi, ancak hedef nesne doğrulanamadı: {message}",
+    routineWriteCommittedUnverified: "Kaydetmenin başarılı olduğu henüz doğrulanmadı (işlem {operationId}). Kaynak veritabanına işlendi; aşağıdaki sonuca göre ilerleyin.",
     postgresViewColumnChangeHint:
       "PostgreSQL, mevcut görünüm sütunlarını kaldırmak, yeniden sıralamak, yeniden adlandırmak veya türünü değiştirmek için CREATE OR REPLACE VIEW kullanamaz. Mevcut sütun sayısını, sırasını, adlarını ve türlerini değiştirmeyin; yeni sütunlar yalnızca sona eklenebilir. Bir sütunu yeniden adlandırmak için ALTER VIEW ... RENAME COLUMN kullanın. Sütun kaldırmak için bağımlılıkları inceleyip görünümü elle yeniden oluşturun.",
     sourceReadOnly: "Bu kaynak salt okunurdur ve düzenlenemez.",

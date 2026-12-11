@@ -4599,6 +4599,9 @@ export default withEnglishFallback({
     executeProcedure: "Wykonaj procedurę",
     compileObject: "Kompiluj",
     compileObjectSuccess: "Pomyślnie skompilowano „{name}”",
+    recompileObject: "Skompiluj ponownie",
+    recompileObjectFailedTitle: "Kompilacja nie powiodła się",
+    recompileObjectFailedMessage: "Kompilacja „{name}” nie powiodła się:\n{message}",
     compileObjectFailedTitle: "Kompilacja widoku nie powiodła się",
     compileObjectFailedMessage: "Kompilacja widoku „{name}” nie powiodła się:\n{message}",
     confirmExecuteProcedureTitle: "Wykonaj procedurę",
@@ -5688,6 +5691,8 @@ export default withEnglishFallback({
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",
+    sourceSaveCommitted: "Źródło zostało zatwierdzone, ale obiektu docelowego nie zweryfikowano: {message}",
+    routineWriteCommittedUnverified: "Zapis nie został jeszcze zweryfikowany (operacja {operationId}). Źródło zatwierdzono w bazie danych; postępuj zgodnie z poniższym wynikiem.",
     refreshDiscardConfirm: "Odświeżenie spowoduje odrzucenie niezapisanych zmian w kodzie źródłowym. Kontynuować?",
     postgresViewColumnChangeHint:
       "PostgreSQL cannot use CREATE OR REPLACE VIEW to remove, reorder, rename, or change the type of existing view columns. Keep existing column count, order, names, and types unchanged; new columns can only be appended. Use ALTER VIEW ... RENAME COLUMN to rename a column. To remove a column, review dependencies and recreate the view manually.",

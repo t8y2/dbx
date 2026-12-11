@@ -4552,6 +4552,9 @@ export default withEnglishFallback({
     executeProcedure: "Eksekusi Prosedur",
     compileObject: "Kompilasi",
     compileObjectSuccess: '"{name}" berhasil dikompilasi',
+    recompileObject: "Kompilasi ulang",
+    recompileObjectFailedTitle: "Kompilasi gagal",
+    recompileObjectFailedMessage: 'Kompilasi "{name}" gagal:\n{message}',
     compileObjectFailedTitle: "Kompilasi tampilan gagal",
     compileObjectFailedMessage: 'Kompilasi tampilan "{name}" gagal:\n{message}',
     confirmExecuteProcedureTitle: "Eksekusi Prosedur",
@@ -5670,6 +5673,8 @@ export default withEnglishFallback({
     cancelEdit: "Batal",
     sourceSaved: "Sumber disimpan",
     sourceSaveFailed: "Gagal menyimpan sumber: {message}",
+    sourceSaveCommitted: "Sumber telah di-commit, tetapi objek target tidak lolos verifikasi: {message}",
+    routineWriteCommittedUnverified: "Penyimpanan belum terverifikasi berhasil (operasi {operationId}). Sumber sudah di-commit ke database; tangani sesuai hasil di bawah.",
     refreshDiscardConfirm: "Menyegarkan akan membuang perubahan sumber yang belum disimpan. Lanjutkan?",
     postgresViewColumnChangeHint:
       "PostgreSQL tidak dapat menggunakan CREATE OR REPLACE VIEW untuk menghapus, mengubah urutan, mengganti nama, atau mengubah tipe kolom tampilan yang sudah ada. Pertahankan jumlah, urutan, nama, dan tipe kolom yang sudah ada tanpa perubahan; kolom baru hanya dapat ditambahkan di akhir. Gunakan ALTER VIEW ... RENAME COLUMN untuk mengganti nama kolom. Untuk menghapus kolom, tinjau dependensinya dan buat ulang tampilan secara manual.",

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { applyColumnFormatter, buildColumnFormatterKey, getSupportedTimeZoneOptions, resolveColumnFormatter, normalizeColumnFormatter, type ColumnFormatterConfig } from "../../apps/desktop/src/lib/dataGrid/columnFormatter.ts";
+import { applyColumnFormatter, buildColumnFormatterKey, DataGridDateTimePatterns, DateTimePatterns, formatTemporalRowsForExport, getSupportedTimeZoneOptions, resolveColumnFormatter, normalizeColumnFormatter, type ColumnFormatterConfig } from "../../apps/desktop/src/lib/dataGrid/columnFormatter.ts";
 import timezone from "dayjs/plugin/timezone";
 import utc from "dayjs/plugin/utc";
 import dayjs from "dayjs";
@@ -98,6 +98,27 @@ test("preserves temporal nulls and literal NULL text when formatting exports", a
 
 test("formats Oracle timestamp fractional precision in the data grid", () => {
   assert.equal(applyColumnFormatter("2024-02-25 13:02:15.123456", { kind: "datetime", unit: "auto", pattern: "YYYY/MM/DD HH:mm:ss.SSS", timezone: undefined }), "2024/02/25 13:02:15.123");
+});
+
+test("offers and applies DD/MM/YYYY display formats", () => {
+  assert.ok(DateTimePatterns.includes("DD/MM/YYYY"));
+  assert.ok(DateTimePatterns.includes("DD/MM/YYYY HH:mm:ss"));
+  assert.ok(DataGridDateTimePatterns.includes("DD/MM/YYYY"));
+  assert.ok(DataGridDateTimePatterns.includes("DD/MM/YYYY HH:mm:ss"));
+
+  assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY", timezone: undefined }), "25/02/2024");
+  assert.equal(
+    applyColumnFormatter("2024-02-25 13:02:15", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY HH:mm:ss", timezone: undefined }),
+    "25/02/2024 13:02:15",
+  );
+  assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "", timezone: undefined }), "2024-02-25 00:00:00");
+});
+
+test("formats temporal export values with DD/MM/YYYY patterns", () => {
+  assert.deepEqual(
+    formatTemporalRowsForExport([["2024-02-25 13:02:15"]], ["TIMESTAMP"], "DD/MM/YYYY HH:mm:ss"),
+    [["25/02/2024 13:02:15"]],
+  );
 });
 
 test("formats only strict Mongo shell date wrappers", () => {

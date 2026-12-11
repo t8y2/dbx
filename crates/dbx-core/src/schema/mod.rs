@@ -16099,8 +16099,8 @@ mod object_source_tests {
         assert!(modern.contains("JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid"));
         assert!(modern.contains("'    as ' || pg_catalog.format_type(s.seqtypid, NULL)"));
 
-        // PostgreSQL 9.6 has neither the pg_sequence catalog view nor the
-        // CREATE SEQUENCE ... AS syntax (#11161).
+        // PostgreSQL 9.0–9.6 have neither pg_sequence nor CREATE SEQUENCE ... AS
+        // (#11161), and PostgreSQL 9.0 also predates concat_ws() (#16819).
         let legacy = postgres_object_source_sql_inner(
             "public",
             "order_id_seq",
@@ -16113,9 +16113,12 @@ mod object_source_tests {
         );
         assert!(!legacy.contains("pg_sequence"));
         assert!(!legacy.contains("seqtypid"));
+        assert!(!legacy.contains("concat_ws("), "PostgreSQL 9.0 has no concat_ws(): {legacy}");
+        assert!(!legacy.contains("concat("), "PostgreSQL 9.0 has no concat(): {legacy}");
         assert!(legacy.contains("'create sequence ' || quote_ident(c.relname) || ';'"));
         assert!(legacy.contains("pg_get_userbyid(c.relowner)"));
         assert!(legacy.contains("owned by ' || quote_ident(owned.relname)"));
+        assert!(legacy.contains("ELSE '' END"), "{legacy}");
     }
 
     #[test]

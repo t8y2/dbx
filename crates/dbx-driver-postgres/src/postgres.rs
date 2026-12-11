@@ -17167,6 +17167,81 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} missing from {objects:?}"));
             assert_eq!(object.object_type, object_type, "{name}");
         }
+        let legacy_mood = objects.iter().find(|object| object.name == "legacy_mood").expect("legacy_mood present");
+        assert_eq!(legacy_mood.custom_type_kind.as_deref(), Some("enum"));
+        assert_eq!(legacy_mood.has_members, Some(true));
+        let indexes = list_indexes(&pool, "public", "legacy_objects").await.expect("list_indexes on PG 9.4");
+        assert!(indexes.iter().any(|index| index.is_primary && index.columns == ["id"]), "{indexes:?}");
+    }
+
+    /// Verifies the concat-free custom-type `CASE` expression and catalog OID
+    /// lookup queries against a live PostgreSQL server across custom type kinds,
+    /// quoted schema names, and empty-schema `search_path` lookups (#16819).
+    #[tokio::test]
+    async fn concat_free_object_and_relation_metadata_queries_work_against_real_postgres() {
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
+        let client = checkout_postgres_client(&pool, None, Duration::from_secs(5)).await.expect("checkout client");
+        client
+            .batch_execute(
+                r#"CREATE TYPE public.demo_enum AS ENUM ('a', 'b');
+                   CREATE TYPE public.demo_empty_enum AS ENUM ();
+                   CREATE TYPE public.demo_comp AS (k int, v text);
+                   CREATE TYPE public.demo_empty_comp AS ();
+                   CREATE DOMAIN public.demo_domain AS text CHECK (length(VALUE) > 0);
+                   CREATE SCHEMA "App.Meta";
+                   CREATE TABLE "App.Meta"."Order.Items" (id serial PRIMARY KEY, note text);
+                   CREATE INDEX idx_order_items_note ON "App.Meta"."Order.Items" (note);"#,
+            )
+            .await
+            .expect("create metadata fixtures");
+
+        let objects = list_objects(&pool, "public", true, true, true).await.expect("list_objects public");
+        for (name, kind, has_members) in [
+            ("demo_enum", "enum", true),
+            ("demo_empty_enum", "enum", false),
+            ("demo_comp", "composite", true),
+            ("demo_empty_comp", "composite", false),
+            ("demo_domain", "domain", false),
+        ] {
+            let entry = objects
+                .iter()
+                .find(|object| object.object_type == "TYPE" && object.name == name)
+                .unwrap_or_else(|| panic!("type {name} missing from {objects:?}"));
+            assert_eq!(entry.custom_type_kind.as_deref(), Some(kind), "{name}");
+            assert_eq!(entry.has_members, Some(has_members), "{name}");
+        }
+
+        // Explicit schema containing a dot exercises the catalog OID lookup without quote_ident/concat.
+        let columns = get_columns_with_sql(&client, POSTGRES_COLUMNS_SQL, "App.Meta", "Order.Items")
+            .await
+            .expect("primary columns for dotted schema/table");
+        assert_eq!(columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["id", "note"]);
+        let compat_columns = get_columns_with_sql(&client, POSTGRES_COLUMNS_COMPAT_SQL, "App.Meta", "Order.Items")
+            .await
+            .expect("compat columns for dotted schema/table");
+        assert_eq!(compat_columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["id", "note"]);
+
+        for sql in [POSTGRES_INDEXES_SQL, POSTGRES_INDEXES_COMPAT_SQL] {
+            let indexes = list_indexes_with_sql(&client, sql, "App.Meta", "Order.Items")
+                .await
+                .expect("indexes for dotted schema/table");
+            assert!(indexes.iter().any(|index| index.is_primary && index.columns == ["id"]), "{indexes:?}");
+            assert!(indexes.iter().any(|index| index.name == "idx_order_items_note"), "{indexes:?}");
+        }
+
+        // Empty schema resolves through search_path via pg_catalog.pg_table_is_visible.
+        client.batch_execute(r#"SET search_path TO "App.Meta", public"#).await.expect("set search_path");
+        let visible_columns = get_columns_with_sql(&client, POSTGRES_COLUMNS_SQL, "", "Order.Items")
+            .await
+            .expect("columns via search_path");
+        assert_eq!(visible_columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["id", "note"]);
+        let visible_indexes = list_indexes_with_sql(&client, POSTGRES_INDEXES_COMPAT_SQL, "", "Order.Items")
+            .await
+            .expect("compat indexes via search_path");
+        assert!(visible_indexes.iter().any(|index| index.name == "idx_order_items_note"), "{visible_indexes:?}");
     }
 
     /// The timestamp branch relies on an implicit lateral function call; this
@@ -18343,6 +18418,77 @@ mod tests {
         assert!(sql.contains("'c:1'::pg_catalog.text"), "{sql}");
         assert!(sql.contains("'e:0'::pg_catalog.text"), "{sql}");
         assert!(sql.contains("END AS signature"), "{sql}");
+    }
+
+    /// PostgreSQL 9.0 predates `concat()` and `concat_ws()` (added in 9.1),
+    /// openGauss B-mode / KingbaseES with `pipes_as_concat` off read `||` as
+    /// logical OR (#15128), KingbaseES SQL Server mode requires `pg_catalog.text`
+    /// (#16104), and GaussDB A-mode / strict 9.4 forks reject non-text `concat`
+    /// arguments (#14875, #15965, #16819). Every custom-type signature literal
+    /// must be emitted directly as `pg_catalog.text` and round-trip through
+    /// `custom_type_list_metadata`.
+    #[test]
+    fn list_objects_sql_custom_types_covers_all_typtypes_without_concat_or_pipes() {
+        let custom_sql = list_object_custom_types_sql();
+        assert!(!custom_sql.contains("||"), "{custom_sql}");
+        assert!(!custom_sql.contains("concat("), "{custom_sql}");
+        assert!(!custom_sql.contains("concat_ws("), "{custom_sql}");
+
+        for (literal, expected_kind, expected_members) in [
+            ("c:1", "composite", true),
+            ("c:0", "composite", false),
+            ("e:1", "enum", true),
+            ("e:0", "enum", false),
+            ("b:0", "base", false),
+            ("d:0", "domain", false),
+            ("r:0", "range", false),
+            ("m:0", "multirange", false),
+        ] {
+            let typed_literal = format!("'{literal}'::pg_catalog.text");
+            assert!(custom_sql.contains(&typed_literal), "missing {typed_literal} in {custom_sql}");
+            assert_eq!(
+                custom_type_list_metadata(Some(literal)),
+                (Some(expected_kind.to_string()), Some(expected_members)),
+                "round-trip failed for {literal}"
+            );
+        }
+
+        // PG 9.0.4 schema-click shape (no prokind, no prosp, no timestamps,
+        // identity arguments present, relations + routines + custom types).
+        let pg90_sql = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport::default(),
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            false,
+            SignatureText::Qualified,
+        );
+        for forbidden in [
+            "concat(",
+            "concat_ws(",
+            "||",
+            "pg_stat_file",
+            "current_setting",
+            "pg_xact_commit_timestamp",
+            "prokind",
+            "prosp",
+            "LATERAL",
+            "WITH ORDINALITY",
+        ] {
+            assert!(!pg90_sql.contains(forbidden), "PG 9.0 schema query must not contain `{forbidden}`: {pg90_sql}");
+        }
+        assert!(pg90_sql.contains("NOT p.proisagg AND NOT p.proiswindow"), "{pg90_sql}");
+        assert!(pg90_sql.contains("NULL::pg_catalog.text AS signature"), "{pg90_sql}");
+        assert!(pg90_sql.contains("CASE t.typtype"), "{pg90_sql}");
+
+        // openGauss variant (package members excluded) stays concat-free and pipe-free too.
+        let opengauss_sql = list_objects_sql(false, true, true, true, true, true, true, true);
+        assert!(!opengauss_sql.contains("concat("), "{opengauss_sql}");
+        assert!(!opengauss_sql.contains("||"), "{opengauss_sql}");
+        assert!(opengauss_sql.contains("COALESCE(p.propackage, false) = false"), "{opengauss_sql}");
     }
 
     #[test]

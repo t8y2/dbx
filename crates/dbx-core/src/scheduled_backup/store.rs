@@ -20,6 +20,12 @@ pub struct BackupSnapshot {
     pub heartbeat: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DismissedLocalFile {
+    pub modified_ns: i64,
+    pub size_bytes: u64,
+}
+
 fn encode(value: &impl Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
 }
@@ -118,7 +124,8 @@ impl BackupStore {
                 CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,schedule_id TEXT,state TEXT NOT NULL,payload TEXT NOT NULL,job TEXT,created_at TEXT NOT NULL,cancel INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS runs_pending ON runs(state,created_at);
-                CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);").map_err(sql_error)?;
+                CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS dismissed_local_backups(file_path TEXT PRIMARY KEY,modified_ns INTEGER NOT NULL,size_bytes INTEGER NOT NULL);").map_err(sql_error)?;
             action(&mut conn)
         }).await.map_err(|e| e.to_string())?
     }
@@ -466,6 +473,53 @@ impl BackupStore {
             )
             .map_err(sql_error)?;
             Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn dismissed_local_backups(
+        &self,
+    ) -> Result<std::collections::HashMap<String, DismissedLocalFile>, String> {
+        self.access(|conn| {
+            let mut statement = conn
+                .prepare("SELECT file_path, modified_ns, size_bytes FROM dismissed_local_backups")
+                .map_err(sql_error)?;
+            let rows = statement
+                .query_map([], |row| {
+                    let path: String = row.get(0)?;
+                    let modified_ns: i64 = row.get(1)?;
+                    let size_bytes: i64 = row.get(2)?;
+                    Ok((path, DismissedLocalFile { modified_ns, size_bytes: size_bytes.max(0) as u64 }))
+                })
+                .map_err(sql_error)?;
+            rows.collect::<Result<_, _>>().map_err(sql_error)
+        })
+        .await
+    }
+
+    pub(crate) async fn dismiss_local_backups(&self, entries: Vec<(String, DismissedLocalFile)>) -> Result<(), String> {
+        self.access(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
+            for (file_path, signature) in entries {
+                let size_bytes = signature.size_bytes.min(i64::MAX as u64) as i64;
+                tx.execute(
+                    "INSERT INTO dismissed_local_backups(file_path, modified_ns, size_bytes) VALUES(?,?,?) ON CONFLICT(file_path) DO UPDATE SET modified_ns=excluded.modified_ns, size_bytes=excluded.size_bytes",
+                    params![file_path, signature.modified_ns, size_bytes],
+                )
+                .map_err(sql_error)?;
+            }
+            tx.commit().map_err(sql_error)
+        })
+        .await
+    }
+
+    pub(crate) async fn clear_dismissed_local_backups(&self, file_paths: Vec<String>) -> Result<(), String> {
+        self.access(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
+            for file_path in file_paths {
+                tx.execute("DELETE FROM dismissed_local_backups WHERE file_path=?", [file_path]).map_err(sql_error)?;
+            }
+            tx.commit().map_err(sql_error)
         })
         .await
     }

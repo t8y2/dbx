@@ -5404,7 +5404,7 @@ fn is_numeric_type(data_type: &str) -> bool {
 // which strongly typed engines reject (INT64 = STRING has no matching operator).
 // `interval` and similar names stay excluded because they are not `int`+digits.
 fn is_sized_numeric_token(token: &str) -> bool {
-    for prefix in ["int", "uint", "float", "bfloat", "decimal"] {
+    for prefix in ["int", "uint", "float", "bfloat"] {
         if let Some(width) = token.strip_prefix(prefix) {
             if !width.is_empty() && width.bytes().all(|b| b.is_ascii_digit()) {
                 return true;
@@ -15727,7 +15727,7 @@ mod tests {
             Some("`code` IS NULL")
         );
 
-        // Float64, Decimal32, containers containing Float32, and non-ClickHouse engines stay unwrapped.
+        // Float64 and containers holding Float32 stay unwrapped, as do non-ClickHouse engines.
         assert_eq!(
             build(
                 DatabaseType::ClickHouse,
@@ -15740,6 +15740,9 @@ mod tests {
             .as_deref(),
             Some("`code` = 0.000001")
         );
+        // `Decimal32(6)` is not a sized numeric token, so its literal stays a quoted
+        // string constant: ClickHouse converts that exactly to the column scale instead
+        // of typing a bare literal as Float64.
         assert_eq!(
             build(
                 DatabaseType::ClickHouse,
@@ -15750,7 +15753,7 @@ mod tests {
                 None,
             )
             .as_deref(),
-            Some("`code` = 0.000001")
+            Some("`code` = '0.000001'")
         );
         assert_eq!(
             build(

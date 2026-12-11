@@ -23,8 +23,8 @@ describe("data grid filter candidate value serialization", () => {
     expect(parseFilterValues(`'${value}', '${value}1'`, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toEqual([value, `${value}1`]);
   });
 
-  it("preserves exact numeric spelling for ClickHouse Float32, BFloat16, and sized Decimal columns (#16744)", () => {
-    for (const dataType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "BFloat16", "Nullable(BFloat16)", "Decimal32(6)", "Decimal64(6)"]) {
+  it("preserves exact numeric spelling for ClickHouse Float32 and BFloat16 columns (#16744)", () => {
+    for (const dataType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "BFloat16", "Nullable(BFloat16)"]) {
       expect(parseFilterValue("0.000001", { data_type: dataType }, "clickhouse"), dataType).toBe("0.000001");
       expect(parseFilterValues("0.000001, 0.2", { data_type: dataType }, "clickhouse"), dataType).toEqual(["0.000001", "0.2"]);
     }

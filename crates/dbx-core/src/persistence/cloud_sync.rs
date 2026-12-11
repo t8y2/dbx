@@ -2614,9 +2614,17 @@ fn is_sensitive_parameter_key(key: &str) -> bool {
         || normalized.contains("clientsecret")
 }
 
+/// Driver property names follow each vendor's own convention, so mirror the editor's
+/// secret mask (`parameterIsSecret`) rather than the narrower URL-parameter list.
+fn is_sensitive_driver_property_key(key: &str) -> bool {
+    let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
+    is_sensitive_parameter_key(key)
+        || ["passwd", "pwd", "credential", "pvtkey", "accesskey"].iter().any(|needle| normalized.contains(*needle))
+}
+
 fn scrub_jdbc_driver_properties(properties: &mut std::collections::BTreeMap<String, String>) {
     for (key, value) in properties.iter_mut() {
-        if is_sensitive_parameter_key(key) {
+        if is_sensitive_driver_property_key(key) {
             value.clear();
         }
     }
@@ -4423,6 +4431,8 @@ mod tests {
         config.connection_secrets.insert("api_token".to_string(), "plugin-secret".to_string());
         config.jdbc_driver_properties.insert("cipherPath".to_string(), "/opt/sm".to_string());
         config.jdbc_driver_properties.insert("keyStorePassword".to_string(), "sm-store-secret".to_string());
+        config.jdbc_driver_properties.insert("keyStorePwd".to_string(), "pwd-secret".to_string());
+        config.jdbc_driver_properties.insert("extraCredentials".to_string(), "credential-secret".to_string());
         let mut collected = Vec::new();
         super::collect_connection_secrets(&mut collected, &config, false).unwrap();
         assert!(collected
@@ -4431,6 +4441,8 @@ mod tests {
         scrub_connection_secrets(&mut config);
         assert_eq!(config.jdbc_driver_properties.get("cipherPath").map(String::as_str), Some("/opt/sm"));
         assert_eq!(config.jdbc_driver_properties.get("keyStorePassword").map(String::as_str), Some(""));
+        assert_eq!(config.jdbc_driver_properties.get("keyStorePwd").map(String::as_str), Some(""));
+        assert_eq!(config.jdbc_driver_properties.get("extraCredentials").map(String::as_str), Some(""));
         assert!(config.password.is_empty());
         match &config.transport_layers[0] {
             TransportLayerConfig::Ssh(ssh) => {

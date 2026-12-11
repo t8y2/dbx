@@ -82,6 +82,9 @@ export function scrubConnectionForPlaintextExport(connection: ConnectionConfig):
   scrubbed.connection_string = preservedOracleTnsConnectionString(connection);
   scrubbed.redis_sentinel_password = "";
   scrubbed.connection_secrets = {};
+  // Driver property names are vendor-defined, so the whole map is credential-bearing
+  // (the backend keeps it out of config_json). Mirror sanitized_connection_config.
+  scrubbed.jdbc_driver_properties = undefined;
   scrubbed.transport_layers = (scrubbed.transport_layers ?? []).map((layer) => {
     const copy = { ...layer } as typeof layer;
     if (copy.type === "ssh") {

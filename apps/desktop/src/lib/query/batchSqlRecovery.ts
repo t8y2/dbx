@@ -37,6 +37,7 @@ export function prepareBatchSqlRecovery(batch: BatchSqlExecution, executionId: s
   for (let index = startStatementIndex; index < resumed.items.length; index += 1) {
     const item = resumed.items[index]!;
     item.status = index === startStatementIndex ? "running" : "pending";
+    item.startedAt = index === startStatementIndex ? Date.now() : undefined;
     item.executionTimeMs = undefined;
     item.affectedRows = undefined;
     item.error = undefined;

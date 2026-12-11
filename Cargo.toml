@@ -43,7 +43,7 @@ postgres-protocol = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git"
 # Temporary compatibility patches for deprecated sha256_password accounts,
 # rustls dangerous-mode connections to legacy certificates, and opt-in
 # CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS (t8y2/mysql_async#7). Remove after upstream support lands.
-mysql_async = { git = "https://github.com/Ezreal-byte/mysql_async.git", rev = "926f6cd94b71e541a863c343915ed804372f4e54" }
+mysql_async = { git = "https://github.com/t8y2/mysql_async.git", rev = "9841c72453e613c0ea5b3bbda703e7ca9a562440" }
 # Preserve readable SQL Server result sets when a row contains an unpaired
 # UTF-16 surrogate, or varchar/text bytes that are invalid in the column's
 # collation (replaced with U+FFFD, no BOM sniffing). Remove after the behavior

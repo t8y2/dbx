@@ -8861,6 +8861,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8888,6 +8892,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {

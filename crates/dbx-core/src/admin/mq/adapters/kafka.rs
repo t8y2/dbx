@@ -690,13 +690,22 @@ impl MessageQueueAdmin for KafkaAdmin {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
-    if let Some(addresses) = extra_str(&cfg.extra, "bootstrapServers") {
+    if let Some(addresses) = configured_bootstrap_servers(cfg) {
         return format!("Kafka bootstrap servers: {addresses}");
     }
-    if let Some(addresses) = extra_str(&cfg.extra, "zookeeperServers") {
+    if let Some(addresses) = configured_zookeeper_servers(cfg) {
         return format!("Kafka ZooKeeper servers: {addresses}");
     }
     "Kafka driver startup".into()
+}
+
+pub(crate) fn primary_endpoint(cfg: &MqAdminConfig) -> Option<(String, u16)> {
+    if let Some(addresses) = configured_bootstrap_servers(cfg) {
+        return split_endpoint_entries(addresses).next().and_then(parse_host_port);
+    }
+    let zookeeper = configured_zookeeper_servers(cfg)?;
+    let ensemble = zookeeper.split_once('/').map_or(zookeeper, |(hosts, _)| hosts);
+    split_endpoint_entries(ensemble).next().and_then(parse_host_port)
 }
 
 fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
@@ -706,7 +715,42 @@ fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
 
 /// Extract Kafka bootstrap servers from MqAdminConfig.extra.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
-    cfg.extra.get("bootstrapServers").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    configured_bootstrap_servers(cfg).unwrap_or("").to_string()
+}
+
+fn configured_bootstrap_servers(cfg: &MqAdminConfig) -> Option<&str> {
+    extra_str(&cfg.extra, "bootstrapServers").or_else(|| extra_str(&cfg.extra, "bootstrap_servers"))
+}
+
+fn configured_zookeeper_servers(cfg: &MqAdminConfig) -> Option<&str> {
+    extra_str(&cfg.extra, "zookeeperServers").or_else(|| extra_str(&cfg.extra, "zookeeper_servers"))
+}
+
+fn split_endpoint_entries(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；')).filter(|entry| !entry.is_empty())
+}
+
+fn unbracket_host(host: &str) -> &str {
+    host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host)
+}
+
+fn parse_host_port(entry: &str) -> Option<(String, u16)> {
+    let address = entry.rsplit_once("://").map_or(entry, |(_, address)| address);
+    let url = reqwest::Url::parse(&format!("kafka://{address}")).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return None;
+    }
+    let host = unbracket_host(url.host_str()?.trim());
+    if host.is_empty() {
+        return None;
+    }
+    let port = url.port().filter(|port| *port > 0)?;
+    Some((host.to_string(), port))
 }
 
 fn extra_str<'a>(extra: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -736,7 +780,7 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
     } else {
         "PLAINTEXT"
     });
-    let zookeeper_connect_string = extra_str(extra, "zookeeperServers").unwrap_or("");
+    let zookeeper_connect_string = configured_zookeeper_servers(cfg).unwrap_or("");
     let properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
     // 仅透传非空路径，空字段保持缺省，避免旧 agent（无 PEM 能力）收到无意义键。

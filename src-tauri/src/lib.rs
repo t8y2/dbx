@@ -21,6 +21,8 @@ mod startup_recovery;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
+mod webview2_location;
+#[cfg(target_os = "windows")]
 mod webview2_preflight;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;
@@ -2789,6 +2791,8 @@ pub fn run() {
             commands::app_settings::update_app_appearance_settings,
             commands::app_settings::set_app_locale,
             commands::app_settings::set_promoted_build,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::get_x11_clipboard_text_limit,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2830,6 +2834,8 @@ pub fn run() {
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
             commands::app_settings::list_detached_tab_handoffs,
+            commands::app_settings::list_workspace_window_names,
+            commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
@@ -2883,6 +2889,7 @@ pub fn run() {
             commands::local_backup::local_backup_import,
             commands::connection::test_connection,
             commands::connection::test_connection_with_info,
+            commands::connection::change_expired_password,
             commands::connection::connection_parameters,
             commands::connection::test_ssh_tunnel,
             commands::salesforce_oauth::salesforce_oauth_browser_authorize,
@@ -3018,6 +3025,8 @@ pub fn run() {
             commands::query::commit_manual_transaction,
             commands::query::rollback_manual_transaction,
             commands::query::analyze_sql_references,
+            commands::query::analyze_sql_syntax,
+            commands::query::analyze_sql_editor,
             commands::query::find_statement_at_cursor,
             commands::query::prepare_query_pagination_execution_plan,
             commands::query::build_sorted_query_sql,
@@ -3406,6 +3415,8 @@ pub fn run() {
             commands::mq_cmd::mq_update_partitions,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_topic_message_counts,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_internal_stats,
             #[cfg(feature = "mq-admin")]

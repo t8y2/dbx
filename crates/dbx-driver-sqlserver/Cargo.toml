@@ -13,6 +13,7 @@ publish = false
 native-attention = []
 
 [dependencies]
+base64 = "0.22"
 dbx-driver-support = { path = "../dbx-driver-support" }
 dbx-sql-core = { path = "../dbx-sql-core" }
 dbx-sql-data = { path = "../dbx-sql-data" }
@@ -20,8 +21,11 @@ dbx-types = { path = "../dbx-types", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 log = "0.4"
+open = "5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
+sha2 = "0.10"
 sqlparser = { version = "0.62.0", features = ["visitor"] }
 tiberius = { version = "0.12.3", default-features = false, features = ["tds73", "chrono", "rust_decimal", "rustls", "sql-browser-tokio", "winauth"] }
 tokio = { version = "1", features = ["full"] }

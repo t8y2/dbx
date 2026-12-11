@@ -10,7 +10,11 @@ export interface SidebarRemoteSearchResult extends SidebarRegexScopeIdentity {
   children: TreeNode[];
 }
 
-const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "doris-catalog", "linked-server-root", "linked-server", "linked-server-catalog", "linked-server-schema"]);
+const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "doris-catalog", "linked-server-schema"]);
+// Linked-server branches proxy remote SQL Server instances whose catalogs and
+// schemas can be slow or unreachable. Never auto-discover them during search;
+// only traverse children already loaded in the tree (matching sidebarGlobalSearchIndex).
+const linkedContainerTypes = new Set<TreeNodeType>(["linked-server-root", "linked-server", "linked-server-catalog"]);
 
 export async function collectSidebarRemoteSearchResults(options: {
   root: TreeNode;
@@ -51,12 +55,13 @@ export async function collectSidebarRemoteSearchResults(options: {
         if (!options.signal.aborted && !published) publish(resultFor(node, children));
         return;
       }
-      if (node.type === "table-vgroup" && node.vgroupKind === "databases") {
+      if ((node.type === "table-vgroup" && node.vgroupKind === "databases") || linkedContainerTypes.has(node.type)) {
         for (const child of node.children ?? []) await visit(child);
         return;
       }
       if (!containerTypes.has(node.type)) return;
       const children = await options.discover(node);
+      if (options.signal.aborted) return;
       for (const child of children) await visit(child);
     } catch (error) {
       if (!options.signal.aborted) options.onError(error);

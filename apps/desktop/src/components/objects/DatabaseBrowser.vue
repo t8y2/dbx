@@ -13,6 +13,8 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import { openSidebarDangerDialog } from "@/lib/sidebar/sidebarDangerDialog";
 import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";
 import { canClearDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
+import DatabaseDdlDialog from "@/components/objects/DatabaseDdlDialog.vue";
 import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDialect";
 import { objectBrowserTargetForNamespaceRow } from "@/lib/database/objectBrowserTarget";
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
@@ -35,6 +37,7 @@ import type { ConnectionConfig, TreeNode } from "@/types/database";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { editableDatabasePropertyGroups } from "@/lib/database/databasePropertyEditing";
@@ -263,6 +266,12 @@ function setGridScroller(instance: unknown) {
   gridScrollerRef.value = recycleScrollerElement(instance);
 }
 
+function onDatabaseRowMousedown(event: MouseEvent) {
+  // The row is focusable, so macOS WebKit moves focus to it when a trigger is
+  // pressed; Reka then dismisses the picker as a focus-outside (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
+}
+
 function openDatabase(database: string) {
   const target = objectBrowserTargetForNamespaceRow(props.connection, database);
   const tabId = queryStore.openObjectBrowser(props.connection.id, target.database, target.schema);
@@ -305,16 +314,16 @@ function databaseContextMenuItems(row: DatabaseRow): ContextMenuItem[] {
     [
       ...(usesLightweightMysqlBrowser(props.connection) ? [capacityItem] : []),
       { sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: () => openDatabase(row.name), icon: Database },
-      {
-        sidebarActionId: "contextMenu.viewDdl",
-        label: t("contextMenu.viewDdl"),
-        action: () => {
-          const dbType = props.connection.db_type;
-          const sql = dbType === "mysql" ? `SHOW CREATE DATABASE \`${row.name.replaceAll("`", "``")}\`;` : `-- ${row.name}\n-- Database DDL is not available for this driver.`;
-          queryStore.createTab(props.connection.id, target.database, `${row.name} - ${t("contextMenu.viewDdl")}`, "query", target.schema, sql, undefined, { forceNew: true });
-        },
-        icon: Copy,
-      },
+      ...(supportsShowCreateDatabase(props.connection)
+        ? [
+            {
+              sidebarActionId: "contextMenu.viewDdl",
+              label: t("contextMenu.viewDdl"),
+              action: () => openDatabaseDdl({ database: target.database, schema: target.schema }),
+              icon: Copy,
+            },
+          ]
+        : []),
       {
         sidebarActionId: "contextMenu.newQuery",
         label: t("contextMenu.newQuery"),
@@ -353,6 +362,22 @@ function removeUnsupportedDatabaseItems(items: ContextMenuItem[]): ContextMenuIt
 
 function openDatabaseFromSidebar(node: TreeNode) {
   if (node.database) openDatabase(node.database);
+}
+
+const databaseDdlTarget = ref<{ database: string; catalog?: string; schema?: string } | null>(null);
+const databaseDdlOpen = ref(false);
+
+function openDatabaseDdl(target: { database: string; catalog?: string; schema?: string }) {
+  databaseDdlTarget.value = target;
+  databaseDdlOpen.value = true;
+}
+
+watch(databaseDdlOpen, (open) => {
+  if (!open) databaseDdlTarget.value = null;
+});
+
+function openSidebarDatabaseDdl(node: TreeNode) {
+  if (node.database) openDatabaseDdl({ database: node.database, catalog: node.catalog, schema: node.schema });
 }
 
 function openSidebarTableStructure(node: TreeNode) {
@@ -966,7 +991,7 @@ defineExpose({ focusSearch, refresh });
     <div v-else-if="error" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">{{ t("databaseBrowser.loadFailed", { message: error }) }}</div>
     <div v-else-if="visibleRows.length === 0" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">{{ t("databaseBrowser.empty") }}</div>
     <div v-else class="flex min-h-0 min-w-0 flex-1">
-      <div v-if="isListView" ref="listOuterRef" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
+      <div v-if="isListView" ref="listOuterRef" class="dbx-workspace-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden" @scroll.passive="onListHorizontalScroll">
         <div class="relative grid h-7 shrink-0 items-center gap-3 border-b bg-muted/40 px-3 text-xs font-medium text-muted-foreground" :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }">
           <div v-for="key in visibleColumns" :key="key" class="relative flex min-w-0 items-center">
             <button class="flex min-w-0 items-center gap-1 truncate pr-4 text-left" type="button" @click="toggleSort(key)">
@@ -1000,7 +1025,7 @@ defineExpose({ focusSearch, refresh });
         </div>
         <RecycleScroller
           :ref="setListScroller"
-          class="database-browser-scroller min-h-0 flex-1"
+          class="database-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
           data-database-browser-scroller="list"
           :style="{ '--dbx-database-grid-min-width': `${gridMinWidth}px` }"
           :items="visibleRows"
@@ -1015,6 +1040,7 @@ defineExpose({ focusSearch, refresh });
               tabindex="0"
               class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
               :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
+              @mousedown="onDatabaseRowMousedown"
               @dblclick="openDatabase(row.name)"
               @keydown.enter.prevent="openDatabase(row.name)"
             >
@@ -1085,7 +1111,7 @@ defineExpose({ focusSearch, refresh });
         </RecycleScroller>
       </div>
       <div v-else ref="gridContainerRef" class="min-h-0 flex-1" :class="isCompactView ? 'p-1' : 'p-3'">
-        <RecycleScroller :ref="setGridScroller" class="h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
+        <RecycleScroller :ref="setGridScroller" class="dbx-workspace-scrollbar h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
           <template #default="{ item: gridRow }">
             <div class="grid items-stretch" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${gridGap}px`, height: `${gridRowHeight - gridGap}px` }">
               <div
@@ -1141,9 +1167,11 @@ defineExpose({ focusSearch, refresh });
       @open-danger-dialog="openSidebarDangerDialog"
       @open-data="openDatabaseFromSidebar"
       @open-ddl="openDatabaseFromSidebar"
+      @open-database-ddl="openSidebarDatabaseDdl"
       @peek-structure="openSidebarTableStructure"
       @open-dialog-controller="sidebarDialogController = $event"
     />
+    <DatabaseDdlDialog v-if="databaseDdlTarget" v-model:open="databaseDdlOpen" :connection-id="connection.id" :database="databaseDdlTarget.database" :catalog="databaseDdlTarget.catalog" :schema="databaseDdlTarget.schema" />
     <SidebarTreeItemDialogs v-if="sidebarDialogController" :controller="sidebarDialogController" @closed="sidebarDialogController = null" />
     <TableStructurePeekDialog
       v-if="tableStructureTarget"

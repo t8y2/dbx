@@ -1,6 +1,7 @@
 import type { DialectOptions } from "sql-formatter/dist/esm/dialect.js";
 import { createRenderers, loadEngine, type SqlFormatterEngine, type SqlFormatterParamValues } from "./internals";
 import { printSqlLayout, type SqlLayoutOptions } from "./printer";
+import { formatTabularRightFirstKeywordStatements } from "./tabularFirstKeyword";
 
 export type { SqlLayoutOptions } from "./printer";
 
@@ -81,6 +82,26 @@ export async function formatSqlLayout(request: SqlLayoutRequest): Promise<string
   } catch {
     // Parse failures are the formatter's normal "not supported yet" signal; the
     // caller degrades to sql-formatter's own output or to the original text.
+    return null;
+  }
+}
+
+/**
+ * Formats `sql` using tabular-right alignment anchored to each statement or
+ * subquery's first keyword width (matching PL/SQL Developer's Oracle beautifier).
+ *
+ * Returns `null` when sql-formatter's internals are unavailable or the input
+ * cannot be parsed, so callers can fall back cleanly.
+ */
+export async function formatSqlTabularRightFirstKeyword(request: SqlLayoutRequest): Promise<string | null> {
+  const engine = await loadEngine();
+  if (!engine) return null;
+
+  const dialect = dialectFor(engine, request);
+  try {
+    const statements = engine.parse(request.sql, dialect, (request.cfg.paramTypes as Record<string, unknown>) ?? {});
+    return formatTabularRightFirstKeywordStatements(engine, dialect, request.cfg, statements);
+  } catch {
     return null;
   }
 }

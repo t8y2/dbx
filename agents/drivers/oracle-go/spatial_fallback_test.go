@@ -16,6 +16,10 @@ ORA-06508: PL/SQL: could not find program unit being called: "MDSYS.SDO_GEOMETRY
 ORA-06512: at "MDSYS.SDO_UTIL", line 318
  error occur at position: 839`)
 
+var spatialInheritPrivilegesErr = errors.New(`ORA-06598: insufficient INHERIT PRIVILEGES privilege
+ORA-06512: at "MDSYS.SDO_UTIL", line 1
+ error occur at position: 277`)
+
 const sdoGeometryPlaceholderProjection = `SELECT "ID", CASE WHEN "GEOM" IS NULL THEN NULL ELSE '<SDO_GEOMETRY>' END AS "GEOM" FROM "T_GEOM"`
 
 func TestIsOracleSpatialUnavailable(t *testing.T) {
@@ -28,6 +32,10 @@ func TestIsOracleSpatialUnavailable(t *testing.T) {
 		{name: "ORA-06508 alone", err: errors.New(`ORA-06508: PL/SQL: could not find program unit being called: "MDSYS.SDO_UTIL"`), want: true},
 		{name: "lowercase", err: errors.New(`ora-04067: not executed, package body "mdsys.sdo_util" does not exist`), want: true},
 		{name: "wrapped", err: fmt.Errorf("query failed: %w", spatialUnavailableErr), want: true},
+		{name: "SDO_UTIL cannot inherit privileges", err: spatialInheritPrivilegesErr, want: true},
+		{name: "ORA-06598 outside SDO_UTIL", err: errors.New(`ORA-06598: insufficient INHERIT PRIVILEGES privilege
+ORA-06512: at "APP.PKG", line 1`), want: false},
+		{name: "ORA-06598 without a stack", err: errors.New("ORA-06598: insufficient INHERIT PRIVILEGES privilege"), want: false},
 		{name: "ORA-04067 outside MDSYS", err: errors.New(`ORA-04067: not executed, package body "APP.PKG" does not exist`), want: false},
 		{name: "Spatial error about one geometry", err: errors.New(`ORA-13199: wk buffer merge failure
 ORA-06512: at "MDSYS.SDO_UTIL", line 318`), want: false},
@@ -123,16 +131,16 @@ func sdoGeometryMetadataStep(schema string) oracleViewSourceQueryStep {
 	}
 }
 
-// sdoGeometrySpatialUnavailableSteps scripts a SELECT whose geometry cannot be
+// sdoGeometryFallbackSteps scripts a SELECT whose geometry cannot be
 // decoded, followed by a WKT rewrite that the server cannot run.
-func sdoGeometrySpatialUnavailableSteps() []oracleViewSourceQueryStep {
+func sdoGeometryFallbackSteps(conversionErr error) []oracleViewSourceQueryStep {
 	return []oracleViewSourceQueryStep{
 		{exec: true, queryContains: `ALTER SESSION SET CURRENT_SCHEMA = "DBXT"`},
 		{queryContains: `SELECT * FROM "T_GEOM"`, args: []driver.Value{}, err: errors.New("TTC error: received code 3 during response reading")},
 		{exec: true, queryContains: `ALTER SESSION SET CURRENT_SCHEMA = "DBXT"`},
 		{queryContains: "CURRENT_SCHEMA", args: []driver.Value{}, columns: []string{"SCHEMA"}, rows: [][]driver.Value{{"DBXT"}}},
 		sdoGeometryMetadataStep("DBXT"),
-		{queryContains: `SDO_UTIL.TO_WKTGEOMETRY("GEOM") AS "GEOM"`, args: []driver.Value{}, err: spatialUnavailableErr},
+		{queryContains: `SDO_UTIL.TO_WKTGEOMETRY("GEOM") AS "GEOM"`, args: []driver.Value{}, err: conversionErr},
 		{queryContains: "CURRENT_SCHEMA", args: []driver.Value{}, columns: []string{"SCHEMA"}, rows: [][]driver.Value{{"DBXT"}}},
 		sdoGeometryMetadataStep("DBXT"),
 		{
@@ -145,7 +153,7 @@ func sdoGeometrySpatialUnavailableSteps() []oracleViewSourceQueryStep {
 }
 
 func TestExecuteQueryFallsBackToGeometryPlaceholderWithoutOracleSpatial(t *testing.T) {
-	steps := sdoGeometrySpatialUnavailableSteps()
+	steps := sdoGeometryFallbackSteps(spatialUnavailableErr)
 	db, scripted := openGuardedOracleViewSourceTestDB(t, steps)
 	s := newServer()
 	s.db = db
@@ -161,23 +169,34 @@ func TestExecuteQueryFallsBackToGeometryPlaceholderWithoutOracleSpatial(t *testi
 	}
 }
 
-func TestExecuteQueryPageFallsBackToGeometryPlaceholderWithoutOracleSpatial(t *testing.T) {
-	steps := sdoGeometrySpatialUnavailableSteps()
-	db, scripted := openGuardedOracleViewSourceTestDB(t, steps)
-	s := newServer()
-	s.db = db
-	result, err := s.executeQueryPage(queryOptions{SQL: `SELECT * FROM "T_GEOM"`, Schema: "DBXT", MaxRows: 10}, 10)
-	if err != nil {
-		t.Fatalf("expected the geometry placeholder to serve the first page, got %v", err)
+func TestExecuteQueryPageFallsBackWhenSDOUtilCannotConvertGeometry(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "Spatial unavailable", err: spatialUnavailableErr},
+		{name: "insufficient inherit privileges", err: spatialInheritPrivilegesErr},
 	}
-	if !reflect.DeepEqual(result.Rows, [][]any{{int64(1), nil}, {int64(2), "<SDO_GEOMETRY>"}}) || result.HasMore {
-		t.Fatalf("unexpected page: %+v", result)
-	}
-	if scripted.next != len(steps) {
-		t.Fatalf("expected all %d scripted steps, ran %d", len(steps), scripted.next)
-	}
-	if s.statementConn != nil || s.repinnedStatementConn != nil || db.Stats().InUse != 0 {
-		t.Fatalf("statement leaked its pinned connections: %+v", db.Stats())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := sdoGeometryFallbackSteps(tc.err)
+			db, scripted := openGuardedOracleViewSourceTestDB(t, steps)
+			s := newServer()
+			s.db = db
+			result, err := s.executeQueryPage(queryOptions{SQL: `SELECT * FROM "T_GEOM"`, Schema: "DBXT", MaxRows: 10}, 10)
+			if err != nil {
+				t.Fatalf("expected the geometry placeholder to serve the first page, got %v", err)
+			}
+			if !reflect.DeepEqual(result.Rows, [][]any{{int64(1), nil}, {int64(2), "<SDO_GEOMETRY>"}}) || result.HasMore {
+				t.Fatalf("unexpected page: %+v", result)
+			}
+			if scripted.next != len(steps) {
+				t.Fatalf("expected all %d scripted steps, ran %d", len(steps), scripted.next)
+			}
+			if s.statementConn != nil || s.repinnedStatementConn != nil || db.Stats().InUse != 0 {
+				t.Fatalf("statement leaked its pinned connections: %+v", db.Stats())
+			}
+		})
 	}
 }
 

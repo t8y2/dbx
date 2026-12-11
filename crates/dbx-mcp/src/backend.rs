@@ -80,6 +80,13 @@ fn effective_mcp_policy(state: McpGlobalPolicyState) -> McpGlobalPolicy {
     effective_mcp_policy_with_legacy_allow_writes(state, legacy_mcp_allow_writes())
 }
 
+/// When `DBX_MCP_ALLOW_WRITES=0` forces a read-only CLI run, treat the policy
+/// as configured so `resolve_plugin_connection` cannot widen a writable plugin
+/// connection back up to `Write` on a fresh install with no saved MCP policy.
+fn effective_mcp_policy_configured(configured: bool, legacy_allow_writes: Option<bool>) -> bool {
+    legacy_allow_writes == Some(false) || configured
+}
+
 fn effective_mcp_access_policy(
     mut access: dbx_core::mcp_access::McpAccessPolicy,
 ) -> dbx_core::mcp_access::McpAccessPolicy {
@@ -290,6 +297,13 @@ impl DbxBackend for UnavailableBackend {
         Err(self.reason.clone())
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err(self.reason.clone())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -432,6 +446,19 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, sql, max_rows, timeout_secs);
         Err("SQL queries are not supported by this backend.".to_string())
     }
+    /// Acquire a read-only estimated execution plan for `sql` without executing
+    /// the statement (`mode = "estimated"` only; never `EXPLAIN ANALYZE`).
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let _ = (connection, database, schema, sql, timeout_secs);
+        Err("Execution plan inspection is not supported by this backend.".to_string())
+    }
     async fn open_transaction_owner(
         &self,
         connection: &ConnectionConfig,
@@ -487,6 +514,10 @@ pub trait DbxBackend: Send + Sync {
             Some(_) => Err("Grouped connection adds are not supported by this backend.".to_string()),
         }
     }
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String>;
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -1410,7 +1441,9 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
-        self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true)
+        let configured =
+            self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
+        effective_mcp_policy_configured(configured, legacy_mcp_allow_writes())
     }
 
     async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
@@ -1713,13 +1746,32 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&self.state, request).await
+    }
+
     async fn execute_batch(
         &self,
         connection: &ConnectionConfig,
         database: &str,
         schema: Option<&str>,
         sql: &str,
-        options: dbx_core::query::QueryExecutionOptions,
+        mut options: dbx_core::query::QueryExecutionOptions,
     ) -> Result<Vec<BatchStatementResult>, String> {
         if let Some(wait) = self.detached_write_wait(&connection.id, sql, options.timeout_secs).await {
             let state = self.state.clone();
@@ -1745,20 +1797,71 @@ impl DbxBackend for LocalBackend {
                 Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
             };
         }
+        // Register the batch execution so cancellation (dropped MCP request) or
+        // read-query timeouts immediately interrupt the underlying database
+        // driver (SQLite interrupt handle, MySQL KILL QUERY, etc.).
+        let execution_id = format!("mcp-batch-exec-{}", uuid::Uuid::new_v4());
+        let registered = self.state.running_queries.register_task(
+            execution_id.clone(),
+            dbx_core::query_cancel::RunningTaskMetadata::query(
+                connection.id.clone(),
+                database.to_string(),
+                options.client_session_id.clone(),
+            ),
+        );
+        let cancel_token = registered.token();
+        let is_read_only_batch =
+            !dbx_core::query::statement_outlives_read_timeout_budget(sql, Some(connection.db_type));
+        struct BatchCancelOnDrop {
+            running_queries: dbx_core::query_cancel::RunningQueries,
+            execution_id: Option<String>,
+        }
+        impl Drop for BatchCancelOnDrop {
+            fn drop(&mut self) {
+                if let Some(execution_id) = self.execution_id.take() {
+                    let _ = self.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        let mut cancel_guard = BatchCancelOnDrop {
+            running_queries: self.state.running_queries.clone(),
+            execution_id: is_read_only_batch.then(|| execution_id.clone()),
+        };
+        let batch_deadline_secs = is_read_only_batch.then_some(options.timeout_secs).flatten().filter(|secs| *secs > 0);
+        options.execution_id = Some(execution_id.clone());
         // The multi-statement executor dispatches across every database engine
         // and produces a very large future. Boxing it keeps the async-trait
         // implementation below Rust's type-layout recursion limit (query depth
         // overflow reported at this async block) without changing behaviour.
-        let results = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+        let batch_future = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
             &self.state,
             &connection.id,
             database,
             sql,
             schema,
-            None,
+            Some(cancel_token),
             options,
-        ))
-        .await?;
+        ));
+        let executed = match batch_deadline_secs {
+            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), batch_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                    Err(format!("Query timed out after {secs} seconds"))
+                }
+            },
+            None => batch_future.await,
+        };
+        if is_read_only_batch {
+            if let Err(ref error) = executed {
+                if dbx_core::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        cancel_guard.execution_id = None;
+        drop(registered);
+        let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
     }
 
@@ -1794,6 +1897,30 @@ impl DbxBackend for LocalBackend {
         self.state.configs.write().await.insert(config.id.clone(), config.clone());
         self.notify_connections_changed().await;
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let outcome = self.state.storage.update_connection_credentials_for_mcp(update).await?;
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = self.state.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                self.state.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                self.transaction_owners.invalidate_connection(&config.id);
+                self.state.remove_connection_pools_detached(&config.id).await;
+                self.state.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                self.state.mq_registry.drop_connection(&config.id).await;
+            }
+            self.notify_connections_changed().await;
+        }
+        Ok(outcome.result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -2003,6 +2130,9 @@ impl DbxBackend for WebBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
+        if legacy_mcp_allow_writes() == Some(false) {
+            return true;
+        }
         // Same source as `load_mcp_global_policy` and as LocalBackend: the
         // enforced global policy state's `configured` flag. Transport or
         // parse failures count as configured — unreadable hides, never widens.
@@ -2309,6 +2439,31 @@ impl DbxBackend for WebBackend {
         .map_err(|error| format!("Invalid query response: {error}"))
     }
 
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        self.ensure_connected(connection).await?;
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        let body = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+        self.request(reqwest::Method::POST, "/api/query/plugin-estimated-plan", Some(body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid estimated plan response: {error}"))
+    }
+
     async fn execute_batch(
         &self,
         connection: &ConnectionConfig,
@@ -2397,6 +2552,25 @@ impl DbxBackend for WebBackend {
         .json()
         .await
         .map_err(|error| format!("Invalid MCP connection response: {error}"))
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let result: dbx_core::storage::McpUpdateConnectionsResult = self
+            .request(reqwest::Method::POST, "/api/connection/mcp/update", Some(json!(update)))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid MCP connection update response: {error}"))?;
+        if !result.updated.is_empty() {
+            let mut connected = self.connected.lock().await;
+            for item in &result.updated {
+                connected.remove(&item.id);
+            }
+        }
+        Ok(result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -3572,6 +3746,19 @@ mod unavailable_backend_tests {
         assert_eq!(backend.load_connections().await.unwrap_err(), REASON);
         assert_eq!(backend.remove_connection_for_mcp("any").await.unwrap_err(), REASON);
         assert_eq!(backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap_err(), REASON);
+        assert_eq!(
+            backend
+                .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                    target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                        connection_id: "source".to_string(),
+                    },
+                    username: Some("next".to_string()),
+                    password: None,
+                })
+                .await
+                .unwrap_err(),
+            REASON
+        );
         assert_eq!(backend.add_connection_for_mcp(sample_connection()).await.unwrap_err(), REASON);
     }
 
@@ -3878,6 +4065,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn web_backend_update_connection_credentials_posts_and_clears_connected_cache() {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured_for_route = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/auth/check",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "authenticated": true, "required": false, "setup_required": false }))
+                }),
+            )
+            .route(
+                "/api/connection/mcp/update",
+                axum::routing::post(move |axum::Json(payload): axum::Json<Value>| {
+                    let captured = captured_for_route.clone();
+                    async move {
+                        captured.lock().await.push(payload);
+                        axum::Json(json!({
+                            "updated": [{
+                                "id": "conn-1",
+                                "name": "Primary",
+                                "dbType": "mysql",
+                                "host": "10.0.0.12",
+                                "port": 3306,
+                                "database": "app",
+                                "username": "rotator",
+                                "usernameUpdated": true,
+                                "passwordUpdated": true
+                            }],
+                            "skipped": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.connected.lock().await.insert("conn-1".to_string(), mutation_test_connection());
+        backend.connected.lock().await.insert("conn-2".to_string(), mutation_test_connection());
+
+        let result = backend
+            .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(3306),
+                    db_type: Some(DatabaseType::Mysql),
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-remote-secret".to_string()),
+            })
+            .await
+            .expect("web backend update succeeds");
+
+        assert_eq!(result.updated.len(), 1);
+        assert_eq!(result.updated[0].id, "conn-1");
+        assert_eq!(result.updated[0].username, "rotator");
+        let connected = backend.connected.lock().await;
+        assert!(!connected.contains_key("conn-1"), "updated connection must be evicted from connected cache");
+        assert!(connected.contains_key("conn-2"), "unrelated connected connection stays cached");
+        drop(connected);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["mode"], "host");
+        assert_eq!(sent[0]["target"]["host"], "10.0.0.12");
+        assert_eq!(sent[0]["target"]["port"], 3306);
+        assert_eq!(sent[0]["target"]["dbType"], "mysql");
+        assert_eq!(sent[0]["username"], "rotator");
+        assert_eq!(sent[0]["password"], "rotated-remote-secret");
+
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn local_connection_mutations_succeed_when_desktop_fails_or_stalls() {
         for stall in [false, true] {
             let data_dir = tempfile::tempdir().unwrap();
@@ -3952,6 +4214,15 @@ mod tests {
         // Unset env var leaves the policy as-is.
         assert!(!effective_mcp_policy_with_legacy_allow_writes(policy_state(true, false), None).read_only);
         assert!(effective_mcp_policy_with_legacy_allow_writes(policy_state(true, true), None).read_only);
+    }
+
+    #[test]
+    fn legacy_read_only_override_prevents_unconfigured_plugin_write_widening() {
+        assert!(effective_mcp_policy_configured(false, Some(false)));
+        assert!(effective_mcp_policy_configured(true, Some(false)));
+        assert!(!effective_mcp_policy_configured(false, None));
+        assert!(!effective_mcp_policy_configured(false, Some(true)));
+        assert!(effective_mcp_policy_configured(true, None));
     }
 
     #[test]
@@ -5965,6 +6236,12 @@ mod tests {
         }
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
         }
         async fn duplicate_connection_for_mcp(
             &self,

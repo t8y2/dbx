@@ -21,3 +21,27 @@ export function normalizeCsvNullMode(value: unknown): CsvNullMode {
 export function csvNullLiteralForMode(mode: CsvNullMode): string {
   return mode === CSV_NULL_MODE_EMPTY ? "" : DEFAULT_CSV_NULL_LITERAL;
 }
+
+/**
+ * 查询结果导出时 NULL 的写法：一律写空字段。
+ *
+ * `\N` 字面量存在的原因是「整表导出再导入」必须区分 NULL 与空字符串
+ * （见 `csvNullLiteralForMode`）；查询结果导出不参与这条往返，写 `\N`
+ * 只会让只想看数据的用户看到 MySQL dump 的约定，和 Navicat 等工具对不上
+ * （#16284）。整表 / 表数据导出仍按 `csvNullMode` 设置走
+ * `csvNullLiteralForMode`。
+ */
+export function queryResultCsvNullLiteral(): string {
+  return "";
+}
+
+/**
+ * 网格导出时的 NULL 字面量（#16284）：查询结果一律写空字段，只有表数据导出
+ * 仍按 `csvNullMode` 决定是否写 `\N`。
+ *
+ * `context` 是 `DataGrid` 的可选 prop，查询标签页里的结果网格不传它，所以
+ * `undefined` 必须按「查询结果」处理；只有显式传 `table-data` 才走往返标记。
+ */
+export function csvNullLiteralForExportContext(context: "results" | "table-data" | undefined, mode: CsvNullMode): string {
+  return context === "table-data" ? csvNullLiteralForMode(mode) : queryResultCsvNullLiteral();
+}

@@ -149,7 +149,7 @@ func configureRuntimeParallelism() {
 		}
 	}
 	if strings.TrimSpace(os.Getenv("GOMAXPROCS")) == "" {
-		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
+		runtime.GOMAXPROCS(minOf(runtime.NumCPU(), 4))
 	}
 }
 

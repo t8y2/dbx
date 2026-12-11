@@ -1830,6 +1830,56 @@ describe("EditorGroupTabBar group header drag reordering", () => {
       host.remove();
     }
   });
+
+  it("renders username@connection labels in tab pills and connection group headers with fallback for userless connections", async () => {
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [
+      { id: "dev-order", name: "order-db", username: "dev_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+      { id: "test-order", name: "order-db", username: "test_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+      { id: "local-sqlite", name: "local.db", username: "", db_type: "sqlite", database: "main" } as ConnectionConfig,
+    ];
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.compactTabTitle = true;
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.connectionTabTitleFormat = "connection";
+
+    const devTabId = store.createTab("dev-order", "orders", undefined, "query");
+    const testTabId = store.createTab("test-order", "orders", undefined, "query");
+    const sqliteTabId = store.createTab("local-sqlite", "main", undefined, "query");
+
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), devTabId, pinia);
+
+    try {
+      await settle();
+      const tabLabel = (id: string) => {
+        const pill = host.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)!;
+        const base = pill.querySelector<HTMLElement>("[data-tab-title-base]")?.textContent?.trim() ?? "";
+        const suffix = pill.querySelector<HTMLElement>("[data-tab-title-suffix]")?.textContent?.trim() ?? "";
+        return suffix ? `${base} ${suffix}` : base;
+      };
+
+      expect(tabLabel(devTabId)).toBe("order-db 1");
+      expect(tabLabel(testTabId)).toBe("order-db 2");
+      expect(tabLabel(sqliteTabId)).toBe("local.db");
+
+      settings.editorSettings.connectionTabTitleFormat = "user-at-connection";
+      await settle();
+
+      expect(tabLabel(devTabId)).toBe("dev_user@order-db");
+      expect(tabLabel(testTabId)).toBe("test_user@order-db");
+      expect(tabLabel(sqliteTabId)).toBe("local.db");
+
+      settings.editorSettings.tabGroupMode = "connection";
+      await settle();
+
+      const groupHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"), (header) => header.title);
+      expect(groupHeaders).toEqual(["dev_user@order-db", "local.db", "test_user@order-db"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
 });
 
 describe("EditorGroupTabBar group close actions (#16437)", () => {

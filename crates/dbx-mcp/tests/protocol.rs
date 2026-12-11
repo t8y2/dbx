@@ -92,6 +92,13 @@ impl DbxBackend for PolicyBackend {
         Ok(config)
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err("not exercised".to_string())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -163,6 +170,13 @@ impl DbxBackend for CapturingBackend {
 
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err("not exercised".to_string())
     }
 
     async fn duplicate_connection_for_mcp(
@@ -493,15 +507,16 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul) and the
     // three sidebar connection-group tools.
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 52);
+    assert_eq!(names.len(), 54);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 50);
+    assert_eq!(names.len(), 52);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
     assert!(!names.contains(&"dbx_peek_messages"));
     assert!(names.contains(&"dbx_list_connections"));
     assert!(names.contains(&"dbx_list_databases"));
+    assert!(names.contains(&"dbx_update_connection"));
     assert!(names.contains(&"dbx_duplicate_connection"));
     assert!(names.contains(&"dbx_execute_redis_command"));
     assert!(names.contains(&"dbx_salesforce_current_user"));
@@ -510,6 +525,7 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_execute_and_show"));
     assert!(names.contains(&"dbx_execute_batch"));
     assert!(names.contains(&"dbx_query"));
+    assert!(names.contains(&"dbx_explain_query"));
     assert!(names.contains(&"dbx_list_routines"));
     assert!(names.contains(&"dbx_get_routine_source"));
     assert!(names.contains(&"dbx_open_session"));
@@ -776,6 +792,13 @@ async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
         }
 
         async fn duplicate_connection_for_mcp(
@@ -1166,6 +1189,95 @@ async fn duplicate_connection_rejects_ambiguous_source_names() {
 }
 
 #[tokio::test]
+async fn update_connection_rejects_ambiguous_name_and_read_only_over_protocol() {
+    let backend = PolicyBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![test_connection("first", "shared"), test_connection("second", "shared")],
+        group_paths: Ok(HashMap::new()),
+    };
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    let ambiguous = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({ "connection_name": "shared", "password": "secret-should-not-echo" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call update connection");
+    assert_eq!(ambiguous.is_error, Some(true));
+    let ambiguous_text = &ambiguous.content[0].as_text().expect("ambiguous result").text;
+    assert!(ambiguous_text.contains("AMBIGUOUS_CONNECTION"));
+    assert!(!ambiguous_text.contains("secret-should-not-echo"));
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+
+    let ro_backend = PolicyBackend {
+        policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+        connections: vec![test_connection("first", "only")],
+        group_paths: Ok(HashMap::new()),
+    };
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(ro_backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    let denied = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({ "connection_id": "first", "password": "ro-secret-should-not-echo" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call read-only update connection");
+    assert_eq!(denied.is_error, Some(true));
+    let denied_text = &denied.content[0].as_text().expect("denied result").text;
+    assert!(denied_text.contains("MCP_READ_ONLY"));
+    assert!(!denied_text.contains("ro-secret-should-not-echo"));
+
+    // Empty password and empty username must fail with INVALID_ARGUMENTS over protocol.
+    let empty_backend = PolicyBackend {
+        policy: McpGlobalPolicy { read_only: false, ..Default::default() },
+        connections: vec![test_connection("first", "only")],
+        group_paths: Ok(HashMap::new()),
+    };
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(empty_backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    for args in [
+        json!({ "connection_id": "first", "password": "" }),
+        json!({ "host": "127.0.0.1", "password": "" }),
+        json!({ "connection_id": "first", "username": "" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call empty credential update");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn connection_group_path_failure_preserves_connection_listing() {
     let backend = PolicyBackend {
         policy: McpGlobalPolicy::default(),
@@ -1232,6 +1344,53 @@ async fn runtime_connection_scope_preserves_group_paths() {
         panic!("connections resource should be text");
     };
     assert_eq!(text, &listed_text);
+
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_per_call_timeout_secs_overrides_policy_over_protocol() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy { query_timeout_secs: Some(300), ..Default::default() },
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let captured =
+        captured_query_arguments(backend, json!({ "connection_id": "scoped", "sql": "SELECT 1", "timeout_secs": 15 }))
+            .await;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["timeout_secs"], json!(15), "per-call timeout_secs must override policy timeout");
+}
+
+#[tokio::test]
+async fn explain_query_advertises_read_only_annotation_and_timeout_schema() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+    let tools = client.peer().list_tools(Default::default()).await.expect("list tools");
+    let explain = tools.tools.iter().find(|tool| tool.name == "dbx_explain_query").expect("dbx_explain_query tool");
+    let annotations = explain.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+
+    for tool_name in ["dbx_execute_query", "dbx_query", "dbx_execute_batch", "dbx_explain_query"] {
+        let tool = tools.tools.iter().find(|tool| tool.name == tool_name).expect("tool registered");
+        let timeout_schema = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .and_then(|props| props.get("timeout_secs"))
+            .unwrap_or_else(|| panic!("{tool_name} must expose timeout_secs"));
+        assert_eq!(timeout_schema.get("type"), Some(&json!("integer")), "{tool_name}.timeout_secs");
+    }
 
     client.cancel().await.expect("close MCP client");
     server_task.abort();

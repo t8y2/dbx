@@ -26,6 +26,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
   let editorScrollbarPointerCleanup: (() => void) | null = null;
 
   let editorNativeSelectionParkCleanup: (() => void) | null = null;
+  let stopNativeSelectionDrag: (() => void) | null = null;
 
   let editorNativeSelectionScrollParkCleanup: (() => void) | null = null;
 
@@ -95,6 +96,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     const stop = () => {
       park?.release();
       park = null;
+      stopNativeSelectionDrag = null;
       doc.removeEventListener("mouseup", onUp, true);
       doc.removeEventListener("mousemove", onMove, true);
       doc.removeEventListener("keydown", onKeyDown, true);
@@ -136,6 +138,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
       if (event.button !== 0 || !currentView.contentDOM.contains(event.target as Node | null)) return;
       stop();
       park = keepNativeSelectionParkedDuringDrag(currentView, { finalizeClipboardText: guardOptions.finalizeClipboardText });
+      stopNativeSelectionDrag = stop;
       doc.addEventListener("mouseup", onUp, true);
       doc.addEventListener("mousemove", onMove, true);
       doc.addEventListener("keydown", onKeyDown, true);
@@ -358,5 +361,5 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     editorSelectionDragCleanup?.();
   }
 
-  return { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, dispose };
+  return { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag: () => stopNativeSelectionDrag?.(), dispose };
 }

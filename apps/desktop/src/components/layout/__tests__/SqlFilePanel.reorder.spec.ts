@@ -200,15 +200,34 @@ describe("SqlFilePanel drag sorting", () => {
   it("keeps name sorting and ordinary file clicks when movement stays below the drag threshold", async () => {
     const host = await mountPanel();
     const source = row(host, "/sql/a.sql");
+    // 6px x + 6px y (~8.49px) trackpad click jitter stays below the 10px threshold.
     source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 40, clientY: 20 }));
-    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 42, clientY: 22 }));
-    releaseDrag({ clientX: 42, clientY: 22 });
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 46, clientY: 26 }));
+    releaseDrag({ clientX: 46, clientY: 26 });
     source.click();
     await nextTick();
     expect(mocks.read).toHaveBeenCalledOnce();
     expect(rootFileNames(host)).toEqual(["a.sql", "b.sql", "c.sql"]);
     expect(getSqlFileSortOrder()).toBe("asc");
     expect(getSqlFileOrder()).toEqual({});
+  });
+
+  it("ignores macOS trackpad tap-to-click (buttons=0) without arming file reorder", async () => {
+    const host = await mountPanel();
+    const source = row(host, "/sql/a.sql");
+    const target = row(host, "/sql/c.sql");
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ x: 0, y: 100, top: 100, bottom: 124, left: 0, right: 200, width: 200, height: 24, toJSON: () => ({}) });
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(target.querySelector(".truncate"));
+
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 40, clientY: 20 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 40, clientY: 122 }));
+    releaseDrag({ clientX: 40, clientY: 122 });
+    source.click();
+    await nextTick();
+
+    expect(mocks.read).toHaveBeenCalledOnce();
+    expect(rootFileNames(host)).toEqual(["a.sql", "b.sql", "c.sql"]);
+    expect(getSqlFileSortOrder()).toBe("asc");
   });
 
   it("cancels without changing sort preferences or opening a file on release", async () => {

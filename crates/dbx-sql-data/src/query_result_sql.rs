@@ -862,8 +862,10 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         // derived-table path below, which sorts the limited result set.
     }
 
-    let uses_hive_subquery_syntax =
-        matches!(options.database_type, Some(DatabaseType::Argo | DatabaseType::Hive | DatabaseType::Impala));
+    let uses_hive_subquery_syntax = matches!(
+        options.database_type,
+        Some(DatabaseType::Argo | DatabaseType::Hive | DatabaseType::Impala | DatabaseType::Transwarp)
+    );
     if uses_hive_subquery_syntax {
         let mut column_names = HashSet::new();
         if options.result_columns.iter().any(|column| !column_names.insert(column.to_lowercase())) {
@@ -8221,7 +8223,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_uses_derived_table_alias_without_column_list() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for direction in [QuerySortDirection::Asc, QuerySortDirection::Desc] {
                 let result = build_sorted_query_sql(SortedQuerySqlOptions {
                     original_sql: "SELECT id, name FROM users;".to_string(),
@@ -8245,7 +8247,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_preserves_star_queries_and_existing_ordering() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             let result = build_sorted_query_sql(SortedQuerySqlOptions {
                 original_sql: " SELECT * FROM users WHERE active = 1 ORDER BY name DESC LIMIT 100; ".to_string(),
                 database_type: Some(database_type),
@@ -8267,7 +8269,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_quotes_result_aliases_without_renaming_them() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for (column, quoted_column) in [
                 ("display_name", "`display_name`"),
                 ("order", "`order`"),
@@ -8300,7 +8302,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_falls_back_to_requested_column_for_out_of_range_index() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for result_columns in [vec!["id".to_string(), "display name".to_string()], Vec::new()] {
                 let result = build_sorted_query_sql(SortedQuerySqlOptions {
                     original_sql: "SELECT id, name AS `display name` FROM users".to_string(),
@@ -8325,7 +8327,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_rejects_duplicate_derived_column_names_without_using_ordinals() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for result_columns in [["id", "id", "name"], ["ID", "id", "name"], ["姓名", "姓名", "name"]] {
                 for column_index in [0, 1, 2, usize::MAX] {
                     let result = build_sorted_query_sql(SortedQuerySqlOptions {
@@ -8347,7 +8349,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_preserves_statement_rejection_boundaries() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for (original_sql, reason) in [
                 ("", "empty"),
                 (" \n\t", "empty"),
@@ -8371,6 +8373,44 @@ WHERE u.id = picked.id;
                 assert_eq!(result, err(reason), "{database_type:?} {original_sql:?}");
             }
         }
+    }
+
+    #[test]
+    fn transwarp_sort_supports_tie_breakers_and_pagination_plan_without_derived_column_list() {
+        let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: "SELECT id, name FROM analytics.users".to_string(),
+            database_type: Some(DatabaseType::Transwarp),
+            result_columns: vec!["id".to_string(), "name".to_string()],
+            column_index: 1,
+            column: "name".to_string(),
+            direction: QuerySortDirection::Desc,
+            tie_breaker_column_indexes: vec![0],
+            identifier_quote: Some("\"".to_string()),
+        });
+        let sorted_sql = sorted.sql.expect("transwarp sort SQL");
+        assert!(!sorted_sql.contains(") t("), "derived column alias list breaks Inceptor parser: {sorted_sql}");
+        assert_eq!(
+            sorted_sql,
+            "SELECT * FROM (SELECT id, name FROM analytics.users) t ORDER BY `name` DESC, `id` ASC;"
+        );
+
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sorted_sql.clone(),
+            query_base_sql: "SELECT id, name FROM analytics.users".to_string(),
+            database_type: Some(DatabaseType::Transwarp),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(plan.sql_to_execute, sorted_sql);
+        assert_eq!(
+            plan.count_sql.as_deref(),
+            Some("SELECT COUNT(*) AS dbx_total_rows FROM (SELECT id, name FROM analytics.users) `dbx_count`;")
+        );
+        assert!(plan.use_agent_result_session);
     }
 
     #[test]

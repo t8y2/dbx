@@ -573,7 +573,9 @@ fn build_count_query_sql_with_server_info(
     } else {
         derived_table_alias(options.database_type, "dbx_count")
     };
-    if options.database_type == Some(DatabaseType::Hive) && starts_with_cte(&statement) {
+    if matches!(options.database_type, Some(DatabaseType::Hive | DatabaseType::Transwarp))
+        && starts_with_cte(&statement)
+    {
         if let Some(main_query_start) = top_level_sql_tokens(&statement)
             .into_iter()
             .find(|token| matches!(token.text.as_str(), "SELECT" | "FROM"))
@@ -1028,6 +1030,7 @@ fn derived_table_allows_cte(database_type: Option<DatabaseType>) -> bool {
                 | DatabaseType::Hive
                 | DatabaseType::Argo
                 | DatabaseType::Impala
+                | DatabaseType::Transwarp
                 | DatabaseType::Db2
                 | DatabaseType::Teradata
                 | DatabaseType::Firebird
@@ -6621,28 +6624,34 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_count_keeps_cte_outside_derived_table() {
-        let result = build_count_query_sql(CountQuerySqlOptions {
-            original_sql: "WITH cte AS (SELECT 1 AS id) SELECT * FROM cte".to_string(),
-            database_type: Some(DatabaseType::Hive),
-        });
+        for database_type in [DatabaseType::Hive, DatabaseType::Transwarp] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: "WITH cte AS (SELECT 1 AS id) SELECT * FROM cte".to_string(),
+                database_type: Some(database_type),
+            });
 
-        assert_eq!(
-            result.sql.unwrap(),
-            "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM cte) `dbx_count`;"
-        );
+            assert_eq!(
+                result.sql.unwrap(),
+                "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM cte) `dbx_count`;",
+                "{database_type:?}"
+            );
+        }
     }
 
     #[test]
     fn hive_count_keeps_from_style_query_inside_derived_table() {
-        let result = build_count_query_sql(CountQuerySqlOptions {
-            original_sql: "WITH cte AS (SELECT 1 AS id) FROM cte SELECT *".to_string(),
-            database_type: Some(DatabaseType::Hive),
-        });
+        for database_type in [DatabaseType::Hive, DatabaseType::Transwarp] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: "WITH cte AS (SELECT 1 AS id) FROM cte SELECT *".to_string(),
+                database_type: Some(database_type),
+            });
 
-        assert_eq!(
-            result.sql.unwrap(),
-            "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (FROM cte SELECT *) `dbx_count`;"
-        );
+            assert_eq!(
+                result.sql.unwrap(),
+                "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (FROM cte SELECT *) `dbx_count`;",
+                "{database_type:?}"
+            );
+        }
     }
 
     #[test]
@@ -8990,6 +8999,7 @@ WHERE u.id = picked.id;
             Some(DatabaseType::Sqlite),
             Some(DatabaseType::ClickHouse),
             Some(DatabaseType::Hive),
+            Some(DatabaseType::Transwarp),
         ] {
             let result = sorted_cte_sql(
                 "WITH t AS (SELECT a, b, c FROM src) SELECT a, b, sum(c) AS total FROM t GROUP BY a, b",
@@ -9143,7 +9153,9 @@ WHERE u.id = picked.id;
         // The count path already hoists the CTE out for Hive (#8535) and wraps
         // Db2 specially because both engines reject `WITH` inside a derived
         // table; the sort wrapper must not feed them that shape.
-        for database_type in [DatabaseType::Hive, DatabaseType::Argo, DatabaseType::Impala, DatabaseType::Db2] {
+        for database_type in
+            [DatabaseType::Hive, DatabaseType::Argo, DatabaseType::Impala, DatabaseType::Transwarp, DatabaseType::Db2]
+        {
             assert!(
                 !derived_table_allows_cte(Some(database_type)),
                 "{database_type:?} must stay excluded from CTE-in-derived-table sorting"
@@ -9161,6 +9173,7 @@ WHERE u.id = picked.id;
         // CTE stays unsupported there instead of producing a server error.
         for (original_sql, database_type) in [
             ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte LIMIT 10", DatabaseType::Hive),
+            ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte LIMIT 10", DatabaseType::Transwarp),
             ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte FETCH FIRST 10 ROWS ONLY", DatabaseType::Db2),
         ] {
             let result =

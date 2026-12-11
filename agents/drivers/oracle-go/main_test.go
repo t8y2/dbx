@@ -4294,6 +4294,161 @@ func TestGetObjectSourceRejectsMissingViewSource(t *testing.T) {
 	}
 }
 
+func TestGetObjectSourceViewFallsBackToUppercaseOwner(t *testing.T) {
+	const source = "SELECT ID, AMOUNT FROM T_ORDER WHERE AMOUNT > 0"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: [][]driver.Value{{source}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("dbxt", "V_ORDER_SUMMARY", "VIEW")
+	if err != nil {
+		t.Fatalf("lowercase owner must resolve to the uppercase dictionary owner: %v", err)
+	}
+	if result["source"] != source {
+		t.Fatalf("unexpected view source: %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceViewUsesUppercaseOwnerMetadataFallback(t *testing.T) {
+	const ddl = "CREATE OR REPLACE VIEW \"DBXT\".\"V_ORDER_SUMMARY\" AS SELECT 1 FROM DUAL"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, err: errors.New("ORA-00942: table or view does not exist")},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "dbxt"}, err: errors.New("ORA-31603: object not found")},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "DBXT"}, rows: [][]driver.Value{{ddl}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("dbxt", "V_ORDER_SUMMARY", "VIEW")
+	if err != nil {
+		t.Fatalf("metadata fallback should retry the uppercase owner: %v", err)
+	}
+	if result["source"] != ddl {
+		t.Fatalf("unexpected view source: %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceViewRetriesUppercaseOwnerForMixedCaseInput(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"App", "V_MIXED"}, rows: nil},
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"APP", "V_MIXED"}, rows: [][]driver.Value{{"SELECT 1 FROM DUAL"}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("App", "V_MIXED", "VIEW")
+	if err != nil {
+		t.Fatalf("view DDL should retry the uppercase owner like the table path: %v", err)
+	}
+	if result["source"] != "SELECT 1 FROM DUAL" {
+		t.Fatalf("unexpected view source: %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceKeepsMixedCaseOwnerExactForStoredSource(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"App", "P_MIXED", "PROCEDURE"}, rows: [][]driver.Value{{nil}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("App", "P_MIXED", "PROCEDURE")
+	if err != nil {
+		t.Fatalf("missing stored source must not fail the read: %v", err)
+	}
+	if result["source"] != "" {
+		t.Fatalf("quoted mixed-case owner must stay exact, got %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("mixed-case owner must not drift to uppercase; queries=%d", scripted.next)
+	}
+}
+
+func TestGetObjectSourceProcedureFallsBackToUppercaseOwner(t *testing.T) {
+	const source = "PROCEDURE P_DEMO IS BEGIN NULL; END;"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"dbxt", "P_DEMO", "PROCEDURE"}, rows: [][]driver.Value{{nil}}},
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"DBXT", "P_DEMO", "PROCEDURE"}, rows: [][]driver.Value{{source}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("dbxt", "P_DEMO", "PROCEDURE")
+	if err != nil {
+		t.Fatalf("lowercase owner must resolve for stored source: %v", err)
+	}
+	if result["source"] != source {
+		t.Fatalf("unexpected procedure source: %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceSequenceFallsBackToUppercaseOwner(t *testing.T) {
+	const ddl = "CREATE SEQUENCE \"DBXT\".\"ORDER_SEQ\" START WITH 1 INCREMENT BY 1"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "DBMS_METADATA.GET_DDL(:1, :2, :3)", args: []driver.Value{"SEQUENCE", "ORDER_SEQ", "dbxt"}, err: errors.New("ORA-31603: object not found")},
+		{queryContains: "DBMS_METADATA.GET_DDL(:1, :2, :3)", args: []driver.Value{"SEQUENCE", "ORDER_SEQ", "DBXT"}, rows: [][]driver.Value{{ddl}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("dbxt", "ORDER_SEQ", "SEQUENCE")
+	if err != nil {
+		t.Fatalf("lowercase owner must resolve for metadata objects: %v", err)
+	}
+	if result["source"] != ddl {
+		t.Fatalf("unexpected sequence source: %#v", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestOracleOwnerIdentityCandidates(t *testing.T) {
+	if got := oracleOwnerIdentityCandidates("DBXT"); len(got) != 1 || got[0] != "DBXT" {
+		t.Fatalf("uppercase owner should be single candidate, got %#v", got)
+	}
+	if got := oracleOwnerIdentityCandidates("dbxt"); len(got) != 2 || got[0] != "dbxt" || got[1] != "DBXT" {
+		t.Fatalf("lowercase owner should try exact then upper, got %#v", got)
+	}
+	if got := oracleOwnerIdentityCandidates("Dbxt"); len(got) != 2 || got[0] != "Dbxt" || got[1] != "DBXT" {
+		t.Fatalf("mixed-case owner should try exact then upper, got %#v", got)
+	}
+	if got := oracleOwnerIdentityCandidates("   "); got != nil {
+		t.Fatalf("blank owner should yield no candidates, got %#v", got)
+	}
+}
+
+func TestOracleSourceOwnerCandidatesKeepMixedCaseExact(t *testing.T) {
+	if got := oracleSourceOwnerCandidates("dbxt"); len(got) != 2 || got[0] != "dbxt" || got[1] != "DBXT" {
+		t.Fatalf("lowercase owner should try exact then upper, got %#v", got)
+	}
+	if got := oracleSourceOwnerCandidates("App"); len(got) != 1 || got[0] != "App" {
+		t.Fatalf("mixed-case owner must stay exact for stored source, got %#v", got)
+	}
+	if got := oracleSourceOwnerCandidates(" Mixed Owner "); len(got) != 1 || got[0] != " Mixed Owner " {
+		t.Fatalf("padded mixed-case owner must keep its exact identity, got %#v", got)
+	}
+	if got := oracleSourceOwnerCandidates("   "); got != nil {
+		t.Fatalf("blank owner should yield no candidates, got %#v", got)
+	}
+}
+
 func TestOracleObjectIdentityNameCandidates(t *testing.T) {
 	if got := oracleObjectIdentityNameCandidates("MIXEDPROC"); len(got) != 1 || got[0] != "MIXEDPROC" {
 		t.Fatalf("uppercase identity should be single candidate, got %#v", got)

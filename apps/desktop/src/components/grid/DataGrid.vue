@@ -6314,6 +6314,10 @@ async function requestDropColumns() {
   dropColumnPreviewSql.value = "";
   showDropColumnConfirm.value = true;
   try {
+    const identifierQuote =
+      resolvedDatabaseType.value === "kingbase" && props.connectionId
+        ? ((await connectionStore.ensureConnectionIdentifierQuote?.(props.connectionId, props.database)) ?? connectionStore.connectionIdentifierQuote?.(props.connectionId))
+        : connectionStore.connectionIdentifierQuote?.(props.connectionId);
     const statements = await Promise.all(
       names.map((name) =>
         buildDropTableChildObjectSql({
@@ -6322,7 +6326,7 @@ async function requestDropColumns() {
           schema: target.schema || undefined,
           tableName: target.tableName,
           name,
-          identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          identifierQuote,
         }),
       ),
     );
@@ -14481,11 +14485,21 @@ async function copyAlterColumnSql() {
     column: draft,
   };
 
-  const sqlPromise = api.buildSingleColumnAlterSql(options).then((result) => {
+  const sqlPromise = (async () => {
+    const database = props.tableMeta?.database ?? props.database;
+    const identifierQuote = props.connectionId
+      ? props.databaseType === "kingbase"
+        ? ((await connectionStore.ensureConnectionIdentifierQuote?.(props.connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(props.connectionId))
+        : connectionStore.connectionIdentifierQuote?.(props.connectionId)
+      : undefined;
+    const result = await api.buildSingleColumnAlterSql({
+      ...options,
+      ...(identifierQuote !== undefined ? { identifierQuote } : {}),
+    });
     const sql = result.statements.join("\n");
     if (!sql) throw new Error(t("grid.noAlterSqlAvailable"));
     return { sql, warnings: result.warnings };
-  });
+  })();
 
   try {
     const item = new ClipboardItem({

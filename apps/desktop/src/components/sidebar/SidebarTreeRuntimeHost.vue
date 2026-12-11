@@ -3051,7 +3051,16 @@ async function openColumnDdl() {
 
   try {
     await connectionStore.ensureConnected(firstNode.connectionId);
-    const results = await Promise.all(options.map((option) => api.buildSingleColumnAlterSql(option)));
+    const identifierQuote =
+      databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(firstNode.connectionId, firstNode.database)) ?? connectionStore.connectionIdentifierQuote?.(firstNode.connectionId)) : connectionStore.connectionIdentifierQuote?.(firstNode.connectionId);
+    const results = await Promise.all(
+      options.map((option) =>
+        api.buildSingleColumnAlterSql({
+          ...option,
+          ...(identifierQuote !== undefined ? { identifierQuote } : {}),
+        }),
+      ),
+    );
     structurePreviewSql.value = joinExportedDdls(results.flatMap((result) => result.statements));
     const warnings = results.flatMap((result) => result.warnings);
     if (!structurePreviewSql.value) {

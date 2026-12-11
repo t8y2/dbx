@@ -15,8 +15,8 @@ use super::transwarp;
 use super::triggers::{build_trigger_sql_for_new_table, build_trigger_sql_with_operations};
 use super::types::{TableStructureSqlOptions, TableStructureSqlPlan, TableStructureSqlResult};
 use super::util::{
-    clean, format_default_for_sql, mysql_temporal_default_carries_on_update, normalize_default, qualified_new_table,
-    quote_ident, quote_new_ident, quote_string,
+    clean, format_default_for_sql, mysql_temporal_default_carries_on_update, normalize_default,
+    qualified_new_table_with, quote_ident, quote_new_ident_with, quote_string,
 };
 use super::validation::{
     validate_columns, validate_concurrent_index_scope, validate_dameng_identity, validate_mysql_literal_defaults,
@@ -217,7 +217,14 @@ fn build_create_table_sql_impl(
     if !warnings.is_empty() {
         return TableStructureSqlResult { statements: Vec::new(), warnings }.into();
     }
-    let table = qualified_new_table(options.database_type, dialect, options.schema.as_deref(), &options.table_name);
+    let identifier_quote = options.identifier_quote.as_deref();
+    let table = qualified_new_table_with(
+        options.database_type,
+        dialect,
+        options.schema.as_deref(),
+        &options.table_name,
+        identifier_quote,
+    );
     if dialect == StructureDialect::Dameng {
         for column in &active_columns {
             if has_dameng_identity(column) && !is_dameng_identity_compatible_type(&column.data_type) {
@@ -268,7 +275,8 @@ fn build_create_table_sql_impl(
         {
             data_type = "INTEGER".to_string();
         }
-        let mut parts = vec![quote_new_ident(options.database_type, dialect, &column.name), data_type];
+        let mut parts =
+            vec![quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote), data_type];
         if options.database_type == Some(DatabaseType::Mysql)
             && create_dialect.supports_column_charset()
             && is_mysql_character_data_type(&column.data_type)
@@ -357,7 +365,7 @@ fn build_create_table_sql_impl(
         .collect();
     let pk_list = pk_columns
         .iter()
-        .map(|column| quote_new_ident(options.database_type, dialect, &column.name))
+        .map(|column| quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
     if dialect != StructureDialect::Spark && !pk_list.is_empty() && create_dialect.primary_key_in_column_list() {
@@ -482,7 +490,7 @@ fn build_create_table_sql_impl(
             if !clean(&column.comment).is_empty() {
                 statements.push(format!(
                     "COMMENT ON COLUMN {table}.{} IS {};",
-                    quote_new_ident(options.database_type, dialect, &column.name),
+                    quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote),
                     quote_string(&clean(&column.comment))
                 ));
             }
@@ -493,7 +501,7 @@ fn build_create_table_sql_impl(
             if !clean(&column.comment).is_empty() {
                 statements.push(format!(
                     "ALTER TABLE {table} COMMENT COLUMN {} {};",
-                    quote_new_ident(options.database_type, dialect, &column.name),
+                    quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote),
                     quote_string(&clean(&column.comment))
                 ));
             }
@@ -539,6 +547,7 @@ fn build_create_table_sql_impl(
             capabilities.index_concurrent,
             true,
             options.driver_profile.as_deref(),
+            identifier_quote,
         ));
     }
 

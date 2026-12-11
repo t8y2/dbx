@@ -4,7 +4,7 @@ use super::types::{
     MySqlPartitionMethod, TablePartitionBoundDraft, TablePartitionDefinition, TablePartitionOperation,
     TablePartitionOperationKind, TablePartitionSqlOptions, TableStructureSqlOptions, TableStructureSqlResult,
 };
-use super::util::quote_ident;
+use super::util::{quote_ident, quote_ident_with};
 use crate::models::connection::DatabaseType;
 use crate::types::PgPartitionKind;
 
@@ -33,7 +33,8 @@ pub fn build_create_partitioned_table_sql(
     let dialect = capabilities_for(options.database_type, options.driver_profile.as_deref()).dialect;
     if dialect == StructureDialect::Postgres && supports_pg_partition_ddl(options.database_type) {
         let mut warnings = Vec::new();
-        let Some(clause) = format_pg_partition_clause(&definition, &mut warnings) else {
+        let Some(clause) = format_pg_partition_clause(&definition, options.identifier_quote.as_deref(), &mut warnings)
+        else {
             return TableStructureSqlResult { statements: Vec::new(), warnings };
         };
         return build_create_table_sql_with_partition_clause(options, Some(clause));
@@ -52,7 +53,11 @@ pub fn build_create_partitioned_table_sql(
 }
 
 /// Renders the `PARTITION BY` clause for PostgreSQL / Kingbase.
-fn format_pg_partition_clause(definition: &TablePartitionDefinition, warnings: &mut Vec<String>) -> Option<String> {
+fn format_pg_partition_clause(
+    definition: &TablePartitionDefinition,
+    identifier_quote: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
     let keyword = match definition.kind {
         PgPartitionKind::Range => "RANGE",
         PgPartitionKind::List => "LIST",
@@ -72,7 +77,11 @@ fn format_pg_partition_clause(definition: &TablePartitionDefinition, warnings: &
             warnings.push("A partition key needs at least one column or an expression.".to_string());
             return None;
         }
-        columns.iter().map(|column| quote_ident(StructureDialect::Postgres, column)).collect::<Vec<_>>().join(", ")
+        columns
+            .iter()
+            .map(|column| quote_ident_with(StructureDialect::Postgres, column, identifier_quote))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     Some(format!("PARTITION BY {keyword} ({key})"))
 }
@@ -183,9 +192,13 @@ pub fn build_table_partition_operation_sql(options: TablePartitionSqlOptions) ->
         let mut warnings = Vec::new();
         let mut statements = Vec::new();
         for operation in &options.operations {
-            if let Some(statement) =
-                build_pg_operation_sql(operation, default_schema, &options.table_name, &mut warnings)
-            {
+            if let Some(statement) = build_pg_operation_sql(
+                operation,
+                default_schema,
+                &options.table_name,
+                options.identifier_quote.as_deref(),
+                &mut warnings,
+            ) {
                 statements.push(statement);
             }
         }
@@ -214,6 +227,7 @@ fn build_pg_operation_sql(
     operation: &TablePartitionOperation,
     default_schema: &str,
     default_parent_table: &str,
+    identifier_quote: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Option<String> {
     let dialect = StructureDialect::Postgres;
@@ -230,8 +244,8 @@ fn build_pg_operation_sql(
         return None;
     }
 
-    let parent = qualify(dialect, &parent_schema, &parent_table);
-    let child = qualify(dialect, &child_schema, name);
+    let parent = qualify_with(dialect, &parent_schema, &parent_table, identifier_quote);
+    let child = qualify_with(dialect, &child_schema, name, identifier_quote);
     match operation.kind {
         TablePartitionOperationKind::Create => {
             let bound = require_pg_bound(operation, "create", warnings)?;
@@ -420,9 +434,17 @@ fn pick(value: &str, fallback: &str) -> String {
 }
 
 fn qualify(dialect: StructureDialect, schema: &str, table: &str) -> String {
+    qualify_with(dialect, schema, table, None)
+}
+
+fn qualify_with(dialect: StructureDialect, schema: &str, table: &str, identifier_quote: Option<&str>) -> String {
     if schema.is_empty() {
-        quote_ident(dialect, table)
+        quote_ident_with(dialect, table, identifier_quote)
     } else {
-        format!("{}.{}", quote_ident(dialect, schema), quote_ident(dialect, table))
+        format!(
+            "{}.{}",
+            quote_ident_with(dialect, schema, identifier_quote),
+            quote_ident_with(dialect, table, identifier_quote)
+        )
     }
 }

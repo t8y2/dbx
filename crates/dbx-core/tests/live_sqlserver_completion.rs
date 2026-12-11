@@ -1039,6 +1039,7 @@ async fn live_sqlserver_table_structure_default_changes_drop_existing_constraint
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,

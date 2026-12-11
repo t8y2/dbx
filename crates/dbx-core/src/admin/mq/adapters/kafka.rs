@@ -1937,4 +1937,266 @@ for line in sys.stdin:
         assert_eq!(topics.len(), 1);
         assert_eq!(topics[0].name, "delayed");
     }
+
+    #[test]
+    fn primary_endpoint_parses_bootstrap_schemes_ipv6_and_zookeeper() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.0.1.5:9092" }), Some(("10.0.1.5".to_string(), 9092))),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.0.1.5:9092" }),
+                Some(("10.0.1.5".to_string(), 9092)),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "SASL_SSL://kafka_broker:9093,broker2:9093" }),
+                Some(("kafka_broker".to_string(), 9093)),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092" }),
+                Some(("2001:db8::1".to_string(), 19092)),
+            ),
+            (serde_json::json!({ "bootstrap_servers": "SSL://[::1]:9093" }), Some(("::1".to_string(), 9093))),
+            (serde_json::json!({ "bootstrapServers": "broker:0" }), None),
+            (serde_json::json!({ "bootstrapServers": "broker" }), None),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                Some(("zk-1".to_string(), 2181)),
+            ),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            assert_eq!(primary_endpoint(&cfg), expected);
+        }
+    }
+
+    #[test]
+    fn connection_params_apply_connect_override_and_auto_route_single_bootstrap() {
+        for (bootstrap, override_host, override_port, expected_bootstrap) in [
+            ("10.0.1.5:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("broker.internal:9092", "127.0.0.1", 54321, "127.0.0.1:54321"),
+            ("PLAINTEXT://10.0.1.5:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("SASL_SSL://broker.internal:9093", "127.0.0.1", 19093, "127.0.0.1:19093"),
+            ("[2001:db8::1]:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("10.0.1.5:9092", "::1", 19092, "[::1]:19092"),
+            ("127.0.0.1:9093", "127.0.0.1", 54321, "127.0.0.1:54321"),
+        ] {
+            let cfg = kafka_config(serde_json::json!({ "bootstrapServers": bootstrap }), MqAuth::None, false)
+                .with_connect_override(override_host, override_port);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["bootstrap_servers"].as_str(), Some(expected_bootstrap), "{bootstrap}");
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(true), "{bootstrap}");
+            assert_eq!(
+                configured_discovery_target(&cfg),
+                format!("Kafka bootstrap servers: {expected_bootstrap}"),
+                "{bootstrap}"
+            );
+
+            let peek = peek_messages_params(&cfg, &topic_ref(), 10, PeekMessagesOptions::default());
+            assert_eq!(
+                peek.pointer("/connection/bootstrap_servers").and_then(|v| v.as_str()),
+                Some(expected_bootstrap)
+            );
+            assert_eq!(peek.pointer("/connection/use_bootstrap_for_brokers").and_then(|v| v.as_bool()), Some(true));
+        }
+    }
+
+    #[test]
+    fn connection_params_preserve_loopback_multi_bootstrap_zookeeper_and_controller_rules_under_override() {
+        // Same-endpoint loopback SSH tunnel keeps broker routing off unless explicitly toggled.
+        let same_loopback =
+            kafka_config(serde_json::json!({ "bootstrapServers": "127.0.0.1:9093" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 9093);
+        let params = build_connection_params(&same_loopback);
+        assert_eq!(params["bootstrap_servers"].as_str(), Some("127.0.0.1:9093"));
+        assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        let explicit_loopback = kafka_config(
+            serde_json::json!({ "bootstrapServers": "127.0.0.1:9093", "useBootstrapForBrokers": true }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 9093);
+        assert_eq!(build_connection_params(&explicit_loopback)["use_bootstrap_for_brokers"].as_bool(), Some(true));
+
+        // Multi-bootstrap rewrites bootstrap to the tunnel without auto-enabling single-broker routing.
+        let multi =
+            kafka_config(serde_json::json!({ "bootstrapServers": "10.0.1.5:9092,10.0.1.6:9092" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 19092);
+        let multi_params = build_connection_params(&multi);
+        assert_eq!(multi_params["bootstrap_servers"].as_str(), Some("127.0.0.1:19092"));
+        assert_eq!(multi_params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        // ZooKeeper discovery must not fabricate bootstrap_servers from connect_override.
+        let zk = kafka_config(
+            serde_json::json!({
+                "connectionSource": "zookeeper",
+                "zookeeperServers": "zk-1:2181/kafka",
+                "useBootstrapForBrokers": true
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 12181);
+        let zk_params = build_connection_params(&zk);
+        assert_eq!(zk_params["bootstrap_servers"].as_str(), Some(""));
+        assert_eq!(zk_params["zookeeper_connect_string"].as_str(), Some("zk-1:2181/kafka"));
+        assert_eq!(zk_params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        // Stale properties["bootstrap.servers"] cannot bypass an active connect_override.
+        let with_props = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "properties": {
+                    "bootstrap.servers": "10.0.1.5:9092",
+                    "client.id": "dbx"
+                }
+            }),
+            MqAuth::None,
+            false,
+        );
+        assert_eq!(
+            build_connection_params(&with_props).pointer("/properties/bootstrap.servers").and_then(|v| v.as_str()),
+            Some("10.0.1.5:9092")
+        );
+        let tunneled_props = build_connection_params(&with_props.with_connect_override("127.0.0.1", 19092));
+        assert!(tunneled_props.pointer("/properties/bootstrap.servers").is_none());
+        assert_eq!(tunneled_props.pointer("/properties/client.id").and_then(|v| v.as_str()), Some("dbx"));
+
+        // bootstrap.controllers is incompatible with single-broker routing, so do not auto-enable it.
+        let controllers = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "properties": { "bootstrap.controllers": "10.0.1.5:9093" }
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        assert_eq!(build_connection_params(&controllers)["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        let explicit_controllers = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "useBootstrapForBrokers": true,
+                "properties": { "bootstrap.controllers": "10.0.1.5:9093" }
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        assert_eq!(build_connection_params(&explicit_controllers)["use_bootstrap_for_brokers"].as_bool(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_connect_and_test_connection_both_use_tunneled_endpoint() {
+        let directory = tempfile::tempdir().expect("create fake Kafka agent directory");
+        let script = directory.path().join("agent.py");
+        let recorded = directory.path().join("requests.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as out:
+        out.write(json.dumps({"method": method, "params": request.get("params", {})}) + "\n")
+    if method == "handshake":
+        result = {"capabilities": ["mq_connect", "mq_test_connection", "kafka_bootstrap_broker_routing"]}
+    elif method == "test_connection":
+        result = {"ok": True, "clusterId": "tunnel-cluster", "brokers": [{"id": 1, "host": "10.20.30.40", "port": 9092}], "aclEnabled": True}
+    else:
+        result = {"ok": True}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake Kafka agent");
+
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), recorded.to_string_lossy().to_string()]);
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), MqAuth::None, false)
+            .with_connect_override("127.0.0.1", 19092);
+
+        let admin = KafkaAdmin::new(cfg, launch).await.expect("connect via tunneled endpoint");
+        let info = admin.test_connection().await.expect("test_connection via tunneled endpoint");
+        assert_eq!(info.extra.get("clusterId").and_then(|v| v.as_str()), Some("tunnel-cluster"));
+        drop(admin);
+
+        let lines = std::fs::read_to_string(&recorded).expect("read recorded requests");
+        let requests: Vec<serde_json::Value> =
+            lines.lines().map(|line| serde_json::from_str(line).expect("parse request")).collect();
+        for expected_method in ["connect", "test_connection"] {
+            let req = requests
+                .iter()
+                .find(|entry| entry["method"] == expected_method)
+                .unwrap_or_else(|| panic!("missing {expected_method} RPC"));
+            assert_eq!(
+                req.pointer("/params/connection/bootstrap_servers").and_then(|v| v.as_str()),
+                Some("127.0.0.1:19092"),
+                "{expected_method}"
+            );
+            assert_eq!(
+                req.pointer("/params/connection/use_bootstrap_for_brokers").and_then(|v| v.as_bool()),
+                Some(true),
+                "{expected_method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_rejects_tunneled_broker_routing_without_capability_and_multi_bootstrap_override() {
+        let directory = tempfile::tempdir().expect("create fake Kafka agent directory");
+        let script = directory.path().join("legacy_agent.py");
+        let calls = directory.path().join("calls.txt");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    with open(sys.argv[1], "a") as out:
+        out.write(request["method"] + "\n")
+    result = {"capabilities": ["mq_connect"]} if request["method"] == "handshake" else {"ok": True}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write legacy fake agent");
+
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+
+        let multi_cfg = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.20.30.40:9092,10.20.30.41:9092",
+                "useBootstrapForBrokers": true
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        let multi_err = KafkaAdmin::new(multi_cfg, launch.clone())
+            .await
+            .err()
+            .expect("explicit bootstrap broker routing must reject multiple bootstrap servers");
+        assert_eq!(
+            multi_err,
+            "Using the bootstrap address for broker connections requires exactly one bootstrap server"
+        );
+        assert!(!calls.exists(), "multi-bootstrap validation should fail before spawning agent");
+
+        let tunneled_cfg =
+            kafka_config(serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 19092);
+        let cap_err = KafkaAdmin::new(tunneled_cfg, launch)
+            .await
+            .err()
+            .expect("legacy agent without broker routing capability should fail");
+        assert!(cap_err.contains("Update the Apache Kafka driver"), "{cap_err}");
+        let recorded_calls = std::fs::read_to_string(&calls).expect("read legacy agent calls");
+        assert_eq!(recorded_calls.lines().collect::<Vec<_>>(), vec!["handshake"]);
+    }
 }

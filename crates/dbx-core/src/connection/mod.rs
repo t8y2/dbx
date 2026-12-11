@@ -17815,6 +17815,112 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn nacos_admin_config_allows_domain_server_addr_without_transport_override() {
         let (state, dir) = test_app_state().await;

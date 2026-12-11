@@ -4071,6 +4071,7 @@ export default withEnglishFallback({
     unknown: "發生未預期的後端錯誤。",
   },
   common: {
+    x11ClipboardTextTooLarge: "文字超過 X11 剪貼簿大小上限，請將資料匯出至檔案。",
     fileNotFound: "檔案不存在：{path}",
     loading: "載入中……",
     stopping: "正在停止……",

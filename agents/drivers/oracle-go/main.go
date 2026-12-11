@@ -706,44 +706,46 @@ type server struct {
 	legacyLOBFetchDeferred bool
 	// manualConn + manualTx pin one physical Oracle session for interactive
 	// commit/rollback control across multiple execute_query RPCs.
-	manualConn             *sql.Conn
-	manualTx               *sql.Tx
-	legacyJob              *legacyJobSession
-	datapumpMu             sync.Mutex
-	datapumps              map[string]*datapumpEntry
-	sessions               map[string]*querySession
-	tableReadSessions      map[string]*querySession
-	nextSessionID          int64
-	nextTableReadSessionID int64
-	activeCancelMu         sync.Mutex
-	activeCancel           context.CancelFunc
-	activeRows             map[*sql.Rows]context.CancelFunc
-	activeTimer            *time.Timer
-	activeTimedOut         bool
-	dbmsOutput             dbmsOutputTracker
-	dbmsOutputBinding      dbmsOutputBinding
-	statementCtx           context.Context
-	statementCancel        context.CancelFunc
-	statementConn          *sql.Conn
-	statementSchema        string
-	repinnedStatementConn  *sql.Conn
-	plDebugMu              sync.Mutex
-	plDebugSessions        map[string]*plDebugSession
-	plAllocation           *plDebugAllocation
-	plConnection           *sql.Conn
-	plConnector            func(connectParams) (driver.Connector, error)
-	plDebuggeeAllocation   *plDebugAllocation
-	plDebuggeeConnection   *sql.Conn
-	plDebuggeeDB           *sql.DB
-	plDebuggeeOpenDone     chan struct{}
-	plDebuggeeOpenErr      error
-	plRetiring             bool
-	plCleanupDeadline      time.Time
-	plDebuggeeTx           *sql.Tx
-	plTxBeginDone          chan struct{}
-	plTxBeginErr           error
-	plTxRollbackDone       chan struct{}
-	plTxRollbackErr        error
+	manualConn                 *sql.Conn
+	manualTx                   *sql.Tx
+	legacyJob                  *legacyJobSession
+	datapumpMu                 sync.Mutex
+	datapumps                  map[string]*datapumpEntry
+	sessions                   map[string]*querySession
+	tableReadSessions          map[string]*querySession
+	nextSessionID              int64
+	nextTableReadSessionID     int64
+	activeCancelMu             sync.Mutex
+	activeCancel               context.CancelFunc
+	activeRows                 map[*sql.Rows]context.CancelFunc
+	activeTimer                *time.Timer
+	activeTimedOut             bool
+	indexVisibilityMu          sync.Mutex
+	indexVisibilityUnsupported bool
+	dbmsOutput                 dbmsOutputTracker
+	dbmsOutputBinding          dbmsOutputBinding
+	statementCtx               context.Context
+	statementCancel            context.CancelFunc
+	statementConn              *sql.Conn
+	statementSchema            string
+	repinnedStatementConn      *sql.Conn
+	plDebugMu                  sync.Mutex
+	plDebugSessions            map[string]*plDebugSession
+	plAllocation               *plDebugAllocation
+	plConnection               *sql.Conn
+	plConnector                func(connectParams) (driver.Connector, error)
+	plDebuggeeAllocation       *plDebugAllocation
+	plDebuggeeConnection       *sql.Conn
+	plDebuggeeDB               *sql.DB
+	plDebuggeeOpenDone         chan struct{}
+	plDebuggeeOpenErr          error
+	plRetiring                 bool
+	plCleanupDeadline          time.Time
+	plDebuggeeTx               *sql.Tx
+	plTxBeginDone              chan struct{}
+	plTxBeginErr               error
+	plTxRollbackDone           chan struct{}
+	plTxRollbackErr            error
 
 	// sessionSchemas lets consecutive internal queries skip an identical
 	// CURRENT_SCHEMA switch; see internal_query.go.
@@ -1390,6 +1392,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 }
 
 func (s *server) connect(params connectParams) error {
+	s.resetIndexVisibility()
 	if s.plAllocation != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), plDebugOpenTimeout)
 		defer cancel()
@@ -1411,6 +1414,10 @@ func (s *server) connect(params connectParams) error {
 	s.db = db
 	s.params = params
 	s.legacyLOBFetchDeferred = shouldUseLegacyOracleLOBFetch(params, majorVersion, versionKnown)
+	// Invisible indexes arrived in 11g; skip the doomed query on 10g altogether.
+	if versionKnown && majorVersion < 11 {
+		s.markIndexVisibilityUnsupported()
+	}
 	return nil
 }
 
@@ -1596,6 +1603,7 @@ func withOracleLOBFetchPost(params connectParams) connectParams {
 }
 
 func (s *server) disconnect() error {
+	s.resetIndexVisibility()
 	if s.plDebuggeeConnection != nil {
 		_ = s.plDebuggeeConnection.Close()
 		s.plDebuggeeConnection = nil
@@ -3396,6 +3404,54 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	return s.listIndexesWithIdentity(schema, table, false)
 }
 
+// ALL_INDEXES.VISIBILITY only exists from Oracle 11g onwards, because invisible indexes
+// are an 11g feature; on 10g any reference to the column fails the whole Index tab with
+// ORA-00904 (t8y2/dbx#16742). Rather than parsing version strings or paying an extra
+// dictionary round trip on every server, run the modern query and retry once with a
+// literal when the dictionary rejects the column.
+func (s *server) indexVisibilityColumn() string {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	if s.indexVisibilityUnsupported {
+		return "'VISIBLE' AS VISIBILITY"
+	}
+	return "i.VISIBILITY"
+}
+
+func (s *server) markIndexVisibilityUnsupported() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = true
+}
+
+// resetIndexVisibility forgets the cached negative answer: the same handle can be
+// reconnected (validate_session, an upgraded server), and 10g->11g must regain
+// invisible-index reporting.
+func (s *server) resetIndexVisibility() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = false
+}
+
+func indexVisibilityMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToUpper(err.Error())
+	return strings.Contains(message, "ORA-00904") && strings.Contains(message, "VISIBILITY")
+}
+
+func (s *server) queryIndexMetadata(queryTemplate string, args []any) (*sql.Rows, error) {
+	query := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", s.indexVisibilityColumn(), 1)
+	rows, err := s.queryRows(query, args)
+	if !indexVisibilityMissing(err) {
+		return rows, err
+	}
+	s.markIndexVisibilityUnsupported()
+	fallback := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", "'VISIBLE' AS VISIBILITY", 1)
+	return s.queryRows(fallback, args)
+}
+
 func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity bool) ([]indexInfo, error) {
 	schema, err := s.metadataSchema(schema, exactIdentity)
 	if err != nil {
@@ -3404,14 +3460,14 @@ func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity boo
 	if !exactIdentity {
 		table = strings.TrimSpace(table)
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.INDEX_NAME,
        ic.COLUMN_NAME,
        i.UNIQUENESS,
        CASE WHEN pk.CONSTRAINT_NAME IS NULL THEN 0 ELSE 1 END AS IS_PRIMARY,
        i.INDEX_TYPE,
 	       i.PARTITIONED,
-       i.VISIBILITY,
+       __DBX_INDEX_VISIBILITY__,
        ic.DESCEND,
        ie.COLUMN_EXPRESSION,
        ic.COLUMN_POSITION, i.OWNER
@@ -3703,9 +3759,9 @@ func (s *server) oracleUniqueIndexMetadata(tableOwner, tableName string, indexOw
 	if !indexOwner.Valid || !indexName.Valid || indexOwner.String == "" || indexName.String == "" {
 		return nil, nil
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.OWNER, i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_TYPE, i.UNIQUENESS,
-	   i.STATUS, i.PARTITIONED, i.VISIBILITY, i.SECONDARY,
+	   i.STATUS, i.PARTITIONED, __DBX_INDEX_VISIBILITY__, i.SECONDARY,
 	   ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION, ic.COLUMN_POSITION
 FROM ALL_INDEXES i
 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME

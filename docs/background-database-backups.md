@@ -82,9 +82,11 @@ volumes:
 Create any additional destination subdirectories inside the mounted root on the
 server before selecting them. The root must be writable by the DBX service
 account. Keep Web authentication enabled. Download and restore operations use
-the same authenticated session as other DBX APIs. Restoration copies the chosen
-backup into DBX's temporary SQL-file workspace and then uses the existing SQL
-execution confirmation dialog; it does not modify the retained backup.
+the same authenticated session as other DBX APIs. Restoration streams directly
+from the authorized server backup through an opaque handle (extracting only
+multi-part `.zip` packages into DBX's temporary workspace) and then uses the
+existing SQL execution confirmation dialog; it does not modify or duplicate the
+retained SQL/gzip backup.
 
 Use a single container replica for each data volume. Container restart and
 browser refresh do not erase schedules. SIGTERM requests cancellation and

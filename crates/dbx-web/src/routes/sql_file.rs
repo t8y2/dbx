@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, Sse};
@@ -18,8 +18,9 @@ use dbx_core::sql_file_import::{
     SqlFileFailureLogRunCounters, SqlFileProgressEmitter, SQL_FILE_FAILURE_LOG_CLIPBOARD_MAX_BYTES,
     SQL_FILE_FAILURE_LOG_DIR,
 };
-use futures::stream::Stream;
+use futures::stream::{Stream, StreamExt};
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -29,30 +30,70 @@ use crate::state::WebState;
 
 const PENDING_SQL_FILE_PROGRESS_CHANNEL_TTL: Duration = Duration::from_secs(30);
 const SQL_FILE_UPLOAD_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-pub const SQL_FILE_UPLOAD_MAX_BYTES: usize = 200 * 1024 * 1024;
+pub const SQL_FILE_UPLOAD_MAX_BYTES: usize =
+    (dbx_core::sql_file_import::DEFAULT_SQL_FILE_UPLOAD_MAX_MB as usize) * 1024 * 1024;
 const SQL_FILE_UPLOAD_MIN_BYTES: usize = 1024 * 1024;
-const SQL_FILE_UPLOAD_MAX_BYTES_LIMIT: usize = 4096 * 1024 * 1024;
+const SQL_FILE_UPLOAD_MAX_BYTES_LIMIT: usize =
+    (dbx_core::sql_file_import::MAX_SQL_FILE_UPLOAD_MAX_MB as usize) * 1024 * 1024;
 /// Derived exports are streamed to the client and then swept by age: the log
 /// itself stays in `sql-file-logs`, so these are disposable.
 const SQL_FILE_FAILURE_LOG_EXPORT_DIR: &str = "tmp/sql-file-failure-logs";
 const SQL_FILE_FAILURE_LOG_EXPORT_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
+struct ManagedPreviewLease {
+    /// Held only for extracted `.zip` backup packages; `None` for direct zero-copy backups.
+    _temp_dir: Option<tempfile::TempDir>,
+}
+
+enum ManagedPreviewSource {
+    /// Streams directly from an authorized backup file on disk without duplicating it.
+    DirectBackup { handle_path: PathBuf, source_path: PathBuf },
+    /// Extracted `.zip` backup package parts live under a managed temporary directory so
+    /// the server backup directory itself stays read-only.
+    ExtractedZipPackage { allowed_paths: HashSet<PathBuf> },
+}
+
 struct ManagedPreview {
     created: Instant,
-    directory: Weak<tempfile::TempDir>,
-    pending: Option<Arc<tempfile::TempDir>>,
+    lease: Weak<ManagedPreviewLease>,
+    pending: Option<Arc<ManagedPreviewLease>>,
+    source: ManagedPreviewSource,
+}
+
+struct ResolvedExecutionFile {
+    path: PathBuf,
+    is_managed_backup: bool,
 }
 
 #[derive(Default)]
 pub struct ManagedSqlPreviews(Mutex<HashMap<String, ManagedPreview>>);
 
 impl ManagedSqlPreviews {
-    fn insert(&self, directory: tempfile::TempDir) -> String {
-        let directory = Arc::new(directory);
-        let token = directory.path().file_name().unwrap().to_string_lossy().into_owned();
+    fn insert_direct(&self, token: String, handle_path: PathBuf, source_path: PathBuf) -> String {
+        let lease = Arc::new(ManagedPreviewLease { _temp_dir: None });
         self.0.lock().unwrap().insert(
             token.clone(),
-            ManagedPreview { created: Instant::now(), directory: Arc::downgrade(&directory), pending: Some(directory) },
+            ManagedPreview {
+                created: Instant::now(),
+                lease: Arc::downgrade(&lease),
+                pending: Some(lease),
+                source: ManagedPreviewSource::DirectBackup { handle_path, source_path },
+            },
+        );
+        token
+    }
+
+    fn insert_extracted_zip(&self, directory: tempfile::TempDir, allowed_paths: HashSet<PathBuf>) -> String {
+        let token = directory.path().file_name().unwrap().to_string_lossy().into_owned();
+        let lease = Arc::new(ManagedPreviewLease { _temp_dir: Some(directory) });
+        self.0.lock().unwrap().insert(
+            token.clone(),
+            ManagedPreview {
+                created: Instant::now(),
+                lease: Arc::downgrade(&lease),
+                pending: Some(lease),
+                source: ManagedPreviewSource::ExtractedZipPackage { allowed_paths },
+            },
         );
         token
     }
@@ -64,25 +105,33 @@ impl ManagedSqlPreviews {
         }
     }
 
-    fn claim(&self, paths: &[PathBuf]) -> Result<Vec<Arc<tempfile::TempDir>>, AppError> {
+    fn resolve_pending(&self, raw_path: &Path) -> Option<Result<PathBuf, AppError>> {
+        let token = restore_token_from_path(raw_path)?;
+        let entries = self.0.lock().unwrap();
+        Some(resolve_managed_entry_path(entries.get(&token), raw_path))
+    }
+
+    fn resolve_and_claim(
+        &self,
+        data_dir: &Path,
+        requested_paths: &[String],
+    ) -> Result<(Vec<ResolvedExecutionFile>, Vec<Arc<ManagedPreviewLease>>), AppError> {
         let mut entries = self.0.lock().unwrap();
+        let mut resolved_files = Vec::with_capacity(requested_paths.len());
         let mut tokens = HashSet::new();
-        for path in paths {
-            let Some(parent) = path.parent() else { continue };
-            let Some(token) = parent.file_name().and_then(|name| name.to_str()) else { continue };
-            if !token.starts_with("restore-") {
-                continue;
+        for raw_path in requested_paths {
+            let candidate = Path::new(raw_path);
+            if let Some(token) = restore_token_from_path(candidate) {
+                let real_path = resolve_managed_entry_path(entries.get(&token), candidate)?;
+                tokens.insert(token);
+                resolved_files.push(ResolvedExecutionFile { path: real_path, is_managed_backup: true });
+            } else {
+                let path = validated_uploaded_sql_path(data_dir, raw_path)?;
+                resolved_files.push(ResolvedExecutionFile { path, is_managed_backup: false });
             }
-            let valid = entries
-                .get(token)
-                .and_then(|entry| entry.pending.as_ref())
-                .is_some_and(|directory| directory.path().canonicalize().is_ok_and(|directory| directory == parent));
-            if !valid {
-                return Err(AppError::from("Backup preview expired or already consumed".to_string()));
-            }
-            tokens.insert(token.to_owned());
         }
-        Ok(tokens.into_iter().map(|token| entries.get_mut(&token).unwrap().pending.take().unwrap()).collect())
+        let leases = tokens.into_iter().map(|token| entries.get_mut(&token).unwrap().pending.take().unwrap()).collect();
+        Ok((resolved_files, leases))
     }
 
     fn cleanup(&self, tmp_dir: &Path, max_age: Duration, managed_only: bool) {
@@ -92,8 +141,67 @@ impl ManagedSqlPreviews {
                 entry.pending = None;
             }
         }
-        entries.retain(|_, entry| entry.directory.strong_count() > 0);
+        entries.retain(|_, entry| entry.lease.strong_count() > 0);
         cleanup_sql_file_uploads_except(tmp_dir, max_age, &entries.keys().cloned().collect(), managed_only);
+    }
+
+    #[cfg(test)]
+    fn is_tracked(&self, token: &str) -> bool {
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|_, entry| entry.lease.strong_count() > 0);
+        entries.contains_key(token)
+    }
+}
+
+fn restore_token_from_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let parent = path.parent()?;
+    if let Some(name) = parent.file_name().and_then(|name| name.to_str()) {
+        if name.starts_with("restore-") {
+            return Some(name.to_owned());
+        }
+    }
+    let grandparent = parent.parent()?;
+    if let Some(name) = grandparent.file_name().and_then(|name| name.to_str()) {
+        if name.starts_with("restore-") {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+fn verify_direct_backup_source(source_path: &Path) -> Result<PathBuf, AppError> {
+    let metadata = std::fs::symlink_metadata(source_path).map_err(|e| AppError::from(e.to_string()))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(AppError::from("Backup file is not a regular file".to_string()));
+    }
+    let canonical = source_path.canonicalize().map_err(|e| AppError::from(e.to_string()))?;
+    if canonical != source_path {
+        return Err(AppError::from("Backup file path changed unexpectedly".to_string()));
+    }
+    Ok(canonical)
+}
+
+fn resolve_managed_entry_path(entry: Option<&ManagedPreview>, raw_path: &Path) -> Result<PathBuf, AppError> {
+    let Some(entry) = entry.filter(|entry| entry.pending.is_some()) else {
+        return Err(AppError::from("Backup preview expired or already consumed".to_string()));
+    };
+    match &entry.source {
+        ManagedPreviewSource::DirectBackup { handle_path, source_path } => {
+            if raw_path != handle_path {
+                return Err(AppError::from("Backup preview expired or already consumed".to_string()));
+            }
+            verify_direct_backup_source(source_path)
+        }
+        ManagedPreviewSource::ExtractedZipPackage { allowed_paths } => {
+            let canonical = raw_path.canonicalize().map_err(|e| AppError::from(e.to_string()))?;
+            if !allowed_paths.contains(&canonical) {
+                return Err(AppError::from("Backup preview expired or already consumed".to_string()));
+            }
+            Ok(canonical)
+        }
     }
 }
 
@@ -128,27 +236,96 @@ pub(super) async fn prepare_backup_preview(state: &WebState, source: PathBuf) ->
     let tmp_dir = state.data_dir.join("tmp/sql_file");
     std::fs::create_dir_all(&tmp_dir).map_err(|error| AppError::from(error.to_string()))?;
     state.managed_sql_previews.cleanup(&tmp_dir, SQL_FILE_UPLOAD_MAX_AGE, true);
-    let limit = sql_file_upload_limit(state).await as u64;
-    let (directory, file_path, size) = tokio::task::spawn_blocking(move || {
-        let directory = tempfile::Builder::new().prefix(&format!("restore-{}-", Uuid::new_v4())).tempdir_in(tmp_dir)?;
-        let file_path =
-            directory.path().join(source.file_name().ok_or_else(|| std::io::Error::other("Invalid backup name"))?);
-        if std::fs::metadata(&source)?.len() > limit {
-            return Err(std::io::Error::other("Backup exceeds the SQL file upload limit"));
+    let (canonical_source, file_name, size) = tokio::task::spawn_blocking(move || {
+        let metadata = std::fs::symlink_metadata(&source)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(std::io::Error::other("Backup file is not a regular file"));
         }
-        let size = std::fs::copy(source, &file_path)?;
-        if size > limit {
-            return Err(std::io::Error::other("Backup exceeds the SQL file upload limit"));
-        }
-        Ok((directory, file_path, size))
+        let canonical = source.canonicalize()?;
+        let file_name = canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| std::io::Error::other("Invalid backup name"))?
+            .to_owned();
+        Ok((canonical, file_name, metadata.len()))
     })
     .await
     .map_err(|error| AppError::from(error.to_string()))?
     .map_err(|error: std::io::Error| AppError::from(error.to_string()))?;
-    let file_name = file_path.file_name().unwrap().to_string_lossy();
-    let mut preview = preview_uploaded_sql_file(&file_path, &file_name, size).await?;
-    preview["cleanupToken"] = state.managed_sql_previews.insert(directory).into();
-    Ok(preview)
+
+    if file_name.to_ascii_lowercase().ends_with(".zip") {
+        let extraction_tmp = tmp_dir.clone();
+        let zip_source = canonical_source.clone();
+        let (directory, extracted_paths, part_count) = tokio::task::spawn_blocking(move || {
+            let directory = tempfile::Builder::new()
+                .prefix(&format!("restore-{}-", Uuid::new_v4()))
+                .tempdir_in(&extraction_tmp)
+                .map_err(|e| e.to_string())?;
+            let extraction_dir = directory.path().join(format!(
+                "{}{}",
+                dbx_core::sql_file_zip_package::SQL_FILE_ZIP_EXTRACTION_DIR_PREFIX_WEB,
+                Uuid::new_v4()
+            ));
+            let package = dbx_core::sql_file_zip_package::extract_sql_file_zip_package(&zip_source, &extraction_dir)?;
+            let paths = dbx_core::sql_file_zip_package::extracted_sql_zip_paths(&extraction_dir, &package)
+                .into_iter()
+                .map(|path| path.canonicalize().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, String>((directory, paths, package.part_names.len()))
+        })
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?
+        .map_err(AppError::from)?;
+
+        let content = dbx_core::sql_file_import::read_sql_file_preview_with_encoding(
+            &extracted_paths[0],
+            1_000_000,
+            SqlFileEncoding::Auto,
+        )
+        .await
+        .map_err(AppError::from)?;
+        let preview_text: String = content.chars().take(20_000).collect();
+        let bootstrap_analysis = dbx_core::sql_file_import::mysql_like_sql_file_bootstrap_analysis(&content);
+        let handle_path = directory.path().join(&file_name);
+        let path_strings = extracted_paths.iter().map(|path| path.to_string_lossy().to_string()).collect::<Vec<_>>();
+        let allowed_paths = extracted_paths.into_iter().collect::<HashSet<_>>();
+        let token = state.managed_sql_previews.insert_extracted_zip(directory, allowed_paths);
+        return Ok(serde_json::json!({
+            "fileName": file_name,
+            "filePath": handle_path.to_string_lossy(),
+            "sizeBytes": size,
+            "preview": preview_text,
+            "canExecuteWithoutSelectedDatabase": bootstrap_analysis.can_execute_without_selected_database,
+            "establishesDatabaseContext": bootstrap_analysis.establishes_database_context,
+            "packageFilePaths": path_strings,
+            "packagePartCount": part_count,
+            "cleanupToken": token,
+        }));
+    }
+
+    // Stream preview directly from the authorized backup file without duplicating it into tmp/.
+    let content = dbx_core::sql_file_import::read_sql_file_preview_with_encoding(
+        &canonical_source,
+        1_000_000,
+        SqlFileEncoding::Auto,
+    )
+    .await
+    .map_err(AppError::from)?;
+    let preview_text: String = content.chars().take(20_000).collect();
+    let bootstrap_analysis = dbx_core::sql_file_import::mysql_like_sql_file_bootstrap_analysis(&content);
+    let token = format!("restore-{}", Uuid::new_v4());
+    let handle_path = tmp_dir.join(&token).join(&file_name);
+    let cleanup_token = state.managed_sql_previews.insert_direct(token, handle_path.clone(), canonical_source);
+    Ok(serde_json::json!({
+        "fileName": file_name,
+        "filePath": handle_path.to_string_lossy(),
+        "sizeBytes": size,
+        "preview": preview_text,
+        "canExecuteWithoutSelectedDatabase": bootstrap_analysis.can_execute_without_selected_database,
+        "establishesDatabaseContext": bootstrap_analysis.establishes_database_context,
+        "cleanupToken": cleanup_token,
+    }))
 }
 
 pub fn sql_file_upload_max_bytes_from_value(value: Option<&str>) -> usize {
@@ -158,6 +335,12 @@ pub fn sql_file_upload_max_bytes_from_value(value: Option<&str>) -> usize {
         .map(|mb| mb.saturating_mul(1024 * 1024))
         .unwrap_or(SQL_FILE_UPLOAD_MAX_BYTES);
     mb.clamp(SQL_FILE_UPLOAD_MIN_BYTES, SQL_FILE_UPLOAD_MAX_BYTES_LIMIT)
+}
+
+fn sql_file_upload_max_bytes_from_env_override(value: Option<&str>) -> Option<u64> {
+    let parsed = value?.trim().parse::<u32>().ok().filter(|mb| *mb > 0)?;
+    let clamped = dbx_core::sql_file_import::clamp_sql_file_upload_max_mb(parsed);
+    Some(u64::from(clamped).saturating_mul(1024 * 1024))
 }
 
 /// Failure-log owner for the Web runtime (dbx#11619): the authenticated
@@ -178,14 +361,19 @@ pub fn sql_file_upload_hard_cap_bytes() -> usize {
     SQL_FILE_UPLOAD_MAX_BYTES_LIMIT.saturating_add(1024 * 1024)
 }
 
-async fn sql_file_upload_limit(state: &WebState) -> usize {
+pub async fn sql_file_upload_limit_bytes(state: &WebState) -> u64 {
+    if let Some(env_limit) =
+        sql_file_upload_max_bytes_from_env_override(std::env::var("DBX_SQL_FILE_UPLOAD_MAX_MB").ok().as_deref())
+    {
+        return env_limit;
+    }
     let max_mb = state
         .app
         .storage
         .load_sql_file_upload_max_mb()
         .await
         .unwrap_or(dbx_core::sql_file_import::DEFAULT_SQL_FILE_UPLOAD_MAX_MB);
-    sql_file_upload_max_bytes_from_value(Some(&max_mb.to_string()))
+    sql_file_upload_max_bytes_from_value(Some(&max_mb.to_string())) as u64
 }
 
 #[derive(Deserialize)]
@@ -210,11 +398,18 @@ pub struct InspectSqlFileTablesRequest {
     pub encoding: SqlFileEncoding,
 }
 
+fn resolve_readable_sql_file_path(state: &WebState, file_path: &str) -> Result<PathBuf, AppError> {
+    if let Some(result) = state.managed_sql_previews.resolve_pending(Path::new(file_path)) {
+        return result;
+    }
+    validated_uploaded_sql_path(&state.data_dir, file_path)
+}
+
 pub async fn inspect_sql_file_tables(
     State(state): State<Arc<WebState>>,
     Json(body): Json<InspectSqlFileTablesRequest>,
 ) -> Result<Json<Vec<dbx_core::sql_file_import::SqlFileTable>>, AppError> {
-    let path = validated_uploaded_sql_path(&state.data_dir, &body.file_path)?;
+    let path = resolve_readable_sql_file_path(&state, &body.file_path)?;
     Ok(Json(
         dbx_core::sql_file_import::inspect_sql_file_tables_with_encoding(&path, body.encoding)
             .await
@@ -232,7 +427,7 @@ pub async fn refresh_sql_file_preview(
     State(state): State<Arc<WebState>>,
     Json(body): Json<InspectSqlFileTablesRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let path = validated_uploaded_sql_path(&state.data_dir, &body.file_path)?;
+    let path = resolve_readable_sql_file_path(&state, &body.file_path)?;
     let content = dbx_core::sql_file_import::read_sql_file_preview_with_encoding(&path, 1_000_000, body.encoding)
         .await
         .map_err(AppError::from)?;
@@ -244,40 +439,64 @@ pub async fn refresh_sql_file_preview(
     })))
 }
 
+async fn write_sql_upload_stream<S, E>(mut chunks: S, file_path: &Path, max_upload_bytes: u64) -> Result<u64, AppError>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    let mut upload = tokio::fs::File::create(file_path).await.map_err(|e| AppError::from(e.to_string()))?;
+    let mut uploaded_bytes = 0_u64;
+
+    // Stream uploads directly to disk so large `.sql` / `.sql.gz` files never buffer in RAM.
+    let result = async {
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|e| AppError::from(e.to_string()))?;
+            uploaded_bytes = uploaded_bytes.saturating_add(chunk.len() as u64);
+            if uploaded_bytes > max_upload_bytes {
+                let mut error =
+                    AppError::from(format!("File too large: {uploaded_bytes} bytes (max {max_upload_bytes} bytes)"));
+                error.status = StatusCode::PAYLOAD_TOO_LARGE;
+                return Err(error);
+            }
+            upload.write_all(&chunk).await.map_err(|e| AppError::from(e.to_string()))?;
+        }
+        upload.flush().await.map_err(|e| AppError::from(e.to_string()))?;
+        Ok(uploaded_bytes)
+    }
+    .await;
+    drop(upload);
+
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(file_path).await;
+    }
+    result
+}
+
 pub async fn preview_sql_file(
     State(state): State<Arc<WebState>>,
     Query(options): Query<SqlFilePreviewOptions>,
     mut multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let tmp_dir = state.data_dir.join("tmp").join("sql_file");
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| AppError::from(e.to_string()))?;
+    tokio::fs::create_dir_all(&tmp_dir).await.map_err(|e| AppError::from(e.to_string()))?;
     state.managed_sql_previews.cleanup(&tmp_dir, SQL_FILE_UPLOAD_MAX_AGE, false);
 
     if let Some(field) = multipart.next_field().await.map_err(|e| AppError::from(e.to_string()))? {
         let file_name = field.file_name().unwrap_or("upload.sql").to_string();
-        let data = field.bytes().await.map_err(|e| AppError::from(e.to_string()))?;
-        let upload_limit = sql_file_upload_limit(&state).await;
-        if data.len() > upload_limit {
-            return Err(AppError::from(format!("File too large: {} bytes (max {} bytes)", data.len(), upload_limit)));
-        }
-
+        let upload_limit = sql_file_upload_limit_bytes(&state).await;
         let file_path = safe_uploaded_sql_path(&tmp_dir, &file_name)?;
-        std::fs::write(&file_path, &data).map_err(|e| AppError::from(e.to_string()))?;
+        let size = write_sql_upload_stream(field, &file_path, upload_limit).await?;
 
-        return preview_uploaded_sql_file_with_encoding(&file_path, &file_name, data.len() as u64, options.encoding)
-            .await
-            .map(Json);
+        return match preview_uploaded_sql_file_with_encoding(&file_path, &file_name, size, options.encoding).await {
+            Ok(preview) => Ok(Json(preview)),
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&file_path).await;
+                Err(error)
+            }
+        };
     }
 
     Err(AppError::from("No file uploaded".to_string()))
-}
-
-async fn preview_uploaded_sql_file(
-    file_path: &Path,
-    file_name: &str,
-    size_bytes: u64,
-) -> Result<serde_json::Value, AppError> {
-    preview_uploaded_sql_file_with_encoding(file_path, file_name, size_bytes, SqlFileEncoding::Auto).await
 }
 
 async fn preview_uploaded_sql_file_with_encoding(
@@ -348,12 +567,13 @@ pub async fn execute_sql_file(
     let log_owner = web_failure_log_owner(&headers);
 
     let requested_paths = if body.file_paths.is_empty() { vec![req.file_path.clone()] } else { body.file_paths };
-    let file_paths = requested_paths
-        .iter()
-        .map(|file_path| validated_uploaded_sql_path(&state.data_dir, file_path))
-        .collect::<Result<Vec<_>, _>>()?;
+    if requested_paths.is_empty() {
+        return Err(AppError::from("No SQL files selected".to_string()));
+    }
+    let (resolved_files, managed_previews) =
+        state.managed_sql_previews.resolve_and_claim(&state.data_dir, &requested_paths)?;
+    let file_paths: Vec<PathBuf> = resolved_files.iter().map(|file| file.path.clone()).collect();
     let is_zip_package = execution_targets_zip_package(&file_paths);
-    let managed_previews = state.managed_sql_previews.claim(&file_paths)?;
 
     // Fast-fail: reject early if the connection is read-only (individual statements are also checked in do_execute)
     if let Some(name) = dbx_core::query::connection_readonly_name(&state.app, &req.connection_id).await {
@@ -364,9 +584,6 @@ pub async fn execute_sql_file(
     }
 
     let execution_id = req.execution_id.clone();
-    if requested_paths.is_empty() {
-        return Err(AppError::from("No SQL files selected".to_string()));
-    }
     let token = CancellationToken::new();
 
     {
@@ -413,10 +630,10 @@ pub async fn execute_sql_file(
             "",
             None,
         ));
-        for file_path in &file_paths {
-            let upload_limit = sql_file_upload_limit(&state_clone).await;
-            match std::fs::metadata(file_path) {
-                Ok(meta) if meta.len() > upload_limit as u64 => {
+        let upload_limit = sql_file_upload_limit_bytes(&state_clone).await;
+        for file in &resolved_files {
+            match std::fs::metadata(&file.path) {
+                Ok(meta) if !file.is_managed_backup && meta.len() > upload_limit => {
                     progress_emitter.emit(sql_file_error_progress(
                         &req.execution_id,
                         started_at,
@@ -452,7 +669,9 @@ pub async fn execute_sql_file(
         failure_log.finish(counters.summary(started_at.elapsed().as_millis() as u64)).await;
         // Keep the log exportable, but let retention reclaim it once nothing writes.
         state_clone.sql_file_failure_logs.mark_finished(&log_owner, &req.execution_id);
-        cleanup_sql_file_package_paths(&file_paths);
+        let uploaded_paths: Vec<PathBuf> =
+            resolved_files.iter().filter(|file| !file.is_managed_backup).map(|file| file.path.clone()).collect();
+        cleanup_sql_file_package_paths(&uploaded_paths);
         cleanup_sql_file_execution(&state_clone, &req.execution_id).await;
     });
 
@@ -759,6 +978,9 @@ fn validated_uploaded_sql_path(data_dir: &Path, file_path: &str) -> Result<PathB
     if !canonical_path.starts_with(&tmp_dir) {
         return Err(AppError::from("File path must be inside the uploaded SQL directory".to_string()));
     }
+    if restore_token_from_path(&canonical_path).is_some() {
+        return Err(AppError::from("Backup preview expired or already consumed".to_string()));
+    }
     Ok(canonical_path)
 }
 
@@ -847,41 +1069,171 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restored_preview_uses_a_managed_copy_and_release_cannot_remove_the_backup() {
+    async fn restored_preview_streams_directly_via_opaque_handle_and_release_cannot_remove_the_backup() {
         let directory = tempfile::tempdir().unwrap();
-        let state = restore_state(directory.path()).await;
+        let state = Arc::new(restore_state(directory.path()).await);
         let source = directory.path().join("backup.sql");
-        std::fs::write(&source, "SELECT 1;").unwrap();
+        std::fs::write(&source, "CREATE TABLE users (id INT);\nINSERT INTO users VALUES (1);\n").unwrap();
         let preview = prepare_backup_preview(&state, source.clone()).await.unwrap();
         assert_eq!(preview["fileName"], "backup.sql");
-        assert_eq!(preview["preview"], "SELECT 1;");
-        let copy = PathBuf::from(preview["filePath"].as_str().unwrap());
-        assert!(copy.starts_with(directory.path().join("tmp/sql_file")));
-        assert_ne!(copy, source);
-        assert!(validated_uploaded_sql_path(directory.path(), copy.to_str().unwrap()).is_ok());
+        assert!(preview["preview"].as_str().unwrap().contains("INSERT INTO users"));
+        let handle = preview["filePath"].as_str().unwrap().to_string();
+        let handle_path = PathBuf::from(&handle);
+        assert!(handle_path.starts_with(directory.path().join("tmp/sql_file")));
+        assert_ne!(handle_path, source);
+        // Zero-copy: no duplicate file is written under tmp/sql_file.
+        assert!(!handle_path.exists());
+        assert_eq!(std::fs::read_dir(directory.path().join("tmp/sql_file")).unwrap().count(), 0);
+        // Refresh and table inspection resolve the opaque handle directly.
+        let refreshed = refresh_sql_file_preview(
+            State(state.clone()),
+            Json(InspectSqlFileTablesRequest { file_path: handle.clone(), encoding: SqlFileEncoding::Auto }),
+        )
+        .await
+        .unwrap();
+        assert!(refreshed.0["preview"].as_str().unwrap().contains("INSERT INTO users"));
+        let tables = inspect_sql_file_tables(
+            State(state.clone()),
+            Json(InspectSqlFileTablesRequest { file_path: handle.clone(), encoding: SqlFileEncoding::Auto }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tables.0.len(), 1);
+        assert_eq!(tables.0[0].name, "users");
+        // Releasing with an arbitrary path cannot invalidate the handle or touch the source.
         state.managed_sql_previews.release(source.to_str().unwrap());
         assert!(source.exists());
-        assert!(copy.exists());
-        state.managed_sql_previews.release(preview["cleanupToken"].as_str().unwrap());
-        state.managed_sql_previews.release(preview["cleanupToken"].as_str().unwrap());
-        assert!(!copy.exists());
-        assert_eq!(std::fs::read_to_string(source).unwrap(), "SELECT 1;");
+        assert!(resolve_readable_sql_file_path(&state, &handle).is_ok());
+        // Releasing by cleanup token invalidates the handle without touching the source backup.
+        let token = preview["cleanupToken"].as_str().unwrap();
+        state.managed_sql_previews.release(token);
+        state.managed_sql_previews.release(token);
+        assert!(resolve_readable_sql_file_path(&state, &handle).is_err());
+        assert!(std::fs::read_to_string(source).unwrap().contains("INSERT INTO users"));
     }
 
     #[tokio::test]
-    async fn failed_backup_copy_and_gzip_preview_leave_no_managed_files() {
+    async fn failed_backup_preview_and_symlinks_leave_no_managed_files() {
         let directory = tempfile::tempdir().unwrap();
         let state = restore_state(directory.path()).await;
         assert!(prepare_backup_preview(&state, directory.path().join("missing.sql")).await.is_err());
         let source = directory.path().join("invalid.sql.gz");
         std::fs::write(&source, "not gzip").unwrap();
         assert!(prepare_backup_preview(&state, source.clone()).await.is_err());
-        let oversized = directory.path().join("oversized.sql");
-        std::fs::File::create(&oversized).unwrap().set_len(sql_file_upload_limit(&state).await as u64 + 1).unwrap();
-        assert!(prepare_backup_preview(&state, oversized.clone()).await.is_err());
-        assert!(oversized.exists());
+        #[cfg(unix)]
+        {
+            let target = directory.path().join("real.sql");
+            std::fs::write(&target, "SELECT 1;").unwrap();
+            let link = directory.path().join("link.sql");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(prepare_backup_preview(&state, link).await.is_err());
+        }
         assert_eq!(std::fs::read_dir(directory.path().join("tmp/sql_file")).unwrap().count(), 0);
         assert!(source.exists());
+    }
+
+    #[tokio::test]
+    async fn server_backup_restore_exceeding_upload_limit_streams_without_copy_or_limit_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        // Configure the smallest possible HTTP upload limit (1 MiB).
+        state.app.storage.save_sql_file_upload_max_mb(1).await.unwrap();
+        let large_backup = directory.path().join("prod-large.sql");
+        let mut content = String::from("CREATE TABLE orders (id INT);\n");
+        while content.len() <= 2 * 1024 * 1024 {
+            content.push_str("INSERT INTO orders VALUES (1);\n");
+        }
+        std::fs::write(&large_backup, &content).unwrap();
+        assert!(std::fs::metadata(&large_backup).unwrap().len() > 1024 * 1024);
+
+        // Preview, refresh, table scan, and execution must all succeed above the HTTP upload cap.
+        let preview = prepare_backup_preview(&state, large_backup.clone()).await.unwrap();
+        assert_eq!(preview["fileName"], "prod-large.sql");
+        assert_eq!(preview["sizeBytes"].as_u64().unwrap(), content.len() as u64);
+        assert_eq!(std::fs::read_dir(directory.path().join("tmp/sql_file")).unwrap().count(), 0);
+
+        let handle = preview["filePath"].as_str().unwrap().to_string();
+        let refreshed = refresh_sql_file_preview(
+            State(state.clone()),
+            Json(InspectSqlFileTablesRequest { file_path: handle.clone(), encoding: SqlFileEncoding::Auto }),
+        )
+        .await
+        .unwrap();
+        assert!(refreshed.0["preview"].as_str().unwrap().contains("CREATE TABLE orders"));
+
+        let request = serde_json::from_value(serde_json::json!({
+            "executionId": "large-backup-run", "connectionId": "missing", "database": "app",
+            "filePath": handle, "continueOnError": false
+        }))
+        .unwrap();
+        let mut rx = {
+            let mut channels = state.sse_channels.write().await;
+            channels
+                .entry("large-backup-run".to_string())
+                .or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0)
+                .subscribe()
+        };
+        let headers = authenticated_state(&state, "session-large").await;
+        let response = execute_sql_file(
+            State(state.clone()),
+            headers,
+            Json(SqlFileExecuteWrapper { request, file_paths: vec![] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0["executionId"], "large-backup-run");
+        let mut events = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Ok(msg) = rx.recv().await {
+                let done = msg.contains("\"error\"") || msg.contains("\"done\"");
+                events.push(msg);
+                if done {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            events.iter().all(|event| !event.contains("File too large")),
+            "managed backup restore must not hit HTTP upload limit: {events:?}"
+        );
+        assert!(large_backup.exists());
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_writes_chunks_and_cleans_up_when_limit_exceeded() {
+        let directory = tempfile::tempdir().unwrap();
+        let ok_path = directory.path().join("ok.sql");
+        let ok_stream = futures::stream::iter([
+            Ok::<Bytes, &str>(Bytes::from_static(b"SELECT 1;\n")),
+            Ok::<Bytes, &str>(Bytes::from_static(b"SELECT 2;\n")),
+        ]);
+        let written = write_sql_upload_stream(ok_stream, &ok_path, 32).await.unwrap();
+        assert_eq!(written, 20);
+        assert_eq!(std::fs::read_to_string(&ok_path).unwrap(), "SELECT 1;\nSELECT 2;\n");
+
+        let too_large_path = directory.path().join("too-large.sql");
+        let overflow_stream = futures::stream::iter([
+            Ok::<Bytes, &str>(Bytes::from_static(b"12345678")),
+            Ok::<Bytes, &str>(Bytes::from_static(b"90123456")),
+        ]);
+        let error = write_sql_upload_stream(overflow_stream, &too_large_path, 10).await.unwrap_err();
+        assert_eq!(error.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(error.message.contains("File too large: 16 bytes (max 10 bytes)"));
+        assert!(!too_large_path.exists());
+    }
+
+    #[tokio::test]
+    async fn forged_restore_handles_are_rejected_without_reading_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let tmp = directory.path().join("tmp/sql_file/restore-forged");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let forged = tmp.join("secret.sql");
+        std::fs::write(&forged, "SELECT 1;").unwrap();
+        assert!(resolve_readable_sql_file_path(&state, forged.to_str().unwrap()).is_err());
+        assert!(validated_uploaded_sql_path(directory.path(), forged.to_str().unwrap()).is_err());
     }
 
     #[tokio::test]
@@ -891,15 +1243,19 @@ mod tests {
         let source = directory.path().join("backup.sql");
         std::fs::write(&source, "SELECT 1;").unwrap();
         let preview = prepare_backup_preview(&state, source.clone()).await.unwrap();
-        let copy = PathBuf::from(preview["filePath"].as_str().unwrap());
-        let paths = vec![copy.canonicalize().unwrap()];
-        let execution = state.managed_sql_previews.claim(&paths).unwrap();
-        assert!(state.managed_sql_previews.claim(&paths).is_err());
-        state.managed_sql_previews.release(preview["cleanupToken"].as_str().unwrap());
+        let handle = preview["filePath"].as_str().unwrap().to_string();
+        let token = preview["cleanupToken"].as_str().unwrap();
+        let paths = vec![handle];
+        let (resolved, execution) = state.managed_sql_previews.resolve_and_claim(directory.path(), &paths).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert!(resolved[0].is_managed_backup);
+        assert_eq!(resolved[0].path, source.canonicalize().unwrap());
+        assert!(state.managed_sql_previews.resolve_and_claim(directory.path(), &paths).is_err());
+        state.managed_sql_previews.release(token);
         state.managed_sql_previews.cleanup(&directory.path().join("tmp/sql_file"), Duration::ZERO, true);
-        assert!(copy.exists());
+        assert!(state.managed_sql_previews.is_tracked(token));
         drop(execution);
-        assert!(!copy.exists());
+        assert!(!state.managed_sql_previews.is_tracked(token));
         assert!(source.exists());
     }
 
@@ -910,6 +1266,8 @@ mod tests {
         let source = directory.path().join("backup.sql");
         std::fs::write(&source, "SELECT 1;").unwrap();
         let preview = prepare_backup_preview(&state, source.clone()).await.unwrap();
+        let handle = preview["filePath"].as_str().unwrap();
+        let token = preview["cleanupToken"].as_str().unwrap();
         let tmp = directory.path().join("tmp/sql_file");
         let abandoned = tmp.join("restore-abandoned");
         std::fs::create_dir(&abandoned).unwrap();
@@ -917,23 +1275,25 @@ mod tests {
         let upload = tmp.join("upload.sql");
         std::fs::write(&upload, "SELECT 3;").unwrap();
         state.managed_sql_previews.cleanup(&tmp, Duration::ZERO, true);
-        assert!(!Path::new(preview["filePath"].as_str().unwrap()).exists());
+        assert!(!state.managed_sql_previews.is_tracked(token));
+        assert!(resolve_readable_sql_file_path(&state, handle).is_err());
         assert!(!abandoned.exists());
         assert!(upload.exists());
         assert!(source.exists());
     }
 
     #[tokio::test]
-    async fn execution_failure_releases_the_managed_copy() {
+    async fn execution_failure_releases_the_managed_handle() {
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(restore_state(directory.path()).await);
         let source = directory.path().join("backup.sql");
         std::fs::write(&source, "SELECT 1;").unwrap();
         let preview = prepare_backup_preview(&state, source.clone()).await.unwrap();
-        let copy = PathBuf::from(preview["filePath"].as_str().unwrap());
+        let handle = preview["filePath"].as_str().unwrap().to_string();
+        let token = preview["cleanupToken"].as_str().unwrap().to_string();
         let request = serde_json::from_value(serde_json::json!({
             "executionId": "restore-error", "connectionId": "missing", "database": "app",
-            "filePath": copy, "continueOnError": false
+            "filePath": handle, "continueOnError": false
         }))
         .unwrap();
         let headers = authenticated_state(&state, "session-restore").await;
@@ -946,7 +1306,7 @@ mod tests {
         .unwrap();
         assert_eq!(response.0["executionId"], "restore-error");
         tokio::time::timeout(Duration::from_secs(5), async {
-            while copy.exists() {
+            while state.managed_sql_previews.is_tracked(&token) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -963,12 +1323,13 @@ mod tests {
         let source = directory.path().join("backup.sql");
         std::fs::write(&source, "SELECT 1;").unwrap();
         let preview = prepare_backup_preview(&state, source.clone()).await.unwrap();
-        let copy = PathBuf::from(preview["filePath"].as_str().unwrap());
+        let handle = preview["filePath"].as_str().unwrap().to_string();
+        let preview_token = preview["cleanupToken"].as_str().unwrap().to_string();
         let token = CancellationToken::new();
         state.sql_file_executions.write().await.insert("existing-job".into(), token.clone());
         let request = serde_json::from_value(serde_json::json!({
             "executionId": "existing-job", "connectionId": "missing", "database": "app",
-            "filePath": copy, "continueOnError": false
+            "filePath": handle, "continueOnError": false
         }))
         .unwrap();
         let headers = authenticated_state(&state, "session-existing").await;
@@ -979,7 +1340,7 @@ mod tests {
         )
         .await
         .is_err());
-        assert!(!copy.exists());
+        assert!(!state.managed_sql_previews.is_tracked(&preview_token));
         assert!(source.exists());
         assert!(!token.is_cancelled());
         assert!(state.sql_file_executions.read().await.contains_key("existing-job"));
@@ -1092,12 +1453,18 @@ mod tests {
 
     #[test]
     fn sql_file_upload_limit_defaults_and_clamps() {
+        assert_eq!(SQL_FILE_UPLOAD_MAX_BYTES, 1024 * 1024 * 1024);
         assert_eq!(sql_file_upload_max_bytes_from_value(None), SQL_FILE_UPLOAD_MAX_BYTES);
         assert_eq!(sql_file_upload_max_bytes_from_value(Some("")), SQL_FILE_UPLOAD_MAX_BYTES);
         assert_eq!(sql_file_upload_max_bytes_from_value(Some("0")), SQL_FILE_UPLOAD_MAX_BYTES);
         assert_eq!(sql_file_upload_max_bytes_from_value(Some("512")), 512 * 1024 * 1024);
         assert_eq!(sql_file_upload_max_bytes_from_value(Some("1")), 1024 * 1024);
         assert_eq!(sql_file_upload_max_bytes_from_value(Some("99999")), 4096 * 1024 * 1024);
+        assert_eq!(sql_file_upload_max_bytes_from_env_override(None), None);
+        assert_eq!(sql_file_upload_max_bytes_from_env_override(Some("0")), None);
+        assert_eq!(sql_file_upload_max_bytes_from_env_override(Some("bad")), None);
+        assert_eq!(sql_file_upload_max_bytes_from_env_override(Some("2048")), Some(2048_u64 * 1024 * 1024));
+        assert_eq!(sql_file_upload_max_bytes_from_env_override(Some("99999")), Some(4096_u64 * 1024 * 1024));
     }
 
     #[test]

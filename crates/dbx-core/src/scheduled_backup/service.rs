@@ -1,12 +1,14 @@
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{models::*, BackupStore};
+use super::{models::*, store::DismissedLocalFile, BackupStore};
 use crate::{connection::AppState, database_export::record_export_destination_identity};
 
 #[derive(Debug, Deserialize)]
@@ -27,18 +29,29 @@ pub enum BackupCommand {
 
 /// Source of history entries for backup files created outside DBX, such as Navicat `.nb3` archives.
 pub const IMPORTED_SOURCE: &str = "imported";
+pub const LOCAL_DISCOVERED_ID_PREFIX: &str = "local-";
+const MAX_DISCOVERY_DEPTH: usize = 6;
+const MAX_DISCOVERY_ENTRIES: usize = 5_000;
+const MAX_DISCOVERED_BACKUPS: usize = 500;
+
+pub(crate) fn is_supported_backup_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".sql") || lower.ends_with(".sql.gz") || lower.ends_with(".nb3") || lower.ends_with(".zip")
+}
 
 #[derive(Clone)]
 pub struct BackupService {
     pub(crate) state: Arc<AppState>,
     pub store: BackupStore,
     pub(crate) root: Option<PathBuf>,
+    pub(crate) discovery_root: PathBuf,
 }
 
 impl BackupService {
     /// Web callers must supply a server-owned root, never one from the request.
     pub fn new(state: Arc<AppState>, data_dir: &Path, root: Option<PathBuf>) -> Self {
-        Self { state, store: BackupStore::new(data_dir), root }
+        let discovery_root = root.clone().unwrap_or_else(|| data_dir.join("backups"));
+        Self { state, store: BackupStore::new(data_dir), root, discovery_root }
     }
 
     pub fn start(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
@@ -60,7 +73,15 @@ impl BackupService {
                 Ok(Value::String(schedule.next_after(chrono::Utc::now())?.to_rfc3339()))
             }
             BackupCommand::Snapshot => {
-                let mut value = serde_json::to_value(self.store.snapshot().await?).map_err(|e| e.to_string())?;
+                let mut snapshot = self.store.snapshot().await?;
+                let discovered = self.discover_local_runs(&snapshot.runs).await?;
+                if !discovered.is_empty() {
+                    snapshot.runs.extend(discovered);
+                    snapshot.runs.sort_by(|left, right| {
+                        right.started_at.cmp(&left.started_at).then_with(|| right.id.cmp(&left.id))
+                    });
+                }
+                let mut value = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
                 value["destinationRoot"] = serde_json::to_value(&self.root).map_err(|e| e.to_string())?;
                 Ok(value)
             }
@@ -97,6 +118,20 @@ impl BackupService {
             }
             BackupCommand::Cancel { id } => Ok(Value::Bool(self.store.cancel(id).await?)),
             BackupCommand::Rename { id, name } => {
+                bounded_text(&name, 256, "Backup name")?;
+                if id.starts_with(LOCAL_DISCOVERED_ID_PREFIX) {
+                    let snapshot = self.store.snapshot().await?;
+                    if !snapshot.runs.iter().any(|run| run.id == id) {
+                        let discovered = self.discover_local_runs(&snapshot.runs).await?;
+                        let mut run = discovered
+                            .into_iter()
+                            .find(|run| run.id == id)
+                            .ok_or_else(|| "Backup not found".to_string())?;
+                        run.display_name = Some(name);
+                        self.store.insert_completed(vec![run]).await?;
+                        return Ok(Value::Null);
+                    }
+                }
                 self.store.rename(id, name).await?;
                 Ok(Value::Null)
             }
@@ -137,9 +172,8 @@ impl BackupService {
             let resolved = path.canonicalize().map_err(|e| e.to_string())?;
             let file_path = resolved.to_string_lossy().into_owned();
             let name = resolved.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let lower = name.to_ascii_lowercase();
-            if !lower.ends_with(".sql") && !lower.ends_with(".sql.gz") && !lower.ends_with(".nb3") {
-                return Err(format!("Unsupported backup file (use .sql, .sql.gz or .nb3): {name}"));
+            if !is_supported_backup_file_name(&name) {
+                return Err(format!("Unsupported backup file (use .sql, .sql.gz, .zip or .nb3): {name}"));
             }
             if known.contains(&file_path) || runs.iter().any(|run: &BackupRun| run.files[0].file_path == file_path) {
                 return Err(format!("Backup file is already in the history: {name}"));
@@ -178,8 +212,139 @@ impl BackupService {
                 error: None,
             });
         }
+        let imported_paths = runs.iter().flat_map(|run| run.files.iter().map(|file| file.file_path.clone())).collect();
         self.store.insert_completed(runs.clone()).await?;
+        self.store.clear_dismissed_local_backups(imported_paths).await?;
         Ok(runs)
+    }
+
+    async fn discover_local_runs(&self, existing_runs: &[BackupRun]) -> Result<Vec<BackupRun>, String> {
+        let dismissed = self.store.dismissed_local_backups().await?;
+        let mut known_paths = HashSet::new();
+        for run in existing_runs {
+            for file in &run.files {
+                let raw = PathBuf::from(&file.file_path);
+                if let Ok(canonical) = raw.canonicalize() {
+                    known_paths.insert(canonical);
+                }
+                known_paths.insert(raw);
+            }
+        }
+        let discovery_root = self.discovery_root.clone();
+        let enforced_root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(root_meta) = std::fs::metadata(&discovery_root) else {
+                return Ok(Vec::new());
+            };
+            if !root_meta.is_dir() {
+                return Ok(Vec::new());
+            }
+            let Ok(canonical_root) = discovery_root.canonicalize() else {
+                return Ok(Vec::new());
+            };
+            if let Some(enforced) = enforced_root {
+                let Ok(canonical_enforced) = enforced.canonicalize() else {
+                    return Ok(Vec::new());
+                };
+                if !canonical_root.starts_with(&canonical_enforced) {
+                    return Ok(Vec::new());
+                }
+            }
+
+            let mut stack = vec![(canonical_root.clone(), 0_usize)];
+            let mut scanned_entries = 0_usize;
+            let mut discovered = Vec::new();
+            let destination_directory = canonical_root.to_string_lossy().into_owned();
+
+            while let Some((dir, depth)) = stack.pop() {
+                let Ok(read_dir) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                let mut entries: Vec<_> = read_dir.flatten().collect();
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries {
+                    scanned_entries += 1;
+                    if scanned_entries > MAX_DISCOVERY_ENTRIES || discovered.len() >= MAX_DISCOVERED_BACKUPS {
+                        break;
+                    }
+                    let file_name_os = entry.file_name();
+                    let Some(file_name) = file_name_os.to_str() else {
+                        continue;
+                    };
+                    if file_name.starts_with('.') {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if metadata.file_type().is_symlink() {
+                        continue;
+                    }
+                    if metadata.is_dir() {
+                        if depth < MAX_DISCOVERY_DEPTH {
+                            stack.push((path, depth + 1));
+                        }
+                        continue;
+                    }
+                    if !metadata.is_file() || !is_supported_backup_file_name(file_name) {
+                        continue;
+                    }
+                    let Ok(canonical) = path.canonicalize() else {
+                        continue;
+                    };
+                    if canonical == canonical_root || !canonical.starts_with(&canonical_root) {
+                        continue;
+                    }
+                    if known_paths.contains(&canonical) || known_paths.contains(&path) {
+                        continue;
+                    }
+                    let signature = file_signature(&metadata);
+                    let file_path = canonical.to_string_lossy().into_owned();
+                    if dismissed.get(&file_path).is_some_and(|entry| *entry == signature) {
+                        continue;
+                    }
+                    let Ok(relative) = canonical.strip_prefix(&canonical_root) else {
+                        continue;
+                    };
+                    let relative_str = normalized_relative_path(relative);
+                    let id = local_discovered_run_id(&relative_str);
+                    let started_at = modified_rfc3339(&metadata);
+                    let schedule_name = if relative_str == file_name { file_name.to_owned() } else { relative_str };
+                    discovered.push(BackupRun {
+                        id,
+                        schedule_id: None,
+                        schedule_name,
+                        display_name: None,
+                        connection_id: String::new(),
+                        connection_name: String::new(),
+                        destination_directory: destination_directory.clone(),
+                        trigger: "manual".into(),
+                        source: IMPORTED_SOURCE.into(),
+                        status: "success".into(),
+                        started_at: started_at.clone(),
+                        completed_at: Some(started_at),
+                        files: vec![BackupFile {
+                            database: String::new(),
+                            schema: String::new(),
+                            display_name: file_name.to_owned(),
+                            file_path,
+                            owned: false,
+                        }],
+                        progress_percent: 100.0,
+                        error: None,
+                    });
+                }
+                if scanned_entries > MAX_DISCOVERY_ENTRIES || discovered.len() >= MAX_DISCOVERED_BACKUPS {
+                    break;
+                }
+            }
+            discovered
+                .sort_by(|left, right| right.started_at.cmp(&left.started_at).then_with(|| left.id.cmp(&right.id)));
+            Ok(discovered)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     pub(crate) fn validate_destination(&self, path: &str) -> Result<PathBuf, String> {
@@ -202,10 +367,18 @@ impl BackupService {
 
     pub async fn file(&self, id: &str, index: usize) -> Result<PathBuf, String> {
         let snapshot = self.store.snapshot().await?;
-        let run =
-            snapshot.runs.iter().find(|r| r.id == id && r.status == "success").ok_or("Completed backup not found")?;
-        let file = run.files.get(index).ok_or("Backup file not found")?;
-        self.checked_file(run, Path::new(&file.file_path)).await
+        if let Some(run) = snapshot.runs.iter().find(|r| r.id == id && r.status == "success") {
+            let file = run.files.get(index).ok_or("Backup file not found")?;
+            return self.checked_file(run, Path::new(&file.file_path)).await;
+        }
+        if id.starts_with(LOCAL_DISCOVERED_ID_PREFIX) {
+            let discovered = self.discover_local_runs(&snapshot.runs).await?;
+            if let Some(run) = discovered.iter().find(|r| r.id == id && r.status == "success") {
+                let file = run.files.get(index).ok_or("Backup file not found")?;
+                return self.checked_file(run, Path::new(&file.file_path)).await;
+            }
+        }
+        Err("Completed backup not found".into())
     }
 
     async fn checked_file(&self, run: &BackupRun, path: &Path) -> Result<PathBuf, String> {
@@ -217,11 +390,32 @@ impl BackupService {
             return Err("Backup file is not a regular file".into());
         }
         let resolved = path.canonicalize().map_err(|e| e.to_string())?;
-        if resolved == root || !resolved.starts_with(root) {
+        if resolved == root || !resolved.starts_with(&root) {
             return Err("Backup file escaped its destination".into());
         }
-        let name = resolved.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        if !name.ends_with(".sql") && !name.ends_with(".sql.gz") && !name.ends_with(".nb3") {
+        // Reject symlinks anywhere between the backup destination root and the file.
+        let relative_base = if path.starts_with(&root) {
+            Some(root.as_path())
+        } else {
+            let raw_dest = Path::new(&run.destination_directory);
+            path.starts_with(raw_dest).then_some(raw_dest)
+        };
+        if let Some(base) = relative_base {
+            if let Ok(relative) = path.strip_prefix(base) {
+                let mut cursor = base.to_path_buf();
+                for component in relative.components() {
+                    if !matches!(component, Component::Normal(_)) {
+                        return Err("Backup file escaped its destination".into());
+                    }
+                    cursor.push(component);
+                    if std::fs::symlink_metadata(&cursor).map_err(|e| e.to_string())?.file_type().is_symlink() {
+                        return Err("Backup file path contains a symbolic link".into());
+                    }
+                }
+            }
+        }
+        let name = resolved.file_name().unwrap_or_default().to_string_lossy();
+        if !is_supported_backup_file_name(&name) {
             return Err("Not a SQL backup file".into());
         }
         Ok(resolved)
@@ -277,20 +471,58 @@ impl BackupService {
         if ids.len() > 1000 {
             return Err("Too many backups selected".into());
         }
+        let snapshot = self.store.snapshot().await?;
+        let stored_ids: HashSet<&str> = snapshot.runs.iter().map(|run| run.id.as_str()).collect();
+        let mut db_ids = Vec::new();
+        let mut local_ids = Vec::new();
+        for id in ids {
+            if stored_ids.contains(id.as_str()) {
+                db_ids.push(id);
+            } else if id.starts_with(LOCAL_DISCOVERED_ID_PREFIX) {
+                local_ids.push(id);
+            } else {
+                db_ids.push(id);
+            }
+        }
+
+        let mut dismissed = Vec::new();
+        if !local_ids.is_empty() {
+            let discovered = self.discover_local_runs(&snapshot.runs).await?;
+            for local_id in local_ids {
+                if let Some(run) = discovered.iter().find(|run| run.id == local_id) {
+                    for file in &run.files {
+                        if let Some(entry) = canonical_file_signature(Path::new(&file.file_path)) {
+                            dismissed.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut errors = Vec::new();
-        for mut run in self.store.mark_deleting(ids).await? {
-            if run.source == IMPORTED_SOURCE {
-                // Imported files belong to the user; only the history entry is removed.
+        if !db_ids.is_empty() {
+            for mut run in self.store.mark_deleting(db_ids).await? {
+                if run.source == IMPORTED_SOURCE {
+                    // Imported files belong to the user; only the history entry is removed.
+                    for file in &run.files {
+                        if let Some(entry) = canonical_file_signature(Path::new(&file.file_path)) {
+                            dismissed.push(entry);
+                        }
+                    }
+                    self.store.remove_run(run.id).await?;
+                    continue;
+                }
+                if let Err(error) = self.cleanup(&mut run).await {
+                    run.error = Some(format!("Backup cleanup failed: {error}"));
+                    self.store.deletion_failed(run).await?;
+                    errors.push(error);
+                    continue;
+                }
                 self.store.remove_run(run.id).await?;
-                continue;
             }
-            if let Err(error) = self.cleanup(&mut run).await {
-                run.error = Some(format!("Backup cleanup failed: {error}"));
-                self.store.deletion_failed(run).await?;
-                errors.push(error);
-                continue;
-            }
-            self.store.remove_run(run.id).await?;
+        }
+        if !dismissed.is_empty() {
+            self.store.dismiss_local_backups(dismissed).await?;
         }
         if errors.is_empty() {
             Ok(())
@@ -298,6 +530,50 @@ impl BackupService {
             Err(errors.join("; "))
         }
     }
+}
+
+fn normalized_relative_path(relative: &Path) -> String {
+    relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn local_discovered_run_id(relative_path: &str) -> String {
+    let hash = format!("{:x}", Sha256::digest(relative_path.as_bytes()));
+    format!("{LOCAL_DISCOVERED_ID_PREFIX}{}", &hash[..24])
+}
+
+fn file_signature(metadata: &std::fs::Metadata) -> DismissedLocalFile {
+    let modified_ns = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    DismissedLocalFile { modified_ns, size_bytes: metadata.len() }
+}
+
+fn canonical_file_signature(path: &Path) -> Option<(String, DismissedLocalFile)> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    Some((canonical.to_string_lossy().into_owned(), file_signature(&metadata)))
+}
+
+fn modified_rfc3339(metadata: &std::fs::Metadata) -> String {
+    metadata
+        .modified()
+        .ok()
+        .map(chrono::DateTime::<chrono::Utc>::from)
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).expect("unix epoch"))
+        .to_rfc3339()
 }
 
 /// Removes the per-run directories left behind once their backup files are gone.

@@ -2929,6 +2929,7 @@ export default withEnglishFallback({
       execute: "コードブロックを実行",
       executeNamed: "コードブロックを実行: {name}",
       defaultName: "コードブロック",
+      invalidSelection: "リテラルとコメントの外側に開始位置と終了位置がある行を選択してください。既存のコードブロックの片側の境界だけをまたがないようにしてください。",
     },
   },
   tabs: {

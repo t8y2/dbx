@@ -2757,6 +2757,7 @@ export default withEnglishFallback({
       execute: "Ejecutar bloque de código",
       executeNamed: "Ejecutar bloque de código: {name}",
       defaultName: "Bloque de código",
+      invalidSelection: "Seleccione líneas cuyos puntos de inicio y fin queden fuera de literales y comentarios; evite cruzar solo uno de los lados de un bloque de código existente.",
     },
   },
   tabs: {

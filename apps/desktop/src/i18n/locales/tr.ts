@@ -1828,6 +1828,7 @@ export default withEnglishFallback({
       execute: "Kod bloğunu çalıştır",
       executeNamed: "Kod bloğunu çalıştır: {name}",
       defaultName: "Kod bloğu",
+      invalidSelection: "Lütfen başlangıç ve bitiş konumları değişmez değerlerin ve yorumların dışında olan satırları seçin; mevcut bir kod bloğunun yalnızca tek tarafındaki sınırı aşmaktan kaçının.",
     },
   },
   tabs: {

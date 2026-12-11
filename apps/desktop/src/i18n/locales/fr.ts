@@ -2622,6 +2622,7 @@ export default withEnglishFallback({
       execute: "Exécuter le bloc de code",
       executeNamed: "Exécuter le bloc de code : {name}",
       defaultName: "Bloc de code",
+      invalidSelection: "Veuillez sélectionner des lignes dont les positions de début et de fin se trouvent en dehors des littéraux et des commentaires, en évitant de ne franchir qu’une seule des limites d’un bloc de code existant.",
     },
   },
   tabs: {

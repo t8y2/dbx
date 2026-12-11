@@ -2590,6 +2590,7 @@ export default withEnglishFallback({
       execute: "코드 블록 실행",
       executeNamed: "코드 블록 실행: {name}",
       defaultName: "코드 블록",
+      invalidSelection: "리터럴과 주석 외부에 시작 및 끝 위치가 있는 줄을 선택하고, 기존 코드 블록의 경계를 한쪽만 넘는 일이 없도록 하세요.",
     },
   },
   tabs: {

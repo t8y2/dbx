@@ -2667,6 +2667,7 @@ export default withEnglishFallback({
       execute: "Esegui blocco di codice",
       executeNamed: "Esegui blocco di codice: {name}",
       defaultName: "Blocco di codice",
+      invalidSelection: "Seleziona le righe con posizioni di inizio e fine al di fuori di letterali e commenti, evitando di attraversare solo un lato del confine di un blocco di codice esistente.",
     },
   },
   tabs: {

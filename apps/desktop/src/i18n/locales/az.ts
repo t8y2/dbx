@@ -1830,6 +1830,7 @@ export default withEnglishFallback({
       execute: "Kod blokunu icra et",
       executeNamed: "Kod blokunu icra et: {name}",
       defaultName: "Kod bloku",
+      invalidSelection: "Başlanğıc və son mövqeləri literal və şərhlərdən kənarda olan sətirləri seçin; mövcud kod blokunun yalnız bir tərəfindəki sərhədi keçməkdən çəkinin.",
     },
   },
   tabs: {

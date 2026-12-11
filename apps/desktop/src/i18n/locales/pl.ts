@@ -2121,6 +2121,7 @@ export default withEnglishFallback({
       execute: "Wykonaj blok kodu",
       executeNamed: "Wykonaj blok kodu: {name}",
       defaultName: "Blok kodu",
+      invalidSelection: "Wybierz wiersze, których pozycja początkowa i końcowa znajdują się poza literałami i komentarzami; unikaj przekraczania tylko jednej granicy istniejącego bloku kodu.",
     },
   },
   tabs: {

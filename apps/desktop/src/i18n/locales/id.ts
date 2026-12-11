@@ -2091,6 +2091,7 @@ export default withEnglishFallback({
       execute: "Jalankan blok kode",
       executeNamed: "Jalankan blok kode: {name}",
       defaultName: "Blok kode",
+      invalidSelection: "Pilih baris yang posisi awal dan akhirnya berada di luar literal dan komentar, serta hindari hanya melintasi satu batas sisi blok kode yang sudah ada.",
     },
   },
   tabs: {

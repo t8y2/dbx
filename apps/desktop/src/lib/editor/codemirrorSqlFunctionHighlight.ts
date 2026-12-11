@@ -1,0 +1,234 @@
+import type { Text } from "@codemirror/state";
+import type { Tree } from "@lezer/common";
+
+/**
+ * Function-call highlighting for the SQL grammar.
+ *
+ * `@codemirror/lang-sql` never emits `tags.function(...)`: a call such as
+ * `count(*)` parses as `Keyword "count"` followed by a sibling `Parens`, and
+ * `nvl(a, b)` parses as `Identifier "nvl"` followed by `Parens`. The grammar has
+ * no distinct call node, so the theme's `tags.function` rule can never match and
+ * the custom "function" colour is dead. This module recovers the distinction
+ * syntactically: a name token immediately followed by `(` is a call, unless the
+ * word is a clause keyword that legitimately takes parentheses (`IN (...)`,
+ * `VALUES (...)`, `OVER (...)`) or sits in table/object position
+ * (`INSERT INTO t (a, b)`).
+ *
+ * Dialect `Builtin` words are deliberately not handled here: the project
+ * already colours them through the builtin token (#7950), so re-tagging them
+ * would undo that distinction.
+ */
+
+/** Node names that can name a function call. */
+const FUNCTION_TOKEN_NODES = new Set(["Identifier", "Keyword"]);
+
+/**
+ * Words that can be followed by `(` without being a function call: clause and
+ * conditional keywords plus window/pivot/table modifiers.
+ */
+const NON_FUNCTION_PAREN_WORDS = new Set([
+  "all",
+  "and",
+  "any",
+  "apply",
+  "as",
+  "asc",
+  "begin",
+  "between",
+  "body",
+  "by",
+  "case",
+  "check",
+  "cluster",
+  "constraint",
+  "cross",
+  "declare",
+  "default",
+  "define",
+  "desc",
+  "distinct",
+  "distribute",
+  "else",
+  "elseif",
+  "elsif",
+  "except",
+  "excluding",
+  "exists",
+  "filter",
+  "foreign",
+  "from",
+  "full",
+  "function",
+  "group",
+  "groups",
+  "having",
+  "if",
+  "ignore",
+  "in",
+  "including",
+  "index",
+  "inner",
+  "insert",
+  "intersect",
+  "into",
+  "is",
+  "join",
+  "keep",
+  "lateral",
+  "like",
+  "limit",
+  "loop",
+  "matching",
+  "merge",
+  "natural",
+  "next",
+  "not",
+  "null",
+  "nulls",
+  "offset",
+  "on",
+  "only",
+  "or",
+  "order",
+  "outer",
+  "over",
+  "package",
+  "partition",
+  "percent",
+  "pivot",
+  "primary",
+  "prior",
+  "procedure",
+  "qualify",
+  "range",
+  "references",
+  "respect",
+  "return",
+  "returning",
+  "row",
+  "rows",
+  "select",
+  "sequence",
+  "set",
+  "some",
+  "sort",
+  "synonym",
+  "table",
+  "then",
+  "ties",
+  "top",
+  "trigger",
+  "true",
+  "false",
+  "type",
+  "union",
+  "unique",
+  "unpivot",
+  "update",
+  "using",
+  "values",
+  "view",
+  "when",
+  "where",
+  "while",
+  "window",
+  "with",
+  "within",
+]);
+
+/**
+ * A name in table/object position may be followed by a column list, e.g.
+ * `INSERT INTO t (a, b)` or `CREATE TABLE t (a int)`. That name is not a call.
+ */
+const TABLE_POSITION_PRECEDING_WORDS = new Set(["alter", "apply", "create", "from", "function", "index", "insert", "into", "join", "merge", "package", "procedure", "references", "sequence", "synonym", "table", "trigger", "truncate", "type", "update", "view"]);
+
+/** How far past a name to look for the opening parenthesis. */
+const MAX_PAREN_LOOKAHEAD = 64;
+
+export interface SqlFunctionNameRange {
+  from: number;
+  to: number;
+}
+
+/** Whether the next non-whitespace character after `pos` is `(`. */
+function followedByOpenParen(doc: Text, pos: number): boolean {
+  const text = doc.sliceString(pos, Math.min(pos + MAX_PAREN_LOOKAHEAD, doc.length));
+  for (const ch of text) {
+    if (ch === "(") return true;
+    if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") return false;
+  }
+  return false;
+}
+
+/**
+ * Ranges of SQL function-call names within `[from, to)`, in document order.
+ * `prev` is the nearest preceding name token; punctuation, operators, numbers
+ * and strings are skipped so `a.count(x)` and `x = count(y)` still resolve.
+ */
+export function sqlFunctionNameRanges(tree: Tree, doc: Text, from = 0, to: number = doc.length): SqlFunctionNameRange[] {
+  const tokens: Array<{ text: string; from: number; to: number }> = [];
+  tree.iterate({
+    from,
+    to,
+    enter(ref) {
+      const node = ref.node;
+      if (node.firstChild || !FUNCTION_TOKEN_NODES.has(ref.name)) return;
+      tokens.push({ text: doc.sliceString(ref.from, ref.to).toLowerCase(), from: ref.from, to: ref.to });
+    },
+  });
+
+  const ranges: SqlFunctionNameRange[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (NON_FUNCTION_PAREN_WORDS.has(token.text)) continue;
+    const previous = index > 0 ? tokens[index - 1] : undefined;
+    if (previous && TABLE_POSITION_PRECEDING_WORDS.has(previous.text)) continue;
+    if (!followedByOpenParen(doc, token.to)) continue;
+    ranges.push({ from: token.from, to: token.to });
+  }
+  return ranges;
+}
+
+export const SQL_FUNCTION_NAME_CLASS = "cm-sql-function-name";
+
+interface SqlFunctionHighlightDeps {
+  ViewPlugin: typeof import("@codemirror/view").ViewPlugin;
+  Decoration: typeof import("@codemirror/view").Decoration;
+  syntaxTree: typeof import("@codemirror/language").syntaxTree;
+}
+
+type EditorViewType = import("@codemirror/view").EditorView;
+type DecorationSet = import("@codemirror/view").DecorationSet;
+
+/**
+ * Marks function-call names with {@link SQL_FUNCTION_NAME_CLASS}. Only the
+ * built-in/custom editor themes style that class, so third-party themes are
+ * untouched and keep their existing token colours.
+ */
+export function createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree }: SqlFunctionHighlightDeps): import("@codemirror/state").Extension {
+  const decoration = Decoration.mark({ class: SQL_FUNCTION_NAME_CLASS });
+
+  function buildDecorations(view: EditorViewType): DecorationSet {
+    const tree = syntaxTree(view.state);
+    const ranges: SqlFunctionNameRange[] = [];
+    for (const visible of view.visibleRanges) {
+      ranges.push(...sqlFunctionNameRanges(tree, view.state.doc, visible.from, visible.to));
+    }
+    ranges.sort((left, right) => left.from - right.from);
+    return Decoration.set(ranges.map((range) => decoration.range(range.from, range.to)));
+  }
+
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorViewType) {
+        this.decorations = buildDecorations(view);
+      }
+      update(update: import("@codemirror/view").ViewUpdate) {
+        if (!update.docChanged && !update.viewportChanged) return;
+        this.decorations = buildDecorations(update.view);
+      }
+    },
+    { decorations: (plugin) => plugin.decorations },
+  );
+}

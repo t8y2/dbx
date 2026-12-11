@@ -193,6 +193,12 @@ function buildCustomTheme(EditorView: CodeMirrorViewConstructor, colors: CustomT
         backgroundColor: c.matchingBracket,
         outline: "none",
       },
+      // The SQL grammar never tags function calls, so a decoration layer marks
+      // them (see codemirrorSqlFunctionHighlight.ts). Third-party themes do not
+      // define this rule, so their token colours are unchanged.
+      ".cm-sql-function-name, .cm-sql-function-name *": {
+        color: `${c.function} !important`,
+      },
     },
     { dark: isDark },
   );
@@ -609,6 +615,12 @@ function buildIdeEditorTheme(EditorView: CodeMirrorViewConstructor, c: IdeEditor
       ".cm-matchingBracket": {
         backgroundColor: c.matchingBracket,
         outline: "none",
+      },
+      // See codemirrorSqlFunctionHighlight.ts: function calls carry a dedicated
+      // class because the SQL grammar has no function token, and this rule keeps
+      // the custom/IDE "function" colour working for them.
+      ".cm-sql-function-name, .cm-sql-function-name *": {
+        color: `${c.function} !important`,
       },
     },
     { dark: c.dark },

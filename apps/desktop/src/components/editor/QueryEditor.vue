@@ -162,6 +162,7 @@ import { handleQueryEditorCompletionNavigation } from "@/lib/editor/queryEditorC
 import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
 import { createQueryEditorSelectionCaseShortcutBindings } from "@/lib/editor/queryEditorSelectionCaseShortcut";
 import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionShortcutHandler, createQueryEditorPostCompositionKeyGuard } from "@/lib/editor/queryEditorExecutionShortcut";
+import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
 import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste } from "@/lib/database/databaseFeatureSupport";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
@@ -2479,6 +2480,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // callback reads it, otherwise the gutter would trigger a full parse.
         statementBoundariesTrackingPlugin,
         createQueryEditorNativeSelectionGuard(ViewPlugin, { enabled: isTauriRuntime() && isMacOS(), inputHandler: EditorView.inputHandler, finalizeClipboardText: (text) => clipboardLineEndings(text) }),
+        createQueryEditorImeSyllableSpaceGuard(ViewPlugin),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
         bookmarks.extension,
         lastEditLocationRuntime.extension,

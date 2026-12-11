@@ -334,7 +334,7 @@ function unwrapMatchingQuotes(text: string): string {
 
 export function isNumericType(dataType: string): boolean {
   const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
-  return tokens.some((token) => /^(?:u?int|float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
+  return tokens.some((token) => /^(?:u?int|b?float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
 }
 
 export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {

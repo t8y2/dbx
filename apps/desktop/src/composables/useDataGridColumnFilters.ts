@@ -330,6 +330,13 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     options.resetGridVerticalScroll();
   }
 
+  function resolveFilterColumnInfo(columnIndex: number, columnName: string): Pick<ColumnInfo, "data_type"> | undefined {
+    const tableColumn = options.getTableMeta()?.columns.find((column) => column.name === columnName);
+    if (tableColumn?.data_type.trim()) return tableColumn;
+    const resultType = options.getResult().column_types?.[columnIndex]?.trim();
+    return resultType ? { data_type: resultType } : tableColumn;
+  }
+
   async function applyServerColumnFilter(draft: DataGridLocalFilterDraft) {
     if (!draft.touched && !state.localFilterSearch.value.trim()) {
       closeLocalFilter();
@@ -350,7 +357,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
       columnName,
-      columnInfo: options.getTableMeta()?.columns.find((column) => column.name === columnName),
+      columnInfo: resolveFilterColumnInfo(draft.columnIndex, columnName),
       values,
     });
     if (!condition) return;
@@ -372,7 +379,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     if (!draft) return;
     const columnName = options.getResult().columns[draft.columnIndex];
     if (!columnName) return;
-    const columnInfo = options.getTableMeta()?.columns.find((column) => column.name === columnName);
+    const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),

@@ -793,6 +793,16 @@ mod kafka_consumer_group_snapshot_tests {
             .unwrap();
             assert_eq!(blank.consumer_host, None);
         }
+
+        // The agent serializes nulls on the wire, so an unassigned partition arrives
+        // as an explicit null rather than a missing key.
+        let explicit_null: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(serde_json::json!({
+            "topic": "orders",
+            "partition": 2,
+            "consumerHost": null
+        }))
+        .unwrap();
+        assert_eq!(explicit_null.consumer_host, None);
     }
 }
 

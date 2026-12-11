@@ -2222,7 +2222,8 @@ for line in sys.stdin:
             "lagAvailable": True,
             "partitions": [
                 {"topic": "orders", "partition": 0, "leaderHost": "192.0.2.10", "consumerHost": "/10.0.0.5", "currentOffset": 5, "endOffset": 10, "lag": 5},
-                {"topic": "orders", "partition": 1, "leaderHost": "192.0.2.11", "currentOffset": 8, "endOffset": 10, "lag": 2}
+                {"topic": "orders", "partition": 1, "leaderHost": "192.0.2.11", "currentOffset": 8, "endOffset": 10, "lag": 2},
+                {"topic": "orders", "partition": 2, "leaderHost": "192.0.2.12", "consumerHost": None, "currentOffset": 10, "endOffset": 10, "lag": 0}
             ]
         }]}
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -2246,5 +2247,9 @@ for line in sys.stdin:
         assert_eq!(partitions[0].consumer_host.as_deref(), Some("10.0.0.5"));
         assert_eq!(partitions[1].leader_host.as_deref(), Some("192.0.2.11"));
         assert_eq!(partitions[1].consumer_host, None);
+        // The agent serializes nulls on the wire, so an unassigned partition arrives as
+        // an explicit null rather than a missing key.
+        assert_eq!(partitions[2].leader_host.as_deref(), Some("192.0.2.12"));
+        assert_eq!(partitions[2].consumer_host, None);
     }
 }

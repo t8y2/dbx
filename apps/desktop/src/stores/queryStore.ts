@@ -192,7 +192,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { loadEditableObjectSourceForEditor, oracleTriggerErrorEditorOffset } from "@/lib/table/objectSourceLoad";
 import { assertSourceIdentity, captureSourceIdentity, renewSourceIdentity, type SourceIdentitySnapshot } from "@/lib/table/objectSourceIdentity";
 import { buildEditableObjectSource, prepareRoutineSourceRun, supportsRoutineSourceReplaceOnRun } from "@/lib/table/objectSourceEditor";
-import { loadOracleObjectCompileErrors, supportsOracleCompileErrors } from "@/lib/table/oracleObjectCompileErrors";
+import { loadOracleObjectCompileErrors, showsStoredOracleCompileErrors, supportsOracleCompileErrors } from "@/lib/table/oracleObjectCompileErrors";
 import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { readOracleTriggerSource, prepareOracleTriggerPlan, type OracleTriggerSnapshot, type OracleTriggerExecutionResult, type OracleTriggerAction } from "@/lib/database/oracleTriggerPlan";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
@@ -4075,7 +4075,7 @@ export const useQueryStore = defineStore("query", () => {
    * 这件事在编辑器里可见，而不是等着用户去猜为什么它不工作。
    */
   async function loadStoredOracleCompileErrors(tab: QueryTab, databaseType: DatabaseType, schema: string, name: string, objectType: ObjectSourceKind) {
-    if (!supportsOracleCompileErrors(databaseType) || !tab.objectSource || !tab.connectionId) return;
+    if (!supportsOracleCompileErrors(databaseType) || !showsStoredOracleCompileErrors(objectType) || !tab.objectSource || !tab.connectionId) return;
     const { connectionId, database } = tab;
     try {
       const messages = await loadOracleObjectCompileErrors({ connectionId, database, schema, name, objectType });

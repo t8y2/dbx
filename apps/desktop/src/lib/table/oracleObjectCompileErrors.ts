@@ -35,6 +35,19 @@ export function supportsOracleCompileErrors(databaseType: DatabaseType | undefin
 }
 
 /**
+ * Kinds whose editor already owns its diagnostics: the trigger source tab loads an
+ * exact snapshot that carries `ALL_ERRORS`, and the Oracle type editor deliberately
+ * opens read-only without issuing generic SQL. Reading them here as well would
+ * double-report and change those editors' contract.
+ */
+const ORACLE_COMPILE_ERROR_READ_EXCLUSIONS: ReadonlySet<ObjectSourceKind> = new Set(["TRIGGER", "TYPE", "TYPE_BODY"]);
+
+/** Whether opening this kind's source should read its stored diagnostics. */
+export function showsStoredOracleCompileErrors(objectType: ObjectSourceKind): boolean {
+  return !!oracleCompileErrorType(objectType) && !ORACLE_COMPILE_ERROR_READ_EXCLUSIONS.has(objectType);
+}
+
+/**
  * Reads the diagnostics Oracle stored the last time this object failed to
  * compile.
  *

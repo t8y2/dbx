@@ -8872,11 +8872,6 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         parse_nacos_server_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Consul {
         parse_consul_server_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
-    } else if config.db_type == DatabaseType::Plugin {
-        crate::plugins::resolve_plugin_remote_endpoint(config, None)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| (config.host.clone(), config.port))
     } else {
         (config.host.clone(), config.port)
     }
@@ -17503,32 +17498,6 @@ for line in sys.stdin:
         }));
 
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
-    }
-
-    #[test]
-    fn plugin_remote_endpoint_resolves_s3_external_config_endpoints() {
-        let mut config = mysql_config(None);
-        config.db_type = DatabaseType::Plugin;
-        config.host = String::new();
-        config.port = 0;
-
-        config.external_config = Some(serde_json::json!({
-            "endpoint_protocol": "http",
-            "endpoint": "minio.internal:9000"
-        }));
-        assert_eq!(connection_remote_endpoint(&config), ("minio.internal".to_string(), 9000));
-
-        config.external_config = Some(serde_json::json!({
-            "endpoint_protocol": "https",
-            "endpoint": "s3.amazonaws.com"
-        }));
-        assert_eq!(connection_remote_endpoint(&config), ("s3.amazonaws.com".to_string(), 443));
-
-        config.external_config = Some(serde_json::json!({
-            "endpoint_protocol": "http",
-            "endpoint": "[::1]:9000"
-        }));
-        assert_eq!(connection_remote_endpoint(&config), ("::1".to_string(), 9000));
     }
 
     #[tokio::test]

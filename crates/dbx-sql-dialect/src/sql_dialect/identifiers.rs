@@ -201,6 +201,13 @@ pub fn quote_table_identifier(database_type: Option<DatabaseType>, name: &str) -
         // table (#11986). Emit simple names unquoted, as Informix does; a name that
         // needs quoting keeps the generic double-quote form.
         Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) => name.to_string(),
+        // 瀚高（IvorySQL）在 Oracle 兼容模式下会把双引号标识符折叠成大写：
+        // `"rmw"."orders"` 会去找 RMW.ORDERS，对库里的小写对象必然报"关系不存在"。
+        // 而不加引号的名字按小写解析，能正确命中。因此小写安全名字一律不加引号，
+        // 含大写/特殊字符的名字仍保留引号形式。
+        Some(DatabaseType::Highgo) if is_simple_lower_identifier(name) && !is_postgres_reserved_identifier(name) => {
+            name.to_string()
+        }
         Some(DatabaseType::SqlServer) => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
@@ -634,5 +641,15 @@ mod tests {
     #[test]
     fn still_escapes_a_quote_inside_a_plain_postgres_name() {
         assert_eq!(quote_table_identifier(Some(DatabaseType::Postgres), "we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn leaves_simple_lowercase_highgo_identifiers_unquoted() {
+        // 瀚高 Oracle 兼容模式把双引号标识符折叠成大写，小写对象必须不加引号才能命中。
+        assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "v7_5_enodeb"), "v7_5_enodeb");
+        assert_eq!(qualified_table_name(Some(DatabaseType::Highgo), Some("rmw"), "v7_5_enodeb"), "rmw.v7_5_enodeb");
+        // 大写或关键字名字仍保留引号，避免改变其它引擎的行为。
+        assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "MixedCase"), "\"MixedCase\"");
+        assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "order"), "\"order\"");
     }
 }

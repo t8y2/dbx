@@ -1,4 +1,4 @@
-import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuId as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/id";
@@ -5751,6 +5751,8 @@ export default withEnglishFallback({
     saveSource: "Simpan",
     cancelEdit: "Batal",
     sourceSaved: "Sumber disimpan",
+    packageBodyNotInSpec: "Subprogram ini ada di badan paket tetapi tidak ada di spesifikasi paket, sehingga penelepon tidak dapat menggunakannya: {names}",
+    packageSpecNotInBody: "Subprogram ini dideklarasikan di spesifikasi paket tetapi tidak ada di badan paket; paket mungkin gagal dikompilasi: {names}",
     sourceSaveFailed: "Gagal menyimpan sumber: {message}",
     refreshDiscardConfirm: "Menyegarkan akan membuang perubahan sumber yang belum disimpan. Lanjutkan?",
     postgresViewColumnChangeHint:

@@ -1,4 +1,4 @@
-import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { withEnglishFallback } from "./fallback";
@@ -7235,6 +7235,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Не удалось проверить процедуру в пакете или прочитать параметры. Пожалуйста, откройте диалоговое окно заново и повторите попытку.",
     packageProcedureNotCallable: "Невозможно вызвать эту процедуру извне пакета. Убедитесь, что её объявление соответствует спецификации пакета в базе данных.",
     packageProcedureOverloaded: "Эта процедура имеет несколько перегрузок. Напишите вызов PL/SQL в редакторе SQL, указав перегрузку, которую нужно выполнить.",
+    packageBodyNotInSpec: "Эти подпрограммы в теле пакета не определены в спецификации пакета; вызывающий код не сможет их использовать: {names}",
+    packageSpecNotInBody: "Эти подпрограммы из спецификации пакета не реализованы в теле пакета; после сохранения компиляция может завершиться ошибкой: {names}",
   },
   postgresForeignTable: {
     tableKind: "Тип таблицы",

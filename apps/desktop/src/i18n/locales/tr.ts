@@ -1,4 +1,4 @@
-import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuTr as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/tr";
@@ -5049,6 +5049,8 @@ export default withEnglishFallback({
     saveSource: "Kaydet",
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
+    packageBodyNotInSpec: "Bu alt programlar paket gövdesinde var, ancak paket belirtiminde yok; bu yüzden çağıranlar bunları kullanamaz: {names}",
+    packageSpecNotInBody: "Bu alt programlar paket belirtiminde bildirilmiş, ancak gövdede eksik; paket derlenemeyebilir: {names}",
     sourceSaveFailed: "Kaynak kaydedilemedi: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL, mevcut görünüm sütunlarını kaldırmak, yeniden sıralamak, yeniden adlandırmak veya türünü değiştirmek için CREATE OR REPLACE VIEW kullanamaz. Mevcut sütun sayısını, sırasını, adlarını ve türlerini değiştirmeyin; yeni sütunlar yalnızca sona eklenebilir. Bir sütunu yeniden adlandırmak için ALTER VIEW ... RENAME COLUMN kullanın. Sütun kaldırmak için bağımlılıkları inceleyip görünümü elle yeniden oluşturun.",

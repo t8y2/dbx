@@ -1,4 +1,4 @@
-import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuAz as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/az";
@@ -5144,6 +5144,8 @@ export default withEnglishFallback({
     saveSource: "Yadda saxla",
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
+    packageBodyNotInSpec: "Bu alt proqramlar paketin gövdəsində mövcuddur, lakin paketin spesifikasiyasında yoxdur, buna görə də çağıranlar onlardan istifadə edə bilmir: {names}",
+    packageSpecNotInBody: "Bu alt proqramlar paketin spesifikasiyasında elan edilib, lakin gövdədə yoxdur; paket tərtib edilməyə bilər: {names}",
     sourceSaveFailed: "Mənbəni yadda saxlamaq mümkün olmadı: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL mövcud görünüş sütunlarını silmək, sıralarını, adlarını və ya növlərini dəyişmək üçün CREATE OR REPLACE VIEW əmrindən istifadə edə bilmir. Mövcud sütunların sayını, sırasını, adlarını və növlərini dəyişməz saxlayın; yeni sütunlar yalnız sona əlavə edilə bilər. Sütunun adını dəyişmək üçün ALTER VIEW ... RENAME COLUMN əmrindən istifadə edin. Sütunu silmək üçün asılılıqları nəzərdən keçirin və görünüşü əl ilə yenidən yaradın.",

@@ -1,4 +1,4 @@
-import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import { redisGroupingPl as redisGrouping } from "./redisGrouping";
 import docs from "./docs/pl";
@@ -5769,6 +5769,8 @@ export default withEnglishFallback({
     saveSource: "Zapisz",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
+    packageBodyNotInSpec: "Te podprogramy istnieją w ciele pakietu, ale nie w specyfikacji pakietu, więc wywołujący nie mogą z nich korzystać: {names}",
+    packageSpecNotInBody: "Te podprogramy są zadeklarowane w specyfikacji pakietu, ale brakuje ich w ciele pakietu; pakiet może się nie skompilować: {names}",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",
     refreshDiscardConfirm: "Odświeżenie spowoduje odrzucenie niezapisanych zmian w kodzie źródłowym. Kontynuować?",
     postgresViewColumnChangeHint:

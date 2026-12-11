@@ -7491,6 +7491,8 @@ export default withEnglishFallback({
     saveSource: "保存",
     cancelEdit: "取消",
     sourceSaved: "源码已保存",
+    packageBodyNotInSpec: "包体里的这些子程序没有在包声明中定义，调用方无法使用：{names}",
+    packageSpecNotInBody: "包声明中的这些子程序在包体里没有实现，保存后可能编译失败：{names}",
     typeManagementTitle: "类型变更",
     typeManagementNonAtomic: "DDL 逐步提交。关闭预览会保留源码页签中的草稿和执行记录。",
     typeManagementScope: "自动迁移仅覆盖当前账号可见的依赖；不可见的跨账号调用方可能失效。",

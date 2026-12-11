@@ -1,4 +1,4 @@
-import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuEs as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogEs as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { withEnglishFallback } from "./fallback";
@@ -6673,6 +6673,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "No se pudo verificar el procedimiento del paquete ni leer los parámetros. Vuelva a abrir el cuadro de diálogo e inténtelo de nuevo.",
     packageProcedureNotCallable: "No se puede llamar a este procedimiento desde fuera del paquete. Verifique que su declaración coincida con la especificación del paquete en la base de datos.",
     packageProcedureOverloaded: "Este procedimiento tiene varias sobrecargas. En el editor SQL, escriba una llamada PL/SQL indicando la sobrecarga que desea ejecutar.",
+    packageBodyNotInSpec: "Estos subprogramas del cuerpo del paquete no están definidos en la especificación del paquete, por lo que quienes los llaman no pueden usarlos: {names}",
+    packageSpecNotInBody: "Estos subprogramas de la especificación del paquete no están implementados en el cuerpo del paquete; es posible que la compilación falle después de guardar: {names}",
   },
   postgresForeignTable: {
     tableKind: "Tipo de tabla",

@@ -1,4 +1,4 @@
-import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
+﻿import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
 import docs from "./docs/fr";
@@ -6785,6 +6785,8 @@ export default withEnglishFallback({
     saveSource: "Enregistrer",
     cancelEdit: "Annuler",
     sourceSaved: "Source enregistrée",
+    packageBodyNotInSpec: "Ces sous-programmes existent dans le corps du package mais pas dans la spécification, si bien que les appelants ne peuvent pas les utiliser : {names}",
+    packageSpecNotInBody: "Ces sous-programmes sont déclarés dans la spécification du package mais absents du corps ; le package pourrait ne pas se compiler : {names}",
     sourceSaveFailed: "Échec de l'enregistrement de la source : {message}",
     refreshDiscardConfirm: "L'actualisation abandonnera les modifications non enregistrées de la source. Continuer ?",
     postgresViewColumnChangeHint:

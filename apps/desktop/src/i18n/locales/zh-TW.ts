@@ -5844,6 +5844,8 @@ export default withEnglishFallback({
     saveSource: "儲存",
     cancelEdit: "取消",
     sourceSaved: "原始碼已儲存",
+    packageBodyNotInSpec: "包體裡的這些子程式沒有在包規格中定義，呼叫方無法使用：{names}",
+    packageSpecNotInBody: "包規格中的這些子程式在包體裡沒有實作，儲存後可能編譯失敗：{names}",
     typeManagementTitle: "型別變更",
     typeManagementNonAtomic: "DDL 逐步提交。關閉預覽會保留原始碼頁籤中的草稿和執行記錄。",
     typeManagementScope: "自動遷移僅涵蓋目前帳號可見的相依關係；不可見的跨帳號呼叫端可能失效。",

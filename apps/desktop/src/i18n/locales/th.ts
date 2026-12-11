@@ -1,4 +1,4 @@
-import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
+﻿import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
 
@@ -7502,6 +7502,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "ไม่สามารถตรวจสอบโพรซีเดอร์ภายในแพ็กเกจหรืออ่านพารามิเตอร์ได้ โปรดเปิดป๊อปอัปใหม่แล้วลองอีกครั้ง",
     packageProcedureNotCallable: "ไม่สามารถเรียกโพรซีเดอร์นี้จากภายนอกแพ็กเกจได้ โปรดตรวจสอบว่าการประกาศของโพรซีเดอร์สอดคล้องกับข้อกำหนดของแพ็กเกจในฐานข้อมูล",
     packageProcedureOverloaded: "โพรซีเดอร์นี้มีหลายโอเวอร์โหลด โปรดเขียนการเรียก PL/SQL ในตัวแก้ไข SQL เพื่อระบุโอเวอร์โหลดที่ต้องการดำเนินการ",
+    packageBodyNotInSpec: "โปรแกรมย่อยเหล่านี้ในบอดีแพ็กเกจไม่ได้ถูกกำหนดไว้ในสเปกแพ็กเกจ ผู้เรียกจึงไม่สามารถใช้งานได้: {names}",
+    packageSpecNotInBody: "โปรแกรมย่อยเหล่านี้ในสเปกแพ็กเกจไม่ได้ถูกนำไปใช้งานในบอดีแพ็กเกจ การบันทึกอาจทำให้คอมไพล์ไม่สำเร็จ: {names}",
   },
   postgresForeignTable: {
     tableKind: "ประเภทตาราง",

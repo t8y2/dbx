@@ -212,6 +212,7 @@ import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinn
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
+import { useObjectSourceSaveConfirmStore } from "@/stores/objectSourceSaveConfirmStore";
 import { useSidebarMenuPresentation } from "@/composables/useSidebarMenuPresentation";
 import { formatSidebarTableNamesForCopy, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { useQueryStore } from "@/stores/queryStore";
@@ -5798,6 +5799,20 @@ async function saveSource() {
   const schema = row.schema || selectedSchema.value || database;
   const connection = props.connection;
   const databaseType = effectiveDatabaseType.value;
+  // The gutter markers already showed what changed; make the save agree with them
+  // before the DDL goes out. TYPE objects commit through their own reviewed
+  // preview, which asks on its own — a second prompt there only adds a click.
+  const baseline = sourceEditableText.value;
+  if (baseline !== undefined && baseline !== sourceDraft.value && !isOracleFamilyTypeSource(databaseType, row.type)) {
+    sourceSaving.value = true;
+    let confirmed = false;
+    try {
+      confirmed = await useObjectSourceSaveConfirmStore().requestConfirmation({ targetLabel: `${schema}.${row.name} (${row.type})`, baseline, current: sourceDraft.value });
+    } finally {
+      sourceSaving.value = false;
+    }
+    if (!confirmed || sidePanelGuard.isStale(epoch) || sourceRow.value !== row) return;
+  }
   sourceSaving.value = true;
   sourceSaveError.value = "";
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
@@ -8428,6 +8443,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 :dialect="sourceDialect"
                 :format-dialect="sourceFormatDialect"
                 :package-source="sourcePackageIdentity"
+                :change-baseline="sourceEditableText"
                 force-word-wrap
                 @save="sourceSection === 'source' && saveSource()"
                 @open-object-source="openPackageMemberSource"

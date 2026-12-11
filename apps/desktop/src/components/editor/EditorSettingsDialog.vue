@@ -7491,7 +7491,7 @@ async function loadWebSqlFileUploadMaxMbSetting() {
 }
 
 function normalizeWebSqlFileUploadMaxMb(value: number | undefined): number {
-  const rounded = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 200;
+  const rounded = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 1024;
   return Math.min(MAX_EXTERNAL_SQL_EDITOR_FILE_MB, Math.max(MIN_EXTERNAL_SQL_EDITOR_FILE_MB, rounded));
 }
 

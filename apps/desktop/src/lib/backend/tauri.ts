@@ -1137,7 +1137,7 @@ export async function loadMaxAgentTurns(): Promise<number> {
 }
 
 export async function loadSqlFileUploadMaxBytes(): Promise<number> {
-  return 200 * 1024 * 1024;
+  return 1024 * 1024 * 1024;
 }
 
 export async function saveSqlFileUploadMaxMb(_sqlFileUploadMaxMb: number): Promise<void> {

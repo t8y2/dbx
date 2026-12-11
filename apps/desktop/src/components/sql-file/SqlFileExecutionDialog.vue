@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -191,8 +191,10 @@ const terminalError = ref("");
 const activeExecutionTask = ref<ExportTask | null>(null);
 const failureDetailsExpanded = ref(false);
 const refreshedTarget = ref(false);
-const DEFAULT_WEB_SQL_FILE_BYTES = 200 * 1024 * 1024;
+const DEFAULT_WEB_SQL_FILE_BYTES = 1024 * 1024 * 1024;
 const webSqlFileUploadMaxBytes = ref(DEFAULT_WEB_SQL_FILE_BYTES);
+let webSqlFileUploadLimitRefresh: Promise<void> | null = null;
+let webSqlFileUploadLimitGeneration = 0;
 
 // The scrollable body renders the progress block as its last child, so the
 // progress area starts below the fold once a file is selected. Execution
@@ -238,18 +240,28 @@ watch(
   { flush: "post" },
 );
 
-// The web server caps SQL file uploads via DBX_SQL_FILE_UPLOAD_MAX_MB; fetch the
-// effective limit once so the client-side pre-check matches the server rule.
-onMounted(async () => {
-  if (isDesktopRuntime) return;
-  try {
-    const { loadSqlFileUploadMaxBytes } = await import("@/lib/backend/http");
-    const value = await loadSqlFileUploadMaxBytes();
-    if (Number.isFinite(value) && value > 0) webSqlFileUploadMaxBytes.value = value;
-  } catch {
-    // Fall back to the built-in default; the server still rejects oversized uploads.
-  }
-});
+// The web server caps SQL file uploads via Settings / DBX_SQL_FILE_UPLOAD_MAX_MB;
+// refresh the effective limit whenever the dialog opens so changes saved in
+// Settings take effect without reloading the browser.
+function refreshWebSqlFileUploadMaxBytes(): Promise<void> {
+  if (isDesktopRuntime) return Promise.resolve();
+  const generation = ++webSqlFileUploadLimitGeneration;
+  const pending = (async () => {
+    try {
+      const { loadSqlFileUploadMaxBytes } = await import("@/lib/backend/http");
+      const value = await loadSqlFileUploadMaxBytes();
+      if (generation === webSqlFileUploadLimitGeneration && Number.isFinite(value) && value > 0) {
+        webSqlFileUploadMaxBytes.value = value;
+      }
+    } catch {
+      // Fall back to the built-in default; the server still rejects oversized uploads.
+    } finally {
+      if (generation === webSqlFileUploadLimitGeneration) webSqlFileUploadLimitRefresh = null;
+    }
+  })();
+  webSqlFileUploadLimitRefresh = pending;
+  return pending;
+}
 
 // Per-file results accumulated from backend file-boundary events during
 // multi-file execution.  Populated only when previews.length > 1.
@@ -771,6 +783,7 @@ async function previewSelectedSqlFile(fileOrPath: string | File, selectedEncodin
   if (isTauriRuntime()) {
     return previewSqlFile(fileOrPath as string, selectedEncoding);
   }
+  await webSqlFileUploadLimitRefresh;
   const file = fileOrPath as File;
   const uploadLimit = webSqlFileUploadMaxBytes.value;
   if (file.size > uploadLimit) {
@@ -1185,6 +1198,7 @@ watch(
     }
     if (running.value || txnSessionId.value || resolvingTransaction.value) return;
     resetState();
+    void refreshWebSqlFileUploadMaxBytes();
     if (connectionId.value) {
       loadDatabasesForConnection(connectionId.value);
     }

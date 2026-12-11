@@ -287,6 +287,14 @@ Lifecycle methods receive:
 
 `runtime.host` and `runtime.port` are the final endpoint after DBX transport layers. A protocol plugin must connect to this endpoint instead of rebuilding DBX tunnels itself.
 
+##### Static tunnel for endpoint-based providers
+
+Providers that declare no `host`/`port` binding and keep their server in an HTTP(S) endpoint field (S3 Browser's `endpoint` + `endpoint_protocol`, an `endpoint` URL) can also be used with a static tunnel. DBX reads the endpoint from the first non-empty `config`-bound field among `endpoint`, `endpoint_url`, `endpointUrl`, `server_url`, `serverUrl`, `base_url`, `baseUrl`, and `url` in `connection.external_config` (the field's manifest default when the value was never set), applies `endpoint_protocol` / `endpointProtocol` (`http` or `https`), and tunnels to that host and port — 80 for `http` and 443 for `https` when the endpoint carries no port.
+
+While such a tunnel is active, the lifecycle payload rewrites `connection.external_config.<field>` to the local tunnel endpoint (`runtime.host`:`runtime.port`; a URL keeps its scheme and path). Only the ephemeral payload changes; the saved connection is never modified.
+
+Limitation: an `https` endpoint does not work through a static tunnel. The rewritten URL points at the tunnel's local address, so TLS validates the certificate against that address instead of the real host and fails. Use an `http` endpoint (the traffic still travels inside the encrypted tunnel), or declare `proxy_route`.
+
 ##### Transport proxy route for multi-endpoint targets
 
 A static tunnel forwards exactly one remote endpoint. Protocols whose server advertises additional endpoints a client must dial (Kafka `advertised.listeners`, cluster discovery, etc.) cannot be served that way: the bootstrap endpoint connects, but every advertised broker is unreachable. Such providers declare `proxy_route` on the connection-provider contribution:
@@ -316,7 +324,7 @@ When transport layers are configured, DBX then delivers a SOCKS5 route instead o
 
 - With SSH as the final transport layer the route is the hop's dynamic SOCKS5 endpoint (`ssh -D`); with a SOCKS5 proxy layer the route is that proxy, tunneled through any preceding layers. `username`/`password` are omitted when empty.
 - `runtime.host`/`runtime.port` stay at the connection's logical endpoint, which the plugin should keep using as its seed/metadata source while dialing every endpoint through the SOCKS5 route. Credentials ride the same encrypted lifecycle channel as connection secrets and must never be logged by the plugin.
-- Without the flag, transport layers keep the static-tunnel behavior, which requires the connection to resolve a single remote endpoint (providers should declare `host`/`port` bindings, as the SSH and LDAP plugins do); DBX rejects plugin connections that would tunnel to an empty endpoint instead of timing out silently.
+- Without the flag, transport layers keep the static-tunnel behavior, which requires the connection to resolve a single remote endpoint (`host`/`port` bindings, as the SSH and LDAP plugins declare, or an endpoint field as described above); DBX rejects plugin connections that would tunnel to an empty or invalid endpoint instead of timing out silently.
 
 #### Connection dialog actions
 

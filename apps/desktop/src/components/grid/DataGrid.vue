@@ -133,8 +133,7 @@ import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { dataGridCellDisplayText, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { resolveDataGridBusyStartedAt } from "@/lib/dataGrid/dataGridBusyElapsed";
-import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
-import type { BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructureEditorSql";
+import { buildDataGridMultiColumnAlterSql, resolveDataGridAlterTargetColumns } from "@/lib/dataGrid/dataGridCopyAlterSql";
 import { buildTableSelectSql, normalizeWhereInput, qualifyTableReferencesInSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import { dataGridExecutedQueryConditions } from "@/lib/dataGrid/dataGridExecutedQuery";
 import { uuid } from "@/lib/common/utils";
@@ -396,7 +395,7 @@ import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
-import { canReadClipboardText, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
+import { canReadClipboardText, clipboardLineEndings, copyToClipboard, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
 import { claimDataGridPaste, claimDataGridSelectAll, clearDataGridClipboardCopy, parseDataGridClipboard, parseDataGridClipboardInBatches, planDataGridPaste } from "@/lib/dataGrid/dataGridClipboard";
 import { parseInsertStatementPaste, parseInsertStatementPasteInBatches } from "@/lib/dataGrid/dataGridInsertPaste";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
@@ -14453,46 +14452,55 @@ async function copyColumnHeaderComment(column: string, actualIdx: number) {
   await copyText(comment);
 }
 
-const canCopyAlterColumnSql = computed(() => {
-  if (!contextHeaderColumn.value || !props.tableMeta?.columns) return false;
-  if (tableStructureCapabilities.value.alterStrategy !== "direct") return false;
-  return props.tableMeta.columns.some((c) => c.name.toLowerCase() === contextHeaderColumn.value!.toLowerCase());
+const contextAlterTargetColumns = computed(() => {
+  if (tableStructureCapabilities.value.alterStrategy !== "direct") return [];
+  return resolveDataGridAlterTargetColumns({
+    contextHeaderColumn: contextHeaderColumn.value,
+    contextHeaderColumnIndex: contextHeaderColumnIndex.value,
+    contextHeaderVisibleColIdx: contextHeaderVisibleColIdx.value,
+    selectedVisibleColumnIndexes: selectedColumnIndexes.value,
+    visibleColumnIndexes: visibleColumnIndexes.value,
+    resultColumns: props.result.columns,
+    sourceColumns: props.sourceColumns,
+    tableColumns: props.tableMeta?.columns,
+  });
 });
 
+const canCopyAlterColumnSql = computed(() => contextAlterTargetColumns.value.length > 0);
+
 async function copyAlterColumnSql() {
-  if (!contextHeaderColumn.value) return;
-  const colName = contextHeaderColumn.value;
-  const columnInfo = props.tableMeta?.columns.find((c) => c.name.toLowerCase() === colName.toLowerCase());
-  if (!columnInfo) return;
+  const targetColumns = contextAlterTargetColumns.value;
+  if (targetColumns.length === 0 || !props.tableMeta) return;
 
-  const [draft] = createColumnDrafts([columnInfo], props.databaseType);
-  draft.original = { ...columnInfo };
-  draft.original.data_type = "";
-  draft.original.is_nullable = !columnInfo.is_nullable;
-  draft.original.column_default = null;
-  draft.original.comment = null;
-  draft.original.extra = null;
-
-  const options: BuildSingleColumnAlterSqlOptions = {
-    databaseType: props.databaseType,
-    driverProfile: props.connectionId ? connectionStore.getConfig(props.connectionId)?.driver_profile : undefined,
-    schema: props.tableMeta?.schema,
-    tableName: props.tableMeta!.tableName,
-    column: draft,
-  };
-
-  const sqlPromise = api.buildSingleColumnAlterSql(options).then((result) => {
-    const sql = result.statements.join("\n");
-    if (!sql) throw new Error(t("grid.noAlterSqlAvailable"));
-    return { sql, warnings: result.warnings };
+  const sqlPromise = buildDataGridMultiColumnAlterSql({
+    columns: targetColumns,
+    databaseType: resolvedDatabaseType.value,
+    driverProfile: resolvedConnectionConfig.value?.driver_profile,
+    schema: props.tableMeta.schema,
+    tableName: props.tableMeta.tableName,
+    buildSingleColumnAlterSql: api.buildSingleColumnAlterSql,
+    emptySqlErrorMessage: t("grid.noAlterSqlAvailable"),
   });
 
   try {
-    const item = new ClipboardItem({
-      "text/plain": sqlPromise.then(({ sql }) => new Blob([sql], { type: "text/plain" })),
-    });
-    await navigator.clipboard.write([item]);
-    const { warnings } = await sqlPromise;
+    let copied = false;
+    if (typeof ClipboardItem === "function" && typeof navigator !== "undefined" && typeof navigator.clipboard?.write === "function") {
+      try {
+        const item = new ClipboardItem({
+          "text/plain": sqlPromise.then(({ sql }) => new Blob([clipboardLineEndings(sql)], { type: "text/plain" })),
+        });
+        await navigator.clipboard.write([item]);
+        copied = true;
+      } catch {
+        const { sql } = await sqlPromise;
+        await copyToClipboard(sql);
+        copied = true;
+      }
+    }
+    const { sql, warnings } = await sqlPromise;
+    if (!copied) {
+      await copyToClipboard(sql);
+    }
     if (warnings.length > 0) {
       toast(t("grid.alterSqlCopiedWithWarnings", { count: warnings.length }), 3000);
     } else {

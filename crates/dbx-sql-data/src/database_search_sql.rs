@@ -160,7 +160,11 @@ pub fn build_database_search_sql(options: DatabaseSearchSqlOptions) -> Option<Da
             format!("SELECT * FROM (SELECT * FROM {table} WHERE ({where_clause})) WHERE ROWNUM <= {limit}")
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT * FROM {table} WHERE ({where_clause});"),
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        // Bounded search reads never offset; a bare `LIMIT` is valid in the
+        // OFFSET-first engines' grammar too (Trino/PrestoDB, #16800).
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT * FROM {table} WHERE ({where_clause}) LIMIT {limit};")
         }
         TablePaginationStrategy::Unbounded => format!("SELECT * FROM {table} WHERE ({where_clause})"),

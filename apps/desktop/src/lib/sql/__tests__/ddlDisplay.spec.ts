@@ -98,6 +98,11 @@ describe("omitDdlIdentifierQuotes", () => {
     expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "mysql")).toBe("CREATE TABLE `order` (`with space` int)");
   });
 
+  it("unquotes safe TDengine backtick identifiers with the MySQL rules", () => {
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `demo_table` (`id` int)", "tdengine")).toBe("CREATE TABLE demo_table (id int)");
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "tdengine")).toBe("CREATE TABLE `order` (`with space` int)");
+  });
+
   it("supports PostgreSQL and SQL Server identifier delimiters", () => {
     expect(omitDdlIdentifierQuotes('CREATE TABLE "demo_table" ("id" integer)', "postgres")).toBe("CREATE TABLE demo_table (id integer)");
     expect(omitDdlIdentifierQuotes("CREATE TABLE [demo_table] ([id] int)", "sqlserver")).toBe("CREATE TABLE demo_table (id int)");

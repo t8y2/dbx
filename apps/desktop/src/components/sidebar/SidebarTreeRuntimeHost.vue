@@ -4531,7 +4531,7 @@ async function executeTreeNodeSqlWithProductionGuard(
   sql: string,
   options: {
     database?: string;
-    schema?: string;
+    schema?: string | null;
     executeAsScript?: boolean;
     executionId?: string;
     isCancelledBeforeDispatch?: () => boolean;
@@ -4543,6 +4543,9 @@ async function executeTreeNodeSqlWithProductionGuard(
 ) {
   if (!node.connectionId) return undefined;
   const database = options.database ?? node.database ?? "";
+  // Explicit `null` or blank schema clears `node.schema` without forwarding `""` to the backend.
+  const rawSchema = options.schema === null ? undefined : (options.schema ?? node.schema);
+  const schema = rawSchema?.trim() ? rawSchema : undefined;
   const config = connectionStore.getConfig(node.connectionId);
   // Always resolve the connection's configured timeout the same way the
   // main editor does — independent of whether this call also wires up
@@ -4565,7 +4568,7 @@ async function executeTreeNodeSqlWithProductionGuard(
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
       if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, options.schema ?? node.schema) : api.executeQuery(node.connectionId!, database, sql, options.schema ?? node.schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
     },
   });
 }
@@ -4951,7 +4954,7 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
     const sql = buildRenamePostgresSchemaSql(schema, newName);
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
       database,
-      schema: "",
+      schema: null,
       beforeExecute: async () => ensureSchemaTabsAreClosed(),
     });
     if (executed === undefined) return;
@@ -6607,9 +6610,9 @@ async function confirmDropSchema() {
     if (isXuguSyntheticTreeNode(config?.db_type, node.type, node.schema)) return;
     await connectionStore.ensureConnected(node.connectionId);
     const dbType = effectiveDatabaseTypeForConnection(config);
-    let dropExecutionSchema: string | undefined;
+    let dropExecutionSchema: string | null = null;
     if (dbType === "dameng") {
-      dropExecutionSchema = damengDropSchemaExecutionSchema(config?.username, node.label) ?? undefined;
+      dropExecutionSchema = damengDropSchemaExecutionSchema(config?.username, node.label);
       if (!dropExecutionSchema) throw new Error(t("contextMenu.dropDamengSchemaRequiresDifferentDba"));
     }
     const sql =

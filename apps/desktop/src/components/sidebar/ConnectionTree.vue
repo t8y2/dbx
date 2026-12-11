@@ -1268,17 +1268,51 @@ watch(
 );
 const useVirtualTree = computed(() => treeVirtualizationArmed.value);
 
-// The plain and virtual branches mount separate scroller elements; keep the
-// scroll position when the renderer flips so crossing the threshold does not
-// jump the user back to the top.
-watch(useVirtualTree, (virtual, wasVirtual) => {
+// The two renderers can use different row heights. Preserve the focused row
+// or the first visible row when a lazy load or collapse crosses the threshold.
+watch(useVirtualTree, async (virtual, wasVirtual, onCleanup) => {
   const previous = (wasVirtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-  const savedScrollTop = previous?.scrollTop ?? 0;
-  if (!savedScrollTop) return;
-  void nextTick(() => {
-    const next = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-    if (next) next.scrollTop = savedScrollTop;
+  if (!previous?.scrollTop) return;
+  const savedScrollTop = previous.scrollTop;
+  const viewportTop = previous.getBoundingClientRect().top + previous.clientTop;
+  const focusedRow = document.activeElement?.closest("[data-node-id]");
+  let anchorId: string | undefined;
+  let anchorOffset = previous.clientHeight;
+  for (const row of previous.querySelectorAll<HTMLElement>("[data-node-id]")) {
+    const bounds = row.getBoundingClientRect();
+    const offset = bounds.top - viewportTop;
+    if (!bounds.height || bounds.bottom <= viewportTop || offset >= previous.clientHeight) continue;
+    if (row === focusedRow || offset < anchorOffset) {
+      anchorId = row.dataset.nodeId;
+      anchorOffset = offset;
+    }
+    if (row === focusedRow) break;
+  }
+
+  let cancelled = false;
+  onCleanup(() => {
+    cancelled = true;
   });
+  await nextTick();
+  if (cancelled) return;
+  const next = currentTreeScroller();
+  if (!next) return;
+
+  if (virtual) {
+    const scroller = treeScrollerRef.value;
+    if (!scroller) return;
+    // The prerendered pool is shorter than the full list. Lay out the full
+    // scroll range before assigning a position the browser would clamp.
+    scroller.updateVisibleItems(true);
+    await nextTick();
+    if (cancelled) return;
+    const index = anchorId ? flatTreeIndex.value.flatNodeIndexById.get(anchorId) : undefined;
+    next.scrollTop = index === undefined ? savedScrollTop : scroller.getItemOffset(index) - anchorOffset;
+    scroller.updateVisibleItems(true);
+  } else {
+    const anchor = anchorId ? next.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(anchorId)}"]`) : null;
+    next.scrollTop = anchor ? next.scrollTop + anchor.getBoundingClientRect().top - next.getBoundingClientRect().top - next.clientTop - anchorOffset : savedScrollTop;
+  }
 });
 const activeTab = computed(() => queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId));
 const hasTreeMultiSelection = computed(() => store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1);

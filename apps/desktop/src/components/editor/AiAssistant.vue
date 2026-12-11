@@ -2911,8 +2911,34 @@ const aiSchemaOptions = computed(() => {
 async function loadAiSchemas() {
   const connection = boundConnection.value;
   if (!connection || !showAiSchemaSelector.value) return;
-  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value);
+  // Opening the picker is the user's explicit "show me the current schemas"
+  // signal. A list can go stale without a target change (CREATE SCHEMA in
+  // another client), so re-read it instead of trusting the shared cache
+  // (#16609).
+  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value, true);
 }
+
+// #16609: the schema picker used to load only when it was opened, so a list
+// cached before the chat was retargeted (often just `public`) survived the
+// database switch and hid schemas created later in the new target. Follow the
+// editor toolbar's pattern and treat a target change as a metadata boundary:
+// force a fresh read for the new database instead of reusing the old answer.
+watch([boundConnectionId, aiSchemaDatabaseKey], ([connectionId, database], [previousConnectionId, previousDatabase]) => {
+  if (!connectionId || !database || !showAiSchemaSelector.value) return;
+  // Not `immediate`, so the first callback already carries a real previous
+  // binding. Only a move between two bound targets is a retarget: a binding
+  // arriving from empty (an unbound chat's first connection, or its first
+  // database) is the initial selection settling, and the picker reads that
+  // list when it is first opened.
+  const targetChanged = !!previousConnectionId && previousConnectionId === connectionId && !!previousDatabase && previousDatabase !== database;
+  const connectionChanged = !!previousConnectionId && previousConnectionId !== connectionId;
+  if (!targetChanged && !connectionChanged) return;
+  // Passive refresh, like the toolbar's prefetch: it is not a request to
+  // connect, so a connection the user closed in the sidebar stays closed. The
+  // picker re-reads when the user opens it.
+  if (connectionStore.isConnectionClosedByUser(connectionId)) return;
+  void loadSchemaOptions(connectionId, database, true).catch(() => {});
+});
 
 async function loadDatabases(connection = boundConnection.value): Promise<string[]> {
   if (!connection || !supportsAiAssistantContext(connection.db_type)) return [];
@@ -8924,11 +8950,14 @@ async function openExternalUrl(url: string) {
   padding: 0.5em 0.75em;
   margin: 0.3em 0;
   overflow-x: auto;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-ai-code-font-size, 0.75rem);
 }
 .ai-markdown :deep(pre code) {
   background: none;
   padding: 0;
-  font-family: ui-monospace, monospace;
+  font-family: inherit;
+  font-size: inherit;
 }
 .ai-markdown :deep(table) {
   border-collapse: collapse;
@@ -8999,8 +9028,13 @@ html.dbx-legacy-webview.dark .ai-markdown :deep(.ai-markdown-table-wrap:hover::-
 }
 
 .ai-code-block {
-  font-family: ui-monospace, monospace;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
   font-size: var(--dbx-ai-code-font-size, 0.75rem);
+}
+
+.ai-code-block :deep(code) {
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .ai-message-scroll :deep([data-slot="scroll-area-viewport"]) {

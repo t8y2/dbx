@@ -492,9 +492,9 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 50);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 47);
+    assert_eq!(names.len(), 48);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
@@ -509,6 +509,7 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_execute_and_show"));
     assert!(names.contains(&"dbx_execute_batch"));
     assert!(names.contains(&"dbx_query"));
+    assert!(names.contains(&"dbx_explain_query"));
     assert!(names.contains(&"dbx_list_routines"));
     assert!(names.contains(&"dbx_get_routine_source"));
     assert!(names.contains(&"dbx_open_session"));
@@ -1231,6 +1232,53 @@ async fn runtime_connection_scope_preserves_group_paths() {
         panic!("connections resource should be text");
     };
     assert_eq!(text, &listed_text);
+
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_per_call_timeout_secs_overrides_policy_over_protocol() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy { query_timeout_secs: Some(300), ..Default::default() },
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let captured =
+        captured_query_arguments(backend, json!({ "connection_id": "scoped", "sql": "SELECT 1", "timeout_secs": 15 }))
+            .await;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["timeout_secs"], json!(15), "per-call timeout_secs must override policy timeout");
+}
+
+#[tokio::test]
+async fn explain_query_advertises_read_only_annotation_and_timeout_schema() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+    let tools = client.peer().list_tools(Default::default()).await.expect("list tools");
+    let explain = tools.tools.iter().find(|tool| tool.name == "dbx_explain_query").expect("dbx_explain_query tool");
+    let annotations = explain.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+
+    for tool_name in ["dbx_execute_query", "dbx_query", "dbx_execute_batch", "dbx_explain_query"] {
+        let tool = tools.tools.iter().find(|tool| tool.name == tool_name).expect("tool registered");
+        let timeout_schema = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .and_then(|props| props.get("timeout_secs"))
+            .unwrap_or_else(|| panic!("{tool_name} must expose timeout_secs"));
+        assert_eq!(timeout_schema.get("type"), Some(&json!("integer")), "{tool_name}.timeout_secs");
+    }
 
     client.cancel().await.expect("close MCP client");
     server_task.abort();

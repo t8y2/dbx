@@ -3,8 +3,10 @@ import { createPinia, setActivePinia } from "pinia";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
+  connectionDisplayName,
   connectionGroupDisplayName,
   executionSummaryItems,
+  formatConnectionDisplayName,
   middleEllipsis,
   queryResultBaseSql,
   queryResultExecutionSql,
@@ -13,6 +15,7 @@ import {
   resultGridInstanceKey,
   resultRunItems,
   resultSourceRange,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabColorStyle,
   tabConnectionColor,
@@ -621,6 +624,87 @@ describe("tab group presentation", () => {
     });
   });
 
+  describe("connection tab title format", () => {
+    beforeEach(() => {
+      useConnectionStore().connections = [
+        { id: "conn-dev", name: "order-db", username: "dev_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-test", name: "order-db", username: "test_user", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-prefixed", name: "ops@order-db", username: "ops", db_type: "mysql", database: "orders" } as ConnectionConfig,
+        { id: "conn-sqlite", name: "local-sqlite", username: "", db_type: "sqlite", database: "main" } as ConnectionConfig,
+        { id: "conn-redis-no-user", name: "cache-redis", username: "   ", db_type: "redis", database: "" } as ConnectionConfig,
+        { id: "conn-redis-acl", name: "cache-redis", username: "acl_reader", db_type: "redis", database: "" } as ConnectionConfig,
+        { id: "conn-mqtt", name: "broker", username: "", db_type: "mqtt", external_config: { auth: { kind: "password", username: "iot_dev" } } } as ConnectionConfig,
+      ];
+    });
+
+    it("keeps only the connection name by default so existing tabs stay unchanged", () => {
+      useSettingsStore().editorSettings.compactTabTitle = true;
+      const tabs = [queryTab({ id: "tab-dev", connectionId: "conn-dev", database: "orders" }), queryTab({ id: "tab-test", connectionId: "conn-test", database: "orders" })];
+
+      const titles = titlesWithNumbers(tabs);
+      expect(titles.get("tab-dev")).toBe("order-db 1");
+      expect(titles.get("tab-test")).toBe("order-db 2");
+    });
+
+    it("formats database connection tabs as username@connection and resolves collisions without numbering", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      const tabs = [queryTab({ id: "tab-dev", connectionId: "conn-dev", database: "orders" }), queryTab({ id: "tab-test", connectionId: "conn-test", database: "orders" }), queryTab({ id: "tab-custom", connectionId: "conn-dev", database: "orders", customTitle: true, title: "orders.sql" })];
+      // Start in default mode where both tabs collide and receive numbers.
+      expect(titlesWithNumbers(tabs).get("tab-dev")).toBe("order-db 1");
+
+      settings.connectionTabTitleFormat = "user-at-connection";
+      const titles = titlesWithNumbers(tabs);
+      expect(titles.get("tab-dev")).toBe("dev_user@order-db");
+      expect(titles.get("tab-test")).toBe("test_user@order-db");
+      expect(titles.get("tab-custom")).toBe("orders.sql");
+
+      // Full mode preserves database/schema scope after the user@connection label.
+      settings.compactTabTitle = false;
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", database: "orders", schema: "public" }), translate)).toBe("dev_user@order-db@orders.public");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", mode: "databases" }), translate)).toBe("tabs.databases@dev_user@order-db");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-dev", mode: "users" }), translate)).toBe("tabs.users@dev_user@order-db");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-mqtt", mode: "mqtt" }), translate)).toBe("iot_dev@broker - connection.mqttConsoleTitle");
+    });
+
+    it("gracefully falls back to the connection name when username is empty and avoids duplicate prefixes", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      settings.connectionTabTitleFormat = "user-at-connection";
+
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toBe("local-sqlite");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-redis-no-user", database: "" }), translate)).toBe("cache-redis");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-redis-acl", database: "" }), translate)).toBe("acl_reader@cache-redis");
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-prefixed", database: "orders" }), translate)).toBe("ops@order-db");
+      expect(connectionDisplayName("missing-conn")).toBe("missing-conn");
+      expect(formatConnectionDisplayName(undefined, "detached-name", "user-at-connection")).toBe("detached-name");
+
+      settings.compactTabTitle = false;
+      expect(tabDisplayTitle(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toBe("local-sqlite@main");
+    });
+
+    it("disambiguates duplicate object tabs across same-name connections with different users and keeps tooltips consistent", () => {
+      const settings = useSettingsStore().editorSettings;
+      settings.compactTabTitle = true;
+      settings.duplicateTabTitleMode = "connection";
+      const dataTabs = [
+        queryTab({ id: "data-dev", connectionId: "conn-dev", mode: "data", title: "users", tableMeta: { schema: "public", tableName: "users", columns: [], primaryKeys: [] } }),
+        queryTab({ id: "data-test", connectionId: "conn-test", mode: "data", title: "users", tableMeta: { schema: "public", tableName: "users", columns: [], primaryKeys: [] } }),
+      ];
+
+      // Under default format both connections share "order-db", so duplicate tabs fall back to numbers.
+      expect([...titlesWithNumbers(dataTabs).values()]).toEqual(["users 1", "users 2"]);
+
+      // Under user-at-connection the connection labels are distinct, so the connection suffix applies cleanly.
+      settings.connectionTabTitleFormat = "user-at-connection";
+      expect([...titlesWithNumbers(dataTabs).values()]).toEqual(["users dev_user@order-db", "users test_user@order-db"]);
+
+      // Tooltips stay consistent with the active connection display format and fallback cleanly for SQLite.
+      expect(tabTooltipLines(queryTab({ connectionId: "conn-dev", database: "orders" }), translate)).toContainEqual({ label: "Connection:", value: "dev_user@order-db" });
+      expect(tabTooltipLines(queryTab({ connectionId: "conn-sqlite", database: "main" }), translate)).toContainEqual({ label: "Connection:", value: "local-sqlite" });
+    });
+  });
+
   describe("custom title suffix", () => {
     const dataTab = (id: string, overrides: Partial<QueryTab> = {}) => queryTab({ id, mode: "data", title: "ticket_bug", tableMeta: { schema: "feedback_v2", tableName: "ticket_bug", columns: [], primaryKeys: [] }, ...overrides });
 
@@ -988,6 +1072,99 @@ describe("execution summary", () => {
       [1, undefined],
       [2, "third"],
     ]);
+  });
+
+  it("does not report the previous run's duration for a statement that is still running", () => {
+    // The previous result stays mounted while the replacement query runs (#10008),
+    // so `results` here is the stale payload from the last execution.
+    const staleResult = { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 43_400 };
+    const items = executionSummaryItems({
+      results: [staleResult],
+      batchSqlExecution: {
+        executionId: "run-2",
+        submittedSql: "SELECT SLEEP(120)",
+        editorFingerprint: "fingerprint",
+        sourceOffset: 0,
+        completed: 0,
+        total: 1,
+        startedAt: Date.now(),
+        items: [{ statementIndex: 0, sql: "SELECT SLEEP(120)", from: 0, to: 16, status: "running" }],
+      },
+    });
+
+    expect(items[0].status).toBe("running");
+    expect(items[0].executionTimeMs).toBe(0);
+  });
+
+  it("still falls back to the backend time for a settled statement without a progress event", () => {
+    const items = executionSummaryItems({
+      results: [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 12 }],
+      batchSqlExecution: {
+        executionId: "run-3",
+        submittedSql: "SELECT 1",
+        editorFingerprint: "fingerprint",
+        sourceOffset: 0,
+        completed: 1,
+        total: 1,
+        startedAt: 1,
+        items: [{ statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" }],
+      },
+    });
+
+    expect(items[0].executionTimeMs).toBe(12);
+  });
+});
+
+describe("running statement elapsed", () => {
+  // No statement records its own `startedAt` here, so these cases pin the
+  // batch-start fallback for state from before statements carried one.
+  const batch = {
+    startedAt: 1_000,
+    items: [
+      { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const, executionTimeMs: 400 },
+      { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const },
+    ],
+  };
+
+  it("counts from the batch start for the first statement", () => {
+    expect(runningStatementElapsedMs(batch, 0, 1_500)).toBe(500);
+  });
+
+  it("subtracts the settled statements' durations for a later statement", () => {
+    expect(runningStatementElapsedMs(batch, 1, 1_500)).toBe(100);
+  });
+
+  it("never reports a negative duration", () => {
+    expect(runningStatementElapsedMs(batch, 1, 900)).toBe(0);
+  });
+
+  it("counts a resumed statement from its own start, not from the first run", () => {
+    // prepareBatchSqlRecovery keeps the batch-level `startedAt` of the run that
+    // stopped, so deriving from it would add the first run to the retried statement.
+    const resumed = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const, executionTimeMs: 200 },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(resumed, 1, 10_100)).toBe(100);
+    expect(runningStatementElapsedMs(resumed, 1, 9_900)).toBe(0);
+  });
+
+  it("keeps the time of statements settled without a duration off the running one", () => {
+    // The backend coalesces consecutive successes, so such a statement carries no
+    // `executionTimeMs`; counted as zero, its time used to land on the next one.
+    const coalesced = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(coalesced, 1, 10_100)).toBe(100);
   });
 });
 

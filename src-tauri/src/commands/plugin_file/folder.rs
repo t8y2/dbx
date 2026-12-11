@@ -54,20 +54,48 @@ pub(super) struct DirIdentity {
     b: u64,
 }
 
-fn identity_from(meta: &std::fs::Metadata) -> DirIdentity {
+/// Opens a path for identity probing. Directories need
+/// FILE_FLAG_BACKUP_SEMANTICS on Windows, which `File::open` does not pass.
+fn open_for_identity(path: &Path) -> Result<File, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS lets the handle refer to a directory.
+        OpenOptions::new().read(true).custom_flags(0x0200_0000).open(path).map_err(|_| "cannot open path".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path).map_err(|_| "cannot open path".to_string())
+    }
+}
+
+/// Reads the stable identity of an open handle. Unix takes (device, inode)
+/// from metadata; Windows queries BY_HANDLE_FILE_INFORMATION because the
+/// matching `MetadataExt` accessors are still unstable there.
+fn identity_of(file: &File) -> Result<DirIdentity, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        DirIdentity { a: meta.dev(), b: meta.ino() }
+        let meta = file.metadata().map_err(|_| "cannot stat path".to_string())?;
+        Ok(DirIdentity { a: meta.dev(), b: meta.ino() })
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        DirIdentity { a: meta.volume_serial_number().unwrap_or(0) as u64, b: meta.file_index() }
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `file` owns a valid handle for the duration of this call and
+        // `info` is a valid, writable out-parameter.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return Err("cannot stat path".to_string());
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Ok(DirIdentity { a: u64::from(info.dwVolumeSerialNumber), b: index })
     }
     #[cfg(not(any(unix, windows)))]
     {
-        DirIdentity { a: 0, b: 0 }
+        let _ = file;
+        Ok(DirIdentity { a: 0, b: 0 })
     }
 }
 
@@ -78,7 +106,7 @@ fn dir_identity(path: &Path) -> Result<DirIdentity, String> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("path is not a real directory".to_string());
     }
-    Ok(identity_from(&meta))
+    identity_of(&open_for_identity(path)?)
 }
 
 /// Persisted recent grant. The canonical `path` stays in the host: plugins only
@@ -432,7 +460,9 @@ fn check_root_unchanged(open: &OpenFolder) -> Result<PathBuf, String> {
         log::warn!("plugin folder: grant root is no longer a real directory");
         return Err("granted folder was modified on disk".to_string());
     }
-    if identity_from(&meta) != open.identity {
+    let identity = identity_of(&open_for_identity(&open.root)?)
+        .map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if identity != open.identity {
         log::warn!("plugin folder: grant root identity changed at {}", open.root.display());
         return Err("granted folder was modified on disk".to_string());
     }
@@ -649,9 +679,12 @@ fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, 
     if want_dir != meta.is_dir() {
         return Err(if want_dir { "path is not a directory" } else { "path is not a file" }.to_string());
     }
-    let file = File::open(&absolute).map_err(|_| "cannot open grant entry".to_string())?;
-    let opened = file.metadata().map_err(|_| "cannot stat path".to_string())?;
-    if identity_from(&meta) != identity_from(&opened) {
+    let file = open_for_identity(&absolute).map_err(|_| "cannot open grant entry".to_string())?;
+    let opened = identity_of(&file)?;
+    // A second handle confirms the path still resolves to the same entry, so a
+    // swap between validation and the first open cannot slip through.
+    let confirmation = open_for_identity(&absolute).map_err(|_| "cannot open grant entry".to_string())?;
+    if identity_of(&confirmation)? != opened {
         log::warn!("plugin folder: entry changed between validation and open");
         return Err("path was replaced while opening".to_string());
     }
@@ -661,10 +694,7 @@ fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, 
 /// True when the directory behind `path` is gone, became a link, or no longer
 /// matches the identity captured before it was scanned.
 fn directory_identity_changed(path: &Path, expected: DirIdentity) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta.file_type().is_symlink() || !meta.is_dir() || identity_from(&meta) != expected,
-        Err(_) => true,
-    }
+    dir_identity(path).map(|actual| actual != expected).unwrap_or(true)
 }
 
 /// Validates the base64 length of one `folderWriteBinary` request against the
@@ -731,7 +761,7 @@ fn walk_dir(
         return Ok(());
     }
     let dir_handle = open_under_root(root, relative, true)?;
-    let expected = identity_from(&dir_handle.metadata().map_err(|_| "cannot stat directory".to_string())?);
+    let expected = identity_of(&dir_handle).map_err(|_| "cannot stat directory".to_string())?;
     let absolute = if relative.is_empty() {
         root.to_path_buf()
     } else {

@@ -1,3 +1,5 @@
+import { containsHan, pinyinFirstLetters } from "@/lib/common/pinyin";
+
 export type QuickSearchResultType = "connection" | "plugin_workbench" | "database" | "schema" | "table" | "view" | "materialized_view" | "column" | "procedure" | "function" | "sequence" | "package" | "package-body" | "sql_file" | "sql_library_file" | "content_match" | "plugin_command";
 
 export type QuickSearchCategory = "all" | "connections" | "databases" | "objects" | "fields" | "files" | "content" | "commands";
@@ -44,6 +46,15 @@ export interface QuickSearchFields {
   comment: string;
   context: string;
   path: string;
+}
+
+export interface QuickSearchNormalizedFields {
+  name: string;
+  comment: string;
+  context: string;
+  path: string;
+  searchText: string;
+  pinyinName: string;
 }
 
 export interface QuickSearchQuery {
@@ -121,13 +132,34 @@ export function parseQuickSearchQuery(raw: string): QuickSearchQuery {
 }
 
 function includesValue(value: string | undefined, expected: string | undefined): boolean {
-  return !expected || (value || "").toLocaleLowerCase().includes(expected.toLocaleLowerCase());
+  return !expected || (value || "").toLowerCase().includes(expected.toLowerCase());
+}
+
+function normalizedQuickSearchFields(result: QuickSearchResult & { filePath?: string; fileName?: string }, fields = quickSearchFields(result)): QuickSearchNormalizedFields {
+  return {
+    name: fields.name.toLowerCase(),
+    comment: fields.comment.toLowerCase(),
+    context: fields.context.toLowerCase(),
+    path: fields.path.toLowerCase(),
+    searchText: result.searchText.toLowerCase(),
+    pinyinName: containsHan(fields.name) ? pinyinFirstLetters(fields.name) : "",
+  };
+}
+
+function joinNonEmpty(parts: Array<string | undefined>): string {
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    out = out ? `${out} ${part}` : part;
+  }
+  return out;
 }
 
 export function quickSearchFields(result: QuickSearchResult & { filePath?: string; fileName?: string }): QuickSearchFields {
-  const comment = [result.columnComment, result.tableComment].filter(Boolean).join(" ");
-  const context = [result.connectionName, result.catalog, result.database, result.schema, result.tableName, result.objectName].filter(Boolean).join(" ");
-  const path = [result.filePath, result.fileName, result.type === "sql_file" || result.type === "sql_library_file" ? result.label : ""].filter(Boolean).join(" ");
+  const comment = result.columnComment && result.tableComment ? `${result.columnComment} ${result.tableComment}` : result.columnComment || result.tableComment || "";
+  const context = joinNonEmpty([result.connectionName, result.catalog, result.database, result.schema, result.tableName, result.objectName]);
+  const path = result.filePath || result.fileName || result.type === "sql_file" || result.type === "sql_library_file" ? joinNonEmpty([result.filePath, result.fileName, result.type === "sql_file" || result.type === "sql_library_file" ? result.label : ""]) : "";
   return {
     name: result.label,
     comment,
@@ -143,16 +175,19 @@ export function matchesQuickSearchContext(context: Pick<QuickSearchResult, "conn
 
 /** Apply all explicit filters before fuzzy ranking is attempted. */
 export function matchesQuickSearchQuery(result: QuickSearchResult & { filePath?: string; fileName?: string }, query: QuickSearchQuery): boolean {
-  const fields = quickSearchFields(result);
+  return matchesQuickSearchQueryFields(result, query, normalizedQuickSearchFields(result));
+}
+
+function matchesQuickSearchQueryFields(result: QuickSearchResult, query: QuickSearchQuery, fields: QuickSearchNormalizedFields): boolean {
   const filters = query.filters;
   if (filters.kind) {
     const kindMatches = filters.kind === "file" ? ["sql_file", "sql_library_file", "content_match"].includes(result.type) : filters.kind === "object" ? !["sql_file", "sql_library_file", "content_match", "plugin_command", "plugin_workbench"].includes(result.type) : result.type === filters.kind;
     if (!kindMatches) return false;
   }
   if (!matchesQuickSearchContext(result, query)) return false;
-  if (!includesValue(result.schemaNamespace ?? result.schema, filters.schema)) return false;
-  if (filters.comment && !includesValue(fields.comment, filters.comment)) return false;
-  if (filters.file && !includesValue(fields.path, filters.file)) return false;
+  if (filters.schema && !(result.schemaNamespace ?? result.schema ?? "").toLowerCase().includes(filters.schema.toLowerCase())) return false;
+  if (filters.comment && !fields.comment.includes(filters.comment.toLowerCase())) return false;
+  if (filters.file && !fields.path.includes(filters.file.toLowerCase())) return false;
   if (filters.source && inferQuickSearchSource(result) !== filters.source) return false;
   if (filters.category) {
     const category = result.type === "sql_file" || result.type === "sql_library_file" || result.type === "content_match" ? "files" : result.type === "plugin_command" || result.type === "plugin_workbench" ? "commands" : "objects";
@@ -164,13 +199,34 @@ export function matchesQuickSearchQuery(result: QuickSearchResult & { filePath?:
 export interface QuickSearchIndexEntry<T extends QuickSearchResult = QuickSearchResult> {
   result: T;
   fields: QuickSearchFields;
+  normalized: QuickSearchNormalizedFields;
   source: QuickSearchSource;
+  dedupeKey?: string;
 }
 
 export interface QuickSearchIndex<T extends QuickSearchResult = QuickSearchResult> {
   entries: QuickSearchIndexEntry<T>[];
   byName: Map<string, QuickSearchIndexEntry<T>[]>;
   byComment: Map<string, QuickSearchIndexEntry<T>[]>;
+  byCharacter: Map<string, Uint32Array>;
+}
+
+const ASCII_CHAR_STRINGS = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code));
+let candidateMarksScratch = new Uint32Array(0);
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12;
+}
+
+export function createQuickSearchEntry<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(result: T, dedupeKey?: string): QuickSearchIndexEntry<T> {
+  const fields = quickSearchFields(result);
+  return {
+    result,
+    fields,
+    normalized: normalizedQuickSearchFields(result, fields),
+    source: inferQuickSearchSource(result),
+    dedupeKey,
+  };
 }
 
 export function inferQuickSearchSource(result: QuickSearchResult): QuickSearchSource {
@@ -187,32 +243,132 @@ export function buildQuickSearchIndex<T extends QuickSearchResult & { filePath?:
 }
 
 /** Reuse unchanged entries when a reactive source publishes a new snapshot. */
-export function updateQuickSearchIndex<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(previous: QuickSearchIndex<T> | undefined, results: T[]): QuickSearchIndex<T> {
-  const previousById = new Map((previous?.entries || []).map((entry) => [entry.result.id, entry]));
-  const entries = results.map((result) => {
-    const fields = quickSearchFields(result);
-    const source = inferQuickSearchSource(result);
-    const old = previousById.get(result.id);
-    if (old && old.source === source && old.fields.name === fields.name && old.fields.comment === fields.comment && old.fields.context === fields.context && old.fields.path === fields.path) {
-      old.result = result;
-      return old;
+export function updateQuickSearchIndex<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(previous: QuickSearchIndex<T> | undefined, results: T[], keyFn?: (result: T) => string): QuickSearchIndex<T> {
+  const previousEntries = previous?.entries;
+  const previousById = previousEntries && previousEntries.length > 0 ? new Map(previousEntries.map((entry) => [entry.result.id, entry])) : null;
+  const entries: QuickSearchIndexEntry<T>[] = [];
+  for (let index = 0; index < results.length; index++) {
+    const result = results[index]!;
+    const old = previousById?.get(result.id);
+    if (old) {
+      const fields = quickSearchFields(result);
+      const source = inferQuickSearchSource(result);
+      if (old.source === source && old.fields.name === fields.name && old.fields.comment === fields.comment && old.fields.context === fields.context && old.fields.path === fields.path && old.normalized.searchText === result.searchText.toLowerCase()) {
+        old.result = result;
+        if (keyFn && old.dedupeKey === undefined) old.dedupeKey = keyFn(result);
+        entries.push(old);
+        continue;
+      }
+      entries.push({ result, fields, normalized: normalizedQuickSearchFields(result, fields), source, dedupeKey: keyFn?.(result) });
+      continue;
     }
-    return { result, fields, source };
-  });
-  const byName = new Map<string, QuickSearchIndexEntry<T>[]>();
-  const byComment = new Map<string, QuickSearchIndexEntry<T>[]>();
-  for (const entry of entries) {
-    const nameKey = entry.fields.name.toLocaleLowerCase();
-    const nameEntries = byName.get(nameKey);
-    if (nameEntries) nameEntries.push(entry);
-    else byName.set(nameKey, [entry]);
-    for (const comment of entry.fields.comment.toLocaleLowerCase().split(/\s+/).filter(Boolean)) {
-      const commentEntries = byComment.get(comment);
-      if (commentEntries) commentEntries.push(entry);
-      else byComment.set(comment, [entry]);
-    }
+    entries.push(createQuickSearchEntry(result, keyFn?.(result)));
   }
-  return { entries, byName, byComment };
+
+  const characterPostings = new Map<string, number[]>();
+  const asciiPostings: Array<number[] | undefined> = Array.from({ length: 128 });
+  const asciiSeen = new Uint32Array(128);
+  const nonAsciiSeen = new Set<string>();
+
+  const indexString = (text: string, entryIndex: number, stamp: number): void => {
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code < 128) {
+        if (isAsciiWhitespace(code) || asciiSeen[code] === stamp) continue;
+        asciiSeen[code] = stamp;
+        let posting = asciiPostings[code];
+        if (!posting) {
+          posting = [];
+          asciiPostings[code] = posting;
+        }
+        posting.push(entryIndex);
+        continue;
+      }
+      // Handle astral Unicode code points cleanly.
+      const codePoint = text.codePointAt(index)!;
+      const char = codePoint > 0xffff ? (index++, String.fromCodePoint(codePoint)) : text[index]!;
+      if (/\s/u.test(char)) continue;
+      if (nonAsciiSeen.has(char)) continue;
+      nonAsciiSeen.add(char);
+      let posting = characterPostings.get(char);
+      if (!posting) {
+        posting = [];
+        characterPostings.set(char, posting);
+      }
+      posting.push(entryIndex);
+    }
+  };
+
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    const normalized = entries[entryIndex]!.normalized;
+    const stamp = entryIndex + 1;
+    if (nonAsciiSeen.size > 0) nonAsciiSeen.clear();
+    if (normalized.name) indexString(normalized.name, entryIndex, stamp);
+    if (normalized.comment) indexString(normalized.comment, entryIndex, stamp);
+    if (normalized.context) indexString(normalized.context, entryIndex, stamp);
+    if (normalized.path) indexString(normalized.path, entryIndex, stamp);
+    if (normalized.searchText) indexString(normalized.searchText, entryIndex, stamp);
+    if (normalized.pinyinName) indexString(normalized.pinyinName, entryIndex, stamp);
+  }
+
+  const byCharacter = new Map<string, Uint32Array>();
+  for (let code = 0; code < 128; code++) {
+    const posting = asciiPostings[code];
+    if (posting) byCharacter.set(ASCII_CHAR_STRINGS[code]!, Uint32Array.from(posting));
+  }
+  for (const [character, posting] of characterPostings) {
+    byCharacter.set(character, Uint32Array.from(posting));
+  }
+  return { entries, byName: new Map(), byComment: new Map(), byCharacter };
+}
+
+/** Narrow the full index using characters that must occur in any literal or fuzzy match. */
+export function quickSearchCandidateEntries<T extends QuickSearchResult>(index: QuickSearchIndex<T>, query: QuickSearchQuery): QuickSearchIndexEntry<T>[] {
+  const filterText = [query.text, query.filters.comment, query.filters.file, query.filters.connection, query.filters.database, query.filters.schema].filter(Boolean).join(" ").toLowerCase();
+  const characters = [...new Set([...filterText].filter((character) => !/\s/u.test(character)))];
+  if (characters.length === 0) return index.entries;
+
+  let smallest: Uint32Array | undefined;
+  for (const character of characters) {
+    const entries = index.byCharacter.get(character);
+    if (!entries) return [];
+    if (!smallest || entries.length < smallest.length) smallest = entries;
+  }
+  if (!smallest) return index.entries;
+  if (characters.length === 1) {
+    const result: QuickSearchIndexEntry<T>[] = [];
+    for (let i = 0; i < smallest.length; i++) result.push(index.entries[smallest[i]!]!);
+    return result;
+  }
+
+  let candidates: number[] = Array.from(smallest);
+  if (candidateMarksScratch.length < index.entries.length) {
+    candidateMarksScratch = new Uint32Array(index.entries.length);
+  }
+  // Clear only the entries slice if needed, using a monotonically unique stamp per call avoids zeroing!
+  const allowedMarks = candidateMarksScratch;
+  allowedMarks.fill(0, 0, index.entries.length);
+  let mark = 0;
+  for (const character of characters) {
+    const entries = index.byCharacter.get(character)!;
+    if (entries === smallest) continue;
+    mark += 1;
+    for (let i = 0; i < entries.length; i++) allowedMarks[entries[i]!] = mark;
+    let write = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const entryIndex = candidates[i]!;
+      if (allowedMarks[entryIndex] === mark) candidates[write++] = entryIndex;
+    }
+    candidates.length = write;
+    if (write === 0) return [];
+  }
+  const result: QuickSearchIndexEntry<T>[] = [];
+  for (let i = 0; i < candidates.length; i++) result.push(index.entries[candidates[i]!]!);
+  return result;
+}
+
+export function matchesIndexedQuickSearchQuery<T extends QuickSearchResult>(entry: QuickSearchIndexEntry<T>, query: QuickSearchQuery): boolean {
+  return matchesQuickSearchQueryFields(entry.result, query, entry.normalized);
 }
 
 export interface QuickSearchFieldMatch {
@@ -222,8 +378,10 @@ export interface QuickSearchFieldMatch {
 
 /** Literal field matching used for comments, paths and connection context. */
 export function matchQuickSearchField(query: string, value: string): QuickSearchFieldMatch | null {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const normalizedValue = value.toLocaleLowerCase();
+  return matchQuickSearchFieldNormalized(query.trim().toLowerCase(), value.toLowerCase());
+}
+
+export function matchQuickSearchFieldNormalized(normalizedQuery: string, normalizedValue: string): QuickSearchFieldMatch | null {
   if (!normalizedQuery) return { kind: "exact", score: 900 };
   if (normalizedValue === normalizedQuery) return { kind: "exact", score: 5 };
   if (normalizedValue.startsWith(normalizedQuery)) return { kind: "prefix", score: 220 + Math.min(normalizedValue.length - normalizedQuery.length, 99) };

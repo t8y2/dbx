@@ -1998,6 +1998,8 @@ export interface BatchStatementExecutionItem {
   from: number;
   to: number;
   status: BatchStatementExecutionStatus;
+  /** Wall-clock time the statement started running; drives the live elapsed display while it is `running`. */
+  startedAt?: number;
   executionTimeMs?: number;
   affectedRows?: number;
   error?: string;
@@ -3328,6 +3330,7 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;

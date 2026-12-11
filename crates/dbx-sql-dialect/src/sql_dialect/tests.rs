@@ -2199,6 +2199,58 @@ fn normalizes_where_input_with_multibyte_identifier_prefix() {
     assert_eq!(normalize_where_input(Some("WHERE `客户名称` = '示例客户';")), "`客户名称` = '示例客户'");
 }
 
+// #16555: the footer SQL is rebuilt from the statement that just ran, which already
+// carries the builder's `WHERE ( ... )` wrapper. Re-feeding that text must not nest a
+// second layer, so layers enclosing the whole predicate are dropped here.
+#[test]
+fn normalize_where_input_drops_parentheses_that_enclosed_the_whole_predicate() {
+    assert_eq!(normalize_where_input(Some("(api_param like '%C_TEST_112601%')")), "api_param like '%C_TEST_112601%'");
+    assert_eq!(normalize_where_input(Some("WHERE ((status = 4))")), "status = 4");
+    assert_eq!(normalize_where_input(Some(" ( status = 4 ) ; ")), "status = 4");
+}
+
+#[test]
+fn normalize_where_input_keeps_parentheses_that_are_not_redundant() {
+    // Only a group spanning the whole predicate is redundant.
+    assert_eq!(normalize_where_input(Some("(status = 4) AND (kind = 1)")), "(status = 4) AND (kind = 1)");
+    assert_eq!(normalize_where_input(Some("status IN (1, 2)")), "status IN (1, 2)");
+    assert_eq!(normalize_where_input(Some("(status = 4) OR kind = 1")), "(status = 4) OR kind = 1");
+    // An empty group carries no predicate to unwrap.
+    assert_eq!(normalize_where_input(Some("()")), "()");
+    // Unbalanced input is left exactly as typed.
+    assert_eq!(normalize_where_input(Some("(status = 4")), "(status = 4");
+    assert_eq!(normalize_where_input(Some("status = 4)")), "status = 4)");
+}
+
+#[test]
+fn normalize_where_input_ignores_parentheses_inside_literals_identifiers_and_comments() {
+    assert_eq!(normalize_where_input(Some("(note = '(x)' /* ) */)")), "note = '(x)' /* ) */");
+    assert_eq!(normalize_where_input(Some("(note = ')')")), "note = ')'");
+    assert_eq!(normalize_where_input(Some("(`a)` = 1)")), "`a)` = 1");
+    assert_eq!(normalize_where_input(Some("(\"a)\" = 1)")), "\"a)\" = 1");
+    assert_eq!(normalize_where_input(Some("([a)] = 1)")), "[a)] = 1");
+    assert_eq!(normalize_where_input(Some("(note = 'a''(b' )")), "note = 'a''(b'");
+    // A literal that only ends with a backslash still closes on its real quote.
+    assert_eq!(normalize_where_input(Some(r"(path = 'C:\dir\')")), r"path = 'C:\dir\'");
+}
+
+#[test]
+fn table_data_select_sql_does_not_nest_a_read_back_predicate() {
+    let options = TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Mysql),
+        database: Some("zte_crm_eva_mobedeliver_db".to_string()),
+        table_name: "mobile_deliver_interface_log".to_string(),
+        where_input: Some("(api_param like '%C_TEST_112601%')".to_string()),
+        limit: Some(100),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        build_table_data_select_sql_with_database(options, true),
+        "SELECT * FROM `zte_crm_eva_mobedeliver_db`.`mobile_deliver_interface_log` WHERE (api_param like '%C_TEST_112601%') LIMIT 100;"
+    );
+}
+
 // Grid saves re-quote the table identity carried by the query result. For
 // PostgreSQL-family engines reached through an agent-reported identifier quote,
 // `quote_gaussdb_jdbc_identifier` only leaves all-lower-case identifiers

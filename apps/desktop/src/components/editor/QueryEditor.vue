@@ -325,18 +325,33 @@ const liveFontSize = ref(settingsStore.editorSettings.fontSize);
 const gestureStartFontSize = ref(settingsStore.editorSettings.fontSize);
 const isGestureZooming = ref(false);
 
-const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captureExecutionSnapshot, requestExecute, requestExecuteAll, requestExecuteInNewResultTab, onPickerActiveIndexChange, onPickerConfirm, closePicker, sqlExecutionSnapshotFromView, sqlExecutionSnapshotForRange } =
-  useQueryEditorExecution({
-    props,
-    view,
-    editorRef,
-    settingsStore,
-    executionViewportOwnership,
-    sqlStatementParameterOptions,
-    setPreviewRange,
-    emitExecutionRequest,
-    onExecute: (source) => emit("execute", source),
-  });
+const {
+  pickerVisible,
+  pickerCandidates,
+  pickerActiveIndex,
+  pickerAnchor,
+  captureExecutionSnapshot,
+  hasManualExecutionSelection,
+  requestExecute,
+  requestExecuteAll,
+  requestExecuteInNewResultTab,
+  onPickerActiveIndexChange,
+  onPickerConfirm,
+  closePicker,
+  sqlExecutionSnapshotFromView,
+  sqlExecutionSnapshotForRange,
+} = useQueryEditorExecution({
+  props,
+  view,
+  editorRef,
+  settingsStore,
+  executionViewportOwnership,
+  sqlStatementParameterOptions,
+  supportsMultiRangeExecution: () => queryEditorSelectionLanguage() === "sql" && (!props.databaseType || supportsExecutionTargetPicker(props.databaseType) || props.databaseType === "mongodb"),
+  setPreviewRange,
+  emitExecutionRequest,
+  onExecute: (source) => emit("execute", source),
+});
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
 const resultSearchPeer = useQuerySearchScope(
@@ -674,7 +689,7 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
 const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
-const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag } = pointerInteractions;
+const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
 const objectNavigation = useQueryEditorObjectNavigation({
@@ -689,6 +704,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   maxCompletionTables: MAX_COMPLETION_TABLES,
   dismissHoverTooltip,
   startEditorSelectionDrag,
+  endNativeSelectionDrag,
   emit,
 });
 const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;
@@ -1399,7 +1415,7 @@ function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from
   // selection elsewhere in the document must not hijack the click.
   const editorViewportRequestId = executionViewportOwnership.beginRequest();
   const { selectionOverlapsStatement } = locateCursorForGutterExecution(currentView, statementRange, settingsStore.editorSettings.locateCursorOnGutterExecute);
-  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView) : sqlExecutionSnapshotForRange(currentView, statementRange);
+  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, statementRange);
   emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
   return true;
 }
@@ -1631,6 +1647,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canDebugPlSql: !!props.connectionId && !!props.database && supportsPlDebugRoutine(effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId || "")) ?? props.databaseType),
     selectedSql: selectedSql.value,
     executableSql: executableSql.value,
+    hasExecutionSelection: !!view.value && hasManualExecutionSelection(view.value),
     previewContextSql: previewContextSql.value,
     contextObjectTarget: contextObjectTarget.value,
     shortcuts: settingsStore.editorSettings.shortcuts,
@@ -1672,7 +1689,7 @@ let lastEditLocations: QueryEditorLastEditLocations | null = null;
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   const Prec = codeMirrorRuntime.codeMirrorPrec;
-  const binding = (shortcut: string, run: (view: EditorViewType) => boolean) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run }] : []);
+  const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }] : []);
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
   // but bypass the picker so the keyboard shortcut always executes directly instead of popping a dialog.
   const executeBindings = props.hideExecutionControls
@@ -1798,8 +1815,10 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
-        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false),
-        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false),
+        // The indent commands handle the key in writable documents. When they
+        // decline in a read-only view, let Tab/Shift-Tab move focus normally.
+        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
+        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false, false),
         ...binding(shortcuts.insertLineBelow, insertLineBelow),
         ...binding(shortcuts.joinLines, joinQueryEditorLines),
         ...binding(shortcuts.duplicateLine, (view) => codeMirrorRuntime.codeMirrorCopyLineDown?.(view) ?? false),
@@ -1896,6 +1915,16 @@ function selectAllSelectionOccurrencesFromContextMenu() {
   if (!view.value) return;
   selectAllQueryEditorSelectionOccurrences(view.value);
   focusEditor();
+}
+
+function readOnlyExtensions(EditorView: typeof EditorViewType) {
+  const readOnly = !!props.readOnly;
+  return [
+    CodeMirrorEditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    // A non-editable content DOM needs a tab stop for Select All and Copy.
+    readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
 }
 
 function wordWrapExtension() {
@@ -2707,7 +2736,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         ),
         initializedRuntime.wordWrapComp.of(props.forceWordWrap || initialSettings.wordWrap ? EditorView.lineWrapping : []),
         initializedRuntime.showWhitespaceComp.of(showWhitespaceExtension(initialSettings.showWhitespace)),
-        initializedRuntime.readOnlyComp.of([EditorState.readOnly.of(!!props.readOnly), EditorView.editable.of(!props.readOnly)]),
+        initializedRuntime.readOnlyComp.of(readOnlyExtensions(EditorView)),
         initializedRuntime.indentComp.of(indentExtension()),
         // Alt+drag belongs exclusively to rectangular selection. Registering the
         // same gesture as an added cursor preserves the previous cursor.
@@ -2857,6 +2886,12 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     return {
       state,
       parent: editorElement,
+      dispatchTransactions(transactions, currentView) {
+        // History commands can skip state filters. Check before applying any
+        // part of the batch so a rejected edit cannot also advance history.
+        if (!documentState.isSyncingDocument() && transactions.some((tr) => tr.docChanged && tr.startState.readOnly)) return;
+        currentView.update(transactions);
+      },
       onReady() {
         if (!view.value) return;
         documentState.initializeDocument();
@@ -3204,7 +3239,7 @@ watch(
   () => {
     if (!view.value || !codeMirrorRuntime.readOnlyComp || !codeMirrorRuntime.editorViewModule) return;
     view.value.dispatch({
-      effects: codeMirrorRuntime.readOnlyComp.reconfigure([CodeMirrorEditorState.readOnly.of(!!props.readOnly), codeMirrorRuntime.editorViewModule.EditorView.editable.of(!props.readOnly)]),
+      effects: codeMirrorRuntime.readOnlyComp.reconfigure(readOnlyExtensions(codeMirrorRuntime.editorViewModule.EditorView)),
     });
   },
   // Reapply after per-tab cached EditorState restoration, even when the prop stays unchanged.

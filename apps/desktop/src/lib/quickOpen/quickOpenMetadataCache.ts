@@ -32,6 +32,23 @@ export interface QuickOpenMetadataCache {
   connectionFingerprint: string;
   capturedAt: string;
   items: PersistedQuickOpenItem[];
+  state?: "ready" | "partial";
+  error?: string;
+  truncated?: boolean;
+  maxItems?: number;
+}
+
+/** Lightweight status summary persisted separately so opening settings never decodes tens of thousands of cached items. */
+export interface QuickOpenMetadataStatusCache {
+  version: typeof QUICK_OPEN_METADATA_CACHE_VERSION;
+  connectionId: string;
+  connectionFingerprint: string;
+  capturedAt: string;
+  state?: "ready" | "partial";
+  itemCount: number;
+  error?: string;
+  truncated?: boolean;
+  maxItems?: number;
 }
 
 const PERSISTED_RESULT_TYPES = new Set<PersistedQuickOpenResultType>(["database", "schema", "table", "view", "materialized_view", "column", "procedure", "function", "sequence", "package", "package-body"]);
@@ -60,6 +77,12 @@ export function quickOpenMetadataCacheKey(connectionId: string): string {
   return `${QUICK_OPEN_METADATA_CACHE_PREFIX}${encodeURIComponent(connectionId)}:`;
 }
 
+export function quickOpenMetadataStatusKey(connectionId: string): string {
+  // Share the connection's cache key prefix so deleting the connection cache prefix
+  // atomically removes both the full snapshot and its lightweight status record.
+  return `${quickOpenMetadataCacheKey(connectionId)}status`;
+}
+
 export function quickOpenMetadataCachePrefix(): string {
   return QUICK_OPEN_METADATA_CACHE_PREFIX;
 }
@@ -68,13 +91,56 @@ export function isPersistedQuickOpenResultType(value: unknown): value is Persist
   return typeof value === "string" && PERSISTED_RESULT_TYPES.has(value as PersistedQuickOpenResultType);
 }
 
-export function encodeQuickOpenMetadataCache(connectionId: string, connectionFingerprint: string, items: readonly PersistedQuickOpenItem[], nowMs = Date.now()): QuickOpenMetadataCache {
+export function encodeQuickOpenMetadataCache(connectionId: string, connectionFingerprint: string, items: readonly PersistedQuickOpenItem[], nowMs = Date.now(), status: { state?: "ready" | "partial"; error?: string; truncated?: boolean; maxItems?: number } = {}): QuickOpenMetadataCache {
   return {
     version: QUICK_OPEN_METADATA_CACHE_VERSION,
     connectionId,
     connectionFingerprint,
     capturedAt: new Date(nowMs).toISOString(),
     items: [...items],
+    ...(status.state ? { state: status.state } : {}),
+    ...(status.error ? { error: status.error } : {}),
+    ...(status.truncated ? { truncated: true } : {}),
+    ...(typeof status.maxItems === "number" ? { maxItems: status.maxItems } : {}),
+  };
+}
+
+export function encodeQuickOpenMetadataStatusCache(connectionId: string, connectionFingerprint: string, itemCount: number, nowMs = Date.now(), status: { state?: "ready" | "partial"; error?: string; truncated?: boolean; maxItems?: number } = {}): QuickOpenMetadataStatusCache {
+  return {
+    version: QUICK_OPEN_METADATA_CACHE_VERSION,
+    connectionId,
+    connectionFingerprint,
+    capturedAt: new Date(nowMs).toISOString(),
+    itemCount,
+    ...(status.state ? { state: status.state } : {}),
+    ...(status.error ? { error: status.error } : {}),
+    ...(status.truncated ? { truncated: true } : {}),
+    ...(typeof status.maxItems === "number" ? { maxItems: status.maxItems } : {}),
+  };
+}
+
+export function decodeQuickOpenMetadataStatusCache(payload: unknown, nowMs = Date.now(), maxAgeMs = QUICK_OPEN_METADATA_CACHE_MAX_AGE_MS): QuickOpenMetadataStatusCache | null {
+  if (!payload || typeof payload !== "object") return null;
+  const value = payload as Partial<QuickOpenMetadataStatusCache & QuickOpenMetadataCache>;
+  if (value.version !== QUICK_OPEN_METADATA_CACHE_VERSION || typeof value.connectionId !== "string" || typeof value.connectionFingerprint !== "string" || typeof value.capturedAt !== "string") return null;
+  if (value.state !== undefined && value.state !== "ready" && value.state !== "partial") return null;
+  if (value.error !== undefined && typeof value.error !== "string") return null;
+  if (value.truncated !== undefined && typeof value.truncated !== "boolean") return null;
+  if (value.maxItems !== undefined && typeof value.maxItems !== "number") return null;
+  const capturedAtMs = Date.parse(value.capturedAt);
+  if (!Number.isFinite(capturedAtMs) || nowMs - capturedAtMs >= maxAgeMs) return null;
+  const itemCount = typeof value.itemCount === "number" && Number.isFinite(value.itemCount) && value.itemCount >= 0 ? value.itemCount : Array.isArray(value.items) ? value.items.length : -1;
+  if (itemCount < 0) return null;
+  return {
+    version: QUICK_OPEN_METADATA_CACHE_VERSION,
+    connectionId: value.connectionId,
+    connectionFingerprint: value.connectionFingerprint,
+    capturedAt: value.capturedAt,
+    itemCount,
+    ...(value.state ? { state: value.state } : {}),
+    ...(value.error ? { error: value.error } : {}),
+    ...(value.truncated ? { truncated: true } : {}),
+    ...(typeof value.maxItems === "number" ? { maxItems: value.maxItems } : {}),
   };
 }
 
@@ -105,6 +171,10 @@ export function decodeQuickOpenMetadataCache(payload: unknown, nowMs = Date.now(
   if (!payload || typeof payload !== "object") return null;
   const value = payload as Partial<QuickOpenMetadataCache>;
   if (value.version !== QUICK_OPEN_METADATA_CACHE_VERSION || typeof value.connectionId !== "string" || typeof value.connectionFingerprint !== "string" || typeof value.capturedAt !== "string" || !Array.isArray(value.items)) return null;
+  if (value.state !== undefined && value.state !== "ready" && value.state !== "partial") return null;
+  if (value.error !== undefined && typeof value.error !== "string") return null;
+  if (value.truncated !== undefined && typeof value.truncated !== "boolean") return null;
+  if (value.maxItems !== undefined && typeof value.maxItems !== "number") return null;
   const capturedAtMs = Date.parse(value.capturedAt);
   if (!Number.isFinite(capturedAtMs) || nowMs - capturedAtMs >= maxAgeMs) return null;
   const items = value.items.map(decodeItem);
@@ -115,5 +185,9 @@ export function decodeQuickOpenMetadataCache(payload: unknown, nowMs = Date.now(
     connectionFingerprint: value.connectionFingerprint,
     capturedAt: value.capturedAt,
     items: items as PersistedQuickOpenItem[],
+    ...(value.state ? { state: value.state } : {}),
+    ...(value.error ? { error: value.error } : {}),
+    ...(value.truncated ? { truncated: true } : {}),
+    ...(typeof value.maxItems === "number" ? { maxItems: value.maxItems } : {}),
   };
 }

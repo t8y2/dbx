@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch, nextTick } from "vue";
+import { computed, defineAsyncComponent, ref, shallowRef, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { Cable, Command, Database, FileCode, FileText, FolderPlus, Layers3, Search, Server, SlidersHorizontal, Table2, Terminal, X } from "@lucide/vue";
+import { Cable, Command, Database, FileCode, FileText, Layers3, Search, Server, SlidersHorizontal, Table2, Terminal } from "@lucide/vue";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import GlobalSearchCategoryBar from "./GlobalSearchCategoryBar.vue";
@@ -9,6 +9,7 @@ import GlobalSearchHome from "./GlobalSearchHome.vue";
 import GlobalSearchPreview from "./GlobalSearchPreview.vue";
 import GlobalSearchResultList from "./GlobalSearchResultList.vue";
 import GlobalSearchScopeRail from "./GlobalSearchScopeRail.vue";
+import GlobalSearchSettingsPanel from "./GlobalSearchSettingsPanel.vue";
 import { useQuickOpen, type QuickOpenItem } from "@/composables/useQuickOpen";
 import { usePluginCommandPalette } from "@/lib/plugins/pluginCommandPalette";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -17,7 +18,28 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { isMacOS } from "@/lib/backend/platform";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { parseQuickSearchQuery, quickSearchCategory as itemCategory, type QuickSearchCategory as SearchCategory } from "@/lib/quickOpen/quickSearch";
-import { getGlobalSearchRoots, saveGlobalSearchRoots, getGlobalSearchExtensions, saveGlobalSearchExtensions } from "@/lib/globalSearch/globalSearchSettings";
+import {
+  DEFAULT_GLOBAL_SEARCH_ITEM_TYPES,
+  getGlobalSearchIndexColumns,
+  getGlobalSearchIndexMaxItems,
+  getGlobalSearchMatchMode,
+  getGlobalSearchRoots,
+  getGlobalSearchShowQuickFilters,
+  getGlobalSearchItemTypes,
+  saveGlobalSearchIndexColumns,
+  saveGlobalSearchIndexMaxItems,
+  saveGlobalSearchItemTypes,
+  saveGlobalSearchMatchMode,
+  saveGlobalSearchRoots,
+  getGlobalSearchExtensions,
+  saveGlobalSearchExtensions,
+  saveGlobalSearchShowQuickFilters,
+  resetGlobalSearchSettings,
+  globalSearchSettingsVersion,
+  type GlobalSearchItemType,
+  type GlobalSearchMatchMode,
+} from "@/lib/globalSearch/globalSearchSettings";
+import { isQuickOpenMetadataIndexSupported } from "@/lib/quickOpen/quickOpenIndex";
 
 const QuickOpenFilePreview = defineAsyncComponent(() => import("./QuickOpenFilePreview.vue"));
 const IME_COMPOSITION_END_GRACE_MS = 100;
@@ -40,13 +62,20 @@ const supportsControlNavigation = isMacOS();
 const pluginPalette = usePluginCommandPalette();
 const { toast } = useToast();
 const activeCategory = ref<SearchCategory>("all");
+const matchMode = ref<GlobalSearchMatchMode>(getGlobalSearchMatchMode());
+const showQuickFilters = ref(getGlobalSearchShowQuickFilters());
 const {
   searchQuery,
-  matchingItems,
-  filteredItems,
+  displayedSearchQuery,
+  displayedFilteredItems,
+  displayedCategoryCounts,
+  displayedCategoryTotal,
+  hasMoreResults,
+  resultPageSize,
+  loadMoreResults,
+  displayedSelectedItem,
   homeItems,
   selectedIndex,
-  selectedItem,
   selectNext,
   selectPrevious,
   setQuery,
@@ -64,9 +93,19 @@ const {
   scopeConnectionIds,
   scopeActive,
   setScopeConnectionIds,
-} = useQuickOpen({ extraItems: pluginPalette.items, category: activeCategory, enabled: computed(() => props.open) });
+  refreshDisplayedResults,
+  metadataIndexStatuses,
+  refreshMetadataIndexStatuses,
+  rebuildMetadataIndex,
+  rebuildAllMetadataIndexes,
+  cancelMetadataIndexBuilds,
+  clearMetadataIndex,
+} = useQuickOpen({ extraItems: pluginPalette.items, category: activeCategory, enabled: computed(() => props.open), matchMode });
 const previewEditing = ref(false);
 const pinnedPreviewItem = ref<QuickOpenItem | null>(null);
+const enabledSearchItemTypes = shallowRef(getGlobalSearchItemTypes());
+const indexColumns = ref(getGlobalSearchIndexColumns());
+const indexMaxItems = ref(getGlobalSearchIndexMaxItems());
 
 const categoryDefinitions: Array<{ id: SearchCategory; label: string; icon: typeof Server }> = [
   { id: "all", label: "quickOpen.categoryAll", icon: Layers3 },
@@ -79,38 +118,55 @@ const categoryDefinitions: Array<{ id: SearchCategory; label: string; icon: type
   { id: "commands", label: "quickOpen.categoryCommands", icon: Terminal },
 ];
 
-const categoryCounts = computed(() => {
-  const counts = Object.fromEntries(categoryDefinitions.map(({ id }) => [id, 0])) as Record<SearchCategory, number>;
-  counts.all = matchingItems.value.length;
-  for (const item of matchingItems.value) counts[itemCategory(item)] += 1;
-  counts.content = contentMatchCount.value;
-  return counts;
+const visibleCategoryDefinitions = computed(() => {
+  const enabled = enabledSearchItemTypes.value;
+  const has = (...types: GlobalSearchItemType[]) => types.some((type) => enabled[type] !== false);
+  return categoryDefinitions.filter((category) => {
+    if (category.id === "all") return true;
+    if (category.id === "connections") return has("connection");
+    if (category.id === "databases") return has("database", "schema");
+    if (category.id === "objects") return has("table", "view", "routine");
+    if (category.id === "fields") return has("column");
+    if (category.id === "files") return has("file");
+    if (category.id === "content") return has("content");
+    return has("command");
+  });
 });
 
-const visibleItems = filteredItems;
-const isHomeView = computed(() => !contentMode.value && !searchQuery.value.trim() && activeCategory.value === "all");
+watch(visibleCategoryDefinitions, (categories) => {
+  if (!categories.some((category) => category.id === activeCategory.value)) activeCategory.value = "all";
+});
+
+const categoryCounts = computed(() => ({
+  ...displayedCategoryCounts.value,
+  content: contentMatchCount.value,
+}));
+
+const visibleItems = displayedFilteredItems;
+const isHomeView = computed(() => !contentMode.value && !displayedSearchQuery.value.trim() && activeCategory.value === "all");
 const homeSelectedId = ref<string | null>(null);
 const displayItems = computed(() => (isHomeView.value ? homeItems.value : visibleItems.value));
 const selectedDisplayItem = computed(() => {
   if (isHomeView.value) return displayItems.value.find((item) => item.id === homeSelectedId.value) || displayItems.value[0] || null;
-  if (activeCategory.value === "all") return selectedItem.value;
-  return visibleItems.value.find((item) => item.id === selectedItem.value?.id) || visibleItems.value[0] || null;
+  if (activeCategory.value === "all") return displayedSelectedItem.value;
+  return visibleItems.value.find((item) => item.id === displayedSelectedItem.value?.id) || visibleItems.value[0] || null;
 });
 
 function selectCategoryFromBar(category: string): void {
-  if (categoryDefinitions.some((definition) => definition.id === category)) selectCategory(category as SearchCategory);
+  if (visibleCategoryDefinitions.value.some((definition) => definition.id === category)) selectCategory(category as SearchCategory);
 }
 
 function selectCategory(category: SearchCategory): void {
   if (!canLeavePreview()) return;
+  refreshDisplayedResults();
   activeCategory.value = category;
   if (category === "content") {
     setContentMode(true, category);
     return;
   }
   if (contentMode.value) setContentMode(false, category);
-  const first = category === "all" ? filteredItems.value[0] : filteredItems.value.find((item) => itemCategory(item) === category);
-  selectedIndex.value = first ? filteredItems.value.findIndex((item) => item.id === first.id) : 0;
+  const first = category === "all" ? visibleItems.value[0] : visibleItems.value.find((item) => itemCategory(item) === category);
+  selectedIndex.value = first ? visibleItems.value.findIndex((item) => item.id === first.id) : 0;
 }
 
 function navigateVisible(direction: -1 | 1): void {
@@ -118,9 +174,17 @@ function navigateVisible(direction: -1 | 1): void {
   if (items.length === 0) return;
   const selectedId = selectedDisplayItem.value?.id;
   const current = items.findIndex((item) => item.id === selectedId);
+  if (direction > 0 && !isHomeView.value && current === items.length - 1 && hasMoreResults.value) {
+    loadMoreResults();
+    const expanded = displayItems.value;
+    const next = Math.min(expanded.length - 1, current + 1);
+    const globalIndex = visibleItems.value.findIndex((item) => item.id === expanded[next]!.id);
+    if (globalIndex >= 0) selectedIndex.value = globalIndex;
+    return;
+  }
   const next = current < 0 ? (direction > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, current + direction));
   if (isHomeView.value) homeSelectedId.value = items[next]!.id;
-  const globalIndex = filteredItems.value.findIndex((item) => item.id === items[next]!.id);
+  const globalIndex = visibleItems.value.findIndex((item) => item.id === items[next]!.id);
   if (globalIndex >= 0) selectedIndex.value = globalIndex;
 }
 
@@ -145,6 +209,7 @@ function canLeavePreview(): boolean {
 
 function setContentMode(value: boolean, category?: SearchCategory): void {
   if (!canLeavePreview()) return;
+  if (value && enabledSearchItemTypes.value.content === false) return;
   activeCategory.value = category ?? (value ? "content" : "all");
   setSearchContentMode(value);
 }
@@ -154,11 +219,27 @@ const settingsStore = useSettingsStore();
 const globalSearchShortcut = computed(() => formatShortcutDisplay(settingsStore.editorSettings.shortcuts.globalSearch || "Mod+Shift+F"));
 const secondaryActionShortcut = computed(() => formatShortcutDisplay("Mod+Enter"));
 
-// Search settings panel state (extra search roots and file extensions).
+watch(globalSearchSettingsVersion, () => {
+  matchMode.value = getGlobalSearchMatchMode();
+  showQuickFilters.value = getGlobalSearchShowQuickFilters();
+  enabledSearchItemTypes.value = getGlobalSearchItemTypes();
+  if (contentMode.value && enabledSearchItemTypes.value.content === false) {
+    activeCategory.value = "all";
+    setSearchContentMode(false);
+  }
+  refreshSearchSettings();
+});
+
+// Search settings panel state.
 const searchSettingsOpen = ref(false);
+const indexBusyConnection = ref<string | null>(null);
+let indexBusyGeneration = 0;
+const indexableConnections = computed(() => scopeConnections.value.filter((connection) => isQuickOpenMetadataIndexSupported(connection.db_type)));
 const searchRoots = ref<string[]>([]);
 const extensionsInput = ref("");
+const savedExtensions = ref("");
 const parsedSearchQuery = computed(() => parseQuickSearchQuery(searchQuery.value));
+const displayedParsedSearchQuery = computed(() => parseQuickSearchQuery(displayedSearchQuery.value));
 const activeSearchFilters = computed(() => Object.entries(parsedSearchQuery.value.filters).filter(([, value]) => Boolean(value)) as Array<[string, string]>);
 
 // Connection scope: empty selection = all connections.
@@ -176,7 +257,51 @@ const scopeSelection = computed<string>({
 
 function refreshSearchSettings(): void {
   searchRoots.value = getGlobalSearchRoots();
-  extensionsInput.value = getGlobalSearchExtensions().join(", ");
+  savedExtensions.value = getGlobalSearchExtensions().join(", ");
+  extensionsInput.value = savedExtensions.value;
+  enabledSearchItemTypes.value = getGlobalSearchItemTypes();
+  indexColumns.value = getGlobalSearchIndexColumns();
+  indexMaxItems.value = getGlobalSearchIndexMaxItems();
+}
+
+function openSearchSettings(): void {
+  refreshSearchSettings();
+  void refreshMetadataIndexStatuses();
+  searchSettingsOpen.value = true;
+}
+
+function closeSearchSettings(): void {
+  searchSettingsOpen.value = false;
+  nextTick(() => {
+    inputRef.value?.$el?.focus();
+  });
+}
+
+function resetSearchSettingsDefaults(scope: "general" | "indexes" | "files"): void {
+  resetGlobalSearchSettings(scope);
+  matchMode.value = getGlobalSearchMatchMode();
+  showQuickFilters.value = getGlobalSearchShowQuickFilters();
+  refreshSearchSettings();
+}
+
+function updateIndexColumns(value: boolean): void {
+  indexColumns.value = value;
+  saveGlobalSearchIndexColumns(value);
+}
+
+function updateIndexMaxItems(value: number): void {
+  indexMaxItems.value = value;
+  saveGlobalSearchIndexMaxItems(value);
+}
+
+function updateSearchItemType(type: GlobalSearchItemType, enabled: boolean): void {
+  enabledSearchItemTypes.value = { ...enabledSearchItemTypes.value, [type]: enabled };
+  saveGlobalSearchItemTypes(enabledSearchItemTypes.value);
+}
+
+function enableAllSearchItemTypes(): void {
+  enabledSearchItemTypes.value = { ...DEFAULT_GLOBAL_SEARCH_ITEM_TYPES };
+  saveGlobalSearchItemTypes(DEFAULT_GLOBAL_SEARCH_ITEM_TYPES);
 }
 
 async function addSearchDirectory(): Promise<void> {
@@ -205,6 +330,63 @@ function saveExtensions(): void {
     .filter((s) => s.length > 0);
   saveGlobalSearchExtensions(exts);
   refreshSearchSettings();
+}
+
+function updateMatchMode(value: GlobalSearchMatchMode): void {
+  matchMode.value = value;
+  saveGlobalSearchMatchMode(value);
+}
+
+function updateQuickFilterVisibility(value: boolean): void {
+  showQuickFilters.value = value;
+  saveGlobalSearchShowQuickFilters(value);
+}
+
+async function runIndexBuild(connectionId: string): Promise<void> {
+  if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
+  indexBusyConnection.value = connectionId;
+  try {
+    if (await rebuildMetadataIndex(connectionId)) toast(t("quickOpen.indexBuildComplete"), 3000);
+  } catch {
+    toast(t("quickOpen.indexBuildFailed"), 5000);
+  } finally {
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
+  }
+}
+
+async function runAllIndexBuild(): Promise<void> {
+  if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
+  indexBusyConnection.value = "__all__";
+  try {
+    if (await rebuildAllMetadataIndexes()) toast(t("quickOpen.indexBuildComplete"), 3000);
+  } catch {
+    toast(t("quickOpen.indexBuildFailed"), 5000);
+  } finally {
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
+  }
+}
+
+function cancelIndexBuild(): void {
+  cancelMetadataIndexBuilds();
+  indexBusyGeneration += 1;
+  indexBusyConnection.value = null;
+  toast(t("quickOpen.indexBuildCancelled"), 3000);
+}
+
+async function runIndexClear(connectionId: string): Promise<void> {
+  if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
+  indexBusyConnection.value = connectionId;
+  try {
+    await clearMetadataIndex(connectionId);
+    await refreshMetadataIndexStatuses();
+  } catch {
+    toast(t("quickOpen.indexClearFailed"), 5000);
+  } finally {
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
+  }
 }
 
 // Content mode exposes the same shared searchQuery; only featured results differ.
@@ -249,6 +431,31 @@ function resetSearchComposition(): void {
   searchCompositionEndedAt = undefined;
 }
 
+function handleDialogEscapeKeyDown(event: KeyboardEvent): void {
+  if (searchSettingsOpen.value) {
+    event.preventDefault();
+    closeSearchSettings();
+  }
+}
+
+function handleWorkspaceKeyDown(e: KeyboardEvent): void {
+  if (previewEditing.value) return;
+  if (searchSettingsOpen.value) {
+    if (e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSearchSettings();
+    }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) {
+    e.preventDefault();
+    e.stopPropagation();
+    const category = visibleCategoryDefinitions.value[Number(e.key) - 1];
+    if (category) selectCategory(category.id);
+  }
+}
+
 function handleKeyDown(e: KeyboardEvent): void {
   if (previewEditing.value) return;
   if (searchCompositionActive || e.isComposing || e.keyCode === 229 || e.key === "Process") {
@@ -264,7 +471,8 @@ function handleKeyDown(e: KeyboardEvent): void {
   }
   if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) {
     e.preventDefault();
-    selectCategory(categoryDefinitions[Number(e.key) - 1]!.id);
+    const category = visibleCategoryDefinitions.value[Number(e.key) - 1];
+    if (category) selectCategory(category.id);
     return;
   }
   const controlKey = supportsControlNavigation && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : "";
@@ -277,6 +485,12 @@ function handleKeyDown(e: KeyboardEvent): void {
     if (contentMode.value) selectPrevious();
     else navigateVisible(-1);
   } else if (e.key === "Enter") {
+    if (contentMode.value && displayedSearchQuery.value !== searchQuery.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (!contentMode.value && displayedSearchQuery.value !== searchQuery.value) refreshDisplayedResults();
     const target = contentMode.value ? contentSelectedItem.value : selectedDisplayItem.value;
     if (target) {
       e.preventDefault();
@@ -302,6 +516,7 @@ function openPreviewMatch(): void {
 }
 
 function handleSelect(item: QuickOpenItem): void {
+  if (item.connectionId && scopeActive.value && !scopeConnectionIds.value.includes(item.connectionId)) return;
   if (!canLeavePreview()) return;
   recordRecentItem(item);
   // Plugin commands execute inside this component: they are NOT dispatched to App.vue object navigation (that chain
@@ -317,7 +532,7 @@ function handleSelect(item: QuickOpenItem): void {
 }
 
 function getHighlightedLabel(item: any): (string | { text: string; highlight: boolean })[] {
-  if (!searchQuery.value.trim() || !item.matchIndices) {
+  if (!displayedSearchQuery.value.trim() || !item.matchIndices) {
     return [item.label];
   }
 
@@ -474,8 +689,24 @@ function getResultCategoryLabel(category: "objects" | "files" | "commands"): str
   return t("quickOpen.categoryObjects");
 }
 
+const resultGroupCounts = computed(() => {
+  const counts = displayedCategoryCounts.value;
+  const category = activeCategory.value;
+  if (category === "all") {
+    return {
+      objects: counts.connections + counts.databases + counts.objects + counts.fields,
+      files: counts.files + counts.content,
+      commands: counts.commands,
+    };
+  }
+  if (category === "files") return { objects: 0, files: counts.files, commands: 0 };
+  if (category === "content") return { objects: 0, files: counts.content, commands: 0 };
+  if (category === "commands") return { objects: 0, files: 0, commands: counts.commands };
+  return { objects: counts[category] ?? 0, files: 0, commands: 0 };
+});
+
 function getResultCategoryCount(category: "objects" | "files" | "commands"): number {
-  return filteredItems.value.filter((item) => getResultCategory(item) === category).length;
+  return resultGroupCounts.value[category];
 }
 
 watch(
@@ -490,14 +721,14 @@ watch(
       return;
     }
     if (!homeSelectedId.value || !homeItems.value.some((item) => item.id === homeSelectedId.value)) homeSelectedId.value = homeItems.value[0]!.id;
-    const index = filteredItems.value.findIndex((item) => item.id === homeSelectedId.value);
+    const index = visibleItems.value.findIndex((item) => item.id === homeSelectedId.value);
     if (index >= 0) selectedIndex.value = index;
   },
   { immediate: true },
 );
 
 watch(
-  parsedSearchQuery,
+  displayedParsedSearchQuery,
   (parsed) => {
     const kind = parsed.filters.kind;
     const categoryByKind: Record<string, SearchCategory> = {
@@ -572,195 +803,212 @@ watch(
 watch(selectedIndex, async () => {
   await nextTick();
   const container = listRef.value;
-  if (!container) return;
+  if (!container || container.querySelector("[data-quick-open-virtual-list]")) return;
   container.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
 });
 </script>
 
 <template>
   <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
-    <DialogContent class="max-w-6xl p-0 gap-0 rounded-xl overflow-hidden" :class="{ 'lg:h-[calc(var(--dbx-viewport-height)-2rem)]': contentMode && contentMatchCount > 0 }">
-      <div class="flex max-h-[calc(var(--dbx-viewport-height)-2rem)] min-h-0 flex-col bg-background">
-        <!-- Search Input -->
-        <div class="flex shrink-0 items-center gap-3 px-4 pr-12 py-3 border-b">
-          <Command class="h-5 w-5 text-muted-foreground" />
-          <Input
-            ref="inputRef"
-            v-model="searchQuery"
-            :disabled="previewEditing"
-            type="text"
-            :placeholder="contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
-            class="flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
-            @compositionstart="startSearchComposition"
-            @compositionend="endSearchComposition"
-            @blur="resetSearchComposition"
-            @keydown="handleKeyDown"
-            @keyup="searchCompositionEndedAt = undefined"
-          />
-          <div class="flex items-center gap-1 shrink-0">
-            <!-- Object/file ⇄ file content mode toggle -->
-            <div class="flex items-center rounded-md bg-muted p-0.5 text-muted-foreground">
-              <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50" :class="contentMode ? 'hover:bg-muted-foreground/10' : 'bg-background text-foreground shadow-sm'" :title="t('quickOpen.modeObjects')" @click="setContentMode(false)">
-                <FileCode class="h-4 w-4" />
-              </button>
-              <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50" :class="contentMode ? 'bg-background text-foreground shadow-sm' : 'hover:bg-muted-foreground/10'" :title="t('quickOpen.modeContent')" @click="setContentMode(true)">
-                <Search class="h-4 w-4" />
-              </button>
-            </div>
-            <!-- Search settings (roots & extensions) -->
-            <button
+    <DialogContent
+      class="p-0 gap-0 rounded-xl overflow-hidden"
+      :class="[
+        searchSettingsOpen ? 'h-[min(660px,calc(var(--dbx-viewport-height)-80px))] !max-w-[min(920px,calc(100vw-32px))] sm:!max-w-[min(920px,calc(100vw-48px))] grid-rows-[minmax(0,1fr)]' : 'max-w-6xl max-h-[calc(var(--dbx-viewport-height)-2rem)]',
+        { 'lg:h-[calc(var(--dbx-viewport-height)-2rem)]': !searchSettingsOpen && contentMode && contentMatchCount > 0 },
+      ]"
+      @escape-key-down="handleDialogEscapeKeyDown"
+    >
+      <div :class="searchSettingsOpen ? 'flex h-full min-h-0 flex-col bg-background' : 'flex max-h-[calc(var(--dbx-viewport-height)-2rem)] min-h-0 flex-col bg-background'" @keydown.capture="handleWorkspaceKeyDown">
+        <GlobalSearchSettingsPanel
+          v-if="searchSettingsOpen"
+          :match-mode="matchMode"
+          :show-quick-filters="showQuickFilters"
+          :enabled-search-item-types="enabledSearchItemTypes"
+          :indexable-connections="indexableConnections"
+          :metadata-index-statuses="metadataIndexStatuses"
+          :index-busy-connection="indexBusyConnection"
+          :index-columns="indexColumns"
+          :index-max-items="indexMaxItems"
+          :search-roots="searchRoots"
+          :extensions-input="extensionsInput"
+          :saved-extensions="savedExtensions"
+          @back="closeSearchSettings"
+          @update:match-mode="updateMatchMode"
+          @update:show-quick-filters="updateQuickFilterVisibility"
+          @update:item-type="updateSearchItemType"
+          @enable-all-item-types="enableAllSearchItemTypes"
+          @update:index-columns="updateIndexColumns"
+          @update:index-max-items="updateIndexMaxItems"
+          @build-index="runIndexBuild"
+          @build-all-indexes="runAllIndexBuild"
+          @cancel-index-build="cancelIndexBuild"
+          @clear-index="runIndexClear"
+          @add-search-directory="addSearchDirectory"
+          @remove-search-root="removeSearchRoot"
+          @update:extensions-input="extensionsInput = $event"
+          @save-extensions="saveExtensions"
+          @reset-defaults="resetSearchSettingsDefaults"
+        />
+        <template v-else>
+          <!-- Search Input -->
+          <div class="flex shrink-0 items-center gap-3 px-4 pr-12 py-3 border-b">
+            <Command class="h-5 w-5 text-muted-foreground" />
+            <Input
+              ref="inputRef"
+              v-model="searchQuery"
               :disabled="previewEditing"
-              class="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-              :class="searchSettingsOpen ? 'bg-muted text-foreground' : ''"
-              :title="t('quickOpen.searchSettings')"
-              @click="searchSettingsOpen = !searchSettingsOpen"
-            >
-              <SlidersHorizontal class="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        <div v-if="!contentMode && (activeSearchFilters.length > 0 || !searchQuery.trim())" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-2 text-xs">
-          <span v-if="activeSearchFilters.length > 0" class="mr-1 text-muted-foreground">{{ t("quickOpen.filterLabel") }}</span>
-          <span v-for="[key, value] in activeSearchFilters" :key="key" class="rounded-full bg-muted px-2 py-0.5 text-foreground"> {{ key }}:{{ value }} </span>
-          <span v-if="activeSearchFilters.length === 0" class="text-muted-foreground">{{ t("quickOpen.syntaxHint") }}</span>
-        </div>
-
-        <!-- Category navigation: the main entry point for the search workspace. -->
-        <GlobalSearchCategoryBar :categories="categoryDefinitions" :active="activeCategory" :counts="{ ...categoryCounts, content: contentMatchCount }" @select="selectCategoryFromBar" />
-
-        <!-- Search settings panel -->
-        <div v-if="searchSettingsOpen" class="max-h-[30vh] shrink-0 space-y-3 overflow-y-auto border-b bg-muted/30 px-4 py-3 text-sm">
-          <div>
-            <div class="mb-1.5 flex items-center justify-between">
-              <span class="text-xs text-muted-foreground">{{ t("quickOpen.searchRoots") }}</span>
-              <button class="flex items-center gap-1 rounded px-2 py-1 text-xs text-foreground hover:bg-muted" @click="addSearchDirectory"><FolderPlus class="h-3.5 w-3.5" /> {{ t("quickOpen.addDirectory") }}</button>
-            </div>
-            <div v-if="searchRoots.length === 0" class="text-xs text-muted-foreground">
-              {{ t("quickOpen.noRootsConfigured") }}
-            </div>
-            <div v-else class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-              <span v-for="root in searchRoots" :key="root" class="group flex max-w-full items-center gap-1 rounded bg-background px-2 py-1 text-xs">
-                <span class="max-w-[280px] truncate" :title="root">{{ root }}</span>
-                <button class="text-muted-foreground hover:text-foreground" :title="t('quickOpen.removePath')" @click="removeSearchRoot(root)">
-                  <X class="h-3 w-3" />
+              type="text"
+              :placeholder="contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
+              class="flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
+              @compositionstart="startSearchComposition"
+              @compositionend="endSearchComposition"
+              @blur="resetSearchComposition"
+              @keydown="handleKeyDown"
+              @keyup="searchCompositionEndedAt = undefined"
+            />
+            <div class="flex items-center gap-1 shrink-0">
+              <!-- Object/file ⇄ file content mode toggle -->
+              <div class="flex items-center rounded-md bg-muted p-0.5 text-muted-foreground">
+                <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50" :class="contentMode ? 'hover:bg-muted-foreground/10' : 'bg-background text-foreground shadow-sm'" :title="t('quickOpen.modeObjects')" @click="setContentMode(false)">
+                  <FileCode class="h-4 w-4" />
                 </button>
-              </span>
+                <button
+                  v-if="enabledSearchItemTypes.content !== false"
+                  :disabled="previewEditing"
+                  class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50"
+                  :class="contentMode ? 'bg-background text-foreground shadow-sm' : 'hover:bg-muted-foreground/10'"
+                  :title="t('quickOpen.modeContent')"
+                  @click="setContentMode(true)"
+                >
+                  <Search class="h-4 w-4" />
+                </button>
+              </div>
+              <!-- Search settings -->
+              <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" :title="t('quickOpen.searchSettings')" @click="openSearchSettings">
+                <SlidersHorizontal class="h-4 w-4" />
+              </button>
             </div>
           </div>
-          <div>
-            <span class="text-xs text-muted-foreground">{{ t("quickOpen.searchExtensions") }}</span>
-            <div class="mt-1 flex items-center gap-2">
-              <Input v-model="extensionsInput" type="text" class="h-8 flex-1" :placeholder="t('quickOpen.extensionsPlaceholder')" />
-              <button class="rounded px-3 py-1.5 text-xs text-foreground hover:bg-muted" @click="saveExtensions">{{ t("quickOpen.apply") }}</button>
-            </div>
+          <div v-if="!contentMode && (activeSearchFilters.length > 0 || !searchQuery.trim())" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-2 text-xs">
+            <span v-if="activeSearchFilters.length > 0" class="mr-1 text-muted-foreground">{{ t("quickOpen.filterLabel") }}</span>
+            <span v-for="[key, value] in activeSearchFilters" :key="key" class="rounded-full bg-muted px-2 py-0.5 text-foreground"> {{ key }}:{{ value }} </span>
+            <span v-if="activeSearchFilters.length === 0" class="text-muted-foreground">{{ t("quickOpen.syntaxHint") }}</span>
           </div>
-        </div>
 
-        <!-- Three-column search workspace. Each pane owns its presentation and emits session actions. -->
-        <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[190px_minmax(0,1fr)] lg:grid-cols-[190px_minmax(0,1fr)_290px]">
-          <GlobalSearchScopeRail
-            :content-mode="contentMode"
-            :preview-editing="previewEditing"
-            :scope-selection="scopeSelection"
-            :scope-all-value="SCOPE_ALL_VALUE"
-            :connections="scopeConnections"
-            :connected-ids="connectionStore.connectedIds"
-            @update:scope-selection="scopeSelection = $event"
-            @token="appendSearchToken"
-          />
-          <div ref="listRef" class="min-h-0">
-            <GlobalSearchHome
-              v-if="!contentMode && !searchQuery.trim() && activeCategory === 'all'"
-              :items="displayItems"
-              :selected-id="selectedDisplayItem?.id"
-              @open="handleSelect"
-              @hover="
-                (item) => {
-                  homeSelectedId = item.id;
-                  selectedIndex = filteredItems.findIndex((candidate) => candidate.id === item.id);
-                }
-              "
-              @token="appendSearchToken"
-              @content="selectCategory('content')"
-            />
-            <GlobalSearchResultList
-              v-else
+          <!-- Category navigation: the main entry point for the search workspace. -->
+          <GlobalSearchCategoryBar :categories="visibleCategoryDefinitions" :active="activeCategory" :counts="{ ...categoryCounts, content: contentMatchCount }" @select="selectCategoryFromBar" />
+
+          <!-- Three-column search workspace. Each pane owns its presentation and emits session actions. -->
+          <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[190px_minmax(0,1fr)] lg:grid-cols-[190px_minmax(0,1fr)_290px] lg:overflow-hidden">
+            <GlobalSearchScopeRail
               :content-mode="contentMode"
-              :content-searching="contentSearching"
-              :content-search-error="contentSearchError"
-              :content-groups="contentGroups"
-              :selected-index="selectedIndex"
-              :search-query="searchQuery"
-              :items="displayItems"
-              :selected-id="selectedDisplayItem?.id"
-              :get-highlighted-line-parts="getHighlightedLineParts"
-              :get-highlighted-label="getHighlightedLabel"
-              :get-item-icon="getItemIcon"
-              :get-result-category="getResultCategory"
-              :get-result-category-label="getResultCategoryLabel"
-              :get-result-category-count="getResultCategoryCount"
-              :get-source-label="getSourceLabel"
-              :get-type-badge="getTypeBadge"
-              :get-result-context="getResultContext"
-              @open="handleSelect"
-              @hover="
-                (item) => {
-                  selectedIndex = filteredItems.findIndex((candidate) => candidate.id === item.id);
-                }
-              "
-              @content-hover="(index) => !previewEditing && (selectedIndex = index)"
-              @retry-content-search="retryContentSearch"
+              :show-quick-filters="showQuickFilters"
+              :preview-editing="previewEditing"
+              :scope-selection="scopeSelection"
+              :scope-all-value="SCOPE_ALL_VALUE"
+              :connections="scopeConnections"
+              :connected-ids="connectionStore.connectedIds"
+              @update:scope-selection="scopeSelection = $event"
+              @token="appendSearchToken"
             />
-          </div>
-          <aside class="min-h-0 border-t bg-muted/10 p-4 md:col-span-2 lg:col-span-1 lg:overflow-y-auto lg:border-l lg:border-t-0" :class="previewItem && (previewEditing || (contentMode && !contentSearching)) ? 'block' : 'hidden lg:block'">
-            <QuickOpenFilePreview v-if="previewItem && (previewEditing || (contentMode && !contentSearching))" :item="previewItem" class="h-[300px] lg:h-full" @editing="handlePreviewEditing" @navigate="handlePreviewNavigate" @open="openPreviewMatch" @close="dialogOpen = false" />
-            <GlobalSearchPreview
-              v-else-if="selectedDisplayItem"
-              :item="selectedDisplayItem"
-              :type-badge="getTypeBadge"
-              :source-label="getSourceLabel"
-              :context="getResultContext"
-              :primary-action="getPrimaryAction"
-              :secondary-action="getSecondaryAction"
-              :secondary-shortcut="secondaryActionShortcut"
-              :primary-action-hint="getPrimaryActionHint"
-              @open="handleSelect(selectedDisplayItem!)"
-              @secondary="handleSecondaryAction(selectedDisplayItem!)"
-            />
-            <div v-else class="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-xs text-muted-foreground">
-              <Server class="mb-3 h-8 w-8 opacity-30" />
-              <p>{{ t("quickOpen.previewEmptyTitle") }}</p>
-              <p class="mt-1 opacity-70">{{ t("quickOpen.previewEmptyHint") }}</p>
+            <div ref="listRef" class="min-h-0">
+              <GlobalSearchHome
+                v-if="isHomeView"
+                :items="displayItems"
+                :selected-id="selectedDisplayItem?.id"
+                :show-content-search="enabledSearchItemTypes.content !== false"
+                @open="handleSelect"
+                @hover="
+                  (item) => {
+                    homeSelectedId = item.id;
+                    selectedIndex = visibleItems.findIndex((candidate) => candidate.id === item.id);
+                  }
+                "
+                @token="appendSearchToken"
+                @content="selectCategory('content')"
+              />
+              <GlobalSearchResultList
+                v-else
+                :content-mode="contentMode"
+                :content-searching="contentSearching"
+                :content-search-error="contentSearchError"
+                :content-groups="contentGroups"
+                :selected-index="selectedIndex"
+                :search-query="displayedSearchQuery"
+                :items="displayItems"
+                :selected-id="selectedDisplayItem?.id"
+                :has-more="hasMoreResults"
+                :total-count="displayedCategoryTotal"
+                :page-size="resultPageSize"
+                :get-highlighted-line-parts="getHighlightedLineParts"
+                :get-highlighted-label="getHighlightedLabel"
+                :get-item-icon="getItemIcon"
+                :get-result-category="getResultCategory"
+                :get-result-category-label="getResultCategoryLabel"
+                :get-result-category-count="getResultCategoryCount"
+                :get-source-label="getSourceLabel"
+                :get-type-badge="getTypeBadge"
+                :get-result-context="getResultContext"
+                @open="handleSelect"
+                @hover="
+                  (item, index) => {
+                    selectedIndex = typeof index === 'number' ? index : visibleItems.findIndex((candidate) => candidate.id === item.id);
+                  }
+                "
+                @content-hover="(index) => !previewEditing && (selectedIndex = index)"
+                @retry-content-search="retryContentSearch"
+                @load-more="loadMoreResults"
+              />
             </div>
-          </aside>
-        </div>
+            <aside class="min-h-0 border-t bg-muted/10 p-4 md:col-span-2 lg:col-span-1 lg:overflow-y-auto lg:border-l lg:border-t-0" :class="previewItem && (previewEditing || (contentMode && !contentSearching)) ? 'block' : 'hidden lg:block'">
+              <QuickOpenFilePreview v-if="previewItem && (previewEditing || (contentMode && !contentSearching))" :item="previewItem" class="h-[300px] lg:h-full" @editing="handlePreviewEditing" @navigate="handlePreviewNavigate" @open="openPreviewMatch" @close="dialogOpen = false" />
+              <GlobalSearchPreview
+                v-else-if="selectedDisplayItem"
+                :item="selectedDisplayItem"
+                :type-badge="getTypeBadge"
+                :source-label="getSourceLabel"
+                :context="getResultContext"
+                :primary-action="getPrimaryAction"
+                :secondary-action="getSecondaryAction"
+                :secondary-shortcut="secondaryActionShortcut"
+                :primary-action-hint="getPrimaryActionHint"
+                @open="handleSelect(selectedDisplayItem!)"
+                @secondary="handleSecondaryAction(selectedDisplayItem!)"
+              />
+              <div v-else class="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-xs text-muted-foreground">
+                <Server class="mb-3 h-8 w-8 opacity-30" />
+                <p>{{ t("quickOpen.previewEmptyTitle") }}</p>
+                <p class="mt-1 opacity-70">{{ t("quickOpen.previewEmptyHint") }}</p>
+              </div>
+            </aside>
+          </div>
 
-        <div v-if="previewItem && !previewEditing && !contentMode" class="border-t bg-muted/10 px-4 py-3 lg:hidden">
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <div class="text-xs font-semibold text-foreground">{{ previewItem.label }}</div>
-              <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ getResultContext(previewItem) || previewItem.description }}</div>
+          <div v-if="previewItem && !previewEditing && !contentMode" class="border-t bg-muted/10 px-4 py-3 lg:hidden">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-foreground">{{ previewItem.label }}</div>
+                <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ getResultContext(previewItem) || previewItem.description }}</div>
+              </div>
+              <button class="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background" @click="handleSelect(previewItem)">{{ getPrimaryAction(previewItem) }}</button>
             </div>
-            <button class="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background" @click="handleSelect(previewItem)">{{ getPrimaryAction(previewItem) }}</button>
           </div>
-        </div>
 
-        <!-- Footer -->
-        <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
-          <div>{{ contentMode ? contentMatchCount : displayItems.length }} {{ t("quickOpen.results") }}</div>
-          <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
-          <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
-            <span
-              ><kbd class="px-2 py-1 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
-            >
-            <span><kbd class="px-2 py-1 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
-            <span><kbd class="px-2 py-1 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
-            <span class="hidden sm:inline"
-              ><kbd class="px-2 py-1 rounded bg-muted">{{ globalSearchShortcut }}</kbd> {{ t("quickOpen.globalSearchHint") }}</span
-            >
+          <!-- Footer -->
+          <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
+            <div>{{ (contentMode ? contentMatchCount : isHomeView ? displayItems.length : displayedCategoryTotal).toLocaleString() }} {{ t("quickOpen.results") }}</div>
+            <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
+            <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
+              <span
+                ><kbd class="px-2 py-1 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
+              >
+              <span><kbd class="px-2 py-1 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
+              <span><kbd class="px-2 py-1 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
+              <span class="hidden sm:inline"
+                ><kbd class="px-2 py-1 rounded bg-muted">{{ globalSearchShortcut }}</kbd> {{ t("quickOpen.globalSearchHint") }}</span
+              >
+            </div>
           </div>
-        </div>
+        </template>
       </div>
     </DialogContent>
   </Dialog>
@@ -772,7 +1020,7 @@ watch(selectedIndex, async () => {
   box-shadow: 0 24px 70px rgb(0 0 0 / 0.32);
 }
 
-:deep(.divide-y > div.bg-accent) {
+:deep([data-selected="true"].bg-accent) {
   background-color: var(--info-bg) !important;
   box-shadow: inset 3px 0 0 var(--info) !important;
 }

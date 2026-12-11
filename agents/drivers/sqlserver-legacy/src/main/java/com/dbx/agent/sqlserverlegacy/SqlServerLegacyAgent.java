@@ -13,6 +13,8 @@ import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.ObjectSource;
 
+import javax.net.ssl.SSLException;
+import java.net.SocketTimeoutException;
 import java.security.Security;
 import java.sql.Connection;
 import java.sql.Driver;
@@ -20,11 +22,14 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -226,8 +231,7 @@ public final class SqlServerLegacyAgent extends ConfiguredJdbcAgent {
                 } catch (SQLException fallbackError) {
                     sqlServer2000Mode = false;
                     logConnectionEvent("jTDS 1.3.1 failed", params, fallbackError);
-                    fallbackError.addSuppressed(error);
-                    throw withLegacyTlsDiagnostics(fallbackError, "jTDS 1.3.1");
+                    throw combineFallbackFailure(error, fallbackError, params);
                 } catch (Exception fallbackError) {
                     sqlServer2000Mode = false;
                     logConnectionEvent("jTDS 1.3.1 failed", params, fallbackError);
@@ -235,7 +239,7 @@ public final class SqlServerLegacyAgent extends ConfiguredJdbcAgent {
                     throw fallbackError;
                 }
             }
-            throw withLegacyTlsDiagnostics(error, jdbcDriverVersion(), requestedTlsProtocol(params));
+            throw withLegacyTlsDiagnostics(error, jdbcDriverVersion(), diagnosticTlsProtocol(params));
         }
     }
 
@@ -362,8 +366,25 @@ public final class SqlServerLegacyAgent extends ConfiguredJdbcAgent {
     }
 
     static boolean shouldFallbackToJtds(Throwable error) {
-        Throwable current = error;
-        while (current != null) {
+        if (error == null) {
+            return false;
+        }
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Throwable> queue = new ArrayDeque<>();
+        queue.add(error);
+        boolean sawSocketReset = false;
+        boolean sawNonPreloginFailure = false;
+
+        while (!queue.isEmpty()) {
+            Throwable current = queue.poll();
+            if (current == null || !visited.add(current)) {
+                continue;
+            }
+            if (current instanceof SSLException
+                || current instanceof SocketTimeoutException
+                || current instanceof SQLTimeoutException) {
+                sawNonPreloginFailure = true;
+            }
             String message = current.getMessage();
             if (message != null) {
                 String normalized = message.toLowerCase(Locale.ROOT);
@@ -382,31 +403,120 @@ public final class SqlServerLegacyAgent extends ConfiguredJdbcAgent {
                 // English while translating the "or later" suffix.
                 boolean floor2005Rejection = normalized.contains("sql server 2005 or later")
                     || (normalized.contains("sql server 2005") && normalized.contains("更高版本"));
-                // Some SQL Server 2000 installations close the TDS 7.4
-                // prelogin socket before mssql-jdbc can report the server
-                // version. In legacy mode, retry that handshake once with
-                // jTDS, which speaks the older protocol.
-                boolean preloginRejection = normalized.contains("connection reset")
-                    || normalized.contains("connection was reset")
-                    || normalized.contains("forcibly closed")
-                    || normalized.contains("意外的登录前响应")
+                boolean explicitPreloginRejection = normalized.contains("意外的登录前响应")
+                    || normalized.contains("意外的登入前回應")
                     || (normalized.contains("unexpected")
                         && (normalized.contains("prelogin") || normalized.contains("pre-login")));
-                if (version8Rejection || floor2005Rejection || preloginRejection) {
+                if (version8Rejection || floor2005Rejection || explicitPreloginRejection) {
                     return true;
                 }
-            }
-            if (current instanceof SQLException) {
-                SQLException next = ((SQLException) current).getNextException();
-                if (next != null && next != current.getCause()) {
-                    if (shouldFallbackToJtds(next)) {
-                        return true;
-                    }
+                if (isNonPreloginFailureMessage(normalized)) {
+                    sawNonPreloginFailure = true;
+                }
+                // Some SQL Server 2000 installations close the TDS 7.4
+                // prelogin socket before mssql-jdbc can report the server
+                // version. Only treat a generic reset as a prelogin drop when
+                // the exception chain does not identify a TLS/SSL, timeout,
+                // login, or HTTP tunnel failure.
+                if (normalized.contains("connection reset")
+                    || normalized.contains("connection was reset")
+                    || normalized.contains("forcibly closed")) {
+                    sawSocketReset = true;
                 }
             }
-            current = current.getCause();
+            if (current instanceof SQLException sqlException) {
+                SQLException next = sqlException.getNextException();
+                if (next != null) {
+                    queue.add(next);
+                }
+            }
+            Throwable cause = current.getCause();
+            if (cause != null) {
+                queue.add(cause);
+            }
+        }
+        return sawSocketReset && !sawNonPreloginFailure;
+    }
+
+    private static boolean isNonPreloginFailureMessage(String normalized) {
+        return normalized.contains("secure sockets layer")
+            || normalized.contains("secure connection")
+            || normalized.contains("安全套接字层")
+            || normalized.contains("安全通訊端層")
+            || normalized.contains("安全连接")
+            || normalized.contains("安全連線")
+            || containsAsciiWord(normalized, "ssl")
+            || normalized.contains("sslv")
+            || normalized.contains("sslprotocol")
+            || containsAsciiWord(normalized, "tls")
+            || normalized.contains("tlsv")
+            || normalized.contains("handshake")
+            || normalized.contains("握手")
+            || normalized.contains("交握")
+            || normalized.contains("certificate")
+            || normalized.contains("证书")
+            || normalized.contains("憑證")
+            || normalized.contains("pkix")
+            || normalized.contains("timed out")
+            || normalized.contains("timeout")
+            || normalized.contains("login failed")
+            || normalized.contains("登录失败")
+            || normalized.contains("登入失敗")
+            || normalized.contains("cannot open database")
+            || normalized.contains("http tunnel");
+    }
+
+    private static boolean containsAsciiWord(String text, String word) {
+        int index = text.indexOf(word);
+        while (index >= 0) {
+            boolean leftBoundary = index == 0 || !isAsciiLetter(text.charAt(index - 1));
+            int end = index + word.length();
+            boolean rightBoundary = end == text.length() || !isAsciiLetter(text.charAt(end));
+            if (leftBoundary && rightBoundary) {
+                return true;
+            }
+            index = text.indexOf(word, index + 1);
         }
         return false;
+    }
+
+    private static boolean isAsciiLetter(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+
+    static SQLException combineFallbackFailure(
+        SQLException primaryError,
+        SQLException fallbackError,
+        ConnectParams params
+    ) {
+        String primaryMessage = primaryError.getMessage() == null ? primaryError.toString() : primaryError.getMessage();
+        String fallbackMessage = fallbackError.getMessage() == null ? fallbackError.toString() : fallbackError.getMessage();
+        SQLException combined = new SQLException(
+            primaryMessage + "\n\nSQL Server 2000 fallback (jTDS 1.3.1) also failed: " + fallbackMessage,
+            primaryError.getSQLState(),
+            primaryError.getErrorCode(),
+            primaryError
+        );
+        combined.addSuppressed(fallbackError);
+        return withLegacyTlsDiagnostics(
+            combined,
+            jdbcDriverVersion() + " -> jTDS 1.3.1",
+            diagnosticTlsProtocol(params)
+        );
+    }
+
+    static String diagnosticTlsProtocol(ConnectParams params) {
+        if (params == null) {
+            return "TLSv1";
+        }
+        try {
+            if ("false".equalsIgnoreCase(requestedEncrypt(params))) {
+                return "disabled";
+            }
+            return requestedTlsProtocol(params);
+        } catch (IllegalArgumentException ignored) {
+            return "TLSv1";
+        }
     }
 
     static String jtdsUrl(ConnectParams params) {

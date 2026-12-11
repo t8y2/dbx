@@ -2846,6 +2846,7 @@ export default {
       execute: "Execute code block",
       executeNamed: "Execute code block: {name}",
       defaultName: "Block",
+      invalidSelection: "Select complete lines whose boundaries are outside literals and comments and do not cross an existing code block.",
     },
     contextMenu: {
       executeSelection: "Execute selection",

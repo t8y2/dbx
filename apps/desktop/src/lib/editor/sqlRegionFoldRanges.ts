@@ -1,6 +1,8 @@
 import { Facet, type EditorState, type Text } from "@codemirror/state";
 import type { SqlRegionDialectSpec } from "./sqlRegionDialectPolicy";
 import type { FoldRange } from "./codemirrorSqlBlockFolding";
+import type { SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
+import { readSqlBracedParameterAt } from "@/lib/sql/sqlParameters";
 
 const DEFAULT_DIALECT: SqlRegionDialectSpec = {};
 
@@ -11,8 +13,11 @@ export const sqlRegionDialect = Facet.define<SqlRegionDialectSpec, SqlRegionDial
 
 const REGION_MARKER = /^\s*--[ \t]*(end)?region(?:[ \t]|$)/i;
 const CODE_BLOCK_MARKER = /^\s*--[ \t]*#?(end)?region(?:[ \t]|$)/i;
-const rangeCache = new WeakMap<Text, Map<SqlRegionDialectSpec, Map<number, FoldRange>>>();
-const codeBlockRangeCache: typeof rangeCache = new WeakMap();
+const MYBATIS_PARAMETER_OPTIONS = { enabledSyntaxes: ["mybatis"] as const };
+const blockCache = new WeakMap<Text, Map<SqlRegionDialectSpec, SqlCodeBlock[]>>();
+const codeBlockCache: typeof blockCache = new WeakMap();
+const foldCache = new WeakMap<Text, Map<SqlRegionDialectSpec, Map<number, FoldRange>>>();
+const codeBlockFoldCache: typeof foldCache = new WeakMap();
 const DOLLAR_QUOTE_TAG = /\$(?:[\p{ID_Start}_][\p{ID_Continue}_]*)?\$/uy;
 
 function hasStringPrefix(line: string, index: number, prefix: string): boolean {
@@ -34,30 +39,48 @@ function dollarQuoteAt(line: string, index: number, dialect: SqlRegionDialectSpe
   return DOLLAR_QUOTE_TAG.exec(line)?.[0];
 }
 
-/** Editor-only region directives, including the unspaced `--region` spelling. */
+/** Fold ranges of the region directives, keyed by the header's line number. */
 export function sqlRegionFoldRanges(state: EditorState, includeHashMarkers = false): Map<number, FoldRange> {
   const dialect = state.facet(sqlRegionDialect);
-  const markerPattern = includeHashMarkers ? CODE_BLOCK_MARKER : REGION_MARKER;
-  const caches = includeHashMarkers ? codeBlockRangeCache : rangeCache;
+  const caches = includeHashMarkers ? codeBlockFoldCache : foldCache;
   const cachedByDialect = caches.get(state.doc);
   const cached = cachedByDialect?.get(dialect);
   if (cached) return cached;
   const ranges = new Map<number, FoldRange>();
+  for (const block of scanSqlRegions(state.doc, dialect, includeHashMarkers)) ranges.set(block.startLine, { from: block.headerTo, to: block.footerTo });
   const cache = cachedByDialect ?? new Map<SqlRegionDialectSpec, Map<number, FoldRange>>();
   cache.set(dialect, ranges);
   caches.set(state.doc, cache);
+  return ranges;
+}
+
+/**
+ * The single scanner behind region folds, the code block gutter button, the context menu and the
+ * executed range. Directives inside strings and comments are skipped according to `dialect`.
+ * Editor-only region directives, including the unspaced `--region` spelling.
+ */
+export function scanSqlRegions(doc: Text, dialect: SqlRegionDialectSpec, includeHashMarkers = true): SqlCodeBlock[] {
+  const markerPattern = includeHashMarkers ? CODE_BLOCK_MARKER : REGION_MARKER;
+  const caches = includeHashMarkers ? codeBlockCache : blockCache;
+  const cachedByDialect = caches.get(doc);
+  const cached = cachedByDialect?.get(dialect);
+  if (cached) return cached;
+  const blocks: SqlCodeBlock[] = [];
+  const cache = cachedByDialect ?? new Map<SqlRegionDialectSpec, SqlCodeBlock[]>();
+  cache.set(dialect, blocks);
+  caches.set(doc, cache);
 
   // Avoid flattening/tokenizing ordinary SQL, and cache across background tree updates.
   let hasMarker = false;
-  for (const line of state.doc.iterLines()) {
+  for (const line of doc.iterLines()) {
     if (markerPattern.test(line)) {
       hasMarker = true;
       break;
     }
   }
-  if (!hasMarker) return ranges;
+  if (!hasMarker) return blocks;
 
-  const stack: Array<{ line: number; from: number }> = [];
+  const stack: Array<{ line: number; from: number; to: number; name: string }> = [];
   let blockDepth = 0;
   let quote = "";
   let quoteEscapes = false;
@@ -67,8 +90,20 @@ export function sqlRegionFoldRanges(state: EditorState, includeHashMarkers = fal
   let continuedLineComment = false;
   let offset = 0;
   let lineNumber = 0;
+  let flattenedDoc: string | undefined;
 
-  for (const line of state.doc.iterLines()) {
+  function myBatisParameterEnd(line: string, lineOffset: number, index: number): number | null {
+    if (!dialect.regionMybatisParameters || !line.startsWith("#{", index) || !dialect.hashComments) return null;
+    const localParameter = readSqlBracedParameterAt(line, index, MYBATIS_PARAMETER_OPTIONS);
+    if (localParameter) return lineOffset + localParameter.end;
+    // Multiline MyBatis expressions can contain whitespace around the parameter name.
+    // Avoid flattening large editor documents unless a candidate crosses this line.
+    if (line.indexOf("}", index + 2) >= 0) return null;
+    flattenedDoc ??= doc.toString();
+    return readSqlBracedParameterAt(flattenedDoc, lineOffset + index, MYBATIS_PARAMETER_OPTIONS)?.end ?? null;
+  }
+
+  for (const line of doc.iterLines()) {
     lineNumber++;
     const lineEnd = offset + line.length;
     if (continuedLineComment) {
@@ -78,10 +113,25 @@ export function sqlRegionFoldRanges(state: EditorState, includeHashMarkers = fal
     }
     const marker = !blockDepth && !quote && !literalEnd ? markerPattern.exec(line) : null;
     if (marker) {
-      if (!marker[1]) stack.push({ line: lineNumber, from: lineEnd });
+      if (!marker[1]) stack.push({ line: lineNumber, from: offset, to: lineEnd, name: line.slice(marker[0].length).trim() });
       else {
         const opener = stack.pop();
-        if (opener) ranges.set(opener.line, { from: opener.from, to: lineEnd });
+        if (opener) {
+          // The body is the whole lines between the header and the footer.
+          const bodyFrom = Math.min(opener.to + 1, offset);
+          blocks.push({
+            name: opener.name,
+            startLine: opener.line,
+            endLine: lineNumber,
+            headerFrom: opener.from,
+            headerTo: opener.to,
+            footerFrom: offset,
+            footerTo: lineEnd,
+            bodyFrom,
+            bodyTo: Math.max(bodyFrom, offset - 1),
+            depth: stack.length,
+          });
+        }
       }
       // Titles are comment text, even when MySQL would not tokenize unspaced dashes.
       continuedLineComment = !!dialect.regionLineCommentContinuation && line.endsWith("\\");
@@ -128,6 +178,12 @@ export function sqlRegionFoldRanges(state: EditorState, includeHashMarkers = fal
         continuedLineComment = !!dialect.regionLineCommentContinuation && line.endsWith("\\");
         break;
       } else if ((ch === "#" && (dialect.hashComments || (dialect.regionClickHouseHashComments && (next === " " || next === "!")))) || (ch === "/" && next === "/" && dialect.slashComments)) {
+        const parameterEnd = ch === "#" ? myBatisParameterEnd(line, offset, index) : null;
+        if (parameterEnd !== null) {
+          if (parameterEnd > lineEnd) break;
+          index = parameterEnd - offset;
+          continue;
+        }
         break;
       } else if (dialect.regionBlockComments !== false && ch === "/" && next === "*") {
         blockDepth = 1;
@@ -163,5 +219,6 @@ export function sqlRegionFoldRanges(state: EditorState, includeHashMarkers = fal
     }
     offset = lineEnd + 1;
   }
-  return ranges;
+  blocks.sort((a, b) => a.headerFrom - b.headerFrom);
+  return blocks;
 }

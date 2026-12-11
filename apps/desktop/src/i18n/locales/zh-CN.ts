@@ -2774,6 +2774,7 @@ export default withEnglishFallback({
       execute: "执行代码块",
       executeNamed: "执行代码块: {name}",
       defaultName: "代码块",
+      invalidSelection: "请选择起止位置在字面量和注释之外的行，避免只跨过已有代码块的一侧边界。",
     },
     contextMenu: {
       executeSelection: "执行选中 SQL",

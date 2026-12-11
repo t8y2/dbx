@@ -2510,6 +2510,7 @@ export default withEnglishFallback({
       execute: "執行程式碼區塊",
       executeNamed: "執行程式碼區塊: {name}",
       defaultName: "程式碼區塊",
+      invalidSelection: "請選取起訖位置在常值和註解之外的行，避免只跨過現有程式碼區塊的一側邊界。",
     },
     contextMenu: {
       executeSelection: "執行選取 SQL",

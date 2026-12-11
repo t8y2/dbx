@@ -6,6 +6,8 @@ Review date: 2026-10-13. Scope: Issue #12006, comment, string, identifier and do
 
 `sqlRegionDialectPolicy.ts` explicitly classifies every registered database type. The dollar, string, block-comment and identifier policy tables all use exhaustive `satisfies Record<DatabaseType, ...>` declarations, which make a future type addition require a policy decision during normal type checking (not run in this task). Both the editor and statement-analysis worker resolve the same policy. SQL execution and statement splitting are unchanged. Block-comment nesting in highlighting now shares the region policy through a pinned CodeMirror patch.
 
+Named SQL code blocks (`-- region name` … `-- endregion`, with the gutter run button, the context menu and execution of the block) share the folding scanner. `scanSqlRegions` in `sqlRegionFoldRanges.ts` produces the blocks, and `sqlRegionFoldRanges` derives the fold ranges from them. Sources whose comment policy is `excluded` (for example MongoDB Shell, Redis and Elasticsearch) get neither folds nor code blocks. VictoriaMetrics keeps editor-only folding because MetricsQL accepts `#` comments. MongoDB's opt-in SQL mode uses the selected SQL editor dialect and supports SQL regions. A block is runnable only when every statement touching its body is complete within the block.
+
 - `tagged`: `$$...$$` and matching `$tag$...$tag$`; tags are case-sensitive and cannot begin with a digit.
 - `bare`: only `$$...$$`; `$tag$` does not open a literal.
 - `whitespace-bare`: only `$$...$$`, with preceding whitespace or beginning of input/line (H2).
@@ -125,7 +127,7 @@ The inventory below was read from `database-drivers.manifest.json`, the generate
 | `duckdb` | SQL | `tagged` | `escape` | `nested` | `double` | Official source above |
 | `clickhouse` | SQL | `tagged` | `clickhouse` | `clickhouse` | `escaped-double-backtick` | Official source above |
 | `sqlserver` | SQL | `none` | `adapter` | `nested` | `sqlserver` | Existing adapter/registry; no dollar override |
-| `mongodb` | Excluded | `none` | `adapter` | `excluded` | `excluded` | Excluded by current feature scope |
+| `mongodb` | Excluded (MongoDB Shell); SQL mode uses the selected SQL editor dialect | `none` | `adapter` | `excluded` | `excluded` | Shell commands are excluded; opt-in MongoDB SQL mode supports SQL regions |
 | `dynamodb` | Excluded | `none` | `adapter` | `excluded` | `excluded` | Excluded by current feature scope |
 | `oracle` | SQL | `none` | `adapter` | `flat` | `double` | Existing adapter/registry; no dollar override |
 | `elasticsearch` | Excluded | `none` | `adapter` | `excluded` | `excluded` | Excluded by current feature scope |

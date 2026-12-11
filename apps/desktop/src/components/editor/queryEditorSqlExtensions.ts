@@ -519,8 +519,15 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     const syntaxDialect = options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect;
     const dialect = createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, props.databaseType, sqlDriverProfile.value);
     const commentDatabaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
+    const parameterOptions = sqlStatementParameterOptions();
+    // In Mongo SQL mode, statement parsing intentionally uses a generic SQL type.
+    // Build region rules from that effective language too so backticks and quotes
+    // match the parser and the worker's facet.
+    const regionDialect = commentDatabaseType === props.databaseType ? dialect : createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, commentDatabaseType, sqlDriverProfile.value, parameterOptions);
     return [
-      sqlRegionDialect.of(sqlRegionDialectSpec(dialect, syntaxDialect, props.databaseType)),
+      // SQL-region rules follow the editor language (Mongo SQL maps to a generic SQL
+      // parser type), while statement splitting still uses its own effective type.
+      sqlRegionDialect.of(sqlRegionDialectSpec(regionDialect, syntaxDialect, commentDatabaseType, parameterOptions)),
       props.databaseType === "elasticsearch" || props.databaseType === "easysearch"
         ? elasticsearchLanguage(dialect.language.parser, () => !boundedAnalysisEnabled())
         : isGraphQueryDatabase(props.databaseType)
@@ -760,7 +767,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         let range = currentExecutableStatementRange(view);
         if (!range) {
           const cursorLine = view.state.doc.lineAt(cursorPos);
-          cache.value = executableStatementRangeCacheForDoc(cache.value, view.state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions());
+          cache.value = executableStatementRangeCacheForDoc(cache.value, view.state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions(), undefined, view.state.facet(sqlRegionDialect));
           // Find ranges that overlap the cursor line, then expand to include
           // adjacent ranges (handles parser fragments from edge cases like
           // ultra-long comments splitting a statement).

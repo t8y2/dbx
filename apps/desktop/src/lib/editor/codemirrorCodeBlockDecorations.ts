@@ -1,5 +1,6 @@
 import { RangeSetBuilder, type EditorState, type Extension } from "@codemirror/state";
 import type { Decoration as DecorationType, DecorationSet, EditorView as EditorViewType, ViewPlugin as ViewPluginType, ViewUpdate } from "@codemirror/view";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import type { SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
 
 export interface CodeBlockDecorationsOptions {
@@ -68,7 +69,8 @@ export function createCodeBlockDecorationsExtension(options: CodeBlockDecoration
       }
 
       update(update: ViewUpdate) {
-        if (shouldRefresh?.(update)) {
+        const regionDialectChanged = update.transactions.some((transaction) => transaction.startState.facet(sqlRegionDialect) !== transaction.state.facet(sqlRegionDialect));
+        if (regionDialectChanged || shouldRefresh?.(update)) {
           this.decorations = buildDecorations(update.view);
           return;
         }

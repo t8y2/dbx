@@ -552,6 +552,19 @@ describe("splitSqlStatementRanges", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(sql, "mysql"))).toEqual(["SELECT 'a\\'b; still string'", "SELECT 2"]);
   });
 
+  it.each(["snowflake", "redshift"] as const)("keeps %s statements inside region boundaries with backslash-escaped quotes", (databaseType) => {
+    const sql = ["-- region A", "SELECT 'it\\'s';", "-- endregion", "SELECT 2;"].join("\n");
+    const ranges = splitSqlStatementRanges(sql, databaseType);
+    expect(rangeSqlTexts(ranges)).toEqual(["SELECT 'it\\'s'", "SELECT 2"]);
+    expect(ranges[0]!.to).toBeLessThan(sql.indexOf("-- endregion"));
+    expect(ranges[1]!.from).toBeGreaterThan(sql.indexOf("-- endregion"));
+
+    const regionOnly = ["-- region A", "SELECT 'it\\'s';", "-- endregion"].join("\n");
+    const regionRanges = splitSqlStatementRanges(regionOnly, databaseType);
+    expect(rangeSqlTexts(regionRanges)).toEqual(["SELECT 'it\\'s'"]);
+    expect(regionRanges[0]!.to).toBeLessThan(regionOnly.indexOf("-- endregion"));
+  });
+
   it("ignores semicolons inside double-quoted identifiers", () => {
     const sql = 'SELECT "a;b";\nSELECT 2';
     expect(rangeSqlTexts(splitSqlStatementRanges(sql))).toEqual(['SELECT "a;b"', "SELECT 2"]);

@@ -1,7 +1,8 @@
-import type { ChangeSpec, Text } from "@codemirror/state";
+import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import { queryEditorLineCommentToken } from "@/lib/editor/queryEditorLineComment";
-import { BACKSLASH_ESCAPE_STRING_DIALECTS, mysqlDelimiterPrefixAt, startsHashLineComment, statementParsingDatabaseType, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
-import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
+import { scanSqlRegions, sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
+import { supportsSqlRegionFolding, type SqlRegionDialectSpec } from "@/lib/editor/sqlRegionDialectPolicy";
+import { findSqlBlockCommentEnd, mysqlDelimiterPrefixAt, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType } from "@/types/database";
 
 export interface SqlCodeBlock {
@@ -28,329 +29,18 @@ export interface ExecutableCodeBlockRange {
   cursorFrom: number;
 }
 
-const POSTGRES_DOLLAR_QUOTE_DATABASES: ReadonlySet<DatabaseType> = new Set(["postgres", "gaussdb", "opengauss", "kingbase", "vastbase", "highgo", "uxdb", "gbase8c", "kwdb", "redshift", "duckdb"]);
-
-const BACKTICK_IDENTIFIER_EXCLUDED_DATABASES: ReadonlySet<DatabaseType> = new Set(["postgres", "gaussdb", "opengauss", "kingbase", "vastbase", "highgo", "uxdb", "gbase8c", "kwdb", "redshift", "oracle", "oceanbase-oracle", "dameng", "sqlserver"]);
-
-type LexerState = "none" | "single" | "double" | "backtick" | "bracket" | "dollar" | "blockComment";
-
-interface OpenRegion {
-  name: string;
-  startLine: number;
-  headerFrom: number;
-  headerTo: number;
-  headerNextLineStart: number;
-}
-
-interface RegionDirective {
-  kind: "open" | "close";
-  name: string;
-}
-
-const REGION_QUICK_RE = /region/i;
-
-function matchRegionDirective(line: string, commentToken: string): RegionDirective | null {
-  let index = 0;
-  while (index < line.length && (line[index] === " " || line[index] === "\t")) index += 1;
-  if (!line.startsWith(commentToken, index)) return null;
-  index += commentToken.length;
-  while (index < line.length && (line[index] === " " || line[index] === "\t")) index += 1;
-  if (line[index] === "#") index += 1;
-
-  const rest = line.slice(index);
-  const openMatch = /^region(?:$|[ \t]+(.*))$/i.exec(rest);
-  if (openMatch) {
-    return { kind: "open", name: (openMatch[1] ?? "").trim() };
-  }
-  const closeMatch = /^endregion(?:$|[ \t].*)$/i.exec(rest);
-  if (closeMatch) {
-    return { kind: "close", name: "" };
-  }
-  return null;
-}
-
-function readDollarTag(line: string, start: number): string | null {
-  if (line[start] !== "$") return null;
-  let index = start + 1;
-  if (index < line.length && line[index] === "$") return "$$";
-  if (index >= line.length || !/[A-Za-z_]/.test(line[index]!)) return null;
-  index += 1;
-  while (index < line.length && /[A-Za-z0-9_]/.test(line[index]!)) index += 1;
-  if (index < line.length && line[index] === "$") {
-    return line.slice(start, index + 1);
-  }
-  return null;
-}
-
-function createCodeBlockLineScanner(databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) {
-  const effectiveDbType = statementParsingDatabaseType(databaseType, parameterOptions);
-  const commentToken = queryEditorLineCommentToken(effectiveDbType);
-  const backslashEscapes = effectiveDbType !== undefined && BACKSLASH_ESCAPE_STRING_DIALECTS.has(effectiveDbType);
-  const supportsDollarQuotes = effectiveDbType !== undefined && POSTGRES_DOLLAR_QUOTE_DATABASES.has(effectiveDbType);
-  const supportsBackticks = effectiveDbType === undefined || !BACKTICK_IDENTIFIER_EXCLUDED_DATABASES.has(effectiveDbType);
-  const isSqlServer = effectiveDbType === "sqlserver";
-  const usesSlashComment = commentToken === "//";
-
-  let state: LexerState = "none";
-  let singleBackslashEscapes = false;
-  let dollarTag = "";
-  let blockCommentDepth = 0;
-
-  const openStack: OpenRegion[] = [];
-  const blocks: SqlCodeBlock[] = [];
-  let prevLineEnd = 0;
-
-  function scanLine(line: string, lineNumber: number, lineFrom: number, lineTo: number, nextLineStart: number) {
-    if (state === "none") {
-      const directive = matchRegionDirective(line, commentToken);
-      if (directive) {
-        if (directive.kind === "open") {
-          openStack.push({
-            name: directive.name,
-            startLine: lineNumber,
-            headerFrom: lineFrom,
-            headerTo: lineTo,
-            headerNextLineStart: nextLineStart,
-          });
-        } else if (openStack.length > 0) {
-          const opener = openStack.pop()!;
-          const bodyFrom = Math.min(opener.headerNextLineStart, lineFrom);
-          const bodyTo = Math.max(bodyFrom, prevLineEnd);
-          blocks.push({
-            name: opener.name,
-            startLine: opener.startLine,
-            endLine: lineNumber,
-            headerFrom: opener.headerFrom,
-            headerTo: opener.headerTo,
-            footerFrom: lineFrom,
-            footerTo: lineTo,
-            bodyFrom,
-            bodyTo,
-            depth: openStack.length,
-          });
-        }
-        prevLineEnd = lineTo;
-        return;
-      }
-    }
-
-    let i = 0;
-    const len = line.length;
-    while (i < len) {
-      const ch = line[i]!;
-      const next = i + 1 < len ? line[i + 1]! : "";
-
-      if (state === "blockComment") {
-        if (isSqlServer && ch === "/" && next === "*") {
-          blockCommentDepth += 1;
-          i += 2;
-          continue;
-        }
-        if (ch === "*" && next === "/") {
-          blockCommentDepth -= 1;
-          if (blockCommentDepth <= 0) {
-            state = "none";
-            blockCommentDepth = 0;
-          }
-          i += 2;
-          continue;
-        }
-        i += 1;
-        continue;
-      }
-
-      if (state === "single") {
-        if (singleBackslashEscapes && ch === "\\") {
-          i += 2;
-          continue;
-        }
-        if (ch === "'") {
-          if (next === "'") {
-            i += 2;
-            continue;
-          }
-          state = "none";
-          singleBackslashEscapes = false;
-        }
-        i += 1;
-        continue;
-      }
-
-      if (state === "double") {
-        if (backslashEscapes && ch === "\\") {
-          i += 2;
-          continue;
-        }
-        if (ch === '"') {
-          if (next === '"') {
-            i += 2;
-            continue;
-          }
-          state = "none";
-        }
-        i += 1;
-        continue;
-      }
-
-      if (state === "backtick") {
-        if (ch === "`") {
-          if (next === "`") {
-            i += 2;
-            continue;
-          }
-          state = "none";
-        }
-        i += 1;
-        continue;
-      }
-
-      if (state === "bracket") {
-        if (ch === "]") {
-          if (next === "]") {
-            i += 2;
-            continue;
-          }
-          state = "none";
-        }
-        i += 1;
-        continue;
-      }
-
-      if (state === "dollar") {
-        if (ch === "$" && line.startsWith(dollarTag, i)) {
-          i += dollarTag.length;
-          dollarTag = "";
-          state = "none";
-          continue;
-        }
-        i += 1;
-        continue;
-      }
-
-      // state === "none"
-      if (ch === "/" && next === "*") {
-        state = "blockComment";
-        blockCommentDepth = 1;
-        i += 2;
-        continue;
-      }
-      if (!usesSlashComment && ch === "-" && next === "-") {
-        break;
-      }
-      if (usesSlashComment && ch === "/" && next === "/") {
-        break;
-      }
-      if (ch === "#" && startsHashLineComment(line, i, effectiveDbType, parameterOptions)) {
-        break;
-      }
-      if (ch === "'") {
-        const prev = i > 0 ? line[i - 1]! : "";
-        const beforePrev = i > 1 ? line[i - 2]! : "";
-        const isPostgresEscapeString = supportsDollarQuotes && (prev === "e" || prev === "E") && !/[A-Za-z0-9_$]/.test(beforePrev);
-        state = "single";
-        singleBackslashEscapes = backslashEscapes || isPostgresEscapeString;
-        i += 1;
-        continue;
-      }
-      if (ch === '"') {
-        state = "double";
-        i += 1;
-        continue;
-      }
-      if (supportsBackticks && ch === "`") {
-        state = "backtick";
-        i += 1;
-        continue;
-      }
-      if (isSqlServer && ch === "[") {
-        state = "bracket";
-        i += 1;
-        continue;
-      }
-      if (supportsDollarQuotes && ch === "$") {
-        const tag = readDollarTag(line, i);
-        if (tag) {
-          state = "dollar";
-          dollarTag = tag;
-          i += tag.length;
-          continue;
-        }
-      }
-      i += 1;
-    }
-
-    prevLineEnd = lineTo;
-  }
-
-  return {
-    scanLine,
-    finish(): SqlCodeBlock[] {
-      blocks.sort((a, b) => a.headerFrom - b.headerFrom);
-      return blocks;
-    },
-  };
+export function supportsSqlCodeBlocks(databaseType?: DatabaseType): boolean {
+  // MetricsQL accepts # comments. Its -- region directives are editor-only folds.
+  return databaseType !== "victoriametrics" && supportsSqlRegionFolding(databaseType);
 }
 
 /**
- * Parse comment-delimited SQL code blocks (`-- region [name]` ... `-- endregion`,
- * also matching `-- #region` / `-- #endregion` and `// region` for shell dialects).
+ * Parse comment-delimited SQL code blocks (`-- region [name]` ... `-- endregion`, also
+ * `-- #region` / `-- #endregion`). Blocks come from the same scanner as the region folds,
+ * so the fold, the gutter button and the executed range cannot disagree.
  */
-export function parseSqlCodeBlocks(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlCodeBlock[] {
-  if (!REGION_QUICK_RE.test(sql)) return [];
-
-  const scanner = createCodeBlockLineScanner(databaseType, parameterOptions);
-  let lineNumber = 1;
-  let lineFrom = 0;
-  const len = sql.length;
-
-  while (lineFrom <= len) {
-    const lf = sql.indexOf("\n", lineFrom);
-    let lineTo: number;
-    let nextLineStart: number;
-    if (lf < 0) {
-      lineTo = len;
-      nextLineStart = len;
-    } else {
-      lineTo = lf > lineFrom && sql[lf - 1] === "\r" ? lf - 1 : lf;
-      nextLineStart = lf + 1;
-    }
-
-    scanner.scanLine(sql.slice(lineFrom, lineTo), lineNumber, lineFrom, lineTo, nextLineStart);
-    if (lf < 0) break;
-    lineFrom = nextLineStart;
-    lineNumber += 1;
-  }
-
-  return scanner.finish();
-}
-
-/**
- * Parse code blocks directly from a CodeMirror `Text` without flattening it via `doc.toString()`.
- */
-export function parseSqlCodeBlocksInDoc(doc: Text, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlCodeBlock[] {
-  let hasRegionKeyword = false;
-  for (const iter = doc.iterLines(); !iter.next().done;) {
-    if (REGION_QUICK_RE.test(iter.value)) {
-      hasRegionKeyword = true;
-      break;
-    }
-  }
-  if (!hasRegionKeyword) return [];
-
-  const scanner = createCodeBlockLineScanner(databaseType, parameterOptions);
-  let lineNumber = 1;
-  let lineFrom = 0;
-  const totalLines = doc.lines;
-  for (const iter = doc.iterLines(); !iter.next().done;) {
-    const line = iter.value;
-    const lineTo = lineFrom + line.length;
-    const nextLineStart = lineNumber < totalLines ? lineTo + 1 : lineTo;
-    scanner.scanLine(line, lineNumber, lineFrom, lineTo, nextLineStart);
-    lineFrom = nextLineStart;
-    lineNumber += 1;
-  }
-
-  return scanner.finish();
+export function parseSqlCodeBlocksInDoc(doc: Text, dialect: SqlRegionDialectSpec = {}): SqlCodeBlock[] {
+  return scanSqlRegions(doc, dialect, true);
 }
 
 /**
@@ -374,7 +64,7 @@ export function findEnclosingCodeBlock(blocks: readonly SqlCodeBlock[], pos: num
  * `[bodyFrom, bodyTo]` (excludes empty blocks, comment-only blocks, and mid-statement
  * folding regions while allowing SQL Server module DDL that absorbs leading comments).
  */
-export function isCodeBlockExecutable(block: SqlCodeBlock, ranges: readonly SqlTextRange[]): boolean {
+export function isCodeBlockExecutable(block: SqlCodeBlock, ranges: readonly SqlTextRange[], databaseType?: DatabaseType): boolean {
   if (block.bodyTo <= block.bodyFrom || ranges.length === 0) return false;
   let low = 0;
   let high = ranges.length;
@@ -383,14 +73,47 @@ export function isCodeBlockExecutable(block: SqlCodeBlock, ranges: readonly SqlT
     if (ranges[mid]!.to <= block.bodyFrom) low = mid + 1;
     else high = mid;
   }
+  let containsCompleteStatement = false;
   for (let index = low; index < ranges.length; index += 1) {
     const range = ranges[index]!;
     if (range.from >= block.bodyTo) break;
-    if (range.to <= block.bodyTo && range.from >= block.headerFrom) {
-      return true;
-    }
+    const statementFrom = sqlServerModuleSqlStart(range, databaseType);
+    if (statementFrom >= block.bodyTo) continue;
+    // Every executable statement touching the body must fit inside it. This
+    // prevents accepting a valid first statement while truncating a later one.
+    if (statementFrom < block.bodyFrom || range.to > block.bodyTo) return false;
+    containsCompleteStatement = true;
   }
-  return false;
+  return containsCompleteStatement;
+}
+
+/**
+ * SQL Server's splitter deliberately keeps comments preceding module DDL in
+ * the batch. Use the module's actual SQL start for boundary checks so a region
+ * can contain the DDL while a preceding description comment remains outside.
+ */
+function sqlServerModuleSqlStart(range: SqlTextRange, databaseType?: DatabaseType): number {
+  if (databaseType !== "sqlserver") return range.from;
+  const sql = range.sql;
+  let offset = 0;
+  while (offset < sql.length) {
+    while (/\s/.test(sql[offset] ?? "")) offset += 1;
+    if (sql.startsWith("--", offset)) {
+      const newline = sql.indexOf("\n", offset + 2);
+      if (newline < 0) return range.from;
+      offset = newline + 1;
+      continue;
+    }
+    if (sql.startsWith("/*", offset)) {
+      const commentEnd = findSqlBlockCommentEnd(sql, offset, databaseType);
+      if (commentEnd < 0) return range.from;
+      offset = commentEnd + 2;
+      continue;
+    }
+    break;
+  }
+  const moduleDdl = /^(?:CREATE\s+(?:OR\s+ALTER\s+)?|ALTER\s+)(?:PROC(?:EDURE)?|FUNCTION|TRIGGER|VIEW)\b/i;
+  return moduleDdl.test(sql.slice(offset)) ? range.from + offset : range.from;
 }
 
 /**
@@ -398,8 +121,8 @@ export function isCodeBlockExecutable(block: SqlCodeBlock, ranges: readonly SqlT
  * `DELIMITER` directives and exact editor offsets for execution badges and result
  * source mapping.
  */
-export function executableCodeBlockRange(doc: Text, block: SqlCodeBlock, ranges: readonly SqlTextRange[], mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[]): ExecutableCodeBlockRange | null {
-  if (!isCodeBlockExecutable(block, ranges)) return null;
+export function executableCodeBlockRange(doc: Text, block: SqlCodeBlock, ranges: readonly SqlTextRange[], mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[], databaseType?: DatabaseType): ExecutableCodeBlockRange | null {
+  if (!isCodeBlockExecutable(block, ranges, databaseType)) return null;
   const bodySql = doc.sliceString(block.bodyFrom, block.bodyTo);
   if (!bodySql.trim()) return null;
   const prefix = mysqlDelimiterPrefixAt(mysqlDelimiterCommands, block.bodyFrom);
@@ -449,7 +172,7 @@ function commonLeadingIndent(doc: Text, startLineNumber: number, endLineNumber: 
  * Compute an atomic edit that wraps the full lines covering `range` in
  * `-- region <name>` ... `-- endregion` and selects `<name>` for inline renaming.
  */
-export function buildWrapCodeBlockEdit(doc: Text, range: { from: number; to: number }, options: { databaseType?: DatabaseType; name: string }): CodeBlockTextEdit {
+export function buildWrapCodeBlockEdit(doc: Text, range: { from: number; to: number }, options: { databaseType?: DatabaseType; name: string }): CodeBlockTextEdit & { headerFrom: number; footerFrom: number } {
   const clampedFrom = Math.max(0, Math.min(range.from, doc.length));
   const clampedTo = Math.max(clampedFrom, Math.min(range.to, doc.length));
   const startLine = doc.lineAt(clampedFrom);
@@ -469,12 +192,23 @@ export function buildWrapCodeBlockEdit(doc: Text, range: { from: number; to: num
   const nameEnd = nameStart + trimmedName.length;
 
   return {
+    headerFrom: startLine.from,
+    footerFrom: endLine.to + headerInsert.length + 1,
     changes: [
       { from: startLine.from, to: startLine.from, insert: headerInsert },
       { from: endLine.to, to: endLine.to, insert: footerInsert },
     ],
     selection: { anchor: nameStart, head: nameEnd },
   };
+}
+
+export function validatedWrapCodeBlockEdit(state: EditorState, range: { from: number; to: number }, options: { databaseType?: DatabaseType; name: string }): CodeBlockTextEdit | null {
+  const edit = buildWrapCodeBlockEdit(state.doc, range, options);
+  const nextDoc = state.changes(edit.changes).apply(state.doc);
+  // A selection may cross an existing region boundary or be inside a literal.
+  // Require the two inserted markers to pair at their exact offsets.
+  const block = parseSqlCodeBlocksInDoc(nextDoc, state.facet(sqlRegionDialect)).find((block) => block.headerFrom === edit.headerFrom);
+  return block?.footerFrom === edit.footerFrom ? edit : null;
 }
 
 /**

@@ -25,7 +25,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createHarness(doc = "SELECT 1;\nSELECT 2;", extensions: Extension[] = [], databaseType: DatabaseType = "mysql") {
+function createHarness(doc = "SELECT 1;\nSELECT 2;", extensions: Extension[] = [], databaseType: DatabaseType = "mysql", onAnalysisInstalled?: () => void) {
   const view = shallowRef<EditorView | null>(null);
   const cache = { value: null as ExecutableStatementRangeCache | null };
   const runtime = createQueryEditorCodeMirrorRuntime();
@@ -36,6 +36,7 @@ function createHarness(doc = "SELECT 1;\nSELECT 2;", extensions: Extension[] = [
     cache,
     runtime,
     sqlStatementParameterOptions: () => ({}),
+    onAnalysisInstalled,
   });
   const parent = document.createElement("div");
   document.body.append(parent);
@@ -134,6 +135,16 @@ describe("QueryEditor shared statement boundaries", () => {
     expect(boundaries.statementBoundariesForState(currentView.state).fresh).toBe(true);
   });
 
+  it("notifies context-menu consumers after a background statement analysis installs", async () => {
+    const onAnalysisInstalled = vi.fn();
+    const { currentView, boundaries, cache } = createHarness("SELECT 1;\n".repeat(2_001), [], "mysql", onAnalysisInstalled);
+
+    await boundaries.ensureStatementCache(currentView.state);
+
+    expect(cache.value?.doc).toBe(currentView.state.doc);
+    expect(onAnalysisInstalled).toHaveBeenCalledTimes(1);
+  });
+
   it("maps full-feature document folds while typing and recomputes them only after the debounce", async () => {
     const source = "BEGIN\n  SELECT 1;\n  SELECT 2;\nEND;";
     const { currentView, boundaries } = createHarness(source, [sql()]);
@@ -216,9 +227,10 @@ describe("QueryEditor shared statement boundaries", () => {
     const source = `${padding}${routine}`;
     expect(source.length).toBeGreaterThan(1_536 * 1024);
     const dialect = createDbxCodeMirrorSqlDialect(langSql, "postgres", "postgres");
-    const { currentView, boundaries, runtime } = createHarness(source, [sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "postgres", "postgres"))], "postgres");
+    const { currentView, boundaries, runtime, cache } = createHarness(source, [sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "postgres", "postgres"))], "postgres");
     runtime.parseSqlWindowTree = (text) => dialect.language.parser.parse(text);
     await boundaries.ensureStatementCache(currentView.state);
+    expect(cache.value?.codeBlocks).toEqual([]);
     const hiddenStart = currentView.state.doc.lineAt(source.indexOf("-- region hidden"));
     const hiddenEnd = currentView.state.doc.lineAt(source.indexOf("-- endregion"));
     expect(boundaries.foldRangeForState(currentView.state, hiddenStart.from)).toBeNull();

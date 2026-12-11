@@ -366,12 +366,11 @@ const MYSQL_ROUTINE_BLOCK_DATABASES: ReadonlySet<DatabaseType> = new Set(["mysql
 // (`CREATE PROCEDURE p AS DECLARE ... BEGIN ... END;`) and closed by a standalone `/` line.
 // Mirrors SqlDialectProfile::postgres_family in dbx-sql — keep both in sync.
 const POSTGRES_FAMILY_DATABASES: ReadonlySet<DatabaseType> = new Set(["postgres", "opengauss"]);
-// Backslash escaping inside '...'/"..." strings is a MySQL-family extension; in standard SQL '\'
-// is a complete one-char string and quotes are escaped by doubling (''). Treating backslash as an
-// escape unconditionally makes ESCAPE '\' swallow its closing quote and the following statement
-// boundary, so the next statement loses its run button (#8189). Gate it by dialect, matching the
-// tokenizer/completion side.
-export const BACKSLASH_ESCAPE_STRING_DIALECTS: ReadonlySet<DatabaseType> = new Set(["mysql", "doris", "starrocks", "clickhouse", "hive", "argo", "transwarp", "impala", "spark", "databend"]);
+// These dialects accept backslash escapes in ordinary single-quoted strings. In standard SQL,
+// '\' is a complete one-character string and quotes are escaped by doubling (''). Treating
+// backslash as an escape in every dialect makes ESCAPE '\' swallow its closing quote and the next
+// statement boundary (#8189). Keep this aligned with the editor's dialect tokenizer.
+export const BACKSLASH_ESCAPE_STRING_DIALECTS: ReadonlySet<DatabaseType> = new Set(["mysql", "doris", "starrocks", "clickhouse", "hive", "argo", "transwarp", "impala", "spark", "databend", "snowflake", "redshift"]);
 function allowsBackslashStringEscape(databaseType?: DatabaseType): boolean {
   return !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
 }
@@ -604,9 +603,8 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
 
     if (state === "single") {
       markContent(i);
-      // Only MySQL-family dialects treat backslash as an escape inside '...' (see
-      // BACKSLASH_ESCAPE_STRING_DIALECTS); in standard SQL '\' is a literal char and must not
-      // consume the next char, otherwise the closing quote is swallowed (#8189).
+      // Only dialects in BACKSLASH_ESCAPE_STRING_DIALECTS treat backslash as an escape inside
+      // '...'; in standard SQL '\' is literal and must not consume the next character (#8189).
       if (ch === "\\" && next && singleQuoteBackslashEscapes) {
         i += 2;
         continue;

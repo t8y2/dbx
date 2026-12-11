@@ -595,6 +595,18 @@ pub struct SubscriptionInfo {
     pub backlog_unavailable: Option<bool>,
 }
 
+fn deserialize_optional_host<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| {
+        let trimmed = value.trim();
+        let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
+        (!stripped.is_empty()).then(|| stripped.to_string())
+    }))
+}
+
 /// One Kafka topic-partition's committed and log-end offsets for a consumer group.
 /// Optional offsets distinguish unavailable data from a healthy zero lag.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -604,6 +616,8 @@ pub struct KafkaConsumerGroupPartitionLag {
     pub partition: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leader_host: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_host", skip_serializing_if = "Option::is_none")]
+    pub consumer_host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,6 +744,7 @@ mod kafka_consumer_group_snapshot_tests {
         assert_eq!(snapshot.groups[0].partitions[0].end_offset, None);
         assert_eq!(snapshot.groups[0].partitions[0].lag, None);
         assert_eq!(snapshot.groups[0].partitions[0].leader_host, None);
+        assert_eq!(snapshot.groups[0].partitions[0].consumer_host, None);
     }
 
     #[test]
@@ -742,7 +757,42 @@ mod kafka_consumer_group_snapshot_tests {
         });
         let partition: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(partition.leader_host.as_deref(), Some("broker-0.example"));
+        assert_eq!(partition.consumer_host, None);
         assert_eq!(serde_json::to_value(partition).unwrap(), value);
+    }
+
+    #[test]
+    fn preserves_and_normalizes_consumer_host_on_the_frontend_wire() {
+        let raw = serde_json::json!({
+            "topic": "orders",
+            "partition": 0,
+            "leaderHost": "192.0.2.10",
+            "consumerHost": "/10.0.0.5",
+            "lag": 4
+        });
+        let partition: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(raw).unwrap();
+        assert_eq!(partition.leader_host.as_deref(), Some("192.0.2.10"));
+        assert_eq!(partition.consumer_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            serde_json::to_value(partition).unwrap(),
+            serde_json::json!({
+                "topic": "orders",
+                "partition": 0,
+                "leaderHost": "192.0.2.10",
+                "consumerHost": "10.0.0.5",
+                "lag": 4
+            })
+        );
+
+        for empty in ["", "   ", "/"] {
+            let blank: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(serde_json::json!({
+                "topic": "orders",
+                "partition": 1,
+                "consumerHost": empty
+            }))
+            .unwrap();
+            assert_eq!(blank.consumer_host, None);
+        }
     }
 }
 

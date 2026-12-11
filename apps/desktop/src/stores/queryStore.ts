@@ -9106,6 +9106,18 @@ export const useQueryStore = defineStore("query", () => {
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
+    // Result-grid actions can replay the statement without its SQL preamble.
+    // Capture names before execution or a result-run switch can replace the payload.
+    const previousResultComments = new Map<number, { label: string; statement: string }>();
+    if (tab.mode === "query" && options?.refreshActiveResultRun === true) {
+      const previousGroup = options.replaceActiveResultInGroup ? undefined : tab.results;
+      const previousResults = previousGroup ?? (tab.result ? [tab.result] : []);
+      previousResults.forEach((result, index) => {
+        if (result.sourceLabelKind === "comment" && result.sourceLabel && result.sourceStatement) {
+          previousResultComments.set(previousGroup ? (result.statement_index ?? index) : 0, { label: result.sourceLabel, statement: result.sourceStatement });
+        }
+      });
+    }
     tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
@@ -10451,6 +10463,15 @@ export const useQueryStore = defineStore("query", () => {
       }
       const resultProcessingStartedAt = performance.now();
       const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      if (previousResultComments.size > 0) {
+        annotatedResults.results.forEach((result, index) => {
+          const previous = previousResultComments.get(result.statement_index ?? index);
+          if (previous && result.sourceStatement === previous.statement && result.sourceLabelKind !== "comment") {
+            result.sourceLabel = previous.label;
+            result.sourceLabelKind = "comment";
+          }
+        });
+      }
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.

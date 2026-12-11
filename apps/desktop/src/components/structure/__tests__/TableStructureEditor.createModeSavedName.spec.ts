@@ -310,7 +310,7 @@ type SavedPayload = { commentChanged: boolean; createdTableName?: string };
  * completion, and return what the `saved` event carried — the exact string
  * the converted edit tab would be assigned as its table name.
  */
-async function createTableAndCaptureSaved(dbType: string, newTableName: string, postgresForeignTable?: TableStructureEditorDraft["postgresForeignTable"]): Promise<SavedPayload> {
+async function createTableAndCaptureSaved(dbType: string, newTableName: string, postgresForeignTable?: TableStructureEditorDraft["postgresForeignTable"], target: { database: string; schema?: string } = { database: "test" }): Promise<SavedPayload> {
   const previousDbType = mocks.connection.db_type;
   mocks.connection.db_type = dbType;
   let saved: SavedPayload | undefined;
@@ -319,7 +319,7 @@ async function createTableAndCaptureSaved(dbType: string, newTableName: string, 
     document.body.append(root);
     const app = createApp(TableStructureEditor, {
       connectionId: mocks.connection.id,
-      database: "test",
+      ...target,
       tableName: "",
       draft: {
         dirty: true,
@@ -420,6 +420,17 @@ describe("TableStructureEditor created-table name write-back", () => {
 
     const mysql = await createTableAndCaptureSaved("mysql", "MyTable");
     expect(mysql.createdTableName).toBe("MyTable");
+  });
+
+  it("previews and applies SUNDB create SQL in the selected schema of the default database", async () => {
+    const statements = ['CREATE TABLE "APP_OWNER"."NewTable" ("id" NUMBER NOT NULL);'];
+    mocks.buildCreateTableSql.mockResolvedValue({ statements, warnings: [] });
+
+    const saved = await createTableAndCaptureSaved("sundb", "NewTable", undefined, { database: "", schema: "APP_OWNER" });
+
+    expect(mocks.buildCreateTableSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "sundb", schema: "APP_OWNER", tableName: "NewTable" }), expect.anything(), undefined);
+    expect(mocks.executeBatch.mock.calls[0]?.slice(0, 4)).toEqual([mocks.connection.id, "", statements, "APP_OWNER"]);
+    expect(saved.createdTableName).toBe("NewTable");
   });
 
   it("keeps a quoting-required Oracle name exactly as typed", async () => {

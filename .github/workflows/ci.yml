@@ -53,6 +53,17 @@ jobs:
       - name: Rebuild the docs export bundle
         run: pnpm build:docs-export
 
+      # The manifest records only source hashes and dependency versions, so it is
+      # byte-identical on every platform. Its sources all live under apps/desktop,
+      # which the Rust-gated `docs_export_bundle_is_current` test never sees on a
+      # frontend-only PR; gate here so such a PR cannot leave main stale.
+      - name: Check the docs export manifest is current
+        run: |
+          if ! git diff --exit-code -- crates/dbx-core/assets/docs-export.manifest.json; then
+            echo "::error file=crates/dbx-core/assets/docs-export.manifest.json::The docs export bundle is stale. Run 'pnpm build:docs-export' and commit crates/dbx-core/assets/."
+            exit 1
+          fi
+
       # continue-on-error for one cycle: every reproducibility observation
       # so far was same-platform, and this job is ubuntu-24.04 x86_64 like
       # every contributor's toolchain is lockfile-pinned to expect. If a
@@ -675,7 +686,12 @@ jobs:
 
       - name: Build DBX for Windows 7
         shell: pwsh
+        env:
+          # Keep LLVM code generation within the hosted runner's memory budget.
+          CARGO_BUILD_JOBS: "1"
         run: |
+          # Limit memory within the rustc process as well as across Cargo jobs.
+          $env:RUSTFLAGS += " -C debuginfo=0 -Z unstable-options --jobs-backend=1"
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `
             --config .github/fixtures/win7-host-repro-config.toml `
@@ -1118,6 +1134,17 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
+          if [[ "$RUST_TEST_GROUP" == "workspace" ]]; then
+            export CARGO_BUILD_JOBS=2
+          elif [[ "$RUST_TEST_GROUP" == "application" ]]; then
+            export CARGO_BUILD_JOBS=3
+          fi
+          if [[ "$RUST_TEST_GROUP" == "workspace" || "$RUST_TEST_GROUP" == "application" ]]; then
+            echo "Cargo build jobs: $CARGO_BUILD_JOBS"
+            python3 -u .github/scripts/ci-runner-resources.py "$$" &
+            monitor_pid=$!
+            trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+          fi
           mold -run node .github/scripts/ci-rust.mjs test "$RUST_TEST_GROUP" "$RUST_FEATURE_MODE"
 
       - name: Rust doc tests
@@ -1303,6 +1330,7 @@ jobs:
               - 'packages/**'
               - 'pnpm-lock.yaml'
               - 'package.json'
+              - 'patches/**'
               - '.oxfmtrc.json'
               - 'scripts/run-check.mjs'
               - 'crates/dbx-core/src/**'
@@ -1372,6 +1400,7 @@ jobs:
               - 'packages/**/package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'patches/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'crates/**/Cargo.toml'
@@ -1382,6 +1411,8 @@ jobs:
               - '.github/workflows/update-nix-pnpm-hash.yml'
             github_scripts:
               - '.github/scripts/**'
+              # i18n-autofill.test.mjs checks its target locales against supportedLocales.
+              - 'apps/desktop/src/i18n/index.ts'
               - 'docs/scripts/contributor-snapshot.mjs'
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'

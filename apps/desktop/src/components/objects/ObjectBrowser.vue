@@ -14,6 +14,9 @@ import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserAction
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
+import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -92,6 +95,8 @@ import { launchPlDebug } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
 import CustomTypeInfoPanel from "@/components/objects/CustomTypeInfoPanel.vue";
 import TablePartitionsPanel from "@/components/structure/TablePartitionsPanel.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import * as api from "@/lib/backend/api";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
@@ -103,6 +108,7 @@ import type {
   ColumnInfo,
   ConnectionConfig,
   ConstraintInfo,
+  DorisTableLayout,
   ForeignKeyInfo,
   IndexInfo,
   ObjectBrowserViewMode,
@@ -177,7 +183,7 @@ import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepar
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { autoRevealExportedPathIfConfigured, promptExportSavePath } from "@/lib/export/exportPath";
 import { generateDatabaseExportId } from "@/lib/export/databaseExport";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -225,6 +231,7 @@ import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
+import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -280,6 +287,7 @@ import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -444,11 +452,16 @@ const sourceRow = ref<ObjectBrowserRow | null>(null);
 const sourceEditing = ref(false);
 const sourceCanEdit = ref(true);
 const showCompileErrorDialog = ref(false);
+const compilingDamengViews = ref(false);
 const compileErrorTitle = ref("");
 const compileErrorMessage = ref("");
 // --- Right-side panel state ---
 // Unified panel: either "table-info" (for tables) or "source" (for views/procedures/etc.)
 const sidePanelRow = ref<ObjectBrowserRow | null>(null);
+const { target: structurePeekTarget, columns: structurePeekColumns, loading: structurePeekLoading, error: structurePeekError, open: openStructurePeek, close: closeStructurePeek } = useTableStructurePeek();
+watch([() => props.connection.id, () => props.database, () => props.catalog, selectedSchema], closeStructurePeek);
+onDeactivated(closeStructurePeek);
+onBeforeUnmount(closeStructurePeek);
 const pendingArrowTable = shallowRef<ObjectBrowserRow | null>(null);
 const openedInitialEvent = ref("");
 const isEventEditor = computed(() => sidePanelMode.value === "event-editor");
@@ -495,6 +508,10 @@ const tableConstraintsError = ref("");
 const tablePartitions = ref<PgTablePartitioning | null>(null);
 const tablePartitionsLoading = ref(false);
 const tablePartitionsLoaded = ref(false);
+const tableLayout = ref<DorisTableLayout | null>(null);
+const tableLayoutLoading = ref(false);
+const tableLayoutLoaded = ref(false);
+const tableLayoutError = ref("");
 // Only tables that actually are partitioned get the Partitions tab; the cheap
 // partition-status probe decides before the full tree is fetched.
 const tableIsPartitioned = ref(false);
@@ -533,6 +550,7 @@ const activeTableInfoLoading = computed(() => {
   if (tableInfoTab.value === "indexes") return tableIndexesLoading.value;
   if (tableInfoTab.value === "foreignKeys") return tableForeignKeysLoading.value;
   if (tableInfoTab.value === "partitions") return tablePartitionsLoading.value;
+  if (tableInfoTab.value === "layout") return tableLayoutLoading.value;
   if (tableInfoTab.value === "constraints") return tableConstraintsLoading.value;
   return tableInfoTab.value === "triggers" && tableTriggersLoading.value;
 });
@@ -1416,13 +1434,37 @@ const gridRows = computed(() => {
   return rows;
 });
 const visibleSelectableRows = computed(() => filteredRows.value);
+const canSelectVisibleTables = computed(() => supportsBatchTableActions.value && visibleSelectableRows.value.length > 0);
 const selectedTableRows = computed(() => {
   const ids = selectedTableIds.value;
   return selectableRows.value.filter((row) => ids.has(row.id));
 });
 const selectedTableCount = computed(() => selectedTableRows.value.length);
+const canCompileSelectedDamengViews = computed(() => effectiveDatabaseType.value === "dameng" && selectedTableCount.value > 1 && selectedTableRows.value.every((row) => row.type === "VIEW"));
+const hiddenSelectedObjectCount = computed(() => {
+  if (selectedTableCount.value === 0) return 0;
+  const selected = selectedTableIds.value;
+  const visibleSelectedCount = visibleSelectableRows.value.reduce((count, row) => count + Number(selected.has(row.id)), 0);
+  return selectedTableCount.value - visibleSelectedCount;
+});
 const hasSelectedSchemaIndexes = computed(() => selectedTableRows.value.some((row) => row.type === "INDEX"));
 const hasSelectedTablesOnly = computed(() => selectedTableRows.value.length > 0 && selectedTableRows.value.every((row) => row.type === "TABLE"));
+// The table export request carries a database and schema, with no catalog field.
+const canExportSelectedTablesXlsx = computed(() => hasSelectedTablesOnly.value && selectedTableCount.value > 1 && !props.catalog);
+const { exportDataXlsx: exportSelectedTablesXlsx } = useSidebarTreeExportRuntime({
+  connectionStore,
+  settingsStore,
+  selectedTables: () =>
+    canExportSelectedTablesXlsx.value
+      ? selectedTableRows.value.map((row) => ({
+          id: row.id,
+          label: row.name,
+          connectionId: props.connection.id,
+          database: props.database,
+          schema: row.schema || selectedSchema.value,
+        }))
+      : [],
+});
 const batchDropConfirmTitle = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropTitle") : t("contextMenu.confirmBatchDropTitle")));
 const batchDropConfirmMessage = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropMessage", { count: selectedTableCount.value }) : t("contextMenu.confirmBatchDropMessage", { count: selectedTableCount.value })));
 const canBatchDropCascade = computed(() => supportsDropTableCascade(effectiveDatabaseType.value) && selectedTableRows.value.some((row) => row.type === "TABLE"));
@@ -1729,6 +1771,12 @@ function selectTableRangeFromAnchor(row: ObjectBrowserRow) {
   setSelectedTableIds(new Set(objectBrowserTableSelectionRange(filteredRows.value, anchorId, row.id)));
 }
 
+function onObjectRowMousedown(event: MouseEvent) {
+  // macOS WebKit moves focus to the row / tab panel on a trigger press and the
+  // resulting focus-outside dismisses the picker the click just opened (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
+}
+
 function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
   const hadPendingArrow = pendingArrowTable.value !== null;
   clearArrowSyncTimer();
@@ -1808,6 +1856,9 @@ const tableInfoTabs = computed<TableInfoTabItem[]>(() => {
   }
   if (tableMetadataCapabilities.value.partitions && tableIsPartitioned.value) {
     tabs.push({ id: "partitions", label: t("structureEditor.partitions"), icon: Network, count: tablePartitions.value?.partitions.length });
+  }
+  if (tableMetadataCapabilities.value.layout && sidePanelRow.value?.type === "TABLE") {
+    tabs.push({ id: "layout", label: t("dorisLayout.tab"), icon: Network, count: tableLayout.value?.partitions.length });
   }
   if (dependencyTarget.value) tabs.push({ id: "relations", label: t("objectRelations.title"), icon: Network });
   return sidePanelRow.value?.type === "INDEX" ? tabs.filter((tab) => ["info", "ddl", "columns", "indexes", "relations"].includes(tab.id)) : tabs;
@@ -1915,8 +1966,8 @@ const tableOverviewRows = computed(() => {
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
     { label: t("grid.tableInfoEngine"), value: stats?.engine ?? "" },
-    { label: t("grid.tableInfoCreatedAt"), value: stats?.created_at ?? "" },
-    { label: t("grid.tableInfoUpdatedAt"), value: stats?.updated_at ?? "" },
+    { label: t("grid.tableInfoCreatedAt"), value: formatObjectBrowserTimestamp(stats?.created_at?.trim() ? stats.created_at : index ? null : source?.created_at) },
+    { label: t("grid.tableInfoUpdatedAt"), value: formatObjectBrowserTimestamp(stats?.updated_at?.trim() ? stats.updated_at : index ? null : source?.updated_at) },
     { label: t("grid.tableInfoCollation"), value: stats?.collation ?? "" },
     { label: t("grid.tableInfoRowFormat"), value: stats?.row_format ?? "" },
     { label: t("grid.tableInfoAvgRowLength"), value: formatObjectBrowserBytes(stats?.avg_row_length) },
@@ -2050,6 +2101,10 @@ async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, f
   tablePartitions.value = null;
   tablePartitionsLoaded.value = false;
   tablePartitionsLoading.value = false;
+  tableLayout.value = null;
+  tableLayoutLoaded.value = false;
+  tableLayoutLoading.value = false;
+  tableLayoutError.value = "";
   tableIsPartitioned.value = false;
   tablePartitionStatusResolved.value = false;
   tableColumnsLoaded.value = false;
@@ -2088,6 +2143,7 @@ async function selectTableInfoTab(tab: TableInfoTab) {
   else if (nextTab === "constraints") await fetchTableConstraints();
   else if (nextTab === "triggers") await fetchTableTriggers();
   else if (nextTab === "partitions") await fetchTablePartitions();
+  else if (nextTab === "layout") await fetchTableLayout();
 }
 
 async function fetchTableOverview(force = false) {
@@ -2348,6 +2404,44 @@ async function fetchTablePartitions(force = false) {
   }
 }
 
+async function fetchTableLayout(force = false) {
+  const row = sidePanelRow.value;
+  if (!row || row.type !== "TABLE" || (tableLayoutLoaded.value && !force)) return;
+  const epoch = sidePanelGuard.capture();
+  tableLayoutLoading.value = true;
+  tableLayoutError.value = "";
+  let loadedSuccessfully = false;
+  try {
+    const request = tableMetadataRequest(row);
+    const value = await sidePanelGuard.wait(
+      epoch,
+      loadDorisTableLayout({
+        connectionId: request.connectionId,
+        database: request.database,
+        schema: request.schema || request.database,
+        tableName: request.tableName,
+        catalog: request.catalog,
+        queryTimeoutSecs: props.connection.query_timeout_secs,
+        forceDdl: force,
+      }),
+      metadataLoadBudgetMs(props.connection.query_timeout_secs),
+    );
+    if (sidePanelGuard.isStale(epoch)) return;
+    tableLayout.value = value;
+    loadedSuccessfully = true;
+  } catch (error) {
+    if (sidePanelGuard.isStale(epoch)) return;
+    tableLayout.value = null;
+    tableLayoutError.value = String((error as Error)?.message ?? error);
+    toast(translateBackendError(t, error), 5000);
+  } finally {
+    if (sidePanelGuard.isFresh(epoch)) {
+      tableLayoutLoaded.value = loadedSuccessfully;
+      tableLayoutLoading.value = false;
+    }
+  }
+}
+
 async function fetchTableConstraints(force = false) {
   const row = sidePanelRow.value;
   if (!row || (tableConstraintsLoaded.value && !force)) return;
@@ -2422,6 +2516,11 @@ async function refreshActiveTableInfo() {
     tablePartitions.value = null;
     tablePartitionsLoaded.value = false;
     await fetchTablePartitions(true);
+  } else if (tableInfoTab.value === "layout") {
+    tableLayout.value = null;
+    tableLayoutLoaded.value = false;
+    tableLayoutError.value = "";
+    await fetchTableLayout(true);
   }
 }
 
@@ -3582,6 +3681,11 @@ function openViewData(row: ObjectBrowserRow) {
   emit("openTable", { tableName: row.name, schema: row.schema, tableType: objectBrowserOpenTableType(row), catalog: props.catalog, comment: row.comment });
 }
 
+function peekTableStructure(row: ObjectBrowserRow) {
+  const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
+  void openStructurePeek({ id: row.id, type: "table", label: tableName, connectionId, database, schema, catalog });
+}
+
 function openStructureEditor(row: ObjectBrowserRow) {
   if (row.type !== "TABLE") return;
   queryStore.openTableStructure(props.connection.id, props.database, row.schema || selectedSchema.value, row.name, undefined, undefined, props.catalog);
@@ -3769,14 +3873,27 @@ function toggleTableSelection(row: ObjectBrowserRow) {
   setSelectedTableIds(next);
 }
 
-function toggleVisibleTableSelection() {
+function selectVisibleTables() {
   const next = new Set(selectedTableIds.value);
-  if (allVisibleTablesSelected.value) {
-    for (const row of visibleSelectableRows.value) next.delete(row.id);
-  } else {
-    for (const row of visibleSelectableRows.value) next.add(row.id);
-  }
+  for (const row of visibleSelectableRows.value) next.add(row.id);
   setSelectedTableIds(next);
+}
+
+function toggleVisibleTableSelection() {
+  if (!allVisibleTablesSelected.value) {
+    selectVisibleTables();
+    return;
+  }
+  const next = new Set(selectedTableIds.value);
+  for (const row of visibleSelectableRows.value) next.delete(row.id);
+  setSelectedTableIds(next);
+}
+
+function onObjectListKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !canSelectVisibleTables.value || !eventTargetAllowsAppClipboardShortcut(event, "a")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectVisibleTables();
 }
 
 function clearTableSelection() {
@@ -4367,7 +4484,7 @@ async function exportDataXlsx(row: ObjectBrowserRow) {
 
   const exportOptions = await showObjectBrowserXlsxHeaderDialog(hasXlsxHeaderComments(columnInfos?.map((column) => column.comment)));
   if (exportOptions === null) return;
-  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode);
+  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode, exportOptions.bigintAsText);
 }
 
 function captureTableDataExport(row: ObjectBrowserRow) {
@@ -4397,6 +4514,7 @@ async function exportTableData(
   insertDialect: SqlInsertDialect = "source",
   captured = captureTableDataExport(row),
   selectedMode?: ManualExportMode,
+  bigintAsText?: boolean,
 ) {
   const { connectionId, database, schema, catalog, tableName, identifierQuote, databaseType, settings } = captured;
   columnInfos = columnInfos?.map((column) => ({ ...column }));
@@ -4501,7 +4619,21 @@ async function exportTableData(
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
-          await read(() => api.exportQueryResultXlsx(filePath, tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, settings.globalDateTimeExportFormat || undefined, xlsxHeaderUsesCommentRows(headerMode)));
+          await read(() =>
+            api.exportQueryResultXlsx(
+              filePath,
+              tableName,
+              result.columns,
+              result.column_types ?? result.columns.map(() => ""),
+              headerOverrides,
+              result.rows,
+              undefined,
+              autoFilter,
+              settings.globalDateTimeExportFormat || undefined,
+              xlsxHeaderUsesCommentRows(headerMode),
+              ...xlsxBigintAsTextArgument(bigintAsText),
+            ),
+          );
         }
         if (task) {
           task.status = "Done";
@@ -4555,8 +4687,10 @@ async function exportTableData(
         csvQuoteMode: settings.csvQuoteMode,
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         columns,
+        ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
         columnComments: format === "xlsx" ? columnComments : undefined,
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+        ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
         skipCount: format === "sql",
@@ -5394,6 +5528,59 @@ async function compileDamengView(row: ObjectBrowserRow) {
     compileErrorTitle.value = t("contextMenu.compileObjectFailedTitle");
     compileErrorMessage.value = t("contextMenu.compileObjectFailedMessage", { name: row.name, message: e?.message || String(e) });
     showCompileErrorDialog.value = true;
+  }
+}
+
+async function compileSelectedDamengViews() {
+  if (compilingDamengViews.value || !canCompileSelectedDamengViews.value) return;
+  const { connection, database } = props;
+  const fingerprint = connectionConfigFingerprint(connection);
+  const targets = selectedTableRows.value.flatMap((row) => {
+    const schema = row.schema || selectedSchema.value;
+    const sql = buildDamengCompileViewSql({ schema, name: row.name });
+    return sql ? [{ schema, name: row.name, sql }] : [];
+  });
+  if (!targets.length) return;
+
+  compilingDamengViews.value = true;
+  browserTriggerFeedback.value = undefined;
+  try {
+    const results = await executeObjectBrowserSqlWithProductionGuard(
+      targets.map(({ sql }) => sql).join("\n"),
+      async () => {
+        let succeeded = 0;
+        const failures: string[] = [];
+        for (const { schema, name, sql } of targets) {
+          const current = connectionStore.getConfig(connection.id);
+          if (!current || connectionConfigFingerprint(current) !== fingerprint) break;
+          try {
+            await api.executeQuery(connection.id, database, sql, schema);
+            succeeded++;
+          } catch (error) {
+            failures.push([schema, name].filter(Boolean).join(".") + " — " + translateBackendError(t, error));
+          }
+        }
+        return { succeeded, failures };
+      },
+      { connection, database },
+    );
+    if (!results) return;
+    const { succeeded, failures } = results;
+    const skipped = targets.length - succeeded - failures.length;
+    if (failures.length || skipped) {
+      compileErrorTitle.value = t("objects.batchCompileViewsResult", { succeeded, failed: failures.length, skipped });
+      compileErrorMessage.value = [...failures, ...(skipped ? [t("objects.batchCompileViewsConnectionChanged")] : [])].join("\n");
+      showCompileErrorDialog.value = true;
+    } else {
+      toast(t("objects.batchCompileViewsSuccess", { count: succeeded }));
+    }
+    const attemptedSchemas = new Set(targets.slice(0, targets.length - skipped).map(({ schema }) => schema));
+    if (!objectBrowserUnmounted && props.connection.id === connection.id && props.database === database) await reload();
+    await Promise.all([...attemptedSchemas].map((schema) => connectionStore.refreshObjectListTreeNode(connection.id, database, schema)));
+  } catch (error) {
+    toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    compilingDamengViews.value = false;
   }
 }
 
@@ -6252,8 +6439,8 @@ function mergeObjectStatistics(stats: ObjectStatistics[], fallbackSchema: string
       ...row,
       estimatedRows: normalizeStatisticNumber(stat.estimated_rows),
       totalBytes: normalizeStatisticNumber(stat.total_bytes),
-      created_at: stat.created_at ?? row.created_at ?? null,
-      updated_at: stat.updated_at ?? row.updated_at ?? null,
+      created_at: stat.created_at?.trim() ? stat.created_at : (row.created_at ?? null),
+      updated_at: stat.updated_at?.trim() ? stat.updated_at : (row.updated_at ?? null),
       ...(effectiveDatabaseType.value === "mysql" ? { characterSet: mysqlTableCharsetFromCollation(stat.collation) || null, collation: stat.collation?.trim() || null, engine: stat.engine?.trim() || null, autoIncrement: stat.auto_increment?.trim() || null } : {}),
     };
   });
@@ -6684,6 +6871,38 @@ function exportDataSubmenu(item: ObjectBrowserRow): ContextMenuItem {
   };
 }
 
+function structureCopyTargetName(item: ObjectBrowserRow): string {
+  return item.schema ? `${item.schema}.${item.name}` : item.name;
+}
+
+function copyStructureAsSubmenu(item: ObjectBrowserRow): ContextMenuItem {
+  return {
+    sidebarActionId: "contextMenu.copyStructureAs",
+    label: t("contextMenu.copyStructureAs"),
+    icon: Clipboard,
+    children: [
+      { sidebarActionId: "contextMenu.copyStructureAsTsv", label: t("contextMenu.copyStructureAsTsv"), action: () => void copyTableStructureAs(item, "tsv") },
+      { sidebarActionId: "contextMenu.copyStructureAsMarkdown", label: t("contextMenu.copyStructureAsMarkdown"), action: () => void copyTableStructureAs(item, "markdown") },
+    ],
+  };
+}
+
+async function copyTableStructureAs(item: ObjectBrowserRow, format: TableStructureCopyFormat) {
+  try {
+    const request = tableMetadataRequest(item);
+    const databaseType = effectiveDatabaseType.value;
+    const gaussdbM = isGaussdbM.value;
+    await connectionStore.ensureConnected(request.connectionId);
+    const columns = await api.getColumns(request.connectionId, request.database, request.schema || request.database, request.tableName, request.catalog);
+    const columnType = (column: ColumnInfo) => (gaussdbM ? gaussdbMTypeDisplayName(column.data_type) : displayColumnDataType(databaseType, column.data_type));
+    const text = buildTableStructureCopyText(format, [{ name: structureCopyTargetName(item), columns, columnType }], t);
+    await copyToClipboard(text);
+    toast(t("contextMenu.structureDocCopied"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
   return tableClipboardMenuState(
     normalizedObjectBrowserTableClipboardEntries(),
@@ -6789,6 +7008,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       action: () => openTableInfo(item, "ddl"),
       icon: FileCode,
     },
+    ...(tableMetadataCapabilities.value.columns ? [{ sidebarActionId: "contextMenu.peekStructure", label: t("contextMenu.peekStructure"), action: () => peekTableStructure(item), icon: ListTree }] : []),
     ...(canOpenStructureEditor.value ? [{ sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: () => openStructureEditor(item), icon: PencilRuler }] : []),
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
@@ -6800,6 +7020,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     { sidebarActionId: "contextMenu.duplicateStructure", label: t("contextMenu.duplicateStructure"), action: () => requestCopyAsNewTable(item), icon: CopyPlus },
@@ -6826,7 +7047,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...oracleObjectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "dameng" && item.type === "VIEW" && buildDamengCompileViewSql({ schema: item.schema || selectedSchema.value, name: item.name })
-      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench }]
+      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench, disabled: compilingDamengViews.value }]
       : []),
     {
       sidebarActionId: "contextMenu.viewDdl",
@@ -6841,6 +7062,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     {
@@ -7330,12 +7552,31 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
     </div>
     <div v-if="selectedTableCount > 0 && supportsBatchTableActions" class="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-muted/30 px-3 text-xs">
-      <div class="min-w-0 flex-1 truncate text-muted-foreground">
+      <div class="mr-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
         {{ t(hasSelectedTablesOnly ? "objects.selectedTables" : "objects.selectedObjects", { count: selectedTableCount }) }}
+        <span v-if="hiddenSelectedObjectCount > 0" class="text-warning">· {{ t("objects.hiddenSelectedObjects", { count: hiddenSelectedObjectCount }) }}</span>
       </div>
-      <Button v-if="supportsBatchTableActions && !hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
+      <DropdownMenu v-if="canExportSelectedTablesXlsx">
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs">
+            <Upload class="mr-1.5 h-3.5 w-3.5" />
+            {{ t("objects.exportSelected") }}
+            <ChevronDown class="ml-1 h-3 w-3" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem @select="openBatchDatabaseExport">SQL</DropdownMenuItem>
+          <DropdownMenuItem @select="exportSelectedTablesXlsx">Excel (.xlsx)</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button v-else-if="!hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
         <Upload class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.exportSelected") }}
+      </Button>
+      <Button v-if="canCompileSelectedDamengViews" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="compilingDamengViews" @click="compileSelectedDamengViews">
+        <Loader2 v-if="compilingDamengViews" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
+        <Wrench v-else class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("objects.compileSelectedViews") }}
       </Button>
       <Button v-if="supportsBatchTableActions && supportsTruncateTable && hasSelectedTablesOnly" variant="ghost" size="sm" class="h-7 px-2 text-xs text-destructive" @click="requestBatchTruncateTables">
         <Scissors class="mr-1.5 h-3.5 w-3.5" />
@@ -7374,7 +7615,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring" :data-object-browser-select-all="canSelectVisibleTables ? '' : undefined" :tabindex="canSelectVisibleTables ? 0 : undefined" @keydown="onObjectListKeydown">
         <div v-if="isListView" class="object-browser-table flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div class="flex h-7 shrink-0 border-b bg-muted/40">
             <div ref="objectListHeaderRef" class="min-w-0 flex-1 overflow-hidden" :style="{ marginRight: `${objectListScrollbarWidth}px` }">
@@ -7564,7 +7805,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </div>
           <RecycleScroller
             ref="listScrollerRef"
-            class="object-browser-scroller min-h-0 flex-1"
+            class="object-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
             :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }"
             :items="filteredRows"
             :item-size="34"
@@ -7583,6 +7824,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     'hover:bg-accent/40': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                   }"
                   :style="{ gridTemplateColumns, boxShadow: (sidePanelRow?.id === item.id || selectedRowId === item.id) && !selectedTableIds.has(item.id) ? 'inset 3px 0 0 var(--primary)' : undefined }"
+                  @mousedown="onObjectRowMousedown"
                   @click="onRowClick(item, $event)"
                   @contextmenu="onContextMenu"
                 >
@@ -7744,7 +7986,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </RecycleScroller>
         </div>
         <div v-else ref="gridContainerRef" class="object-browser-grid-wrapper min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
-          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
+          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller dbx-workspace-scrollbar h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
             <template #default="{ item: row, active }">
               <div class="object-browser-grid-row" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP}px`, height: `${objectGridRowHeight - (isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP)}px` }">
                 <CustomContextMenu v-for="item in row.cards" :key="item.id" :items="() => getObjectBrowserMenuItems(item)" v-slot="{ onContextMenu, isOpen }">
@@ -8102,6 +8344,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </div>
           </div>
           <TablePartitionsPanel v-else-if="tableInfoTab === 'partitions'" :partitioning="tablePartitions" :loading="tablePartitionsLoading" :error="''" :search-query="tableInfoSearchQuery" />
+          <DorisLayoutPanel v-else-if="tableInfoTab === 'layout'" :layout="tableLayout" :loading="tableLayoutLoading" :error="tableLayoutError" :search-query="tableInfoSearchQuery" />
           <pre
             v-else-if="tableInfoTab === 'ddl' && !tableDdlLoading"
             ref="tableInfoDdlPreRef"
@@ -8557,50 +8800,26 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+
+  <TableStructurePeekDialog
+    v-if="structurePeekTarget"
+    :key="structurePeekTarget.id"
+    :table-name="structurePeekTarget.label"
+    :schema="structurePeekTarget.schema"
+    :columns="structurePeekColumns"
+    :loading="structurePeekLoading"
+    :error="structurePeekError"
+    :database-type="effectiveDatabaseType"
+    :insert-enabled="false"
+    @close="closeStructurePeek"
+  />
 </template>
 
 <style scoped>
-.object-browser-table {
-  scrollbar-width: thin;
-}
-
 .object-browser-scroller {
   will-change: scroll-position;
   contain: content;
   overflow-x: auto;
-}
-
-/* Keep the horizontal track discoverable when the platform uses overlay
-   scrollbars, while leaving the native vertical scrollbar in place. */
-.object-browser-scroller::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.object-browser-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.object-browser-scroller::-webkit-scrollbar-thumb {
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: rgba(82, 82, 82, 0.28);
-  background: color-mix(in oklch, var(--foreground) 28%, transparent);
-  background-clip: padding-box;
-}
-
-.object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  border: 0;
-  background: rgba(82, 82, 82, 0.45);
-  background: color-mix(in oklch, var(--foreground) 45%, transparent);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.28);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.45);
 }
 
 /* The scroller itself stays viewport-width so its vertical scrollbar remains
@@ -8614,14 +8833,9 @@ html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-t
   contain: layout style paint;
 }
 
-.object-browser-grid-wrapper {
-  scrollbar-width: thin;
-}
-
 .object-browser-grid-scroller {
   will-change: scroll-position;
   contain: content;
-  scrollbar-width: thin;
 }
 
 .object-browser-grid-scroller :deep(.vue-recycle-scroller__item-view) {

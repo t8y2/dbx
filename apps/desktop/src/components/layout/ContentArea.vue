@@ -200,6 +200,7 @@ import {
   resultRunItems,
   resultSourceRange,
   resultSqlForGrid,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabularResultItems,
   type ExecutionSummaryItem,
@@ -1042,6 +1043,19 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+/**
+ * Duration cell for one execution-summary row. A running statement counts live
+ * from its own start; settled statements keep the backend-reported time. The
+ * stale previous-run duration used to leak into the running row (#16762).
+ */
+function summaryItemDurationLabel(item: ExecutionSummaryItem): string {
+  if (item.status === "running") {
+    const batch = batchExecutionProgress.value;
+    if (!batch) return "—";
+    return formatQueryDuration(runningStatementElapsedMs(batch, item.statementIndex, summaryClock.value || Date.now()));
+  }
+  return item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—";
+}
 const batchRecovery = computed(() => batchSqlRecoveryState(props.activeTab));
 const batchExecutionPercent = computed(() => {
   const progress = batchExecutionProgress.value;
@@ -1269,6 +1283,9 @@ const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size"))
 // re-normalize a single pane, and shrinking it would leave a blank dead zone.
 const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.value ? 100 : 100 - resultsPaneSize.value));
 const queryRunningElapsed = ref(0);
+// Wall clock shared by the execution-summary rows so the statement that is still
+// running shows a live duration instead of the previous run's (#16762).
+const summaryClock = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
 const objectSourceSaveElapsed = ref(0);
@@ -1414,6 +1431,7 @@ function pendingDdlLoadStartedAt(): number | undefined {
 function updateRunningElapsed() {
   const startedAt = props.activeTab.queryExecutionStartedAt;
   queryRunningElapsed.value = props.activeTab.isExecuting && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  summaryClock.value = Date.now();
   const sourceStartedAt = pendingSourceLoadStartedAt();
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
@@ -2570,6 +2588,8 @@ defineExpose({
                   :statement-execution-markers="activeStatementExecutionMarkers"
                   :initial-viewport="activeTab.editorViewport"
                   :initial-selection="activeTab.editorSelection"
+                  :remember-folds="activeTab.mode === 'query' && (!!activeTab.savedSqlId || (!activeTab.ddlViewer && !activeTab.objectSource && !activeTab.externalSqlPath))"
+                  :initial-folds="activeTab.editorFolds"
                   :bookmark-lines="activeTab.editorBookmarks"
                   :bookmark-document="activeTab.editorBookmarksDocument"
                   :reveal-request="activeTab.editorRevealRequest"
@@ -2587,9 +2607,10 @@ defineExpose({
                   @viewport-change="(viewport, tabId) => emit('editorViewportChange', tabId ?? activeTab.id, viewport)"
                   @selection-state-change="emit('editorSelectionStateChange', activeTab.id, $event)"
                   @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
+                  @folds-change="(folds, tabId, document) => queryStore.updateEditorFolds(tabId, folds, document)"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"
                   @editor-reveal-consumed="clearEditorRevealRequest(activeTab)"
-                  @format-error="emit('formatError', activeTab.id)"
+                  @format-error="(_message, detail) => emit('formatError', activeTab.id, detail)"
                   @execute="sourceSectionActive && emit('execute', activeTab.id, $event)"
                   @execute-in-new-result-tab="sourceSectionActive && emit('executeInNewResultTab', activeTab.id, $event)"
                   @explain="sourceSectionActive && emit('explain', activeTab.id)"
@@ -3296,7 +3317,7 @@ defineExpose({
                         </span>
                       </div>
                       <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.status === "pending" || item.status === "running" || item.status === "skipped" ? "—" : item.rowCount.toLocaleString() }}</div>
-                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—" }}</div>
+                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ summaryItemDurationLabel(item) }}</div>
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
@@ -3910,10 +3931,10 @@ defineExpose({
           :cache-key="activeTab.id"
           :view-generation="activeTab.resultViewGeneration"
           :result="activeTab.result"
-          :sort-column="activeTab.resultSortColumn"
-          :sort-column-index="activeTab.resultSortColumnIndex"
-          :sort-direction="activeTab.resultSortDirection"
-          :sort-mode="activeTab.resultSortMode"
+          v-model:sort-column="activeTab.resultSortColumn"
+          v-model:sort-column-index="activeTab.resultSortColumnIndex"
+          v-model:sort-direction="activeTab.resultSortDirection"
+          v-model:sort-mode="activeTab.resultSortMode"
           :initial-order-by-input="activeTab.orderByInput"
           :sql="activeTab.sql"
           :page-sql="activeTab.resultPageSql || activeTab.sql"

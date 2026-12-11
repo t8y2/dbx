@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/configurations"
@@ -2528,8 +2530,12 @@ func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
 	if !strings.Contains(sqlText, "O.STATUS AS OBJECT_STATUS") {
 		t.Fatalf("object listing should read ALL_OBJECTS.STATUS, got: %s", query.SQL)
 	}
-	if !strings.Contains(sqlText, "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS") {
-		t.Fatalf("object listing should select the validity column through the paging wrappers, got: %s", query.SQL)
+	if !strings.Contains(sqlText, "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT") {
+		t.Fatalf("object listing should select validity and timestamp columns through the paging wrappers, got: %s", query.SQL)
+	}
+	if !strings.Contains(sqlText, "TO_CHAR(O.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT") ||
+		!strings.Contains(sqlText, "TO_CHAR(O.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT") {
+		t.Fatalf("object listing should project CREATED and LAST_DDL_TIME from ALL_OBJECTS, got: %s", query.SQL)
 	}
 }
 
@@ -2539,11 +2545,11 @@ func TestListObjectsReportsDictionaryValidity(t *testing.T) {
 		{
 			queryContains: "FROM ALL_OBJECTS",
 			args:          []driver.Value{"APP", "FUNCTION", "PACKAGE", "PROCEDURE"},
-			columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"},
+			columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"},
 			rows: [][]driver.Value{
-				{"VALID_PROC", "PROCEDURE", nil, nil, nil, "VALID"},
-				{"BROKEN_FUNC", "FUNCTION", nil, nil, nil, "INVALID"},
-				{"UNKNOWN_PKG", "PACKAGE", nil, nil, nil, nil},
+				{"VALID_PROC", "PROCEDURE", nil, nil, nil, "VALID", "2026-01-10 09:00:00", "2026-01-11 10:30:00"},
+				{"BROKEN_FUNC", "FUNCTION", nil, nil, nil, "INVALID", "2026-01-12 08:00:00", nil},
+				{"UNKNOWN_PKG", "PACKAGE", nil, nil, nil, nil, nil, nil},
 			},
 		},
 	}
@@ -2561,18 +2567,25 @@ func TestListObjectsReportsDictionaryValidity(t *testing.T) {
 	if objects[0].Valid == nil || !*objects[0].Valid {
 		t.Fatalf("VALID status should map to valid=true: %#v", objects[0])
 	}
+	if objects[0].CreatedAt == nil || *objects[0].CreatedAt != "2026-01-10 09:00:00" ||
+		objects[0].UpdatedAt == nil || *objects[0].UpdatedAt != "2026-01-11 10:30:00" {
+		t.Fatalf("object timestamps should map from ALL_OBJECTS: %#v", objects[0])
+	}
 	if objects[1].Valid == nil || *objects[1].Valid {
 		t.Fatalf("INVALID status should map to valid=false: %#v", objects[1])
 	}
-	if objects[2].Valid != nil {
-		t.Fatalf("absent status must stay nil so no badge renders: %#v", objects[2])
+	if objects[1].CreatedAt == nil || *objects[1].CreatedAt != "2026-01-12 08:00:00" || objects[1].UpdatedAt != nil {
+		t.Fatalf("partial timestamps should preserve present values: %#v", objects[1])
+	}
+	if objects[2].Valid != nil || objects[2].CreatedAt != nil || objects[2].UpdatedAt != nil {
+		t.Fatalf("absent status/timestamps must stay nil: %#v", objects[2])
 	}
 	data, err := json.Marshal(objects)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), `"valid":null`) {
-		t.Fatalf("nil validity must be omitted from JSON: %s", data)
+	if strings.Contains(string(data), `"valid":null`) || strings.Contains(string(data), `"created_at":null`) || strings.Contains(string(data), `"updated_at":null`) {
+		t.Fatalf("nil validity/timestamps must be omitted from JSON: %s", data)
 	}
 }
 
@@ -2581,8 +2594,8 @@ func TestListObjectsReportsDictionaryValidity(t *testing.T) {
 // silently dropping it, otherwise the marker depends on how the list was opened.
 func TestIndexValidityMatchesBroadAndIndexOnlyLists(t *testing.T) {
 	const owner = "APP"
-	columns := []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}
-	indexRow := []driver.Value{"IX_BROKEN", "INDEX", nil, owner, "T", "INVALID"}
+	columns := []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}
+	indexRow := []driver.Value{"IX_BROKEN", "INDEX", nil, owner, "T", "INVALID", "2026-02-01 08:00:00", "2026-02-02 09:00:00"}
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
 		{queryContains: "FROM ALL_TABLES", columns: columns, args: []driver.Value{owner, owner, owner, owner}, rows: [][]driver.Value{indexRow}},
@@ -2642,7 +2655,8 @@ func TestListTablesQueryKeepsThreeColumnShape(t *testing.T) {
 		"requested": oracleListTablesQuery("APP", metadataListConstraints{ObjectTypes: []string{"TABLE", "VIEW", "MATERIALIZED_VIEW"}}),
 	}
 	for name, query := range queries {
-		if strings.Contains(strings.ToUpper(query.SQL), "OBJECT_STATUS") {
+		upper := strings.ToUpper(query.SQL)
+		if strings.Contains(upper, "OBJECT_STATUS") || strings.Contains(upper, "CREATED_AT") || strings.Contains(upper, "UPDATED_AT") {
 			t.Fatalf("%s table listing must stay three columns: %s", name, query.SQL)
 		}
 	}
@@ -2679,7 +2693,7 @@ func TestTableIndexDDLExclusionBindsConstraintIndexOwner(t *testing.T) {
 func TestSchemaIndexObjectsPreserveBothOwnersThroughRPC(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"APP"}}},
-		{queryContains: "USER_INDEXES", args: []driver.Value{"INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) ", nil}}},
+		{queryContains: "USER_INDEXES", args: []driver.Value{"INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) ", nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2720,7 +2734,7 @@ func TestExactSchemaIndexAllDictionaryPagePreservesMissingParent(t *testing.T) {
 	owner := " Index Owner "
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"Other Owner"}}},
-		{queryContains: "ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil, nil}}},
+		{queryContains: "ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil, nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2960,8 +2974,8 @@ func TestListObjectsQuerySupportsSynonymOnlyFiltering(t *testing.T) {
 func TestListObjectsPagesSameNameTypeAndBodyUnderExactQuotedOwner(t *testing.T) {
 	const owner = " Mixed Owner "
 	steps := []oracleViewSourceQueryStep{
-		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(1), int64(0)}, rows: [][]driver.Value{{"Mixed Type", "TYPE", nil, nil, nil, "VALID"}}},
-		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(2), int64(1)}, rows: [][]driver.Value{{"Mixed Type", "TYPE_BODY", nil, nil, nil, "INVALID"}}},
+		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(1), int64(0)}, rows: [][]driver.Value{{"Mixed Type", "TYPE", nil, nil, nil, "VALID", "2026-03-01 10:00:00", "2026-03-02 11:00:00"}}},
+		{queryContains: "END, OBJECT_NAME, OBJECT_TYPE", columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, args: []driver.Value{owner, "%T%Y%P%E%", "TYPE", "TYPE_BODY", int64(2), int64(1)}, rows: [][]driver.Value{{"Mixed Type", "TYPE_BODY", nil, nil, nil, "INVALID", "2026-03-01 10:00:00", "2026-03-03 12:00:00"}}},
 	}
 	db, scripted := openOracleViewSourceTestDB(t, steps)
 	s := newServer()
@@ -4105,6 +4119,68 @@ func TestGetObjectSourceReturnsEmptyWhenAggregatedSourceIsNull(t *testing.T) {
 	}
 }
 
+func TestGetObjectSourceFallsBackWhenOracleAggregationDropsWhitespace(t *testing.T) {
+	// XMLAGG discards text nodes that are only whitespace, so a blank line inside a
+	// large body disappears from the aggregate without any SQL error. The dictionary's
+	// SUM(LENGTH4(TEXT)) still counts it, and that difference must send the read back
+	// through the row-by-row path instead of returning a shortened definition.
+	const firstLine = "PROCEDURE DBX_SOURCE_BLANK AS\n"
+	const blankLine = "\n"
+	const lastLine = "BEGIN NULL; END;"
+	const full = firstLine + blankLine + lastLine
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{firstLine + lastLine, int64(utf8.RuneCountInString(full))}},
+		},
+		{
+			queryContains: "SELECT TEXT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE"},
+			rows:          [][]driver.Value{{firstLine}, {blankLine}, {lastLine}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_BLANK", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != full {
+		t.Fatalf("blank line was not restored: %q", result["source"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceKeepsAggregateWhenCharacterCountsAgree(t *testing.T) {
+	const source = "PROCEDURE DBX_SOURCE_EXACT AS\nBEGIN NULL; END;"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "DBMS_XMLGEN.CONVERT",
+			args:          []driver.Value{"DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE"},
+			columns:       []string{"SOURCE", "SOURCE_CHARS"},
+			rows:          [][]driver.Value{{source, int64(utf8.RuneCountInString(source))}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("DBX_TEST", "DBX_SOURCE_EXACT", "PROCEDURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["source"] != source {
+		t.Fatalf("unexpected aggregated source: %#v", result)
+	}
+	if scripted.next != 1 {
+		t.Fatalf("matching counts must not trigger the row fallback; got %d queries", scripted.next)
+	}
+}
+
 func TestGetObjectSourceFallsBackWhenOracleAggregationFails(t *testing.T) {
 	const firstLine = "PROCEDURE DBX_SOURCE_FALLBACK AS\n"
 	const secondLine = "BEGIN NULL; END;"
@@ -4312,9 +4388,30 @@ func (c *oracleViewSourceConn) QueryContext(
 	if len(columns) == 0 {
 		columns = []string{"SOURCE"}
 	}
+	rows := step.rows
+	if strings.Contains(query, "DBMS_XMLGEN.CONVERT") && len(columns) == 1 {
+		// The aggregate reader also asks for the dictionary's own character count so
+		// it can detect XML whitespace loss. Scripted sources are trusted by default;
+		// a step that wants the mismatch path declares SOURCE_CHARS itself.
+		columns = []string{"SOURCE", "SOURCE_CHARS"}
+		rows = make([][]driver.Value, len(step.rows))
+		for index, row := range step.rows {
+			expanded := append([]driver.Value{}, row...)
+			if len(expanded) == 0 {
+				rows[index] = expanded
+				continue
+			}
+			if text, ok := expanded[0].(string); ok {
+				expanded = append(expanded, int64(utf8.RuneCountInString(text)))
+			} else {
+				expanded = append(expanded, nil)
+			}
+			rows[index] = expanded
+		}
+	}
 	return &oracleViewSourceRows{
 		columns:          columns,
-		values:           step.rows,
+		values:           rows,
 		nextErr:          step.nextErr,
 		nextPanicText:    step.nextPanicText,
 		columnsPanicText: step.columnsPanicText,
@@ -5808,6 +5905,162 @@ func TestOraclePlanTableNamePrefersSessionUserTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := oraclePlanTableName(tc.sessionOwner, tc.sessionName, tc.publicOwner, tc.publicName); got != tc.want {
 				t.Fatalf("oraclePlanTableName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEffectiveConnectTimeout(t *testing.T) {
+	cases := []struct {
+		name     string
+		secs     int
+		fallback time.Duration
+		want     time.Duration
+	}{
+		{name: "missing config keeps the caller default", secs: 0, fallback: 15 * time.Second, want: 15 * time.Second},
+		{name: "negative config keeps the caller default", secs: -1, fallback: 5 * time.Second, want: 5 * time.Second},
+		{name: "configured value beats the legacy default", secs: 60, fallback: 5 * time.Second, want: 60 * time.Second},
+		{name: "configured value is clamped to the shared maximum", secs: 500, fallback: 15 * time.Second, want: 300 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			params := connectParams{ConnectTimeoutSecs: tc.secs}
+			if got := params.effectiveConnectTimeout(tc.fallback); got != tc.want {
+				t.Fatalf("effectiveConnectTimeout() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecodeParamsKeepsConfiguredConnectTimeout(t *testing.T) {
+	var params connectParams
+	if err := decodeParams(map[string]json.RawMessage{
+		"connect_timeout_secs": json.RawMessage(`45`),
+	}, &params); err != nil {
+		t.Fatalf("decodeParams() error: %v", err)
+	}
+	if got := params.effectiveConnectTimeout(defaultOracleConnectTimeout); got != 45*time.Second {
+		t.Fatalf("config timeout = %v, want 45s", got)
+	}
+}
+
+// A listener that accepts but never speaks the Oracle protocol keeps the
+// handshake blocked, so the only way test_connection can finish in ~1s is the
+// configured budget overriding the legacy 5s default.
+func TestTestConnectionHonorsConfiguredTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	params := map[string]json.RawMessage{
+		"host":                 json.RawMessage(`"127.0.0.1"`),
+		"port":                 json.RawMessage(strconv.Itoa(port)),
+		"database":             json.RawMessage(`"ORCLPDB1"`),
+		"username":             json.RawMessage(`"u"`),
+		"password":             json.RawMessage(`"p"`),
+		"connect_timeout_secs": json.RawMessage(`1`),
+	}
+	started := time.Now()
+	if _, _, err := newServer().dispatch("test_connection", params); err == nil {
+		t.Fatal("test_connection against a silent listener must fail")
+	}
+	elapsed := time.Since(started)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("test_connection returned after %v, want it to wait for the configured 1s budget", elapsed)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("test_connection waited %v, want about the configured 1s budget", elapsed)
+	}
+}
+
+// connect is the entry the desktop app uses and has its own 15s legacy
+// default, so the same silent listener has to prove that path honors the
+// configured budget too.
+func TestConnectHonorsConfiguredTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	params := map[string]json.RawMessage{
+		"host":                 json.RawMessage(`"127.0.0.1"`),
+		"port":                 json.RawMessage(strconv.Itoa(port)),
+		"database":             json.RawMessage(`"ORCLPDB1"`),
+		"username":             json.RawMessage(`"u"`),
+		"password":             json.RawMessage(`"p"`),
+		"connect_timeout_secs": json.RawMessage(`1`),
+	}
+	started := time.Now()
+	if _, _, err := newServer().dispatch("connect", params); err == nil {
+		t.Fatal("connect against a silent listener must fail")
+	}
+	elapsed := time.Since(started)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("connect returned after %v, want it to wait for the configured 1s budget", elapsed)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("connect waited %v, want about the configured 1s budget", elapsed)
+	}
+}
+
+func TestBuildDSNCarriesConfiguredConnectTimeout(t *testing.T) {
+	dsn := buildDSN(connectParams{
+		Host:               "db.example.com",
+		Port:               1521,
+		Database:           "XE",
+		Username:           "scott",
+		Password:           "tiger",
+		ConnectTimeoutSecs: 120,
+	})
+	config, err := configurations.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("go-ora rejected the generated DSN: %v (dsn: %s)", err, dsn)
+	}
+	if config.SessionInfo.ConnectTimeout != 120*time.Second {
+		t.Fatalf("thin driver connect timeout = %v, want 120s; dsn: %s", config.SessionInfo.ConnectTimeout, dsn)
+	}
+}
+
+func TestBuildDSNPreservesUserConnectTimeout(t *testing.T) {
+	cases := map[string]connectParams{
+		"url params": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECTION+TIMEOUT=5",
+			ConnectTimeoutSecs: 120,
+		},
+		"connect timeout alias": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECT_TIMEOUT=6",
+			ConnectTimeoutSecs: 120,
+		},
+		"underscore alias is promoted": {
+			Host: "h", Port: 1521, Database: "XE", Username: "u", Password: "p",
+			URLParams:          "CONNECTION_TIMEOUT=7",
+			ConnectTimeoutSecs: 120,
+		},
+		"oracle url": {
+			ConnectionString:   "oracle://scott:tiger@db.example.com:1521/ORCLPDB1?CONNECTION+TIMEOUT=5",
+			ConnectTimeoutSecs: 120,
+		},
+	}
+	want := map[string]time.Duration{
+		"url params":                   5 * time.Second,
+		"connect timeout alias":        6 * time.Second,
+		"underscore alias is promoted": 7 * time.Second,
+		"oracle url":                   5 * time.Second,
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			dsn := buildDSN(params)
+			config, err := configurations.ParseConfig(dsn)
+			if err != nil {
+				t.Fatalf("go-ora rejected the generated DSN: %v (dsn: %s)", err, dsn)
+			}
+			if config.SessionInfo.ConnectTimeout != want[name] {
+				t.Fatalf("user connect timeout = %v, want %v preserved; dsn: %s", config.SessionInfo.ConnectTimeout, want[name], dsn)
 			}
 		})
 	}

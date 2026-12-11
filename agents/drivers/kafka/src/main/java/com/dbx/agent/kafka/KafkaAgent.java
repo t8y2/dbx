@@ -44,6 +44,8 @@ public final class KafkaAgent {
     private static final PrintStream JSON_RPC_OUT = System.out;
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static final int DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+    // Kafka 3.9 calls Thread.join(timeout) in AdminClient.close. Zero waits indefinitely.
+    private static final Duration PROBE_CLOSE_TIMEOUT = Duration.ofMillis(100);
     private static final int MAX_GROUP_QUERY_ADMINS = 12;
     private static final int GROUPS_PER_QUERY_ADMIN = 16;
     private static final int MAX_PEEK_MESSAGE_COUNT = 100;
@@ -69,13 +71,14 @@ public final class KafkaAgent {
 
     private static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
         "mq_connect", "mq_test_connection", "mq_topics", "mq_consumer_groups",
-        "mq_messages", "mq_acl", "mq_config", "mq_monitoring"
+        "mq_messages", "mq_acl", "mq_config", "mq_monitoring", "kafka_bootstrap_broker_routing"
     ));
 
     private static AdminClient adminClient;
     private static final List<AdminClient> groupQueryAdmins = new ArrayList<>();
     private static KafkaProducer<String, byte[]> producer;
     private static JsonObject activeConnection;
+    private static KafkaBrokerRouting activeBrokerRouting;
     private static volatile boolean shutdownRequested;
 
     private KafkaAgent() {}
@@ -160,7 +163,8 @@ public final class KafkaAgent {
                 yield Collections.singletonMap("ok", true);
             }
             // Topic management
-            case "mq_list_topics" -> listTopics(params);
+            case "mq_list_topics" -> listTopics(requireAdmin(), requestTimeout(params));
+            case "mq_get_topic_message_counts" -> getTopicMessageCounts(params);
             case "mq_create_topic" -> createTopic(params);
             case "mq_delete_topic" -> deleteTopic(params);
             case "mq_update_partitions" -> updatePartitions(params);
@@ -199,6 +203,7 @@ public final class KafkaAgent {
 
     private static Object connect(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
+        KafkaBrokerRouting routing = brokerRouting(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
@@ -206,20 +211,22 @@ public final class KafkaAgent {
         AdminClient nextAdmin = null;
         KafkaProducer<String, byte[]> nextProducer = null;
         try {
-            nextAdmin = buildAdminClient(conn);
-            // Verify connectivity
-            nextAdmin.describeCluster().clusterId().get(
-                intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS), TimeUnit.MILLISECONDS);
-            nextProducer = buildProducer(conn);
+            nextAdmin = routing.createClient(() -> buildAdminClient(conn));
+            int timeout = intOrDefault(conn, "connect_timeout_ms",
+                intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS));
+            probeCluster(nextAdmin, routing, timeout);
+            routing.stopRecording();
+            nextProducer = routing.createClient(() -> buildProducer(conn));
             closeClients();
             applyKerberosSystemProperties(conn);
             adminClient = nextAdmin;
             producer = nextProducer;
             activeConnection = conn.deepCopy();
+            activeBrokerRouting = routing;
             return Collections.singletonMap("ok", true);
         } catch (Exception e) {
             if (nextAdmin != null) {
-                nextAdmin.close(Duration.ofSeconds(5));
+                nextAdmin.close(PROBE_CLOSE_TIMEOUT);
             }
             if (nextProducer != null) {
                 nextProducer.close(Duration.ofSeconds(5));
@@ -232,18 +239,20 @@ public final class KafkaAgent {
 
     private static Object testConnection(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
+        KafkaBrokerRouting routing = brokerRouting(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
         Map<String, String> previousKerberosSystemProperties = applyKerberosSystemProperties(conn);
         AdminClient probe = null;
         try {
-            probe = buildAdminClient(conn);
+            probe = routing.createClient(() -> buildAdminClient(conn));
             int timeout = intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS);
-            DescribeClusterResult cluster = probe.describeCluster();
-            String clusterId = cluster.clusterId().get(timeout, TimeUnit.MILLISECONDS);
-            Node controller = cluster.controller().get(timeout, TimeUnit.MILLISECONDS);
-            Collection<Node> brokers = cluster.nodes().get(timeout, TimeUnit.MILLISECONDS);
+            DescribeClusterResult cluster = probeCluster(probe, routing,
+                Math.min(timeout, intOrDefault(conn, "connect_timeout_ms", timeout)));
+            String clusterId = cluster.clusterId().get();
+            Node controller = cluster.controller().get();
+            Collection<Node> brokers = cluster.nodes().get();
 
             // Probe ACL support: try a describe operation and catch security errors.
             boolean aclEnabled = true;
@@ -272,10 +281,39 @@ public final class KafkaAgent {
             return result;
         } finally {
             if (probe != null) {
-                probe.close(Duration.ofSeconds(5));
+                probe.close(PROBE_CLOSE_TIMEOUT);
             }
             restoreKerberosSystemProperties(previousKerberosSystemProperties);
             DbxInetAddressResolverProvider.setAvoidReverseDns(previousReverseDnsMode);
+        }
+    }
+
+    private static KafkaBrokerRouting brokerRouting(JsonObject conn) {
+        if (!boolOrDefault(conn, "use_bootstrap_for_brokers", false)) {
+            return new KafkaBrokerRouting(null, true);
+        }
+        JsonObject properties = connectionProperties(conn);
+        String controllers = stringProperty(properties, "bootstrap.controllers");
+        if (controllers != null && !controllers.isBlank()) {
+            throw new IllegalArgumentException("Using the bootstrap address for broker connections is incompatible with bootstrap.controllers");
+        }
+        String configured = stringProperty(properties, AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG);
+        return new KafkaBrokerRouting(configured == null ? bootstrapServers(conn) : configured, true);
+    }
+
+    private static DescribeClusterResult probeCluster(AdminClient client, KafkaBrokerRouting routing, int timeoutMs)
+            throws Exception {
+        DescribeClusterResult cluster = client.describeCluster(new DescribeClusterOptions().timeoutMs(timeoutMs));
+        try {
+            routing.validateBrokerCount(cluster.nodes().get(timeoutMs, TimeUnit.MILLISECONDS).size());
+            return cluster;
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new TimeoutException(routing.timeoutMessage(timeoutMs), e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                throw new TimeoutException(routing.timeoutMessage(timeoutMs), e);
+            }
+            throw e;
         }
     }
 
@@ -305,6 +343,7 @@ public final class KafkaAgent {
             producer = null;
         }
         activeConnection = null;
+        activeBrokerRouting = null;
         restoreKerberosSystemProperties(BASELINE_KERBEROS_SYSTEM_PROPERTIES);
     }
 
@@ -706,18 +745,20 @@ public final class KafkaAgent {
     // Topic management
     // -----------------------------------------------------------------------
 
-    private static Object listTopics(JsonObject params) throws Exception {
-        AdminClient admin = requireAdmin();
-        int timeout = requestTimeout(params);
+    static Object listTopics(Admin admin, int timeout) throws Exception {
+        long deadline = System.currentTimeMillis() + timeout;
         Collection<TopicListing> listings = admin.listTopics(new ListTopicsOptions().timeoutMs(timeout))
             .listings().get(timeout, TimeUnit.MILLISECONDS);
         return topicListResult(
             listings,
-            names -> admin.describeTopics(names).allTopicNames().get(timeout, TimeUnit.MILLISECONDS)
+            names -> admin.describeTopics(names).allTopicNames().get(remainingMillis(deadline), TimeUnit.MILLISECONDS)
         );
     }
 
-    static Object topicListResult(Collection<TopicListing> listings, TopicDescriptionLoader descriptionLoader) throws Exception {
+    static Object topicListResult(
+        Collection<TopicListing> listings,
+        TopicDescriptionLoader descriptionLoader
+    ) throws Exception {
         if (listings.isEmpty()) {
             return Collections.singletonMap("topics", Collections.emptyList());
         }
@@ -759,6 +800,92 @@ public final class KafkaAgent {
     @FunctionalInterface
     interface TopicDescriptionLoader {
         Map<String, TopicDescription> load(Set<String> names) throws Exception;
+    }
+
+    private static Map<String, Long> getTopicMessageCounts(JsonObject params) throws Exception {
+        Set<String> names = new LinkedHashSet<>();
+        for (JsonElement name : params.getAsJsonArray("topicNames")) {
+            names.add(name.getAsString());
+        }
+        if (names.isEmpty() || names.size() > 100) {
+            throw new IllegalArgumentException("Expected 1 to 100 Kafka topic names");
+        }
+        return getTopicMessageCounts(requireAdmin(), names, Math.min(requestTimeout(params), 2_000));
+    }
+
+    static Map<String, Long> getTopicMessageCounts(Admin admin, Set<String> names, int timeoutMs)
+        throws InterruptedException {
+        long start = System.currentTimeMillis();
+        long deadline = start + timeoutMs;
+        // Keep part of the request budget for offsets even if a topic description never arrives.
+        long descriptionDeadline = start + Math.max(1, timeoutMs / 2);
+        var futures = admin.describeTopics(names, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(descriptionDeadline)))
+            .topicNameValues();
+        List<TopicDescription> descriptions = new ArrayList<>();
+        for (var future : futures.values()) {
+            try {
+                descriptions.add(future.get(Math.max(0, descriptionDeadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS));
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                // Other topics can still have usable metadata.
+            }
+        }
+        return loadTopicMessageCounts(admin, descriptions, deadline);
+    }
+
+    static Map<String, Long> loadTopicMessageCounts(
+        Admin admin,
+        Collection<TopicDescription> descriptions,
+        long deadline
+    ) throws InterruptedException {
+        Map<TopicPartition, OffsetSpec> earliestSpecs = new LinkedHashMap<>();
+        Map<TopicPartition, OffsetSpec> latestSpecs = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                earliestSpecs.put(key, OffsetSpec.earliest());
+                latestSpecs.put(key, OffsetSpec.latest());
+            }
+        }
+        if (earliestSpecs.isEmpty() || System.currentTimeMillis() >= deadline) return Collections.emptyMap();
+
+        ListOffsetsResult earliest;
+        ListOffsetsResult latest;
+        try {
+            earliest = admin.listOffsets(earliestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+            latest = admin.listOffsets(latestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+        } catch (RuntimeException error) {
+            logger().debug("Topic message estimates unavailable: {}", normalizeErrorMessage(error));
+            return Collections.emptyMap();
+        }
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            if (description.partitions().isEmpty()) continue;
+            long count = 0;
+            boolean complete = true;
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                Long begin = readTopicOffset(earliest, key, deadline);
+                Long end = readTopicOffset(latest, key, deadline);
+                if (begin == null || end == null || begin < 0 || end < begin || end - begin > Long.MAX_VALUE - count) {
+                    complete = false;
+                    break;
+                }
+                count += end - begin;
+            }
+            if (complete) counts.put(description.name(), count);
+        }
+        return counts;
+    }
+
+    private static Long readTopicOffset(ListOffsetsResult result, TopicPartition partition, long deadline)
+        throws InterruptedException {
+        try {
+            return result.partitionResult(partition)
+                .get(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS).offset();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            return null;
+        }
     }
 
     private static Object createTopic(JsonObject params) throws Exception {
@@ -871,7 +998,7 @@ public final class KafkaAgent {
     private static Object legacyTopicStats(String name, int timeout) {
         Properties props = topicStatsConsumerProperties(activeConnection);
         Duration requestTimeout = Duration.ofMillis(timeout);
-        try (KafkaConsumer<String, byte[]> consumer = new KafkaConsumer<>(props)) {
+        try (KafkaConsumer<String, byte[]> consumer = activeBrokerRouting.createClient(() -> new KafkaConsumer<>(props))) {
             Map<String, List<PartitionInfo>> topics = consumer.listTopics(requestTimeout);
             requireExistingTopic(topics.keySet(), name);
             List<PartitionInfo> partitions = topics.get(name);
@@ -1104,7 +1231,7 @@ public final class KafkaAgent {
     private static List<Admin> consumerGroupAdmins(int groupCount) {
         int count = Math.min(MAX_GROUP_QUERY_ADMINS, (groupCount + GROUPS_PER_QUERY_ADMIN - 1) / GROUPS_PER_QUERY_ADMIN);
         while (groupQueryAdmins.size() < count - 1) {
-            groupQueryAdmins.add(buildAdminClient(activeConnection));
+            groupQueryAdmins.add(activeBrokerRouting.createClient(() -> buildAdminClient(activeConnection)));
         }
         List<Admin> admins = new ArrayList<>();
         admins.add(adminClient);
@@ -1363,6 +1490,7 @@ public final class KafkaAgent {
 
         Map<TopicPartition, Long> endOffsets = new HashMap<>();
         Map<TopicPartition, String> endOffsetErrors = new HashMap<>();
+        Map<String, KafkaFuture<TopicDescription>> topicDescriptions = startSnapshotTopicDescriptions(admin, allPartitions, deadline);
         if (!allPartitions.isEmpty()) {
             Map<TopicPartition, OffsetSpec> endOffsetSpecs = new LinkedHashMap<>();
             for (TopicPartition topicPartition : allPartitions) {
@@ -1391,6 +1519,7 @@ public final class KafkaAgent {
             }
         }
 
+        Map<TopicPartition, String> leaderHosts = snapshotLeaderHosts(topicDescriptions, allPartitions, deadline);
         List<Map<String, Object>> groups = new ArrayList<>();
         for (ConsumerGroupListing listing : sortedListings) {
             String groupId = listing.groupId();
@@ -1418,11 +1547,55 @@ public final class KafkaAgent {
                 committedOffsets.getOrDefault(groupId, Collections.emptyMap()),
                 committedOffsetsAvailable.getOrDefault(groupId, false),
                 endOffsets,
+                leaderHosts,
                 errors.getOrDefault(groupId, new LinkedHashSet<>())
             ));
         }
 
         return Collections.singletonMap("groups", groups);
+    }
+
+    private static Map<String, KafkaFuture<TopicDescription>> startSnapshotTopicDescriptions(
+        Admin admin, Set<TopicPartition> partitions, long deadline
+    ) {
+        if (partitions.isEmpty() || deadline <= System.currentTimeMillis()) {
+            return Map.of();
+        }
+        Set<String> topics = partitions.stream().map(TopicPartition::topic).collect(Collectors.toSet());
+        try {
+            return admin.describeTopics(topics, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(deadline)))
+                .topicNameValues();
+        } catch (RuntimeException error) {
+            logger().debug("Partition leaders unavailable: {}", normalizeErrorMessage(error));
+            return Map.of();
+        }
+    }
+
+    static Map<TopicPartition, String> snapshotLeaderHosts(
+        Map<String, KafkaFuture<TopicDescription>> descriptions, Set<TopicPartition> partitions, long deadline
+    ) {
+        Map<TopicPartition, String> hosts = new HashMap<>();
+        for (var entry : descriptions.entrySet()) {
+            KafkaFuture<TopicDescription> future = entry.getValue();
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0 && !future.isDone()) continue;
+            try {
+                for (TopicPartitionInfo info : future.get(Math.max(0L, remaining), TimeUnit.MILLISECONDS).partitions()) {
+                    TopicPartition partition = new TopicPartition(entry.getKey(), info.partition());
+                    Node leader = info.leader();
+                    if (partitions.contains(partition) && leader != null && !leader.isEmpty()) {
+                        hosts.put(partition, leader.host());
+                    }
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception error) {
+                // A denied or unavailable topic must not discard lag or another topic's leader.
+                logger().debug("Partition leaders unavailable for {}: {}", entry.getKey(), normalizeErrorMessage(error));
+            }
+        }
+        return hosts;
     }
 
     private static LinkedHashSet<String> snapshotErrors(
@@ -1441,6 +1614,7 @@ public final class KafkaAgent {
         Map<TopicPartition, OffsetAndMetadata> committedOffsets,
         boolean committedOffsetsAvailable,
         Map<TopicPartition, Long> endOffsets,
+        Map<TopicPartition, String> leaderHosts,
         Collection<String> errors
     ) {
         Set<TopicPartition> topicPartitions = new LinkedHashSet<>(assignedPartitions);
@@ -1471,6 +1645,7 @@ public final class KafkaAgent {
             Map<String, Object> partition = new LinkedHashMap<>();
             partition.put("topic", topicPartition.topic());
             partition.put("partition", topicPartition.partition());
+            partition.put("leaderHost", leaderHosts.get(topicPartition));
             partition.put("currentOffset", currentOffset);
             partition.put("endOffset", endOffset);
             partition.put("lag", lag);
@@ -1743,7 +1918,7 @@ public final class KafkaAgent {
         Properties props = peekConsumerProperties(conn, count);
         Duration requestTimeout = Duration.ofMillis(peekRequestTimeoutMs(conn, props));
 
-        try (KafkaConsumer<String, byte[]> consumer = new KafkaConsumer<>(props)) {
+        try (KafkaConsumer<String, byte[]> consumer = activeBrokerRouting.createClient(() -> new KafkaConsumer<>(props))) {
             List<TopicPartition> candidatePartitions = resolvePeekPartitions(
                 consumer, topic, partition, requestTimeout
             );

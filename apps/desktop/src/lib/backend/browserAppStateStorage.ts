@@ -32,17 +32,39 @@ function openDb(): Promise<IDBDatabase | null> {
   const idb = indexedDb();
   if (!idb) return Promise.resolve(null);
 
-  dbPromise = new Promise((resolve) => {
-    const request = idb.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => resolve(null);
-    request.onblocked = () => resolve(null);
+  const opening = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const request = idb.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        if (dbPromise !== opening) {
+          db.close();
+          return;
+        }
+        db.onversionchange = () => {
+          db.close();
+          if (dbPromise === opening) dbPromise = undefined;
+        };
+        db.onclose = () => {
+          if (dbPromise === opening) dbPromise = undefined;
+        };
+        resolve(db);
+      };
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
   });
-  return dbPromise;
+  dbPromise = opening;
+  void opening.then((db) => {
+    if (!db && dbPromise === opening) dbPromise = undefined;
+  });
+  return opening;
 }
 
 function fallbackKey(key: string) {
@@ -153,6 +175,78 @@ export async function saveBrowserAppState(key: string, value: unknown): Promise<
   }
   if (safeLocalStorageSet(fallbackKey(key), JSON.stringify(stored))) return;
   throw new Error(`Failed to persist browser app state: ${key}`);
+}
+
+type ReconcileBrowserState = (stored: unknown, legacyFallback: unknown, pending: unknown[]) => unknown;
+
+function pendingUpdatesKey(key: string): string {
+  return `dbx-app-state-updates:${key}`;
+}
+
+function readPendingUpdates(key: string): Map<string, unknown> {
+  const value = readLocalState(pendingUpdatesKey(key));
+  if (!Array.isArray(value)) return new Map();
+  return new Map(value.filter((entry) => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string"));
+}
+
+async function withBrowserStateLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) return navigator.locks.request(fallbackKey(key), operation);
+  return operation();
+}
+
+export async function loadUpdatedBrowserAppState(key: string, reconcile: ReconcileBrowserState): Promise<unknown | null> {
+  return withBrowserStateLock(key, async () => {
+    const stored = await withStore("readonly", (store) => store.get(key));
+    return reconcile(stored, readLocalState(fallbackKey(key)), [...readPendingUpdates(key).values()]);
+  });
+}
+
+export async function updateBrowserAppState(key: string, updateKey: string, update: unknown, reconcile: ReconcileBrowserState): Promise<void> {
+  await withBrowserStateLock(key, async () => {
+    const legacy = readLocalState(fallbackKey(key));
+    const pending = readPendingUpdates(key);
+    pending.delete(updateKey);
+    pending.set(updateKey, update);
+    const updates = [...pending.values()];
+    let updateFailure: { error: unknown } | undefined;
+    try {
+      const db = await openDb();
+      if (db) {
+        const transaction = db.transaction(STORE_NAME, "readwrite");
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.get(key);
+        const complete = transactionToPromise(transaction);
+        request.onsuccess = () => {
+          let value: unknown;
+          try {
+            value = toStorableValue(reconcile(request.result ?? null, legacy, updates));
+          } catch (error) {
+            updateFailure = { error };
+            transaction.abort();
+            return;
+          }
+          try {
+            store.put(value, key);
+          } catch {
+            transaction.abort();
+          }
+        };
+        await complete;
+        safeLocalStorageRemove(fallbackKey(key));
+        safeLocalStorageRemove(pendingUpdatesKey(key));
+        return;
+      }
+    } catch (error) {
+      if (updateFailure) throw updateFailure.error;
+      console.warn("[DBX][browserAppStateStorage] IndexedDB operation failed; falling back to localStorage", error);
+    }
+
+    // Without IndexedDB we may only see this file. Keep its operation, not a
+    // partial snapshot that would replace all documents after recovery.
+    if (!safeLocalStorageSet(pendingUpdatesKey(key), JSON.stringify([...pending]))) {
+      throw new Error(`Failed to persist browser app state: ${key}`);
+    }
+  });
 }
 
 /** Retain the newest document snapshot across competing browser windows. */

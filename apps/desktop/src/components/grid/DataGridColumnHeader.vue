@@ -51,6 +51,8 @@ const props = defineProps<{
   /** 该列存在生效中的结构化筛选规则（#14969）。 */
   filterActive?: boolean;
   filterLabel?: string;
+  /** Resolved CSS background for a structural column color (primary key / NOT NULL); painted as an overlay under the content. */
+  columnColor?: string;
 }>();
 
 function columnIndexText(kind: ColumnIndexKind): string {
@@ -84,20 +86,15 @@ const emit = defineEmits<{
     @click="emit('click', $event)"
     @contextmenu="emit('contextmenu', $event)"
   >
-    <span class="flex min-w-0 items-center gap-1 overflow-hidden">
+    <!-- Column color tint: selection and search marks keep their own backgrounds, so the tint steps aside for them. -->
+    <!-- The tint is a positioned overlay that paints above unpositioned blocks, so every content row after it must stay `relative`. -->
+    <span v-if="columnColor && !selected && !searchMatch" data-column-color-tint aria-hidden="true" class="pointer-events-none absolute inset-0" :style="{ backgroundColor: columnColor }" />
+    <span class="relative flex min-w-0 items-center gap-1 overflow-hidden">
       <!-- 索引标识：显示在列名左侧 -->
       <KeyRound v-if="columnIndexKind === 'primary'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <Hash v-else-if="columnIndexKind && columnIndexKind !== 'none'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <LightTooltip :text="name" side="bottom" :side-offset="4" :disabled="tooltipDisabled" surface="popover" content-class="border border-border shadow-md">
-        <span data-column-tooltip-trigger class="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <span class="flex min-w-0 items-center gap-1 leading-4">
-            <span class="min-w-0 truncate">{{ name }}</span>
-          </span>
-          <span v-if="showTypeLine" data-grid-header-type-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
-          <span v-if="showCommentLine" data-grid-header-comment-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
-            columnComment
-          }}</span>
-        </span>
+        <span data-column-tooltip-trigger class="min-w-0 flex-1 truncate leading-4">{{ name }}</span>
         <template #content>
           <div class="dbx-column-info-tooltip grid min-w-56 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 px-3 py-2">
             <span class="text-muted-foreground">{{ columnNameLabel }}</span>
@@ -148,6 +145,11 @@ const emit = defineEmits<{
       </span>
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
+
+    <span v-if="showTypeLine" data-grid-header-type-line class="relative block h-3 truncate text-[10px] font-normal leading-3" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
+    <span v-if="showCommentLine" data-grid-header-comment-line class="relative block h-3 truncate text-[10px] font-normal leading-3 text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
+      columnComment
+    }}</span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
   </div>
 </template>

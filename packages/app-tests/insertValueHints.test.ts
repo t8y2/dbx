@@ -534,6 +534,29 @@ test("expandToSqlStatementWindow treats '#' as a dialect-sensitive operator/comm
   assert.equal(defaultWindow.from, 0, "omitting dialectId must keep the prior default (mysql-like) behavior");
 });
 
+test("expandToSqlStatementWindow keeps default MySQL/Doris '#' comments unless MyBatis placeholders are opted in", () => {
+  const sql = "SELECT * FROM users WHERE id = #{id};\nsel";
+  const cursor = sql.length;
+  for (const dialectId of ["mysql", "doris"]) {
+    const defaultWindow = expandToSqlStatementWindow(sql, cursor, cursor, dialectId);
+    assert.equal(defaultWindow.from, 0, "omitting allowMyBatisPlaceholders must keep default '#' line comments");
+    const enabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, true);
+    assert.equal(sql.slice(enabled.from, enabled.to), "sel");
+    const disabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, false);
+    assert.equal(disabled.from, 0, "disabling MyBatis syntax must treat #{id}; as a hash comment and bypass the enabled memo entry");
+    const boundedDefault = expandToBoundedSqlStatementWindow(sql, cursor, cursor, dialectId);
+    assert.equal(boundedDefault.from, 0);
+    const boundedEnabled = expandToBoundedSqlStatementWindow(sql, cursor, cursor, dialectId, undefined, true);
+    assert.equal(sql.slice(boundedEnabled.from, boundedEnabled.to), "sel");
+  }
+  const tagCommentSql = "#{tag} SELECT * FROM users;\nsel";
+  assert.equal(expandToSqlStatementWindow(tagCommentSql, tagCommentSql.length, tagCommentSql.length, "mysql").from, 0);
+  const tagEnabled = expandToSqlStatementWindow(tagCommentSql, tagCommentSql.length, tagCommentSql.length, "mysql", true);
+  assert.equal(tagCommentSql.slice(tagEnabled.from, tagEnabled.to), "sel");
+  const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
+  assert.equal(expandToSqlStatementWindow(commentSql, commentSql.length, commentSql.length, "mysql", true).from, 0);
+});
+
 test("expandToSqlStatementWindow does not reallocate per '$' for many dollar-quote-marker lookalikes", () => {
   assertSublinearScaling(
     (count) => {

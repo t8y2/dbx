@@ -1,4 +1,5 @@
 import type { EditorState } from "@codemirror/state";
+import type { SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import type { DatabaseType } from "@/types/database";
 
 export interface SqlSemanticSpan {
@@ -183,4 +184,6 @@ export interface SqlSemanticBuildOptions {
    * the bounded heuristic scanner in insertValueHints.ts, which remains the fallback.
    */
   editorState?: EditorState;
+  /** Enabled client-side SQL parameter syntaxes; omitting keeps default dialect comment rules. */
+  parameterOptions?: SqlBracedParameterOptions;
 }

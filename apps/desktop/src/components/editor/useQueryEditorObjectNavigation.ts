@@ -143,7 +143,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
       try {
         // A click on the qualifier jumps to its declaration. A click on the
         // field continues through the existing CTE/column navigation.
-        const statement = resolveSqlStatementWindow(doc, pos, currentView.state, dialectId);
+        const completionOptions = completionMetadata.sqlCompletionDialectOptions?.();
+        const statement = resolveSqlStatementWindow(doc, pos, currentView.state, dialectId, completionOptions?.parameterOptions);
         if (statement.to - statement.from <= MAX_ALIAS_HIGHLIGHT_SQL_LENGTH) {
           const groups = sqlAliasHighlightGroups(doc.slice(statement.from, statement.to), { databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
           const offset = pos - statement.from;
@@ -399,7 +400,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         }
 
         // 2. Parse SQL at click position to get referenced tables
-        const context = getSqlCompletionContext(doc, pos);
+        const context = getSqlCompletionContext(doc, pos, completionMetadata.sqlCompletionDialectOptions?.());
         let referencedTables: Array<SqlCompletionReferencedTable & Pick<SqlCompletionTable, "type">> = context.referencedTables;
         // Enrich referenced tables with schema from cachedTables
         referencedTables = referencedTables.map((rt) => {

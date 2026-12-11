@@ -647,6 +647,7 @@ const completionMetadata = useQueryEditorCompletionMetadata({
   connectionStore,
   sqlBehaviorDialect,
   syntaxDialect: sqlSyntaxDialect,
+  parameterOptions: sqlStatementParameterOptions,
   remoteLatencyBudgetMs: COMPLETION_REMOTE_LATENCY_BUDGET_MS,
   maxCompletionTables: MAX_COMPLETION_TABLES,
   onDemandMinPrefix: PRESTO_ON_DEMAND_TABLE_COMPLETION_MIN_PREFIX,

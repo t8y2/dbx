@@ -11,6 +11,8 @@ import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion"
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { buildSqlLocalSchemaOverlay, MAX_LOCAL_SCHEMA_SQL_LENGTH, type SqlLocalSchemaOverlay } from "@/lib/sql/semantic/localSchema";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { hasExplicitMyBatisParameterSyntax } from "@/lib/sql/sqlBracedParameter";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 import type { SqlSemanticBuildOptions } from "./semantic/types";
 
@@ -22,6 +24,7 @@ export interface SqlCompletionAnalysisRequest {
   semanticCompletionEnabled: boolean;
   driverProfile?: string;
   syntaxDialect?: CodeMirrorSqlDialectName;
+  parameterOptions?: SqlParameterOptions;
 }
 
 export interface SqlCompletionAnalysisResult {
@@ -68,11 +71,17 @@ export class SqlCompletionAnalysisEngine {
       return undefined;
     }
     const dialectName = request.syntaxDialect ?? (request.dialect === "doris" ? "mysql" : request.dialect) ?? "mysql";
-    const dialectKey = `${request.databaseType ?? ""}:${dialectName}:${request.driverProfile ?? ""}`;
+    const enabledSyntaxesKey = request.parameterOptions?.enabledSyntaxes ? request.parameterOptions.enabledSyntaxes.join(",") : "";
+    const dialectKey = `${request.databaseType ?? ""}:${dialectName}:${request.driverProfile ?? ""}:${enabledSyntaxesKey}`;
     if (!this.state || this.dialectKey !== dialectKey) {
+      const dialectParameterOptions: SqlParameterOptions = {
+        ...request.parameterOptions,
+        databaseType: request.parameterOptions?.databaseType ?? request.databaseType,
+        enabledSyntaxes: request.parameterOptions?.enabledSyntaxes ?? [],
+      };
       this.state = EditorState.create({
         doc: request.sql,
-        extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, request.databaseType, request.driverProfile) })],
+        extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, request.databaseType, request.driverProfile, dialectParameterOptions) })],
       });
       this.document = request.sql;
       this.dialectKey = dialectKey;
@@ -94,13 +103,14 @@ export function analyzeSqlCompletion(request: SqlCompletionAnalysisRequest, edit
     dialect: request.dialect,
     driverProfile: request.driverProfile,
     editorState,
+    parameterOptions: request.parameterOptions,
   };
   const legacyContext = getSqlCompletionContext(request.sql, request.cursor, options);
   const completionContext = request.semanticCompletionEnabled ? sqlCompletionContextFromSemantic(buildSqlSemanticModel(request.sql, request.cursor, options), legacyContext) : legacyContext;
   const cteSource =
     request.sql.length > MAX_LOCAL_SCHEMA_SQL_LENGTH
       ? (() => {
-          const window = expandToBoundedSqlStatementWindow(request.sql, request.cursor, request.cursor, resolveSqlDialectId(options));
+          const window = expandToBoundedSqlStatementWindow(request.sql, request.cursor, request.cursor, resolveSqlDialectId(options), undefined, hasExplicitMyBatisParameterSyntax(request.parameterOptions));
           return request.sql.slice(window.from, window.to);
         })()
       : request.sql;

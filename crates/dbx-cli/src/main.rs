@@ -398,7 +398,7 @@ async fn run_query(backend: &dyn DbxBackend, flags: &Flags) -> Result<String, Cl
         truncate_query_result(&mut result, flags.max_rows);
         return format_query(connection_name, &result, flags.format);
     }
-    let risk = classify_sql_risk_for_database(&sql, connection.db_type)
+    let risk = classify_sql_risk_for_database(&sql, connection.effective_sql_database_type())
         .map_err(|message| CliError::new("SQL_BLOCKED", message))?;
     // The database execution scope applies to reads as well as writes, as in
     // the MCP server: a cross-database `SELECT` must not bypass

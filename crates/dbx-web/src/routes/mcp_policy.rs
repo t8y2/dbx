@@ -467,12 +467,13 @@ pub async fn ensure_sql(
     let config = load_connection(state, connection_id).await?;
     let database = dbx_core::mcp_policy::resolve_database(database, config.database.as_deref());
     ensure_database_in_scope(&policy, connection_id, &database)?;
-    if !allow_database_switch && dbx_core::sql_risk::mcp_sql_has_forbidden_database_switch(sql, config.db_type) {
+    let sql_db_type = config.effective_sql_database_type();
+    if !allow_database_switch && dbx_core::sql_risk::mcp_sql_has_forbidden_database_switch(sql, sql_db_type) {
         return Err(AppError::from(
             "SQL_BLOCKED: MCP does not allow USE or persistent database switching.".to_string(),
         ));
     }
-    let is_write = dbx_core::query_execution_sql::is_write_sql_for_database(sql, config.db_type);
+    let is_write = dbx_core::query_execution_sql::is_write_sql_for_database(sql, sql_db_type);
     ensure_sql_database_execution_scope(&policy, &config, &database, sql)?;
     let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or_default();
     let (read_only, allow_dangerous_sql) =
@@ -482,11 +483,11 @@ pub async fn ensure_sql(
             "MCP_READ_ONLY: MCP execution permission for database '{database}' is read-only. SQL write blocked."
         )));
     }
-    if !allow_dangerous_sql && dbx_core::sql_risk::is_dangerous_sql_for_database(sql, config.db_type) {
+    if !allow_dangerous_sql && dbx_core::sql_risk::is_dangerous_sql_for_database(sql, sql_db_type) {
         return Err(AppError::from("SQL_BLOCKED: High-risk SQL is disabled in DBX MCP settings.".to_string()));
     }
     if config.read_only {
-        dbx_core::query_execution_sql::check_read_only(sql, &config.name, config.db_type)
+        dbx_core::query_execution_sql::check_read_only(sql, &config.name, sql_db_type)
             .map_err(connection_read_only_error)?;
     }
     if is_write && dbx_core::production_safety::targets_production_database(&config, &database, sql) {

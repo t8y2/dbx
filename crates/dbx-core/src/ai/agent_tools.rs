@@ -1167,8 +1167,9 @@ async fn execute_execute_query_with_result(
     }
 
     // Classify SQL risk using the concrete database dialect.
-    let risk = crate::sql_risk::classify_sql_risk_for_database(sql, *db_type)?;
     let connection_config = state.configs.read().await.get(connection_id).cloned();
+    let sql_db_type = connection_config.as_ref().map(|config| config.effective_sql_database_type()).unwrap_or(*db_type);
+    let risk = crate::sql_risk::classify_sql_risk_for_database(sql, sql_db_type)?;
     let targets_production = connection_config.as_ref().is_some_and(|config| {
         risk != SqlRisk::ReadOnly && crate::production_safety::targets_production_database(config, database, sql)
     });
@@ -1754,8 +1755,11 @@ async fn execute_explain_query(
         return (Err("SQL query cannot be empty".to_string()), None);
     }
 
+    let connection_config = state.configs.read().await.get(connection_id).cloned();
+    let sql_db_type = connection_config.as_ref().map(|config| config.effective_sql_database_type()).unwrap_or(*db_type);
+
     // Classify SQL risk – only ReadOnly queries can be explained
-    let risk = match crate::sql_risk::classify_sql_risk_for_database(sql, *db_type) {
+    let risk = match crate::sql_risk::classify_sql_risk_for_database(sql, sql_db_type) {
         Ok(r) => r,
         Err(e) => return (Err(e), None),
     };
@@ -1772,7 +1776,6 @@ async fn execute_explain_query(
         }
     }
 
-    let connection_config = state.configs.read().await.get(connection_id).cloned();
     let explain_timeout_secs = agent_query_timeout_secs(
         tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
         connection_config.as_ref(),

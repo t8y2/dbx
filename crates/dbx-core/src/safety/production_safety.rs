@@ -109,8 +109,8 @@ const POSTGRES_SCOPE_QUERY_FUNCTIONS: &[&str] = &[
 ];
 
 const IDENTIFIER_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*";
-const TARGET_NAME_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){0,3}";
-const QUALIFIED_NAME_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){1,3}";
+const TARGET_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*@\s*[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)?\s*:\s*(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*\s*\.\s*|\.\s*)?(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){0,3})";
+const QUALIFIED_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*@\s*[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)?\s*:\s*(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*\s*\.\s*|\.\s*)?(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){1,3})";
 
 static DML_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?is)\b(?:FROM|JOIN|UPDATE|INTO|REFERENCES)\s+({TARGET_NAME_PATTERN})"))
@@ -147,6 +147,12 @@ static DATABASE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static USE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?is)^\s*USE\s+({IDENTIFIER_PATTERN})")).expect("valid USE regex"));
+static INFORMIX_DATABASE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?is)^\s*DATABASE\s+({IDENTIFIER_PATTERN}(?:\s*@\s*{IDENTIFIER_PATTERN})?)(?:\s+EXCLUSIVE)?\s*$"
+    ))
+    .expect("valid Informix DATABASE regex")
+});
 static COPY_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?is)^\s*COPY\s+({TARGET_NAME_PATTERN})\s+FROM\b")).expect("valid COPY target regex")
 });
@@ -171,7 +177,7 @@ static COMMENT_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid comment target regex")
 });
 static ROUTINE_CALL_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?is)\b(?:CALL|EXEC|EXECUTE)\s+({QUALIFIED_NAME_PATTERN})"))
+    Regex::new(&format!(r"(?is)\b(?:CALL|EXEC|EXECUTE)\s+(?:(?:PROCEDURE|FUNCTION)\s+)?({QUALIFIED_NAME_PATTERN})"))
         .expect("valid routine call target regex")
 });
 static PRIVILEGE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -310,8 +316,12 @@ pub fn targets_production_database(config: &ConnectionConfig, active_database: &
         return false;
     }
 
-    let assessment = referenced_databases(sql, &config.db_type, active_database, false, false);
-    assessment.databases.into_iter().any(|database| marked.contains(&database)) || assessment.uncertain
+    let db_type = config.effective_sql_database_type();
+    let local_server = config.informix_family_server_name();
+    let assessment = referenced_databases(sql, &db_type, active_database, false, false, local_server.as_deref());
+    assessment.databases.into_iter().any(|database| {
+        marked.contains(&database) || database.split_once('@').is_some_and(|(db, _)| marked.contains(db))
+    }) || assessment.uncertain
 }
 
 /// Returns whether a statement references a database outside an MCP database
@@ -327,7 +337,7 @@ pub fn sql_references_disallowed_database(
     active_database: &str,
     allowed_databases: &[String],
 ) -> bool {
-    sql_database_scope_is_disallowed(sql, db_type, active_database, allowed_databases, false)
+    sql_database_scope_is_disallowed(sql, db_type, active_database, allowed_databases, false, None)
 }
 
 /// Uses the connection profile to recognize PostgreSQL query blocks. Compatible
@@ -338,18 +348,21 @@ pub fn sql_references_disallowed_database_for_connection(
     active_database: &str,
     allowed_databases: &[String],
 ) -> bool {
-    let static_postgres_query = matches!(connection.db_type, DatabaseType::Postgres)
+    let db_type = connection.effective_sql_database_type();
+    let static_postgres_query = matches!(db_type, DatabaseType::Postgres)
         && connection
             .driver_profile
             .as_deref()
             .is_none_or(|profile| profile.is_empty() || profile.eq_ignore_ascii_case("postgres"))
         && has_static_postgres_query_structure(sql);
+    let local_server = connection.informix_family_server_name();
     sql_database_scope_is_disallowed(
         sql,
-        &connection.db_type,
+        &db_type,
         active_database,
         allowed_databases,
         static_postgres_query,
+        local_server.as_deref(),
     )
 }
 
@@ -359,6 +372,7 @@ fn sql_database_scope_is_disallowed(
     active_database: &str,
     allowed_databases: &[String],
     static_postgres_query: bool,
+    local_informix_server: Option<&str>,
 ) -> bool {
     let allowed = allowed_databases
         .iter()
@@ -378,6 +392,7 @@ fn sql_database_scope_is_disallowed(
         active_database,
         true,
         static_postgres_query || mysql_cte_qualifiers.is_some(),
+        local_informix_server,
     );
     assessment.uncertain || assessment.databases.into_iter().any(|database| !allowed.contains(&database))
 }
@@ -392,6 +407,7 @@ fn referenced_databases(
     active_database: &str,
     include_read_references: bool,
     static_postgres_query: bool,
+    local_informix_server: Option<&str>,
 ) -> ReferencedDatabaseAssessment {
     let mut assessment = ReferencedDatabaseAssessment::default();
     let cleaned = sql_target_safety_text(sql, db_type);
@@ -411,6 +427,17 @@ fn referenced_databases(
             assessment.databases.insert(use_database.clone());
             continue;
         }
+        if is_informix_family(db_type) {
+            if let Some(database) =
+                INFORMIX_DATABASE_RE.captures(statement).and_then(|capture| capture.get(1)).and_then(|value| {
+                    informix_database_qualifier(value.as_str(), &cleaned.quoted_identifiers, local_informix_server)
+                })
+            {
+                use_database = database;
+                assessment.databases.insert(use_database.clone());
+                continue;
+            }
+        }
 
         if !statement_is_mutation && !include_read_references {
             continue;
@@ -424,6 +451,7 @@ fn referenced_databases(
             db_type,
             &cleaned.quoted_identifiers,
             current_database,
+            local_informix_server,
             &mut statement_databases,
             &[
                 &DML_TARGET_RE,
@@ -444,6 +472,7 @@ fn referenced_databases(
                 db_type,
                 &cleaned.quoted_identifiers,
                 current_database,
+                local_informix_server,
                 &mut statement_databases,
             )
         {
@@ -459,6 +488,7 @@ fn referenced_databases(
             db_type,
             &cleaned.quoted_identifiers,
             current_database,
+            local_informix_server,
             &mut statement_databases,
             &RENAME_TABLE_TARGET_RE,
             &[1, 2],
@@ -487,7 +517,13 @@ fn referenced_databases(
             .captures(statement)
             .and_then(|capture| capture.get(1))
             .and_then(|target| {
-                database_from_qualified_name(target.as_str(), db_type, &cleaned.quoted_identifiers, current_database)
+                database_from_qualified_name(
+                    target.as_str(),
+                    db_type,
+                    &cleaned.quoted_identifiers,
+                    current_database,
+                    local_informix_server,
+                )
             })
             .filter(|value| !value.is_empty())
         {
@@ -510,6 +546,7 @@ fn collect_qualified_target_databases(
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    local_informix_server: Option<&str>,
     databases: &mut HashSet<String>,
     patterns: &[&LazyLock<Regex>],
 ) {
@@ -519,6 +556,7 @@ fn collect_qualified_target_databases(
             db_type,
             quoted_identifiers,
             current_database,
+            local_informix_server,
             databases,
             pattern,
             &[1],
@@ -731,6 +769,7 @@ fn collect_comma_separated_from_databases(
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    local_informix_server: Option<&str>,
     databases: &mut HashSet<String>,
 ) -> bool {
     let mut uncertain = false;
@@ -744,7 +783,13 @@ fn collect_comma_separated_from_databases(
         }
         for factor in factors {
             let Some(target) = LEADING_TARGET_RE.captures(factor).and_then(|target| target.get(1)).and_then(|target| {
-                database_from_qualified_name(target.as_str(), db_type, quoted_identifiers, current_database)
+                database_from_qualified_name(
+                    target.as_str(),
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    local_informix_server,
+                )
             }) else {
                 uncertain = true;
                 continue;
@@ -779,6 +824,7 @@ fn collect_qualified_target_database_groups(
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    local_informix_server: Option<&str>,
     databases: &mut HashSet<String>,
     pattern: &LazyLock<Regex>,
     capture_indexes: &[usize],
@@ -788,7 +834,13 @@ fn collect_qualified_target_database_groups(
             if let Some(database) = capture
                 .get(*capture_index)
                 .and_then(|target| {
-                    database_from_qualified_name(target.as_str(), db_type, quoted_identifiers, current_database)
+                    database_from_qualified_name(
+                        target.as_str(),
+                        db_type,
+                        quoted_identifiers,
+                        current_database,
+                        local_informix_server,
+                    )
                 })
                 .filter(|value| !value.is_empty())
             {
@@ -798,12 +850,47 @@ fn collect_qualified_target_database_groups(
     }
 }
 
+fn is_informix_family(db_type: &DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Informix | DatabaseType::Gbase8s)
+}
+
+fn informix_database_qualifier(
+    raw: &str,
+    quoted_identifiers: &HashMap<String, String>,
+    local_informix_server: Option<&str>,
+) -> Option<String> {
+    if let Some((db_part, server_part)) = raw.split_once('@') {
+        let database = normalize_target_database_name(db_part, quoted_identifiers);
+        let server = normalize_target_database_name(server_part, quoted_identifiers);
+        if !database.is_empty()
+            && !server.is_empty()
+            && local_informix_server.is_some_and(|local| !local.is_empty() && local.eq_ignore_ascii_case(&server))
+        {
+            return Some(database);
+        }
+        // Keep remote or malformed `db@server` qualifiers intact so MCP allowlists fail closed
+        // instead of treating a remote server database as the local database of the same name.
+        return Some(format!("{database}@{server}"));
+    }
+    let database = normalize_target_database_name(raw, quoted_identifiers);
+    (!database.is_empty()).then_some(database)
+}
+
 fn database_from_qualified_name(
     qualified_name: &str,
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    local_informix_server: Option<&str>,
 ) -> Option<String> {
+    let qualified_name = if let Some((prefix, _rest)) = qualified_name.split_once(':') {
+        if is_informix_family(db_type) {
+            return informix_database_qualifier(prefix, quoted_identifiers, local_informix_server);
+        }
+        prefix
+    } else {
+        qualified_name
+    };
     let parts: Vec<String> = qualified_name
         .split('.')
         .map(|part| normalize_target_database_name(part, quoted_identifiers))
@@ -1215,7 +1302,7 @@ fn append_quoted_identifier_token(
 mod tests {
     use super::{
         is_production_database, mongo_pipeline_targets_production_database, sql_references_disallowed_database,
-        sql_target_safety_text, targets_production_database,
+        sql_references_disallowed_database_for_connection, sql_target_safety_text, targets_production_database,
     };
     use crate::models::connection::{ConnectionConfig, DatabaseType};
     use serde::Deserialize;
@@ -1952,5 +2039,148 @@ mod tests {
             "staging",
             r#"[{"$merge":{"whenMatched":"replace"}}]"#
         ));
+    }
+
+    #[test]
+    fn enforces_informix_and_gbase8s_cross_database_scope_and_database_switch() {
+        for (db_type, server_field_is_gbase) in [(DatabaseType::Informix, false), (DatabaseType::Gbase8s, true)] {
+            let mut conn = config();
+            conn.db_type = db_type.clone();
+            conn.database = Some("DB_DEFAULT".to_string());
+            if server_field_is_gbase {
+                conn.gbase_server = "ol_gbase".to_string();
+            } else {
+                conn.informix_server = "ol_gbase".to_string();
+            }
+
+            let only_default = vec!["DB_DEFAULT".to_string()];
+            let default_and_a = vec!["DB_DEFAULT".to_string(), "DB_A".to_string()];
+
+            // Same-database owner.table stays in active database.
+            assert!(!sql_references_disallowed_database_for_connection(
+                "SELECT * FROM OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+
+            // Cross-database db:owner.table and quoted variants are blocked when DB_A is outside scope
+            // and allowed when DB_A is in scope.
+            for sql in [
+                "SELECT * FROM DB_A:OWNER_A.TBL_X",
+                r#"SELECT * FROM db_a:"owner_a".tbl_x"#,
+                "SELECT * FROM db_a:'owner_a'.tbl_x",
+                r#"SELECT * FROM "db_a":"owner_a"."tbl_x""#,
+                "SELECT * FROM db_a:tbl_x",
+                "SELECT * FROM OWNER_B.T1 a, DB_A:OWNER_A.TBL_X b WHERE a.id = b.id",
+                "SELECT * FROM DB_A:OWNER_A.TBL_X a JOIN OWNER_B.T1 b ON a.id = b.id",
+                "EXECUTE PROCEDURE DB_A:OWNER_A.run_job()",
+                "UPDATE DB_A:OWNER_A.TBL_X SET status = 'ok' WHERE id = 1",
+                "DATABASE DB_A",
+                "DATABASE DB_A EXCLUSIVE",
+                "DATABASE DB_A; SELECT * FROM OWNER_A.TBL_X",
+            ] {
+                assert!(
+                    sql_references_disallowed_database_for_connection(sql, &conn, "DB_DEFAULT", &only_default),
+                    "expected {db_type:?} to block out-of-scope SQL: {sql}"
+                );
+                assert!(
+                    !sql_references_disallowed_database_for_connection(sql, &conn, "DB_DEFAULT", &default_and_a),
+                    "expected {db_type:?} to allow in-scope SQL: {sql}"
+                );
+            }
+
+            // Local @server qualifier matches configured server; remote or malformed @server fails closed.
+            assert!(!sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_A@ol_gbase:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &default_and_a,
+            ));
+            assert!(sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_DEFAULT@other_srv:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+            assert!(sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_DEFAULT@:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+            assert!(sql_references_disallowed_database_for_connection(
+                "DATABASE DB_DEFAULT@other_srv",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+
+            // Double-colon type casts must not be mistaken for cross-database qualifiers.
+            assert!(!sql_references_disallowed_database_for_connection(
+                "SELECT EXTRACT(DAY FROM created_at::datetime year to day) FROM OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+
+            // Production write protection catches cross-db writes including remote @server and DATABASE switch.
+            assert!(targets_production_database(&conn, "staging", "DELETE FROM prod_app:owner_a.users WHERE id = 1"));
+            assert!(targets_production_database(
+                &conn,
+                "staging",
+                r#"UPDATE prod_app:"owner_a".users SET active = 0 WHERE id = 1"#
+            ));
+            assert!(targets_production_database(
+                &conn,
+                "staging",
+                "DELETE FROM prod_app@other_srv:owner_a.users WHERE id = 1"
+            ));
+            assert!(targets_production_database(&conn, "staging", "DATABASE prod_app; DELETE FROM users WHERE id = 1"));
+            assert!(!targets_production_database(&conn, "staging", "DELETE FROM prod_app.users WHERE id = 1"));
+            assert!(!targets_production_database(&conn, "staging", "DELETE FROM staging:owner_a.users WHERE id = 1"));
+        }
+    }
+
+    #[test]
+    fn resolves_generic_jdbc_informix_and_gbase8s_cross_database_scope() {
+        for url in [
+            "jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv",
+            "jdbc:gbasedbt-sqli://127.0.0.1:9088/DB_DEFAULT:GBASEDBTSERVER=ol_srv",
+        ] {
+            let mut conn = config();
+            conn.db_type = DatabaseType::Jdbc;
+            conn.connection_string = Some(url.to_string());
+            conn.database = Some("DB_DEFAULT".to_string());
+
+            let only_default = vec!["DB_DEFAULT".to_string()];
+            let default_and_a = vec!["DB_DEFAULT".to_string(), "DB_A".to_string()];
+
+            assert!(!sql_references_disallowed_database_for_connection(
+                "SELECT * FROM OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+            assert!(sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_A:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+            assert!(!sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_A@ol_srv:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &default_and_a,
+            ));
+            assert!(sql_references_disallowed_database_for_connection(
+                "SELECT * FROM DB_DEFAULT@remote_srv:OWNER_A.TBL_X",
+                &conn,
+                "DB_DEFAULT",
+                &only_default,
+            ));
+            assert!(targets_production_database(&conn, "staging", "DELETE FROM prod_app:owner_a.users WHERE id = 1"));
+        }
     }
 }

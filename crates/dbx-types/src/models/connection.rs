@@ -1212,6 +1212,70 @@ impl ConnectionConfig {
         self.database.as_deref().filter(|database| !database.trim().is_empty()).or_else(|| self.default_database())
     }
 
+    /// Resolve the SQL dialect type for SQL safety/risk checks. Generic JDBC
+    /// connections targeting Informix or GBase 8s inherit Informix-family rules
+    /// (`db:owner.table` qualifiers and `DATABASE <db>` switching) while every
+    /// other connection keeps its configured `db_type`.
+    pub fn effective_sql_database_type(&self) -> DatabaseType {
+        if self.db_type != DatabaseType::Jdbc {
+            return self.db_type;
+        }
+        let url = self
+            .connection_string
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+            .map(str::to_ascii_lowercase);
+        if let Some(url) = url.as_deref() {
+            if url.starts_with("jdbc:informix-sqli:") {
+                return DatabaseType::Informix;
+            }
+            if url.starts_with("jdbc:gbasedbt-sqli:") {
+                return DatabaseType::Gbase8s;
+            }
+        }
+        let driver = self
+            .jdbc_driver_class
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        if let Some(driver) = driver.as_deref() {
+            if driver == "com.informix.jdbc.ifxdriver" {
+                return DatabaseType::Informix;
+            }
+            if driver == "com.gbasedbt.jdbc.driver" {
+                return DatabaseType::Gbase8s;
+            }
+        }
+        match self.driver_profile.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("informix") => DatabaseType::Informix,
+            Some("gbase8s") => DatabaseType::Gbase8s,
+            _ => self.db_type,
+        }
+    }
+
+    /// Return the configured Informix / GBase 8s server instance name
+    /// (`INFORMIXSERVER` / `GBASEDBTSERVER`) when explicitly specified on the
+    /// connection, used to distinguish same-instance `db@server:table`
+    /// references from remote-server references.
+    pub fn informix_family_server_name(&self) -> Option<String> {
+        let dedicated = match self.effective_sql_database_type() {
+            DatabaseType::Informix => self.informix_server.trim(),
+            DatabaseType::Gbase8s => self.gbase_server.trim(),
+            _ => return None,
+        };
+        if !dedicated.is_empty() {
+            return Some(dedicated.to_string());
+        }
+        for source in [self.url_params.as_deref(), self.connection_string.as_deref()].into_iter().flatten() {
+            if let Some(server) = extract_informix_server_param(source) {
+                return Some(server);
+            }
+        }
+        None
+    }
+
     fn default_database(&self) -> Option<&'static str> {
         match self.db_type {
             DatabaseType::Postgres => match self.driver_profile.as_deref() {
@@ -3119,6 +3183,33 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .get(..prefix.len())
         .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
         .then(|| &value[prefix.len()..])
+}
+
+fn extract_informix_server_param(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.starts_with("__DBX_SAVED_CREDENTIAL__:") {
+        return None;
+    }
+    let param_block = if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let after_host = after_scheme.find('/').map(|idx| &after_scheme[idx + 1..]).unwrap_or(after_scheme);
+        after_host.split_once(':').map(|(_, params)| params).unwrap_or("")
+    } else {
+        trimmed.trim_start_matches([':', ';'])
+    };
+    for segment in param_block.split(';') {
+        let Some((key, value)) = segment.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if !value.is_empty()
+            && (key.eq_ignore_ascii_case("INFORMIXSERVER") || key.eq_ignore_ascii_case("GBASEDBTSERVER"))
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result<String, String> {

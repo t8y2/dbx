@@ -1771,11 +1771,12 @@ async fn ensure_mcp_sql_allowed_with_approval(
             );
         }
     }
-    ensure_mcp_sql_database_switch_allowed(config.db_type, sql)?;
-    let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, config.db_type)
+    let sql_db_type = config.effective_sql_database_type();
+    ensure_mcp_sql_database_switch_allowed(sql_db_type, sql)?;
+    let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, sql_db_type)
         .map_err(|error| format!("SQL_BLOCKED: {error}"))?;
     let is_write = risk != dbx_core::sql_risk::SqlRisk::ReadOnly
-        || dbx_core::query_execution_sql::is_write_sql_for_database(sql, config.db_type);
+        || dbx_core::query_execution_sql::is_write_sql_for_database(sql, sql_db_type);
     dbx_core::mcp_policy::ensure_sql_database_execution_scope(&policy, config, database, sql)?;
     let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or_default();
     let (read_only, allow_dangerous_sql) =
@@ -1785,8 +1786,8 @@ async fn ensure_mcp_sql_allowed_with_approval(
             "MCP_READ_ONLY: MCP execution permission for database '{database}' is read-only. SQL write blocked."
         ));
     }
-    let high_risk = risk == dbx_core::sql_risk::SqlRisk::Ddl
-        || dbx_core::sql_risk::is_dangerous_sql_for_database(sql, config.db_type);
+    let high_risk =
+        risk == dbx_core::sql_risk::SqlRisk::Ddl || dbx_core::sql_risk::is_dangerous_sql_for_database(sql, sql_db_type);
     if high_risk {
         match policy.confirmation_policy().decide(
             McpAccessLevel::from_flags(read_only, allow_dangerous_sql),
@@ -1836,9 +1837,10 @@ async fn handle_sql_approval(app: &AppHandle, state: &Arc<AppState>, body: &str,
     let group_ids = group_paths.get(&config.id).map(|path| path.ids.as_slice()).unwrap_or_default();
     let (read_only, allow_dangerous) =
         effective_database_execution_policy_with_groups(&policy, group_ids, &config.id, &req.database);
-    let high_risk = dbx_core::sql_risk::classify_sql_risk_for_database(&req.sql, config.db_type)
+    let sql_db_type = config.effective_sql_database_type();
+    let high_risk = dbx_core::sql_risk::classify_sql_risk_for_database(&req.sql, sql_db_type)
         .is_ok_and(|risk| risk == dbx_core::sql_risk::SqlRisk::Ddl)
-        || dbx_core::sql_risk::is_dangerous_sql_for_database(&req.sql, config.db_type);
+        || dbx_core::sql_risk::is_dangerous_sql_for_database(&req.sql, sql_db_type);
     let confirmation = policy.confirmation_policy();
     let allow_timed = confirmation == McpConfirmPolicy::Full;
     if !high_risk

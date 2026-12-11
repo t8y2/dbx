@@ -156,3 +156,32 @@ async fn postgres_jdbc_owning_entries_separate_concurrent_roles_sessions_and_cle
     state.shutdown(Duration::from_secs(5)).await;
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn informix_and_gbase8s_jdbc_pool_keys_scope_per_database_role_and_session() {
+    for url in [
+        "jdbc:informix-sqli://localhost:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv",
+        "jdbc:gbasedbt-sqli://localhost:9088/DB_DEFAULT:GBASEDBTSERVER=ol_srv",
+    ] {
+        let config = config(url);
+        assert!(is_informix_family_jdbc(&config));
+        assert!(uses_database_scoped_jdbc_pool(&config));
+
+        let key = |database, session, role| {
+            pool_key_for_session_role(
+                Some(&config),
+                base_pool_key_for_config(Some(&config), "conn", database, None, false),
+                session,
+                role,
+            )
+        };
+        assert_eq!(key(None, None, AgentSessionRole::Workload), "conn");
+        assert_eq!(key(Some("DB_A"), None, AgentSessionRole::Workload), "conn:database:DB%5FA");
+        assert_eq!(key(Some(" DB_A "), None, AgentSessionRole::Workload), "conn:database:DB%5FA");
+        assert_eq!(key(Some("DB_A"), None, AgentSessionRole::Metadata), "conn:database:DB%5FA:role:metadata");
+        assert_ne!(
+            key(Some("DB_A"), Some("tab-1"), AgentSessionRole::Workload),
+            key(Some("DB_B"), Some("tab-1"), AgentSessionRole::Workload),
+        );
+    }
+}

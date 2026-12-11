@@ -160,6 +160,30 @@ class InformixAgentTest {
     }
 
     @Test
+    void usesCustomConnectionStringAndRewritesTargetDatabaseWhenSpecified() {
+        String customUrl = "jdbc:informix-sqli://172.26.128.159:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.utf8";
+        Assertions.assertEquals(
+            customUrl,
+            InformixAgent.jdbcUrl(new ConnectParams("", 0, "", "", "", "", customUrl, false))
+        );
+        Assertions.assertEquals(
+            "jdbc:informix-sqli://172.26.128.159:9088/DB_A:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.utf8",
+            InformixAgent.jdbcUrl(new ConnectParams("", 0, "DB_A", "", "", "", customUrl, false))
+        );
+        Assertions.assertEquals(
+            "jdbc:informix-sqli://172.26.128.159:9088/DB_A:INFORMIXSERVER=ol_srv",
+            InformixAgent.jdbcUrl(new ConnectParams(
+                "", 0, "DB_A", "", "", "",
+                "jdbc:informix-sqli://172.26.128.159:9088:INFORMIXSERVER=ol_srv", false
+            ))
+        );
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> InformixAgent.jdbcUrl(new ConnectParams("", 0, "DB_A:INFORMIXSERVER=evil", "", "", "", customUrl, false))
+        );
+    }
+
+    @Test
     void extractsPrimaryKeyColumnNumbersFromInformixIndexParts() {
         Assertions.assertEquals(
             Set.of(1, 3, 5),

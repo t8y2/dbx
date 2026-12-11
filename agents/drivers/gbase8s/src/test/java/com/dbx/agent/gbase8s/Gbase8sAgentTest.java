@@ -132,6 +132,47 @@ class Gbase8sAgentTest {
     }
 
     @Test
+    void rewritesDatabaseAndLocaleInCustomConnectionStringWhenTargetDatabaseIsRequested() {
+        String switched = Gbase8sAgent.buildUrl(
+            new ConnectParams(
+                "ignored",
+                0,
+                "DB_A",
+                "",
+                "",
+                "",
+                "jdbc:gbasedbt-sqli://db.example.com:20013/DB_DEFAULT:GBASEDBTSERVER=gbase01;CLIENT_LOCALE=zh_CN.utf8;DB_LOCALE=zh_CN.utf8",
+                false
+            )
+        );
+        Assertions.assertEquals(
+            "jdbc:gbasedbt-sqli://db.example.com:20013/DB_A:GBASEDBTSERVER=gbase01;CLIENT_LOCALE=zh_CN.utf8;DB_LOCALE=zh_CN.utf8",
+            switched
+        );
+
+        Assertions.assertEquals(
+            "jdbc:gbasedbt-sqli://db.example.com:20013/DB_A:GBASEDBTSERVER=gbase01;CLIENT_LOCALE=en_US.819;DB_LOCALE=en_US.819",
+            Gbase8sAgent.overrideConnectionStringLocale(switched, "en_US.819")
+        );
+
+        Assertions.assertEquals(
+            "jdbc:gbasedbt-sqli://db.example.com:20013/DB_A:GBASEDBTSERVER=gbase01",
+            Gbase8sAgent.replaceDatabaseInConnectionString(
+                "jdbc:gbasedbt-sqli://db.example.com:20013:GBASEDBTSERVER=gbase01",
+                "DB_A"
+            )
+        );
+
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> Gbase8sAgent.replaceDatabaseInConnectionString(
+                "jdbc:gbasedbt-sqli://db.example.com:20013/DB_DEFAULT:GBASEDBTSERVER=gbase01",
+                "DB_A:GBASEDBTSERVER=evil"
+            )
+        );
+    }
+
+    @Test
     void buildsSysmasterUrlWithoutChangingTheConfiguredDatabase() {
         ConnectParams params = new ConnectParams(
             "db.example.com",

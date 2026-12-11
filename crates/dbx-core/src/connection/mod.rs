@@ -9051,6 +9051,20 @@ fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
         && config.connection_string.as_deref().is_some_and(|url| url.trim().starts_with("jdbc:postgresql:"))
 }
 
+fn is_informix_family_jdbc(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Jdbc
+        && config.connection_string.as_deref().is_some_and(|url| {
+            let trimmed = url.trim();
+            ["jdbc:informix-sqli:", "jdbc:gbasedbt-sqli:"]
+                .iter()
+                .any(|prefix| trimmed.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+        })
+}
+
+fn uses_database_scoped_jdbc_pool(config: &ConnectionConfig) -> bool {
+    is_postgres_jdbc(config) || is_informix_family_jdbc(config)
+}
+
 #[cfg(all(test, unix))]
 mod h2_jdbc_tests;
 
@@ -9301,7 +9315,7 @@ fn pool_key_for_session_role(
         && config.is_some_and(|config| {
             database_capabilities::is_agent_type(&config.db_type)
                 || sqlserver_uses_legacy_driver(config)
-                || is_postgres_jdbc(config)
+                || uses_database_scoped_jdbc_pool(config)
                 || (config.db_type == DatabaseType::Mysql
                     && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
                     && normalize_client_session_id(client_session_id).is_some())
@@ -9502,8 +9516,13 @@ fn base_pool_key_for_config(
     catalog: Option<&str>,
     include_elasticsearch_single_pool: bool,
 ) -> String {
-    if config.is_some_and(is_postgres_jdbc) {
-        let key = match database.filter(|database| !database.trim().is_empty()) {
+    if config.is_some_and(uses_database_scoped_jdbc_pool) {
+        let normalized_database = if config.is_some_and(is_postgres_jdbc) {
+            database.filter(|database| !database.trim().is_empty())
+        } else {
+            database.map(str::trim).filter(|database| !database.is_empty())
+        };
+        let key = match normalized_database {
             Some(database) => format!(
                 "{connection_id}:database:{}",
                 percent_encoding::utf8_percent_encode(database, percent_encoding::NON_ALPHANUMERIC)

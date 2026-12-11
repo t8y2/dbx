@@ -10639,6 +10639,55 @@ mod tests {
     }
 
     #[test]
+    fn oracle_result_export_preserves_blob_literals_and_10g_chunked_statements() {
+        let hex = "00ff0102".repeat(1024);
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_VALUES",
+            "columns": ["B", "TXT"],
+            "columnTypes": ["BLOB", "VARCHAR2"],
+            "rows": [
+                ["0x00ff0102", "short"],
+                ["0x", "empty"],
+                [null, "null"],
+                [format!("0x{hex}"), "TO_BLOB(HEXTORAW('fake'))"]
+            ]
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        let statements = crate::sql::split_sql_statements_for_database(&sql, DatabaseType::Oracle);
+        assert_eq!(statements.len(), 4);
+        assert!(statements[0].contains("TO_BLOB(HEXTORAW('00ff0102'))"), "{}", statements[0]);
+        assert!(statements[1].contains("EMPTY_BLOB()"), "{}", statements[1]);
+        assert!(statements[2].contains("VALUES (NULL, 'null')"), "{}", statements[2]);
+        assert!(statements[3].starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;"), "{}", statements[3]);
+        assert!(!statements[3].contains("EXECUTE IMMEDIATE"), "{}", statements[3]);
+        assert!(statements[3].contains("VALUES (dbx_blob_blk.dbx_lob_0, 'TO_BLOB(HEXTORAW(''fake''))');"));
+        assert_eq!(statements[3].matches("FREETEMPORARY(dbx_lob_0)").count(), 2);
+        let chunks = statements[3]
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ")?
+                    .split_once("HEXTORAW('")
+                    .map(|(_, chunk)| chunk.trim_end_matches("'));").to_string())
+            })
+            .collect::<String>();
+        assert_eq!(chunks, hex);
+
+        let invalid: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_VALUES",
+            "columns": ["B"],
+            "columnTypes": ["BLOB"],
+            "rows": [["0x123"]]
+        }))
+        .unwrap();
+        assert!(build_export_sql_insert(invalid)
+            .unwrap_err()
+            .contains("Oracle BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs."));
+    }
+
+    #[test]
     fn non_oracle_timestamp_exports_keep_existing_literals() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Postgres),

@@ -10319,6 +10319,394 @@ mod tests {
     }
 
     #[test]
+    fn formats_oracle_blob_literals_for_empty_uppercase_whitespace_and_invalid_inputs() {
+        let database_type = Some(DatabaseType::Oracle);
+        for data_type in ["BLOB", "blob", "BINARY LARGE OBJECT"] {
+            let blob = column("CONTENT", data_type, true, None);
+            assert_eq!(format_grid_assignment_sql_literal(&Value::Null, database_type, Some(&blob), None), "NULL");
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("0x"), database_type, Some(&blob), None),
+                "EMPTY_BLOB()"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("0X"), database_type, Some(&blob), None),
+                "EMPTY_BLOB()"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("  0x  "), database_type, Some(&blob), None),
+                "EMPTY_BLOB()"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("0x68656c6c6f"), database_type, Some(&blob), None),
+                "TO_BLOB(HEXTORAW('68656c6c6f'))"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("0XDEADBEEF"), database_type, Some(&blob), None),
+                "TO_BLOB(HEXTORAW('DEADBEEF'))"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!(" 0x00 ff\n01\t02 "), database_type, Some(&blob), None),
+                "TO_BLOB(HEXTORAW('00ff0102'))"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("0x123"), database_type, Some(&blob), None),
+                "TO_BLOB(HEXTORAW('invalid BLOB hex'))"
+            );
+            assert_eq!(
+                format_grid_assignment_sql_literal(&json!("[BLOB 4 bytes]"), database_type, Some(&blob), None),
+                "TO_BLOB(HEXTORAW('invalid BLOB hex'))"
+            );
+        }
+        let raw = column("ID", "RAW(16)", false, None);
+        assert_eq!(format_grid_sql_literal(&json!(" 0X00aB "), database_type, Some(&raw)), "HEXTORAW('00aB')");
+    }
+
+    #[test]
+    fn prepares_oracle_blob_clone_insert_and_update_without_invalid_hex_literals() {
+        let blob = column("CONTENT", "BLOB", true, None);
+        let options = DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".into()),
+                table_name: "FILES".into(),
+                primary_keys: vec!["ID".into()],
+                columns: Some(vec![column("ID", "NUMBER", false, None), blob]),
+            },
+            columns: vec!["ID".into(), "CONTENT".into()],
+            source_columns: None,
+            rows: vec![
+                vec![json!(1), json!("0x68656c6c6f")],
+                vec![json!(2), json!("0x00ff")],
+                vec![json!(3), json!("0x0011")],
+            ],
+            dirty_rows: vec![
+                (0, vec![(1, json!("0X68656C6C6F32"))]),
+                (1, vec![(1, json!("0x"))]),
+                (2, vec![(1, json!(""))]),
+            ],
+            deleted_rows: vec![],
+            new_rows: vec![
+                vec![json!(10), json!("0x68656c6c6f32")],
+                vec![json!(11), json!("0x")],
+                vec![json!(12), json!("")],
+            ],
+            include_database_name: false,
+        };
+
+        let prepared = prepare_data_grid_save(options);
+        assert_eq!(prepared.validation_error, None);
+        assert!(prepared.bound_statements.is_empty());
+        assert_eq!(
+            prepared.statements,
+            vec![
+                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('68656C6C6F32')) WHERE \"ID\" = 1;",
+                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = EMPTY_BLOB() WHERE \"ID\" = 2;",
+                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = NULL WHERE \"ID\" = 3;",
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (10, TO_BLOB(HEXTORAW('68656c6c6f32')));",
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (11, EMPTY_BLOB());",
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (12, NULL);",
+            ]
+        );
+        // Rollback predicates compare Oracle BLOBs via DBMS_LOB instead of `= TO_BLOB(...)` (ORA-00932).
+        assert_eq!(
+            prepared.rollback_statements[0],
+            "DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 10 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 6 AND DBMS_LOB.SUBSTR(\"CONTENT\", 6, 1) = HEXTORAW('68656c6c6f32'));"
+        );
+        assert_eq!(
+            prepared.rollback_statements[1],
+            "DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 11 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 0);"
+        );
+        assert_eq!(
+            prepared.rollback_statements[2],
+            "DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 12 AND \"CONTENT\" IS NULL;"
+        );
+        assert_eq!(
+            prepared.rollback_statements[3],
+            "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('68656c6c6f')) WHERE \"ID\" = 1 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 6 AND DBMS_LOB.SUBSTR(\"CONTENT\", 6, 1) = HEXTORAW('68656C6C6F32'));"
+        );
+        assert_eq!(
+            prepared.rollback_statements[4],
+            "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('00ff')) WHERE \"ID\" = 2 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 0);"
+        );
+        assert_eq!(
+            prepared.rollback_statements[5],
+            "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('0011')) WHERE \"ID\" = 3 AND \"CONTENT\" IS NULL;"
+        );
+    }
+
+    #[test]
+    fn prepares_oracle_10g_compatible_chunked_plsql_for_large_blobs() {
+        let exact_inline_hex = "ab".repeat(2000); // 2000 bytes = 4000 hex chars (SQL RAW max)
+        let large_hex = format!("{}80", "00ff".repeat(1500)); // 3001 bytes = 6002 hex chars
+        let second_large_hex = format!("{}ef", "1234".repeat(1001)); // 2003 bytes = 4006 hex chars
+        let options = DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".into()),
+                table_name: "FILES".into(),
+                primary_keys: vec!["ID".into()],
+                columns: Some(vec![
+                    column("ID", "NUMBER", false, None),
+                    column("A", "BLOB", true, None),
+                    column("B", "BLOB", true, None),
+                ]),
+            },
+            columns: vec!["ID".into(), "A".into(), "B".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x00ff"), json!(format!("0x{exact_inline_hex}"))]],
+            dirty_rows: vec![(
+                0,
+                vec![(1, json!(format!("0x{large_hex}"))), (2, json!(format!("0x{second_large_hex}")))],
+            )],
+            deleted_rows: vec![],
+            new_rows: vec![
+                vec![json!(2), json!(format!("0x{exact_inline_hex}")), Value::Null],
+                vec![json!(3), json!(format!("0x{large_hex}")), Value::Null],
+            ],
+            include_database_name: false,
+        };
+
+        let prepared = prepare_data_grid_save(options);
+        assert_eq!(prepared.validation_error, None);
+        assert!(prepared.bound_statements.is_empty());
+        assert_eq!(prepared.statements.len(), 3);
+
+        // Multi-BLOB UPDATE uses Oracle 10g-safe labeled nested PL/SQL without EXECUTE IMMEDIATE CLOB or `:bind`.
+        let update_sql = &prepared.statements[0];
+        assert!(update_sql.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\ndbx_lob_1 BLOB;\nBEGIN\n"));
+        assert!(update_sql.ends_with("RAISE;\nEND;\nEND;"));
+        assert!(!update_sql.contains("EXECUTE IMMEDIATE"));
+        assert!(!update_sql.contains("dbx_sql"));
+        assert!(!update_sql.contains(":dbx_lob_"));
+        assert_eq!(update_sql.matches("WRITEAPPEND(dbx_lob_0").count(), 4);
+        assert_eq!(update_sql.matches("WRITEAPPEND(dbx_lob_1").count(), 3);
+        assert!(update_sql.contains("WRITEAPPEND(dbx_lob_0, 1, HEXTORAW('80'))"));
+        assert!(update_sql.contains("WRITEAPPEND(dbx_lob_1, 3, HEXTORAW('1234ef'))"));
+        assert!(update_sql.contains(
+            "UPDATE \"APP\".\"FILES\" SET \"A\" = dbx_blob_blk.dbx_lob_0, \"B\" = dbx_blob_blk.dbx_lob_1 WHERE \"ID\" = 1;"
+        ));
+        assert_eq!(update_sql.matches("FREETEMPORARY(dbx_lob_0)").count(), 2);
+        assert_eq!(update_sql.matches("FREETEMPORARY(dbx_lob_1)").count(), 2);
+
+        // Exact 2000-byte BLOB stays inline SQL without PL/SQL overhead.
+        assert_eq!(
+            prepared.statements[1],
+            format!(
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"A\") VALUES (2, TO_BLOB(HEXTORAW('{exact_inline_hex}')));"
+            )
+        );
+
+        // Large cloned-row INSERT uses the Oracle 10g-safe PL/SQL block and exact hex chunks.
+        let insert_sql = &prepared.statements[2];
+        assert!(insert_sql.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\nBEGIN\n"));
+        assert!(
+            insert_sql.contains("INSERT INTO \"APP\".\"FILES\" (\"ID\", \"A\") VALUES (3, dbx_blob_blk.dbx_lob_0);")
+        );
+        let reassembled = insert_sql
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ")?
+                    .split_once("HEXTORAW('")
+                    .map(|(_, hex)| hex.trim_end_matches("'));").to_string())
+            })
+            .collect::<String>();
+        assert_eq!(reassembled, large_hex);
+
+        // Large-BLOB rollback statements also rewrite DBMS_LOB.COMPARE literals into Oracle 10g-safe PL/SQL.
+        assert!(prepared.rollback_statements[1].contains("DBMS_LOB.COMPARE(\"A\", dbx_blob_blk.dbx_lob_0) = 0"));
+        assert!(prepared.rollback_statements[2].contains("DBMS_LOB.COMPARE(\"A\", dbx_blob_blk.dbx_lob_0) = 0"));
+        assert!(prepared.rollback_statements[2].contains("DBMS_LOB.COMPARE(\"B\", dbx_blob_blk.dbx_lob_1) = 0"));
+    }
+
+    #[test]
+    fn validates_oracle_blob_hex_and_handles_unhydrated_original_previews() {
+        let base_options = DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".into()),
+                table_name: "FILES".into(),
+                primary_keys: vec!["ID".into()],
+                columns: Some(vec![
+                    column("ID", "NUMBER", false, None),
+                    column("CONTENT", "BLOB", true, None),
+                    column("REQUIRED_BLOB", "BLOB", false, None),
+                ]),
+            },
+            columns: vec!["ID".into(), "CONTENT".into(), "REQUIRED_BLOB".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x89504e47..."), json!("0x00ff")]],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        };
+
+        // Invalid hex on UPDATE or cloned INSERT is rejected with a clear Oracle validation error.
+        for bad_value in
+            [json!("0x123"), json!("0x00zz"), json!("0x89504e47..."), json!("[BLOB 4 bytes]"), json!("plain")]
+        {
+            let mut update_opts = base_options.clone();
+            update_opts.dirty_rows = vec![(0, vec![(1, bad_value.clone())])];
+            let res = prepare_data_grid_save(update_opts);
+            assert!(
+                res.validation_error
+                    .as_deref()
+                    .is_some_and(|err| err.contains("Oracle BLOB values must be NULL or 0x")),
+                "expected validation error for UPDATE {bad_value}: {:?}",
+                res.validation_error
+            );
+            assert!(res.statements.is_empty());
+
+            let mut insert_opts = base_options.clone();
+            insert_opts.new_rows = vec![vec![json!(2), bad_value.clone(), json!("0x00")]];
+            let res = prepare_data_grid_save(insert_opts);
+            assert!(
+                res.validation_error
+                    .as_deref()
+                    .is_some_and(|err| err.contains("Oracle BLOB values must be NULL or 0x")),
+                "expected validation error for INSERT {bad_value}: {:?}",
+                res.validation_error
+            );
+            assert!(res.statements.is_empty());
+        }
+
+        // Empty string on NOT NULL BLOB is rejected (use 0x for EMPTY_BLOB()).
+        let mut not_null_empty = base_options.clone();
+        not_null_empty.dirty_rows = vec![(0, vec![(2, json!(""))])];
+        assert!(prepare_data_grid_save(not_null_empty).validation_error.is_some());
+
+        // Replacing an unhydrated truncated preview with valid hex succeeds, and omits broken rollback SQL.
+        let mut replace_truncated = base_options.clone();
+        replace_truncated.dirty_rows = vec![(0, vec![(1, json!("0xaabb"))])];
+        let prepared = prepare_data_grid_save(replace_truncated);
+        assert_eq!(prepared.validation_error, None);
+        assert_eq!(
+            prepared.statements,
+            vec!["UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('aabb')) WHERE \"ID\" = 1;"]
+        );
+        assert!(prepared.rollback_statements.is_empty());
+
+        // Deleting a row whose BLOB preview was not hydrated still works via PK and omits broken rollback SQL.
+        let mut delete_truncated = base_options;
+        delete_truncated.deleted_rows = vec![0];
+        let prepared = prepare_data_grid_save(delete_truncated);
+        assert_eq!(prepared.validation_error, None);
+        assert_eq!(prepared.statements, vec!["DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 1;"]);
+        assert!(prepared.rollback_statements.is_empty());
+    }
+
+    #[test]
+    fn oracle_blob_statement_keeps_literal_text_and_identifiers_opaque() {
+        let hex = "abcd".repeat(1001);
+        let sql = format!("UPDATE \"TO_BLOB(HEXTORAW('fake'))\" SET \"B\" = TO_BLOB(HEXTORAW('{hex}')), \"T\" = 'TO_BLOB(HEXTORAW(''{hex}''))' WHERE \"ID\" = 1");
+        let statement = oracle_blob_statement(&sql).unwrap();
+        assert_eq!(statement.matches("CREATETEMPORARY(").count(), 1);
+        assert!(statement.contains("\"B\" = dbx_blob_blk.dbx_lob_0"));
+        assert!(statement.contains(&format!("'TO_BLOB(HEXTORAW(''{hex}''))'")));
+        assert!(!statement.contains("dbx_lob_1"));
+        assert_eq!(oracle_blob_statement("UPDATE T SET B = TO_BLOB(HEXTORAW('00ff'))"), None);
+        assert_eq!(oracle_blob_statement(&format!("UPDATE T SET TXT = 'TO_BLOB(HEXTORAW(''{hex}''))'")), None);
+    }
+
+    #[test]
+    fn oracle_blob_copy_insert_and_update_format_and_chunk_hex() {
+        let large_hex = "0123".repeat(1001);
+        let table_meta = DataGridTableMeta {
+            catalog: None,
+            database: None,
+            schema: Some("APP".into()),
+            table_name: "FILES".into(),
+            primary_keys: vec!["ID".into()],
+            columns: Some(vec![column("ID", "NUMBER", false, None), column("CONTENT", "BLOB", true, None)]),
+        };
+
+        let copy_insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            table_meta: Some(table_meta.clone()),
+            columns: vec!["ID".into(), "CONTENT".into()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![
+                vec![json!(1), json!("0x00ff")],
+                vec![json!(2), json!("0x")],
+                vec![json!(3), json!(format!("0x{large_hex}"))],
+            ],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::RowByRow,
+            spatial_columns: None,
+            spatial_values: None,
+        })
+        .unwrap();
+        assert!(copy_insert.contains("VALUES (1, TO_BLOB(HEXTORAW('00ff')));"));
+        assert!(copy_insert.contains("VALUES (2, EMPTY_BLOB());"));
+        assert!(copy_insert.contains("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;"));
+        assert!(copy_insert.contains("VALUES (3, dbx_blob_blk.dbx_lob_0);"));
+
+        let invalid_copy_insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            table_meta: Some(table_meta.clone()),
+            columns: vec!["ID".into(), "CONTENT".into()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x123")]],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::RowByRow,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(invalid_copy_insert, None);
+
+        let copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            table_meta: table_meta.clone(),
+            columns: vec!["ID".into(), "CONTENT".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x00ff")], vec![json!(2), json!(format!("0x{large_hex}"))]],
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(
+            copy_updates[0],
+            "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('00ff')) WHERE \"ID\" = 1;"
+        );
+        assert!(copy_updates[1].starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;"));
+        assert!(copy_updates[1].contains("SET \"CONTENT\" = dbx_blob_blk.dbx_lob_0 WHERE \"ID\" = 2;"));
+
+        let invalid_copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            table_meta,
+            columns: vec!["ID".into(), "CONTENT".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x123")]],
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert!(invalid_copy_updates.is_empty());
+    }
+
+    #[test]
     fn oceanbase_large_blob_baseline_uses_one_exact_bound_comparison() {
         let original = format!("0x{}80", "00ff".repeat(524291)); // 1 MiB + 7 bytes
         let prepared = prepare_data_grid_save(DataGridSaveStatementOptions {

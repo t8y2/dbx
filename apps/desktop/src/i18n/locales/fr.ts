@@ -11507,6 +11507,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Lire les messages Kafka",
     mcpToolSendMessage: "Envoyer un message de file de messages",
     mcpToolAddConnection: "Ajouter une connexion",
+    mcpToolUpdateConnection: "Mettre à jour les identifiants de connexion",
     mcpToolDuplicateConnection: "Dupliquer la connexion",
     mcpToolRemoveConnection: "Supprimer la connexion",
     mcpToolOpenTable: "Ouvrir la table dans DBX",

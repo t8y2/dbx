@@ -12796,6 +12796,7 @@ export default {
     mcpToolPeekMessages: "Read Kafka / RabbitMQ messages",
     mcpToolSendMessage: "Send message queue message",
     mcpToolAddConnection: "Add connection",
+    mcpToolUpdateConnection: "Update connection credentials",
     mcpToolDuplicateConnection: "Duplicate connection",
     mcpToolRemoveConnection: "Remove connection",
     mcpToolOpenTable: "Open table in DBX",

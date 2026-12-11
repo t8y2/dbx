@@ -12755,6 +12755,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "读取 Kafka / RabbitMQ 消息",
     mcpToolSendMessage: "发送消息队列消息",
     mcpToolAddConnection: "新增连接",
+    mcpToolUpdateConnection: "更新连接凭据",
     mcpToolDuplicateConnection: "复制连接",
     mcpToolRemoveConnection: "删除连接",
     mcpToolOpenTable: "在 DBX 中打开表",

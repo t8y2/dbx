@@ -11573,6 +11573,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Kafka / RabbitMQ メッセージを読み取る",
     mcpToolSendMessage: "メッセージキューのメッセージを送信",
     mcpToolAddConnection: "接続を追加",
+    mcpToolUpdateConnection: "接続資格情報を更新",
     mcpToolDuplicateConnection: "接続を複製",
     mcpToolRemoveConnection: "接続を削除",
     mcpToolOpenTable: "DBX でテーブルを開く",

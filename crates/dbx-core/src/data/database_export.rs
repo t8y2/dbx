@@ -2234,6 +2234,10 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
                 if let Some(statement) = crate::data_grid_sql::oceanbase_blob_statement(&insert_sql, false) {
                     insert_sql = statement;
                 }
+            } else if output_database_type == Some(DatabaseType::Oracle) {
+                if let Some(statement) = crate::data_grid_sql::oracle_blob_statement(&insert_sql) {
+                    insert_sql = statement;
+                }
             }
             if needs_identity_insert_wrapper {
                 statements.push(wrap_dameng_identity_insert_sql_for_table(&insert_sql, &table));

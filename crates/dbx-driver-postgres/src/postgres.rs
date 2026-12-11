@@ -1599,7 +1599,7 @@ fn pg_error_to_string(err: impl Into<PgError>) -> String {
 /// Used for infrastructure/setup statements (search_path, BEGIN/ROLLBACK, …)
 /// whose SQL is not the statement the user is editing: a marker from those would
 /// be resolved against the user's SQL and point at the wrong place.
-fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
+pub fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
     let err = err.into();
     err.as_db_error().map(pg_db_error_to_string).unwrap_or_else(|| error_with_sources_to_string(&err))
 }
@@ -7620,7 +7620,7 @@ async fn postgres_has_function_identity_arguments(client: &deadpool_postgres::Cl
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_has_function_identity_arguments_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7636,8 +7636,9 @@ fn postgres_proc_has_prokind_sql() -> &'static str {
 
 async fn postgres_proc_has_prokind(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row =
-        postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7659,7 +7660,7 @@ async fn postgres_trigger_has_tgparentid(client: &deadpool_postgres::Client) -> 
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_trigger_has_tgparentid_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7675,7 +7676,9 @@ fn postgres_proc_has_prosp_sql() -> &'static str {
 
 async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -11915,13 +11918,14 @@ pub async fn list_extension_member_objects(pool: &Pool, schema: &str) -> Result<
     let rows = match postgres_query_cached(client, list_extension_member_objects_sql(), &[&schema]).await {
         Ok(rows) => rows,
         Err(primary_error) => {
+            let primary_error = pg_error_to_string_plain(primary_error);
             // PostgreSQL-compatible servers before the identity-argument
             // formatter can still be filtered using their legacy formatter.
             let fallback_sql = list_extension_member_objects_sql()
                 .replace("pg_get_function_identity_arguments(p.oid)", "pg_get_function_arguments(p.oid)");
-            postgres_query_cached(client, &fallback_sql, &[&schema])
-                .await
-                .map_err(|fallback_error| format!("{primary_error}; legacy fallback failed: {fallback_error}"))?
+            postgres_query_cached(client, &fallback_sql, &[&schema]).await.map_err(|fallback_error| {
+                format!("{primary_error}; legacy fallback failed: {}", pg_error_to_string_plain(fallback_error))
+            })?
         }
     };
 

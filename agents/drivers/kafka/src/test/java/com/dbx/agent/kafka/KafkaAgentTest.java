@@ -55,6 +55,8 @@ import org.apache.kafka.clients.admin.ListTopicsResult;
 import org.apache.kafka.clients.admin.internals.CoordinatorKey;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.admin.DescribeConsumerGroupsResult;
+import org.apache.kafka.clients.admin.MemberAssignment;
+import org.apache.kafka.clients.admin.MemberDescription;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
@@ -148,6 +150,7 @@ class KafkaAgentTest {
             true,
             Map.of(alphaZero, 10L, alphaOne, 24L, betaZero, 6L),
             Map.of(alphaOne, "broker-b.example"),
+            Map.of(alphaZero, "10.0.0.5", alphaOne, "10.0.0.6"),
             Collections.emptyList()
         );
 
@@ -166,6 +169,136 @@ class KafkaAgentTest {
         );
         assertNull(partitions.get(0).get("leaderHost"));
         assertEquals("broker-b.example", partitions.get(1).get("leaderHost"));
+        assertEquals("10.0.0.5", partitions.get(0).get("consumerHost"));
+        assertEquals("10.0.0.6", partitions.get(1).get("consumerHost"));
+        assertNull(partitions.get(2).get("consumerHost"));
+    }
+
+    @Test
+    void snapshotConsumerHostsNormalizesMemberHostsAndSkipsEmptyAssignments() {
+        var tp0 = new TopicPartition("orders", 0);
+        var tp1 = new TopicPartition("orders", 1);
+        var tp2 = new TopicPartition("orders", 2);
+        var tp3 = new TopicPartition("orders", 3);
+        var tp4 = new TopicPartition("orders", 4);
+        var description = new ConsumerGroupDescription(
+            "orders-service",
+            false,
+            List.of(
+                new MemberDescription("m-0", "c-0", "/10.0.0.5", new MemberAssignment(Set.of(tp0, tp1))),
+                new MemberDescription("m-1", "c-1", " 10.0.0.6 ", new MemberAssignment(Set.of(tp2))),
+                new MemberDescription("m-2", "c-2", "worker-1/10.0.0.7", new MemberAssignment(Set.of(tp3))),
+                new MemberDescription("m-3", "c-3", "/", new MemberAssignment(Set.of(tp4)))
+            ),
+            "range",
+            ConsumerGroupState.STABLE,
+            Node.noNode()
+        );
+
+        assertEquals(
+            Map.of(tp0, "10.0.0.5", tp1, "10.0.0.5", tp2, "10.0.0.6", tp3, "worker-1/10.0.0.7"),
+            KafkaAgent.snapshotConsumerHosts(description)
+        );
+        assertEquals(Map.of(), KafkaAgent.snapshotConsumerHosts(null));
+        assertNull(KafkaAgent.normalizeConsumerHost(null));
+        assertNull(KafkaAgent.normalizeConsumerHost(""));
+        assertNull(KafkaAgent.normalizeConsumerHost("   "));
+        assertNull(KafkaAgent.normalizeConsumerHost("/"));
+        assertEquals("::1", KafkaAgent.normalizeConsumerHost("/::1"));
+    }
+
+    @Test
+    void getConsumerGroupSnapshotMapsPerGroupConsumerHostsAlongsideLeaderHosts() throws Exception {
+        TopicPartition ordersZero = new TopicPartition("orders", 0);
+        TopicPartition ordersOne = new TopicPartition("orders", 1);
+        Node leaderZero = new Node(1, "192.0.2.10", 9092);
+        Node leaderOne = new Node(2, "192.0.2.11", 9092);
+        List<ConsumerGroupListing> listings = List.of(
+            new ConsumerGroupListing("orders-a", false),
+            new ConsumerGroupListing("orders-b", false),
+            new ConsumerGroupListing("orders-empty", false)
+        );
+        Map<String, KafkaFuture<ConsumerGroupDescription>> descriptions = Map.of(
+            "orders-a", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-a", false,
+                List.of(new MemberDescription("m-a", "c-a", "/10.0.1.10", new MemberAssignment(Set.of(ordersZero)))),
+                "range", ConsumerGroupState.STABLE, leaderZero
+            )),
+            "orders-b", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-b", false,
+                List.of(new MemberDescription("m-b", "c-b", "/10.0.2.20", new MemberAssignment(Set.of(ordersZero)))),
+                "range", ConsumerGroupState.STABLE, leaderZero
+            )),
+            "orders-empty", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-empty", false, List.of(), "", ConsumerGroupState.EMPTY, leaderZero
+            ))
+        );
+        Map<CoordinatorKey, KafkaFuture<Map<TopicPartition, OffsetAndMetadata>>> offsets = Map.of(
+            CoordinatorKey.byGroupId("orders-a"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(5),
+                ordersOne, new OffsetAndMetadata(2)
+            )),
+            CoordinatorKey.byGroupId("orders-b"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(9)
+            )),
+            CoordinatorKey.byGroupId("orders-empty"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(1)
+            ))
+        );
+        TopicDescription topicDescription = new TopicDescription("orders", false, List.of(
+            new TopicPartitionInfo(0, leaderZero, List.of(leaderZero), List.of(leaderZero)),
+            new TopicPartitionInfo(1, leaderOne, List.of(leaderOne), List.of(leaderOne))
+        ));
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "listConsumerGroups" -> {
+                    var constructor = ListConsumerGroupsResult.class.getDeclaredConstructor(KafkaFuture.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(KafkaFuture.completedFuture(listings));
+                }
+                case "describeConsumerGroups" -> new DescribeConsumerGroupsResult(descriptions);
+                case "listConsumerGroupOffsets" -> {
+                    var constructor = ListConsumerGroupOffsetsResult.class.getDeclaredConstructor(Map.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(offsets);
+                }
+                case "describeTopics" -> {
+                    var constructor = DescribeTopicsResult.class.getDeclaredConstructor(Map.class, Map.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(null, Map.of("orders", KafkaFuture.completedFuture(topicDescription)));
+                }
+                case "listOffsets" -> new ListOffsetsResult(Map.of(
+                    ordersZero, KafkaFuture.completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(10, -1, Optional.empty())),
+                    ordersOne, KafkaFuture.completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(6, -1, Optional.empty()))
+                ));
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+
+        JsonObject params = new JsonObject();
+        params.addProperty("timeout_ms", 1000);
+        var groups = new Gson().toJsonTree(KafkaAgent.getConsumerGroupSnapshot(params, admin))
+            .getAsJsonObject()
+            .getAsJsonArray("groups");
+
+        var byGroupId = new HashMap<String, JsonObject>();
+        for (var element : groups) {
+            JsonObject row = element.getAsJsonObject();
+            byGroupId.put(row.get("groupId").getAsString(), row);
+        }
+
+        var groupAPartitions = byGroupId.get("orders-a").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", groupAPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertEquals("10.0.1.10", groupAPartitions.get(0).getAsJsonObject().get("consumerHost").getAsString());
+        assertEquals("192.0.2.11", groupAPartitions.get(1).getAsJsonObject().get("leaderHost").getAsString());
+        assertFalse(groupAPartitions.get(1).getAsJsonObject().has("consumerHost"));
+
+        var groupBPartitions = byGroupId.get("orders-b").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", groupBPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertEquals("10.0.2.20", groupBPartitions.get(0).getAsJsonObject().get("consumerHost").getAsString());
+
+        var emptyPartitions = byGroupId.get("orders-empty").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", emptyPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertFalse(emptyPartitions.get(0).getAsJsonObject().has("consumerHost"));
     }
 
     @Test
@@ -203,6 +336,7 @@ class KafkaAgentTest {
             true,
             Collections.singletonMap(assignedOnly, 42L),
             Map.of(),
+            Map.of(),
             Collections.emptyList()
         );
 
@@ -226,6 +360,7 @@ class KafkaAgentTest {
             Collections.singletonMap(partition, new OffsetAndMetadata(9)),
             true,
             Collections.emptyMap(),
+            Map.of(),
             Map.of(),
             Collections.singletonList("End offsets unavailable for 1 partition(s)")
         );

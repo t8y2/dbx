@@ -110,7 +110,12 @@ pub fn build_table_search_conditions(
     }
     for column in &numeric_columns {
         let identifier = quote_table_identifier(database_type, &column.name);
-        conditions.push(format!("{identifier} = {}", numeric_term.as_deref().unwrap_or_default()));
+        let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
+            numeric_term.as_deref().unwrap_or_default().to_string(),
+            database_type,
+            Some(&column.data_type),
+        );
+        conditions.push(format!("{identifier} = {literal}"));
     }
     if conditions.is_empty() {
         return None;
@@ -201,7 +206,12 @@ pub fn build_search_result_where(options: SearchResultWhereOptions) -> String {
             if value.is_null() {
                 format!("{identifier} IS NULL")
             } else {
-                format!("{identifier} = {}", sql_value_literal(options.database_type, column, value))
+                let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
+                    sql_value_literal(options.database_type, column, value),
+                    options.database_type,
+                    Some(&column.data_type),
+                );
+                format!("{identifier} = {literal}")
             }
         })
         .collect::<Vec<_>>()

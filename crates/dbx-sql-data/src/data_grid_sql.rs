@@ -1114,7 +1114,8 @@ fn format_data_grid_context_filter_literal(
             return value.to_string();
         }
     }
-    format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote)
+    let literal = format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
 }
 
 fn is_decimal_i64(value: &str) -> bool {
@@ -1236,7 +1237,13 @@ pub fn build_data_grid_column_value_filter_condition(
         return Some(format!("{column} IS NULL"));
     }
     let value = parse_typed_filter_value(text, options.database_type, options.column_info.as_ref());
-    Some(format!("{column} = {}", format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())))
+    let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+    let literal = clickhouse_float_predicate_literal(
+        literal,
+        options.database_type,
+        options.column_info.as_ref().map(|column| column.data_type.as_str()),
+    );
+    Some(format!("{column} = {literal}"))
 }
 
 pub fn build_data_grid_column_values_filter_condition(
@@ -1256,6 +1263,11 @@ pub fn build_data_grid_column_values_filter_condition(
             continue;
         }
         let literal = format_grid_sql_literal(value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
         if seen_literals.insert(literal.clone()) {
             literals.push(literal);
         }
@@ -1460,10 +1472,13 @@ fn data_grid_column_distinct_values_search_predicate(
         let column =
             column_filter_ref(options.database_type, &options.column_name, options.identifier_quote.as_deref());
         let value = parse_typed_filter_value(search, options.database_type, options.column_info.as_ref());
-        return Some(format!(
-            "{column} = {}",
-            format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())
-        ));
+        let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
+        return Some(format!("{column} = {literal}"));
     }
     let column = column_like_filter_ref(
         options.database_type,
@@ -4245,7 +4260,7 @@ fn build_column_predicate_with_plain(
             return (predicate, None);
         }
     }
-    let sql = format!("{ident} = {}", mysql_json_predicate_literal(literal.clone(), database_type, column_info));
+    let sql = format!("{ident} = {}", comparison_predicate_literal(literal.clone(), database_type, column_info));
     (sql, Some(MysqlPlainEquality { column: ident, literal }))
 }
 
@@ -4274,7 +4289,7 @@ fn build_save_column_predicate(
                 return predicate;
             }
         }
-        format!("{ident} = {}", mysql_json_predicate_literal(literal, database_type, column_info))
+        format!("{ident} = {}", comparison_predicate_literal(literal, database_type, column_info))
     }
 }
 
@@ -4427,6 +4442,15 @@ fn postgres_keyless_json_predicate(
     }
 }
 
+fn comparison_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> String {
+    let literal = mysql_json_predicate_literal(literal, database_type, column_info);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
+}
+
 fn mysql_json_predicate_literal(
     literal: String,
     database_type: Option<DatabaseType>,
@@ -4439,6 +4463,65 @@ fn mysql_json_predicate_literal(
     } else {
         literal
     }
+}
+
+fn unwrap_clickhouse_scalar_type(data_type: &str) -> &str {
+    let mut current = data_type.trim();
+    while let Some(open) = current.find('(') {
+        if !current.ends_with(')') {
+            break;
+        }
+        let wrapper = current[..open].trim();
+        let inner = current[open + 1..current.len() - 1].trim();
+        if wrapper.eq_ignore_ascii_case("nullable") || wrapper.eq_ignore_ascii_case("lowcardinality") {
+            current = inner;
+        } else if wrapper.eq_ignore_ascii_case("simpleaggregatefunction") {
+            let Some((_, value_type)) = inner.split_once(',') else {
+                break;
+            };
+            current = value_type.trim();
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn clickhouse_float_cast_function(
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> Option<&'static str> {
+    if database_type != Some(DatabaseType::ClickHouse) {
+        return None;
+    }
+    let scalar = unwrap_clickhouse_scalar_type(data_type?);
+    if scalar.eq_ignore_ascii_case("float32") {
+        Some("toFloat32")
+    } else if scalar.eq_ignore_ascii_case("bfloat16") {
+        Some("toBFloat16")
+    } else {
+        None
+    }
+}
+
+/// ClickHouse types decimal SQL literals (e.g. `0.000001`) as `Float64`, so
+/// comparing a `Float32`/`BFloat16` column directly promotes the column up to
+/// `Float64` and misses exact matches. Wrapping numeric predicate literals
+/// keeps comparisons in the column's native precision while preserving index
+/// pruning on the unwrapped column (#16744).
+pub(crate) fn clickhouse_float_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> String {
+    let Some(cast_fn) = clickhouse_float_cast_function(database_type, data_type) else {
+        return literal;
+    };
+    if !is_numeric_literal(&literal) {
+        return literal;
+    }
+    let operand = literal.strip_prefix('+').unwrap_or(&literal);
+    format!("{cast_fn}({operand})")
 }
 
 pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: String) -> String {
@@ -5263,7 +5346,12 @@ fn parse_typed_filter_value(
     if is_boolean_type(&data_type, database_type) && unquoted.eq_ignore_ascii_case("false") {
         return Value::Bool(false);
     }
-    if (is_numeric_type(&data_type) || data_type.is_empty()) && is_numeric_literal(&unquoted) {
+    if is_numeric_type(&data_type) && is_numeric_literal(&unquoted) {
+        // Keep the user's exact numeric spelling (e.g. `0.000001`) so `format_grid_sql_literal`
+        // emits it verbatim instead of reformatting or rounding through `f64`.
+        return Value::String(unquoted);
+    }
+    if data_type.is_empty() && is_numeric_literal(&unquoted) {
         if let Ok(number) = unquoted.parse::<serde_json::Number>() {
             return Value::Number(number);
         }
@@ -5316,7 +5404,7 @@ fn is_numeric_type(data_type: &str) -> bool {
 // which strongly typed engines reject (INT64 = STRING has no matching operator).
 // `interval` and similar names stay excluded because they are not `int`+digits.
 fn is_sized_numeric_token(token: &str) -> bool {
-    for prefix in ["int", "uint", "float"] {
+    for prefix in ["int", "uint", "float", "bfloat", "decimal"] {
         if let Some(width) = token.strip_prefix(prefix) {
             if !width.is_empty() && width.bytes().all(|b| b.is_ascii_digit()) {
                 return true;

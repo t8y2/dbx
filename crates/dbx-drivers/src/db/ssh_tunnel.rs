@@ -490,7 +490,32 @@ pub async fn connect_and_authenticate(
     let connect_fut = async move {
         match proxy_stream {
             Some(stream) => client::connect_stream(config, stream, handler).await,
-            None => client::connect(config, (direct_host.as_str(), connect_port), handler).await,
+            None => {
+                let socket = match dbx_driver_support::dns_cache::connect_tcp_cached(
+                    &direct_host,
+                    connect_port,
+                    connect_timeout,
+                )
+                .await
+                {
+                    Ok(socket) => socket,
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Timeout) => {
+                        return Err(russh::Error::from(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "SSH TCP connection timed out",
+                        )));
+                    }
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Io(err)) => {
+                        return Err(russh::Error::from(err));
+                    }
+                };
+                if config.as_ref().nodelay {
+                    if let Err(err) = socket.set_nodelay(true) {
+                        log::warn!("SSH set_nodelay() failed: {err}");
+                    }
+                }
+                client::connect_stream(config, socket, handler).await
+            }
         }
     };
     tokio::pin!(connect_fut);

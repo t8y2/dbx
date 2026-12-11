@@ -1599,7 +1599,7 @@ fn pg_error_to_string(err: impl Into<PgError>) -> String {
 /// Used for infrastructure/setup statements (search_path, BEGIN/ROLLBACK, …)
 /// whose SQL is not the statement the user is editing: a marker from those would
 /// be resolved against the user's SQL and point at the wrong place.
-fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
+pub fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
     let err = err.into();
     err.as_db_error().map(pg_db_error_to_string).unwrap_or_else(|| error_with_sources_to_string(&err))
 }
@@ -2998,33 +2998,58 @@ where
         .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no socket addresses to dial")))
 }
 
-/// Resolve a single-host PostgreSQL config ahead of the driver's own dial and
-/// pin it to the first reachable resolved address (Happy Eyeballs, RFC 8305).
+#[derive(Debug, Clone)]
+struct PinnedPostgresHost {
+    host: String,
+    ips: Vec<IpAddr>,
+    from_cache: bool,
+}
+
+async fn system_lookup_postgres_host_ips(host: String, port: u16) -> std::io::Result<Vec<IpAddr>> {
+    let resolved = tokio::net::lookup_host((host.as_str(), port)).await?;
+    Ok(resolved.map(|addr| addr.ip()).collect())
+}
+
+fn postgres_error_is_connect(err: &tokio_postgres::Error) -> bool {
+    err.as_db_error().is_none() && err.to_string().contains("error connecting to server")
+}
+
+/// Resolve a single-host PostgreSQL config ahead of the driver's own dial via
+/// the shared DNS cache and pin it to a resolved `hostaddr`.
 ///
-/// The winning IP is passed as `hostaddr`, so the driver's dial goes straight
-/// to the reachable address while TLS still validates against the original
-/// hostname. Returns the config unchanged when there is nothing to race:
-/// several hosts, an explicit `hostaddr`, a Unix socket, an IP literal, a
-/// single resolved address, or an inconclusive probe (the driver's own dial
-/// then surfaces the real error).
-async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_postgres::Config {
+/// The chosen IP is passed as `hostaddr`, so `tokio-postgres` dials it directly
+/// without repeating DNS resolution (avoiding repeated macOS `.local` mDNS
+/// timeouts) while TLS still validates SNI and certificates against the
+/// original `Host::Tcp(host)` hostname. Multi-address hosts race via Happy
+/// Eyeballs (RFC 8305) to pick the first reachable address.
+async fn pin_postgres_hostaddr_with_cache<F, Fut>(
+    pg_config: &tokio_postgres::Config,
+    cache: &dbx_driver_support::dns_cache::DnsCache,
+    lookup: F,
+) -> (tokio_postgres::Config, Option<PinnedPostgresHost>)
+where
+    F: Fn(String, u16) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = std::io::Result<Vec<IpAddr>>> + Send + 'static,
+{
     let mut pg_config = pg_config.clone();
     let [Host::Tcp(host)] = pg_config.get_hosts() else {
-        return pg_config;
+        return (pg_config, None);
     };
-    if !pg_config.get_hostaddrs().is_empty() || host.parse::<IpAddr>().is_ok() {
-        return pg_config;
+    if !pg_config.get_hostaddrs().is_empty() || dbx_driver_support::dns_cache::parse_ip_literal(host).is_some() {
+        return (pg_config, None);
     }
+    let host = host.clone();
     let port = pg_config.get_ports().first().copied().unwrap_or(5432);
-    let Ok(resolved) = tokio::net::lookup_host((host.as_str(), port)).await else {
-        return pg_config;
+    let Ok(resolved) = cache.resolve_ips_with(&host, port, lookup.clone()).await else {
+        return (pg_config, None);
     };
-    let mut addrs: Vec<SocketAddr> = resolved.collect();
-    addrs.sort();
-    addrs.dedup();
-    if addrs.len() < 2 {
-        return pg_config;
+
+    if resolved.ips.len() == 1 {
+        pg_config.hostaddr(resolved.ips[0]);
+        return (pg_config, Some(PinnedPostgresHost { host, ips: resolved.ips, from_cache: resolved.from_cache }));
     }
+
+    let addrs: Vec<SocketAddr> = resolved.ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
     // The probe only picks the address; the driver's own dial (with its
     // connect_timeout and TLS setup) still opens the real connection.
     let probe =
@@ -3032,9 +3057,53 @@ async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_post
     if let Ok(Ok(winner)) = probe {
         if let Ok(addr) = winner.peer_addr() {
             pg_config.hostaddr(addr.ip());
+            return (pg_config, Some(PinnedPostgresHost { host, ips: resolved.ips, from_cache: resolved.from_cache }));
         }
     }
-    pg_config
+
+    cache.invalidate_if_matches(&host, &resolved.ips);
+    if resolved.from_cache {
+        if let Ok(fresh) = cache.resolve_ips_with(&host, port, lookup).await {
+            if fresh.ips != resolved.ips {
+                if fresh.ips.len() == 1 {
+                    pg_config.hostaddr(fresh.ips[0]);
+                    return (pg_config, Some(PinnedPostgresHost { host, ips: fresh.ips, from_cache: false }));
+                }
+                let fresh_addrs: Vec<SocketAddr> = fresh.ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+                let retry_probe = tokio::time::timeout(
+                    super::tcp_probe_timeout(),
+                    happy_eyeballs_dial(&fresh_addrs, HAPPY_EYEBALLS_STAGGER),
+                )
+                .await;
+                if let Ok(Ok(winner)) = retry_probe {
+                    if let Ok(addr) = winner.peer_addr() {
+                        pg_config.hostaddr(addr.ip());
+                        return (pg_config, Some(PinnedPostgresHost { host, ips: fresh.ips, from_cache: false }));
+                    }
+                }
+                cache.invalidate_if_matches(&host, &fresh.ips);
+            } else {
+                cache.invalidate_if_matches(&host, &fresh.ips);
+            }
+        }
+    }
+    (pg_config, None)
+}
+
+async fn pin_postgres_hostaddr_cached(
+    pg_config: &tokio_postgres::Config,
+) -> (tokio_postgres::Config, Option<PinnedPostgresHost>) {
+    pin_postgres_hostaddr_with_cache(
+        pg_config,
+        dbx_driver_support::dns_cache::global_dns_cache(),
+        system_lookup_postgres_host_ips,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_postgres::Config {
+    pin_postgres_hostaddr_cached(pg_config).await.0
 }
 
 struct NoticeCapturingConnect<T>
@@ -3063,11 +3132,42 @@ where
         let tls = self.tls.clone();
         let pg_config = pg_config.clone();
         Box::pin(async move {
-            // Prefer the first reachable resolved address so an unreachable
-            // IPv6 address cannot burn the whole connect timeout before IPv4
-            // is tried (issue #10955).
-            let pg_config = pin_postgres_hostaddr(&pg_config).await;
-            let (client, mut connection) = pg_config.connect(tls).await?;
+            // Pin a resolved address from the shared DNS cache (and race
+            // multi-address hosts via Happy Eyeballs, issue #10955) so neither
+            // unreachable IPv6 nor macOS `.local` mDNS timeouts stall connect.
+            let (pinned_config, pinned_host) = pin_postgres_hostaddr_cached(&pg_config).await;
+            let (client, mut connection) = match pinned_config.connect(tls.clone()).await {
+                Ok(pair) => pair,
+                Err(first_err) => {
+                    if let Some(stale) = pinned_host.filter(|_| postgres_error_is_connect(&first_err)) {
+                        let cache = dbx_driver_support::dns_cache::global_dns_cache();
+                        cache.invalidate_if_matches(&stale.host, &stale.ips);
+                        if stale.from_cache {
+                            let (retry_config, retry_host) = pin_postgres_hostaddr_cached(&pg_config).await;
+                            match retry_host {
+                                Some(fresh) if fresh.ips != stale.ips => match retry_config.connect(tls).await {
+                                    Ok(pair) => pair,
+                                    Err(retry_err) => {
+                                        if postgres_error_is_connect(&retry_err) {
+                                            cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+                                        }
+                                        return Err(retry_err);
+                                    }
+                                },
+                                Some(fresh) => {
+                                    cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+                                    return Err(first_err);
+                                }
+                                None => return Err(first_err),
+                            }
+                        } else {
+                            return Err(first_err);
+                        }
+                    } else {
+                        return Err(first_err);
+                    }
+                }
+            };
             let ignores_binary_results =
                 connection.parameter("server_version").is_some_and(postgres_server_ignores_binary_result_format);
             // No query can complete before the connection is being driven, so
@@ -7620,7 +7720,7 @@ async fn postgres_has_function_identity_arguments(client: &deadpool_postgres::Cl
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_has_function_identity_arguments_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7636,8 +7736,9 @@ fn postgres_proc_has_prokind_sql() -> &'static str {
 
 async fn postgres_proc_has_prokind(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row =
-        postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7659,7 +7760,7 @@ async fn postgres_trigger_has_tgparentid(client: &deadpool_postgres::Client) -> 
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_trigger_has_tgparentid_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7675,7 +7776,9 @@ fn postgres_proc_has_prosp_sql() -> &'static str {
 
 async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -11915,13 +12018,14 @@ pub async fn list_extension_member_objects(pool: &Pool, schema: &str) -> Result<
     let rows = match postgres_query_cached(client, list_extension_member_objects_sql(), &[&schema]).await {
         Ok(rows) => rows,
         Err(primary_error) => {
+            let primary_error = pg_error_to_string_plain(primary_error);
             // PostgreSQL-compatible servers before the identity-argument
             // formatter can still be filtered using their legacy formatter.
             let fallback_sql = list_extension_member_objects_sql()
                 .replace("pg_get_function_identity_arguments(p.oid)", "pg_get_function_arguments(p.oid)");
-            postgres_query_cached(client, &fallback_sql, &[&schema])
-                .await
-                .map_err(|fallback_error| format!("{primary_error}; legacy fallback failed: {fallback_error}"))?
+            postgres_query_cached(client, &fallback_sql, &[&schema]).await.map_err(|fallback_error| {
+                format!("{primary_error}; legacy fallback failed: {}", pg_error_to_string_plain(fallback_error))
+            })?
         }
     };
 
@@ -19531,6 +19635,82 @@ mod tests {
         config.hostaddr("127.0.0.1".parse().unwrap());
         let pinned = pin_postgres_hostaddr(&config).await;
         assert_eq!(pinned.get_hostaddrs().first(), Some(&"127.0.0.1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn pin_postgres_hostaddr_caches_single_resolved_ip_and_preserves_tls_hostname() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolved_ip: IpAddr = "10.20.30.40".parse().unwrap();
+        let lookup = {
+            let calls = Arc::clone(&calls);
+            move |_, _| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![resolved_ip])
+                }
+            }
+        };
+
+        let config = tokio_postgres::Config::from_str("host=pg.corp.local port=5432 user=dbx sslmode=require").unwrap();
+        let (first, first_meta) = pin_postgres_hostaddr_with_cache(&config, &cache, lookup.clone()).await;
+        let (second, second_meta) = pin_postgres_hostaddr_with_cache(&config, &cache, lookup).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.get_hosts(), &[Host::Tcp("pg.corp.local".to_string())]);
+        assert_eq!(first.get_hostaddrs(), &[resolved_ip]);
+        assert!(!first_meta.expect("first pin metadata").from_cache);
+        assert_eq!(second.get_hosts(), &[Host::Tcp("pg.corp.local".to_string())]);
+        assert_eq!(second.get_hostaddrs(), &[resolved_ip]);
+        assert!(second_meta.expect("second pin metadata").from_cache);
+    }
+
+    #[tokio::test]
+    async fn pin_postgres_hostaddr_evicts_stale_cached_multi_ip_and_recovers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move { listener.accept().await });
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        // Seed two non-listening / immediately unreachable addresses so Happy
+        // Eyeballs fails on the stale cached entry and triggers fresh resolution.
+        let stale_ips: Vec<IpAddr> = vec!["::1".parse().unwrap(), "fe80::1".parse().unwrap()];
+        cache
+            .resolve_ips_with("pg-failover.corp.local", port, {
+                let stale_ips = stale_ips.clone();
+                move |_, _| async move { Ok(stale_ips) }
+            })
+            .await
+            .unwrap();
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let live_ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let config = tokio_postgres::Config::from_str(&format!(
+            "host=pg-failover.corp.local port={port} user=dbx sslmode=require"
+        ))
+        .unwrap();
+        let (pinned, meta) = pin_postgres_hostaddr_with_cache(&config, &cache, {
+            let refresh_calls = Arc::clone(&refresh_calls);
+            move |_, _| {
+                let refresh_calls = Arc::clone(&refresh_calls);
+                async move {
+                    refresh_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![live_ip])
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pinned.get_hosts(), &[Host::Tcp("pg-failover.corp.local".to_string())]);
+        assert_eq!(pinned.get_hostaddrs(), &[live_ip]);
+        assert!(!meta.expect("fresh pin metadata").from_cache);
+        drop(accept_task);
     }
 
     #[test]

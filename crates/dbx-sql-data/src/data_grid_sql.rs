@@ -1344,7 +1344,12 @@ pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinc
         TablePaginationStrategy::AgentMaxRows | TablePaginationStrategy::Unbounded => {
             format!("SELECT {select_list}{from_clause}")
         }
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // This grid statement never offsets, so all three share the bare
+        // `LIMIT` rendering; `OFFSET`-first engines (Trino/PrestoDB, #16800)
+        // page past the first grid page through the paged builder instead.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_list}{from_clause} LIMIT {limit}")
         }
     }

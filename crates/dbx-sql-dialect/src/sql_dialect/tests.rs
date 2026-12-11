@@ -286,10 +286,10 @@ fn maps_table_pagination_strategy_by_database_type() {
     );
     assert_eq!(table_pagination_strategy(Some(DatabaseType::Jdbc)), TablePaginationStrategy::AgentMaxRows);
     for trino_family in [DatabaseType::Trino, DatabaseType::PrestoSql] {
-        assert_eq!(table_pagination_strategy(Some(trino_family)), TablePaginationStrategy::FetchFirst);
+        assert_eq!(table_pagination_strategy(Some(trino_family)), TablePaginationStrategy::OffsetLimit);
         assert_eq!(
             pagination_strategy(Some(trino_family), PaginationContext::BoundedRead),
-            TablePaginationStrategy::FetchFirst
+            TablePaginationStrategy::OffsetLimit
         );
         assert_eq!(
             pagination_strategy(Some(trino_family), PaginationContext::UserQuery),
@@ -355,9 +355,14 @@ fn oscar_table_data_pages_use_one_limit_pagination_form_without_rownum() {
 }
 
 #[test]
-fn trino_table_data_pages_put_offset_before_the_row_limit() {
-    // Trino and PrestoSQL reject `LIMIT n OFFSET m` ("mismatched input
-    // 'OFFSET'"), so page 2 of the table data grid failed (#15231).
+fn trino_and_presto_table_data_pages_use_offset_before_limit() {
+    // Trino and PrestoDB both put `OFFSET` before the row limit, so
+    // `LIMIT n OFFSET m` is a syntax error and every table data page after
+    // the first failed (#15231). `FETCH FIRST` is not a safe replacement
+    // across the family: PrestoDB only learned it in 0.280, and older
+    // PrestoDB parses `FETCH` as a table alias, so even page 1 failed
+    // ("mismatched input 'FIRST'", #16800). `OFFSET m LIMIT n` is accepted
+    // by both engines on every release.
     for database_type in [DatabaseType::Trino, DatabaseType::PrestoSql] {
         let options = TableDataSelectSqlOptions {
             database_type: Some(database_type),
@@ -369,10 +374,10 @@ fn trino_table_data_pages_put_offset_before_the_row_limit() {
         };
 
         let first_page = build_table_data_select_sql(options.clone());
-        assert_eq!(first_page, "SELECT * FROM \"demo\".\"orders\" FETCH FIRST 100 ROWS ONLY");
+        assert_eq!(first_page, "SELECT * FROM \"demo\".\"orders\" LIMIT 100");
 
         let second_page = build_table_data_select_sql(TableDataSelectSqlOptions { offset: Some(100), ..options });
-        assert_eq!(second_page, "SELECT * FROM \"demo\".\"orders\" OFFSET 100 ROWS FETCH FIRST 100 ROWS ONLY");
+        assert_eq!(second_page, "SELECT * FROM \"demo\".\"orders\" OFFSET 100 LIMIT 100");
     }
 }
 

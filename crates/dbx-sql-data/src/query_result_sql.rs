@@ -444,7 +444,10 @@ fn build_paginated_query_sql_with_server_info(
             ok(format!("{statement};"))
         }
         TablePaginationStrategy::IrisTop => ok(add_iris_top_limit(&statement, safe_limit)),
-        TablePaginationStrategy::LimitOffset => {
+        // OffsetLimit cannot appear for user queries (`pagination_strategy` only
+        // produces it for table previews and bounded reads, #16800); grouped
+        // with LimitOffset purely for match exhaustiveness.
+        TablePaginationStrategy::LimitOffset | TablePaginationStrategy::OffsetLimit => {
             // Kingbase SQL Server compatibility mode and Xugu accept TOP as a real clause.
             // Appending LIMIT/OFFSET alongside a top-level TOP would be rejected by
             // the server ("multiple TOP/LIMIT clauses not allowed"), so fall back to

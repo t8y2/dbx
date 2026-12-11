@@ -498,6 +498,17 @@ pub fn build_table_data_select_sql_with_database(
                 "SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} FETCH FIRST {limit} ROWS ONLY"
             )
         }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset = options
+                .offset
+                .filter(|offset| *offset > 0)
+                .map(|offset| format!(" OFFSET {offset}"))
+                .unwrap_or_default();
+            format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
+        }
         TablePaginationStrategy::Rownum => {
             let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
                 &select_columns
@@ -775,7 +786,11 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // Same first-page rendering: this bounded summary path never offsets,
+        // and a bare `LIMIT` is valid in both engines' grammar.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_columns} FROM {table}{order_by} LIMIT {limit};")
         }
     }

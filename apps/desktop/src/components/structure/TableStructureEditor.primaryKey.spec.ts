@@ -11,10 +11,13 @@ const mocks = vi.hoisted(() => ({
     driver_label: "Dameng",
   },
   ensureConnected: vi.fn(),
+  connectionIdentifierQuote: vi.fn(),
+  ensureConnectionIdentifierQuote: vi.fn(),
   executeQuery: vi.fn(),
   listDataTypes: vi.fn(),
   buildTableStructureChangeSql: vi.fn(),
   buildCreateTableSql: vi.fn(),
+  buildSingleColumnAlterSql: vi.fn(),
   previewSqliteTableStructureChange: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   updateEditorSettings: vi.fn(),
@@ -194,6 +197,8 @@ vi.mock("@/stores/connectionStore", () => ({
     connectionStateRevision: () => 0,
     isCurrentConnectionStateRevision: () => true,
     getConfig: (connectionId: string) => (connectionId === mocks.connection.id ? mocks.connection : undefined),
+    connectionIdentifierQuote: mocks.connectionIdentifierQuote,
+    ensureConnectionIdentifierQuote: mocks.ensureConnectionIdentifierQuote,
   }),
 }));
 vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: vi.fn() }) }));
@@ -221,6 +226,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDataTypes: mocks.listDataTypes,
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
   buildCreateTableSql: mocks.buildCreateTableSql,
+  buildSingleColumnAlterSql: mocks.buildSingleColumnAlterSql,
   previewSqliteTableStructureChange: mocks.previewSqliteTableStructureChange,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   buildTableOwnerChangeSql: mocks.buildTableOwnerChangeSql,
@@ -319,7 +325,7 @@ function draftWithColumns(count: number) {
 }
 
 async function mountEditor(
-  databaseType: "mysql" | "sqlserver" | "postgres" | "sqlite" | "oracle" | "oceanbase-oracle" | "iris" | "dameng" | "duckdb" | "informix" | "clickhouse" | "saphana",
+  databaseType: "mysql" | "sqlserver" | "postgres" | "sqlite" | "oracle" | "oceanbase-oracle" | "iris" | "dameng" | "duckdb" | "informix" | "clickhouse" | "saphana" | "kingbase",
   isPrimaryKey = false,
   options: {
     database?: string;
@@ -410,6 +416,9 @@ function buttonWithText(root: HTMLElement, text: string): HTMLButtonElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.connectionIdentifierQuote.mockReturnValue(undefined);
+  mocks.ensureConnectionIdentifierQuote.mockResolvedValue(undefined);
+  mocks.buildSingleColumnAlterSql.mockResolvedValue({ statements: [], warnings: [] });
   mocks.editorSettings.generateSqlQuoteIdentifiers = true;
   mocks.previewSqliteTableStructureChange.mockResolvedValue({ statements: [], warnings: [], schemaRevision: "sqlite-revision" });
   mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE users (id bigint)", cacheStatus: "remote" });
@@ -1544,5 +1553,90 @@ describe("TableStructureEditor metadata loading", () => {
     await vi.waitFor(() => expect(mocks.loadObjectMetadataFacet).toHaveBeenCalledTimes(2));
     expect(mocks.loadObjectMetadataFacet.mock.calls.map((call) => call[1]).sort()).toEqual(["indexes", "owner"]);
     await vi.waitFor(() => expect(root.querySelector('[data-index-row-index="0"]')).not.toBeNull());
+  });
+
+  it("loads and passes the per-database backtick identifierQuote for Kingbase MySQL-mode edits (#14444)", async () => {
+    const quotes = new Map<string, string>([[`${mocks.connection.id}\u0000`, '"']]);
+    mocks.connectionIdentifierQuote.mockImplementation((id?: string, database?: string) => quotes.get(`${id ?? ""}\u0000${database ?? ""}`));
+    mocks.ensureConnectionIdentifierQuote.mockImplementation(async (id: string, database?: string) => {
+      const quote = database === "mysql_app" ? "`" : '"';
+      quotes.set(`${id}\u0000${database ?? ""}`, quote);
+      return quote;
+    });
+
+    const root = await mountEditor("kingbase", false, { database: "mysql_app", tableName: "tbXXX" });
+    mocks.buildTableStructureChangeSql.mockClear();
+
+    const nullableCheckbox = columnCheckbox(root, "structureEditor.nullable");
+    nullableCheckbox.checked = false;
+    nullableCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await vi.waitFor(() =>
+      expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          databaseType: "kingbase",
+          tableName: "tbXXX",
+          identifierQuote: "`",
+        }),
+      ),
+    );
+    expect(mocks.ensureConnectionIdentifierQuote).toHaveBeenCalledWith(mocks.connection.id, "mysql_app");
+  });
+
+  it("passes backtick identifierQuote to buildCreateTableSql for Kingbase MySQL-mode table creation (#14444)", async () => {
+    mocks.connection.db_type = "kingbase";
+    mocks.connection.name = "KingbaseES";
+    mocks.connection.driver_label = "KingbaseES";
+    mocks.ensureConnected.mockResolvedValue(undefined);
+    mocks.listDataTypes.mockResolvedValue([]);
+    mocks.connectionIdentifierQuote.mockReturnValue("`");
+    mocks.buildCreateTableSql.mockResolvedValue({
+      statements: ["CREATE TABLE `public`.`tbNew` (\n  `id` bigint\n);"],
+      warnings: [],
+    });
+
+    const root = document.createElement("div");
+    document.body.append(root);
+    const app = createApp(TableStructureEditor, {
+      connectionId: mocks.connection.id,
+      database: "mysql_app",
+      schema: "public",
+      tableName: "",
+      mode: "create",
+      draft: {
+        ...draft(),
+        newTableName: "tbNew",
+        columns: [
+          {
+            id: "new:1",
+            name: "id",
+            dataType: "bigint",
+            isNullable: false,
+            defaultValue: "",
+            comment: "",
+            isPrimaryKey: true,
+            extra: {},
+            markedForDrop: false,
+          },
+        ],
+      },
+    });
+    mountedApps.push(app);
+    app.mount(root);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+
+    await vi.waitFor(() =>
+      expect(mocks.buildCreateTableSql).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          databaseType: "kingbase",
+          tableName: "tbNew",
+          identifierQuote: "`",
+        }),
+        undefined,
+        undefined,
+      ),
+    );
   });
 });

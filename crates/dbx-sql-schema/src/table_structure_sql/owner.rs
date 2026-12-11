@@ -53,6 +53,19 @@ mod tests {
     }
 
     #[test]
+    fn builds_backtick_quoted_owner_change_when_identifier_quote_is_backtick() {
+        let mut opts = options("reporting`role", "app_user");
+        opts.table_name = "order`items".to_string();
+        opts.identifier_quote = Some("`".to_string());
+        let result = build_table_owner_change_sql(opts);
+        assert!(result.warnings.is_empty());
+        assert_eq!(
+            result.statements,
+            vec!["ALTER TABLE `app schema`.`order``items` OWNER TO `reporting``role`;".to_string()]
+        );
+    }
+
+    #[test]
     fn preserves_whitespace_in_postgres_role_names() {
         let changed = build_table_owner_change_sql(options(" app_user ", "app_user"));
         assert!(changed.warnings.is_empty());

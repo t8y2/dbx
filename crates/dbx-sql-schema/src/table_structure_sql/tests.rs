@@ -14419,3 +14419,338 @@ fn mysql_create_auto_increment_checks_key_order_and_ignores_dropped_or_unsuitabl
     options.indexes.push(index("support", &["id"]));
     assert!(build_create_table_sql(options).warnings.is_empty());
 }
+
+#[test]
+fn kingbase_mysql_mode_create_table_uses_backticks_for_all_identifiers() {
+    let mut id = column("id");
+    id.data_type = "bigint".to_string();
+    id.is_nullable = false;
+    id.is_primary_key = true;
+    id.comment = "primary id".to_string();
+
+    let mut code = column("code`val");
+    code.data_type = "varchar(64)".to_string();
+    code.is_nullable = false;
+    code.default_value = "init".to_string();
+    code.comment = "item code".to_string();
+
+    let mut parent_id = column("parent_id");
+    parent_id.data_type = "bigint".to_string();
+
+    let mut idx = index("idx_tbXXX_code", &["code`val"]);
+    idx.is_unique = true;
+    idx.included_columns = vec!["parent_id".to_string()];
+    idx.comment = "unique code".to_string();
+
+    let mut options =
+        structure_change_options(DatabaseType::Kingbase, Some("public"), "tbXXX", vec![id, code, parent_id]);
+    options.identifier_quote = Some("`".to_string());
+    options.primary_key_name = Some("pk_tbXXX".to_string());
+    options.table_comment = Some("orders table".to_string());
+    options.indexes = vec![idx];
+    options.foreign_keys = vec![EditableStructureForeignKey {
+        id: "fk-1".to_string(),
+        name: "fk_tbXXX_parent".to_string(),
+        column: "parent_id".to_string(),
+        ref_schema: "public".to_string(),
+        ref_table: "tbParent".to_string(),
+        ref_column: "id".to_string(),
+        on_update: "NO ACTION".to_string(),
+        on_delete: "CASCADE".to_string(),
+        original: None,
+        marked_for_drop: false,
+    }];
+
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "CREATE TABLE `public`.`tbXXX` (\n  `id` bigint,\n  `code``val` varchar(64) NOT NULL DEFAULT 'init',\n  `parent_id` bigint,\n  CONSTRAINT `pk_tbXXX` PRIMARY KEY (`id`)\n);",
+            "COMMENT ON TABLE `public`.`tbXXX` IS 'orders table';",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`id` IS 'primary id';",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`code``val` IS 'item code';",
+            "CREATE UNIQUE INDEX `idx_tbXXX_code` ON `public`.`tbXXX` (`code``val`) INCLUDE (`parent_id`);",
+            "COMMENT ON INDEX `idx_tbXXX_code` IS 'unique code';",
+            "ALTER TABLE `public`.`tbXXX` ADD CONSTRAINT `fk_tbXXX_parent` FOREIGN KEY (`parent_id`) REFERENCES `public`.`tbParent` (`id`) ON DELETE CASCADE ON UPDATE NO ACTION;",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations() {
+    let mut existing_id = column("id");
+    existing_id.data_type = "bigint".to_string();
+    existing_id.is_nullable = false;
+    existing_id.is_primary_key = false;
+    existing_id.original = Some(ColumnInfo {
+        name: "id".to_string(),
+        data_type: "bigint".to_string(),
+        is_nullable: false,
+        column_default: None,
+        is_primary_key: true,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+
+    let mut renamed = column("title`new");
+    renamed.id = "col-title".to_string();
+    renamed.data_type = "varchar(200)".to_string();
+    renamed.is_nullable = false;
+    renamed.is_primary_key = true;
+    renamed.default_value = "untitled".to_string();
+    renamed.comment = "display title".to_string();
+    renamed.original = Some(ColumnInfo {
+        name: "title_old".to_string(),
+        data_type: "varchar(50)".to_string(),
+        is_nullable: true,
+        column_default: Some("'old'::character varying".to_string()),
+        is_primary_key: false,
+        extra: None,
+        comment: Some("old title".to_string()),
+        character_set: None,
+        collation: None,
+    });
+
+    let mut added = column("remark");
+    added.id = "col-remark".to_string();
+    added.data_type = "varchar(100)".to_string();
+    added.comment = "extra note".to_string();
+
+    let mut dropped = column("obsolete");
+    dropped.id = "col-drop".to_string();
+    dropped.marked_for_drop = true;
+    dropped.original = Some(ColumnInfo {
+        name: "obsolete".to_string(),
+        data_type: "text".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+
+    let mut rebuilt_index = index("idx_title_v2", &["title`new"]);
+    rebuilt_index.id = "idx-1".to_string();
+    rebuilt_index.included_columns = vec!["remark".to_string()];
+    rebuilt_index.comment = "title lookup".to_string();
+    rebuilt_index.original = Some(IndexInfo {
+        name: "idx_title_v1".to_string(),
+        columns: vec!["title_old".to_string()],
+        is_unique: false,
+        is_primary: false,
+        filter: None,
+        index_type: None,
+        included_columns: None,
+        comment: None,
+        key_is_expression: Vec::new(),
+        key_directions: Vec::new(),
+        visibility: None,
+        key_metadata_complete: false,
+        column_opclasses: Vec::new(),
+        constraint_backed: false,
+    });
+
+    let fk = EditableStructureForeignKey {
+        id: "fk-1".to_string(),
+        name: "fk_parent_v2".to_string(),
+        column: "id".to_string(),
+        ref_schema: "public".to_string(),
+        ref_table: "tbParent".to_string(),
+        ref_column: "id".to_string(),
+        on_update: String::new(),
+        on_delete: "SET NULL".to_string(),
+        original: Some(ForeignKeyInfo {
+            name: "fk_parent_v1".to_string(),
+            column: "id".to_string(),
+            ref_schema: Some("public".to_string()),
+            ref_table: "tbParent".to_string(),
+            ref_column: "id".to_string(),
+            on_update: None,
+            on_delete: None,
+        }),
+        marked_for_drop: false,
+    };
+
+    let mut options = structure_change_options(
+        DatabaseType::Kingbase,
+        Some("public"),
+        "tbXXX",
+        vec![existing_id, renamed, added, dropped],
+    );
+    options.identifier_quote = Some("`".to_string());
+    options.indexes = vec![rebuilt_index];
+    options.foreign_keys = vec![fk];
+    options.table_comment = Some("updated table comment".to_string());
+    options.original_table_comment = Some("old table comment".to_string());
+
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` RENAME COLUMN `title_old` TO `title``new`;",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `title``new` DROP DEFAULT, ALTER COLUMN `title``new` TYPE varchar(200) USING `title``new`::varchar(200), ALTER COLUMN `title``new` SET DEFAULT 'untitled';",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `title``new` SET NOT NULL;",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`title``new` IS 'display title';",
+            "ALTER TABLE `public`.`tbXXX` ADD `remark` varchar(100);",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`remark` IS 'extra note';",
+            "ALTER TABLE `public`.`tbXXX` DROP COLUMN `obsolete`;",
+            "ALTER TABLE `public`.`tbXXX` DROP CONSTRAINT `tbXXX_pkey`;",
+            "ALTER TABLE `public`.`tbXXX` ADD PRIMARY KEY (`title``new`);",
+            "DROP INDEX `public`.`idx_title_v1`;",
+            "CREATE INDEX `idx_title_v2` ON `public`.`tbXXX` (`title``new`) INCLUDE (`remark`);",
+            "COMMENT ON INDEX `idx_title_v2` IS 'title lookup';",
+            "ALTER TABLE `public`.`tbXXX` DROP CONSTRAINT `fk_parent_v1`;",
+            "ALTER TABLE `public`.`tbXXX` ADD CONSTRAINT `fk_parent_v2` FOREIGN KEY (`id`) REFERENCES `public`.`tbParent` (`id`) ON DELETE SET NULL;",
+            "COMMENT ON TABLE `public`.`tbXXX` IS 'updated table comment';",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_mysql_mode_single_column_alter_and_partitions_use_backticks() {
+    let mut add_preview = column("flag");
+    add_preview.id = "ddl-preview:col-1".to_string();
+    add_preview.data_type = "varchar(50)".to_string();
+    add_preview.comment = "status flag".to_string();
+
+    let add_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbXXX".to_string(),
+        column: add_preview,
+    });
+    assert!(add_result.warnings.is_empty(), "{:?}", add_result.warnings);
+    assert_eq!(
+        add_result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` ADD `flag` varchar(50);",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`flag` IS 'status flag';",
+        ]
+    );
+
+    let mut modify = column("amount");
+    modify.data_type = "numeric(12,2)".to_string();
+    modify.is_nullable = false;
+    modify.original = Some(ColumnInfo {
+        name: "amt".to_string(),
+        data_type: "integer".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+    let modify_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbXXX".to_string(),
+        column: modify,
+    });
+    assert!(modify_result.warnings.is_empty(), "{:?}", modify_result.warnings);
+    assert_eq!(
+        modify_result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` RENAME COLUMN `amt` TO `amount`;",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `amount` TYPE numeric(12,2) USING `amount`::numeric(12,2);",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `amount` SET NOT NULL;",
+        ]
+    );
+
+    let mut create_part_opts =
+        structure_change_options(DatabaseType::Kingbase, Some("public"), "tbEvents", vec![column("created_at")]);
+    create_part_opts.identifier_quote = Some("`".to_string());
+    let create_part = build_create_partitioned_table_sql(
+        create_part_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: vec!["created_at".to_string()],
+            expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
+        },
+    );
+    assert!(create_part.warnings.is_empty(), "{:?}", create_part.warnings);
+    assert_eq!(
+        create_part.statements,
+        vec!["CREATE TABLE `public`.`tbEvents` (\n  `created_at` varchar(255)\n) PARTITION BY RANGE (`created_at`);"]
+    );
+
+    let part_ops = build_table_partition_operation_sql(TablePartitionSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbEvents".to_string(),
+        operations: vec![
+            TablePartitionOperation {
+                id: "op-1".to_string(),
+                kind: TablePartitionOperationKind::Create,
+                parent_schema: String::new(),
+                parent_table: String::new(),
+                schema: String::new(),
+                name: "tbEvents_2026".to_string(),
+                bound: Some(TablePartitionBoundDraft::Range {
+                    from: vec!["'2026-01-01'".to_string()],
+                    to: vec!["'2027-01-01'".to_string()],
+                }),
+                concurrently: false,
+                count: None,
+            },
+            TablePartitionOperation {
+                id: "op-2".to_string(),
+                kind: TablePartitionOperationKind::Detach,
+                parent_schema: String::new(),
+                parent_table: String::new(),
+                schema: String::new(),
+                name: "tbEvents_2025".to_string(),
+                bound: None,
+                concurrently: false,
+                count: None,
+            },
+        ],
+    });
+    assert!(part_ops.warnings.is_empty(), "{:?}", part_ops.warnings);
+    assert_eq!(
+        part_ops.statements,
+        vec![
+            "CREATE TABLE `public`.`tbEvents_2026` PARTITION OF `public`.`tbEvents` FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+            "ALTER TABLE `public`.`tbEvents` DETACH PARTITION `public`.`tbEvents_2025`;",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_default_and_double_quote_modes_preserve_double_quotes_and_opengauss_backtick_works() {
+    for quote in [None, Some("\"".to_string())] {
+        let mut flag = column("flag");
+        flag.data_type = "varchar(100)".to_string();
+        let mut options = structure_change_options(DatabaseType::Kingbase, Some("public"), "tbXXX", vec![flag]);
+        options.identifier_quote = quote;
+        let result = build_table_structure_change_sql(options);
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, vec!["ALTER TABLE \"public\".\"tbXXX\" ADD \"flag\" varchar(100);"]);
+    }
+
+    for db_type in [DatabaseType::OpenGauss, DatabaseType::Gaussdb] {
+        let mut flag = column("flag");
+        flag.data_type = "varchar(100)".to_string();
+        let mut options = structure_change_options(db_type, Some("public"), "tbXXX", vec![flag]);
+        options.identifier_quote = Some("`".to_string());
+        let result = build_table_structure_change_sql(options);
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, vec!["ALTER TABLE `public`.`tbXXX` ADD COLUMN `flag` varchar(100);"]);
+    }
+}

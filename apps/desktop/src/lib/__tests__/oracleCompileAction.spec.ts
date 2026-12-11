@@ -31,8 +31,9 @@ describe("runOracleCompileAction", () => {
     expect(outcome).toEqual({ status: "success", sql: 'ALTER PROCEDURE "APP"."DO_WORK" COMPILE;' });
     expect(calls.map((call) => call.stage)).toEqual(["compile", "errors"]);
     expect(calls[0]).toMatchObject({ connectionId: "c1", database: "ob", schema: "APP", sql: 'ALTER PROCEDURE "APP"."DO_WORK" COMPILE;' });
-    // The read-back filters by the owner exactly as the tree spells it (no upper-casing).
-    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'APP' AND NAME = 'DO_WORK' ORDER BY SEQUENCE");
+    // The read-back filters by the owner exactly as the tree spells it (no upper-casing)
+    // and by TYPE, because a package and its body share a name.
+    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'APP' AND NAME = 'DO_WORK' AND TYPE = 'PROCEDURE' ORDER BY SEQUENCE");
   });
 
   it("reports the ALL_ERRORS diagnostics even though the compile itself answered success", async () => {
@@ -51,13 +52,14 @@ describe("runOracleCompileAction", () => {
     expect(outcome).toMatchObject({ status: "invalid", message: "LINE 7, COL 3: PL/SQL: Statement ignored\nLINE 9, COL 1: PLS-00201: identifier 'X' must be declared" });
   });
 
-  it("keeps a mixed-case name and schema quoted as the dictionary spells them", async () => {
+  it("keeps a mixed-case name and schema quoted as the dictionary spells them, and reads a body as PACKAGE BODY", async () => {
     const { runQuery, calls } = fakeRunQuery([{ rows: [] }, { rows: [] }]);
 
     await runOracleCompileAction({ ...baseInput, schema: "AppSchema", owner: "AppSchema", name: "doWork", objectType: "package-body", runQuery });
 
     expect(calls[0].sql).toBe('ALTER PACKAGE "AppSchema"."doWork" COMPILE BODY;');
-    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'AppSchema' AND NAME = 'doWork' ORDER BY SEQUENCE");
+    // The dictionary spells the body kind with a space, unlike the tree's package-body.
+    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'AppSchema' AND NAME = 'doWork' AND TYPE = 'PACKAGE BODY' ORDER BY SEQUENCE");
   });
 
   it("filters ALL_ERRORS by owner, not by the execution schema, when the caller separates them", async () => {
@@ -77,7 +79,7 @@ describe("runOracleCompileAction", () => {
     expect(outcome.status).toBe("success");
     expect(calls[0].sql).toBe('ALTER FUNCTION "DO_WORK" COMPILE;');
     expect(calls[0].schema).toBeNull();
-    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE NAME = 'DO_WORK' ORDER BY SEQUENCE");
+    expect(calls[1].sql).toBe("SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE NAME = 'DO_WORK' AND TYPE = 'FUNCTION' ORDER BY SEQUENCE");
   });
 
   it("never runs anything for an object kind Oracle cannot recompile", async () => {
@@ -103,7 +105,7 @@ describe("runOracleCompileAction", () => {
 
     const outcome = await runOracleCompileAction({ ...baseInput, runQuery });
 
-    expect(outcome).toMatchObject({ status: "blocked", stage: "errors", sql: "SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'APP' AND NAME = 'DO_WORK' ORDER BY SEQUENCE" });
+    expect(outcome).toMatchObject({ status: "blocked", stage: "errors", sql: "SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = 'APP' AND NAME = 'DO_WORK' AND TYPE = 'PROCEDURE' ORDER BY SEQUENCE" });
   });
 
   it("reports a compile failure with the exception's own message", async () => {

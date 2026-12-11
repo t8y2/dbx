@@ -4638,8 +4638,7 @@ function effectiveOrderBy(): string | undefined {
   if (!dataGridOrderByVisible.value) {
     return columnOrderBy;
   }
-  const manualOrderBy = orderByInput.value.trim() || columnOrderBy;
-  return combineDataGridOrderByInputs(manualOrderBy, appliedStructuredOrderByInput.value);
+  return combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value) || columnOrderBy;
 }
 
 function executeServerPageJump(targetPage: number, updateCurrentPage = false) {

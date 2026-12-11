@@ -8,7 +8,7 @@ import { searchClickHouseFunctions } from "@/lib/sql/clickhouse/functionRegistry
 import type { ClickHouseFunctionDefinition, ClickHouseFunctionKind } from "@/lib/sql/clickhouse/functionTypes";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { resolveSqlDialectId, sqlSemanticDialectFor, type SqlSemanticDialectAdapter } from "@/lib/sql/semantic/dialect";
-import { sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
+import { skipOracleTableClauses, sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
 import type { SqlSemanticBuildOptions, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
@@ -4668,6 +4668,23 @@ function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType): s
   return out;
 }
 
+const ORACLE_TABLE_CLAUSE_START = /^(?:partition|subpartition|sample)$/i;
+const ORACLE_TABLE_ALIAS_AFTER_CLAUSE = new RegExp("\\s*(?:as\\s+)?(" + TABLE_REF_QUOTED_IDENTIFIER + "|" + TABLE_REF_ALIAS_UNICODE + ")", "iuy");
+
+function oracleTableClauseEnds(maskedSql: string): Map<number, number> {
+  // Oracle literals have already been masked. The generic tokenizer treats a
+  // placeholder such as q'q' as ordinary tokens instead of reopening a q-literal.
+  const tokens = tokenizeSqlSemantic(maskedSql);
+  const ends = new Map<number, number>();
+  for (let index = 0; index < tokens.length; index++) {
+    const end = skipOracleTableClauses(tokens, index);
+    if (end === index) continue;
+    ends.set(tokens[index].span.start, tokens[end - 1].span.end);
+    index = end - 1;
+  }
+  return ends;
+}
+
 function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAlias?: (span: SqlSemanticSpan) => void): SqlCompletionReferencedTable[] {
   // Keywords that should NOT be treated as table aliases
   const ALIAS_BLACKLIST = new Set([
@@ -4794,12 +4811,26 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   const postgresIdentifiers = !!databaseType && POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType);
   const referenced: SqlCompletionReferencedTable[] = [];
 
+  let oracleClauseEnds: Map<number, number> | undefined;
   const pushMatchedTableReference = (matched: RegExpExecArray, activeRegex: RegExp): boolean => {
     const rawName = matched[1];
-    const rawAlias = matched[2];
+    let rawAlias: string | undefined = matched[2];
+    let aliasEnd = matched.index + matched[0].length;
+    if (databaseType === "oracle" && rawAlias && ORACLE_TABLE_CLAUSE_START.test(rawAlias)) {
+      // The regex sees the clause keyword in the alias slot. Resume after its arguments
+      // so FROM-list commas and the next JOIN are still processed by the existing scan.
+      oracleClauseEnds ??= oracleTableClauseEnds(scanSql);
+      const clauseEnd = oracleClauseEnds.get(aliasEnd - rawAlias.length);
+      if (clauseEnd !== undefined) {
+        ORACLE_TABLE_ALIAS_AFTER_CLAUSE.lastIndex = clauseEnd;
+        rawAlias = ORACLE_TABLE_ALIAS_AFTER_CLAUSE.exec(scanSql)?.[1];
+        aliasEnd = rawAlias ? ORACLE_TABLE_ALIAS_AFTER_CLAUSE.lastIndex : clauseEnd;
+        activeRegex.lastIndex = aliasEnd;
+      }
+    }
     const aliasQuoted = !!rawAlias && isQuotedIdentifier(rawAlias);
     if (rawAlias && !aliasQuoted && ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) {
-      activeRegex.lastIndex = matched.index + matched[0].length - rawAlias.length;
+      activeRegex.lastIndex = aliasEnd - rawAlias.length;
     }
     const quotedName = !!rawName && isQuotedIdentifier(rawName);
     // Alias/clause words can still be legal unquoted PostgreSQL table names (#13742).
@@ -4810,8 +4841,7 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
     const cleanAlias = rawAlias && (aliasQuoted || !ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) ? (aliasQuoted ? unquoteIdentifier(rawAlias) : rawAlias) : undefined;
     const aliasSql = cleanAlias ? rawAlias : undefined;
     if (cleanAlias && rawAlias && onAlias) {
-      const end = matched.index + matched[0].length;
-      onAlias({ start: end - rawAlias.length, end });
+      onAlias({ start: aliasEnd - rawAlias.length, end: aliasEnd });
     }
     if (isElasticsearchStyleIndexName(rawName)) {
       referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias, aliasSql });

@@ -446,8 +446,8 @@ function scheduleCollapse() {
   }, 0);
 }
 
-function onInput(event: Event) {
-  syncSelection(event.currentTarget as HTMLTextAreaElement);
+// Selection is captured before v-model updates the text and can swap the focused textarea.
+function onInput() {
   resizeEditor(true);
   updateSuggestionPosition();
   scheduleCaretIntoView();
@@ -690,6 +690,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
+          @input.capture="onSelectionChange"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop
@@ -729,6 +730,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
+          @input.capture="onSelectionChange"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop

@@ -1150,10 +1150,31 @@ fn builds_mysql_table_data_large_value_previews_without_truncating_keys() {
     assert!(sql.contains("CONCAT('T:4096:', LENGTH(`payload`)) AS `__DBX_LARGE_VALUE_BYTES_T_1`"));
     assert!(sql.contains("LEFT(`raw_value`, 4097) AS `raw_value`"));
     assert!(sql.contains("CONCAT('B:4096:', LENGTH(`raw_value`)) AS `__DBX_LARGE_VALUE_BYTES_B_2`"));
-    assert!(sql.contains("LEFT(`metadata`, 4097) AS `metadata`"));
-    assert!(sql.contains("CONCAT('T:4096:', LENGTH(`metadata`)) AS `__DBX_LARGE_VALUE_BYTES_J_3`"));
+    assert!(sql.contains("LEFT(CAST(`metadata` AS CHAR), 4097) AS `metadata`"));
+    assert!(sql.contains("CONCAT('T:4096:', LENGTH(CAST(`metadata` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_3`"));
     assert!(!sql.contains("OCTET_LENGTH"));
     assert!(!sql.contains("__DBX_LARGE_VALUE_BYTES_0"));
+}
+
+#[test]
+fn casts_mysql_json_columns_before_previewing_them() {
+    // MatrixOne and other MySQL-protocol servers have no `left(json, integer)`
+    // overload and reject a JSON column holding a non-string scalar with
+    // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+    let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Mysql),
+        table_name: "drawing_source".to_string(),
+        primary_keys: vec!["source_id".to_string()],
+        columns: vec!["source_id".to_string(), "source_payload".to_string()],
+        column_types: vec!["char(64)".to_string(), "json".to_string()],
+        large_value_preview_size: Some(4194),
+        limit: Some(500),
+        ..Default::default()
+    });
+
+    assert!(sql.contains("LEFT(CAST(`source_payload` AS CHAR), 4195) AS `source_payload`"));
+    assert!(sql.contains("CONCAT('T:4194:', LENGTH(CAST(`source_payload` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_1`"));
+    assert!(!sql.contains("LEFT(`source_payload`"));
 }
 
 #[test]

@@ -191,6 +191,17 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::Binary => {
                 (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "B")
             }
+            // MySQL protocol servers other than MySQL itself (MatrixOne, HighGo's
+            // MySQL endpoint, ...) may have no `left(json, integer)` overload: a JSON
+            // column holding a non-string scalar fails the whole preview with
+            // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+            // MySQL coerces JSON implicitly, and `CAST(json AS CHAR)` renders the
+            // same text there. The cast is verified against MySQL and MatrixOne
+            // only; other MySQL-protocol servers, HighGo's MySQL compatibility
+            // mode included, are unverified.
+            Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::TextCast => {
+                (format!("LEFT(CAST({quoted} AS CHAR), {prefix_size}) AS {quoted}"), "T")
+            }
             Some(DatabaseType::Mysql) => (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "T"),
             Some(DatabaseType::Postgres) if kind == LargeValuePreviewKind::Binary => {
                 (format!("substring({quoted} from 1 for {prefix_size}) AS {quoted}"), "B")
@@ -223,7 +234,15 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             _ => return None,
         };
         let marker = if database_type == Some(DatabaseType::Mysql) {
-            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({quoted})) AS {marker_alias}")
+            // The marker must measure exactly the text the preview above exposed, so
+            // JSON columns are measured after the same cast and never hand a raw JSON
+            // value to `LENGTH()`.
+            let measured = if kind == LargeValuePreviewKind::TextCast {
+                format!("CAST({quoted} AS CHAR)")
+            } else {
+                quoted.clone()
+            };
+            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {

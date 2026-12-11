@@ -1559,6 +1559,58 @@ describe("useDataGridActions", () => {
     expect(tab.orderByInput).toBe('"sort_value" ASC');
   });
 
+  it("does not mirror a structured column sort into orderByInput and preserves it across pagination (#16814)", async () => {
+    const tab = tableDataTab({
+      result: { columns: ["id"], rows: Array.from({ length: 10 }, (_, index) => [index + 1]), affected_rows: 30, execution_time_ms: 1 },
+      resultPageLimit: 10,
+      resultPageOffset: 0,
+      structuredOrderByInput: '"id" DESC',
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+        primaryKeys: ["id"],
+      },
+    });
+    mocks.infiniteScroll = false;
+    mocks.buildTableSelectSql.mockResolvedValue("SELECT sorted");
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "id", 0, "desc", undefined, "database", '"id" DESC');
+
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"id" DESC', limit: 10, offset: 0 }));
+    expect(tab.orderByInput).toBeUndefined();
+    expect(tab.structuredOrderByInput).toBe('"id" DESC');
+
+    await actions.onPaginate(tab.id, 10, 10);
+    expect(mocks.buildTableSelectSql).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: '"id" DESC', limit: 10, offset: 10 }));
+
+    await actions.onSort(tab.id, "id", 0, null, undefined, "database", "");
+    expect(tab.orderByInput).toBeUndefined();
+    expect(tab.structuredOrderByInput).toBeUndefined();
+  });
+
+  it("clears stale structuredOrderByInput when switching a data tab sort to local mode (#16814)", async () => {
+    const tab = tableDataTab({
+      result: { columns: ["id"], rows: [[2], [1]], affected_rows: 2, execution_time_ms: 1 },
+      structuredOrderByInput: '"id" DESC',
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+        primaryKeys: ["id"],
+      },
+    });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "id", 0, "asc", undefined, "local");
+
+    expect(tab.orderByInput).toBeUndefined();
+    expect(tab.structuredOrderByInput).toBeUndefined();
+  });
+
   it("clears paginated table sorting by querying the first page without the generated order", async () => {
     const tab = tableDataTab({
       resultSortColumn: "sort_value",

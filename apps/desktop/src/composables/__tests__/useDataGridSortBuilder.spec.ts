@@ -21,6 +21,20 @@ describe("structured data-grid ORDER BY", () => {
     expect(combineDataGridOrderByInputs("", "")).toBeUndefined();
   });
 
+  it("deduplicates overlapping manual and structured ORDER BY terms across dialects (#16814)", () => {
+    expect(combineDataGridOrderByInputs("`id` DESC", "`id` DESC")).toBe("`id` DESC");
+    expect(combineDataGridOrderByInputs("`id` desc", "`id` DESC")).toBe("`id` desc");
+    expect(combineDataGridOrderByInputs('"id" DESC', '"id" DESC')).toBe('"id" DESC');
+    expect(combineDataGridOrderByInputs("[id] DESC", "[id] DESC")).toBe("[id] DESC");
+    expect(combineDataGridOrderByInputs("n.`id` DESC", "n.`id` DESC")).toBe("n.`id` DESC");
+    expect(combineDataGridOrderByInputs('"id" ASC', '"id" DESC')).toBe('"id" ASC');
+    expect(combineDataGridOrderByInputs('"id" DESC', '"id" DESC, "name" ASC')).toBe('"id" DESC, "name" ASC');
+    expect(combineDataGridOrderByInputs('"a,b" DESC', '"a,b" DESC')).toBe('"a,b" DESC');
+    expect(combineDataGridOrderByInputs("COALESCE(a, b) DESC", '"id" ASC')).toBe('COALESCE(a, b) DESC, "id" ASC');
+    // Case-sensitive quoted identifiers stay distinct.
+    expect(combineDataGridOrderByInputs('"Id" ASC', '"id" DESC')).toBe('"Id" ASC, "id" DESC');
+  });
+
   it("builds enabled rules in priority order, allows duplicate fields, and rejects incomplete active rules", () => {
     const rules: DataGridStructuredSortRule[] = [
       { id: "a", columnName: "created at", direction: "desc" },

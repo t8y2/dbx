@@ -1,12 +1,44 @@
 // @vitest-environment happy-dom
 
-import { createApp, nextTick } from "vue";
-import { afterEach, describe, expect, it } from "vitest";
+import { createApp, nextTick, ref } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import DatabaseIcon from "./DatabaseIcon.vue";
+
+vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark }) }));
+const isDark = ref(false);
 
 describe("DatabaseIcon", () => {
   afterEach(() => {
+    isDark.value = false;
     document.body.innerHTML = "";
+  });
+
+  it.each(["mysql", "valkey", "redis"])("仅在深色侧栏为指定类型切换图标：%s", async (dbType) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const app = createApp(DatabaseIcon, { dbType, sidebar: true });
+    app.mount(container);
+    const icon = container.querySelector("img");
+
+    expect(icon?.getAttribute("src")).toBe(`/icons/database/${dbType}.svg`);
+    isDark.value = true;
+    await nextTick();
+    const suffix = dbType === "redis" ? "" : "-dark";
+    expect(icon?.getAttribute("src")).toBe(`/icons/database/${dbType}${suffix}.svg`);
+    isDark.value = false;
+    await nextTick();
+    expect(icon?.getAttribute("src")).toBe(`/icons/database/${dbType}.svg`);
+    app.unmount();
+  });
+
+  it.each(["mysql", "valkey"])("深色主题下侧栏外保留原版图标：%s", (dbType) => {
+    isDark.value = true;
+    const container = document.createElement("div");
+    const app = createApp(DatabaseIcon, { dbType });
+    app.mount(container);
+
+    expect(container.querySelector("img")?.getAttribute("src")).toBe(`/icons/database/${dbType}.svg`);
+    app.unmount();
   });
 
   it("uses the OceanBase asset for Oracle mode", async () => {

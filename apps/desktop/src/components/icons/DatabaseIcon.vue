@@ -7,6 +7,7 @@ import { databaseIconAssetName, normalizeDatabaseIconType } from "@/lib/database
 
 const props = defineProps<{
   dbType?: string;
+  sidebar?: boolean;
 }>();
 const { isDark } = useTheme();
 
@@ -16,7 +17,10 @@ const useLightIconInDarkMode = computed(() => normalizedType.value === "easysear
 const brightenInceptorInDarkMode = computed(() => isDark.value && (normalizedType.value === "transwarp" || normalizedType.value === "transwarp_inceptor"));
 const assetSrc = computed(() => {
   if (!assetName.value) return "";
-  if (normalizedType.value === "uxdb" && isDark.value) return webPath("/icons/database/uxdb-dark.svg");
+  if (isDark.value) {
+    if (normalizedType.value === "uxdb") return webPath("/icons/database/uxdb-dark.svg");
+    if (props.sidebar && (assetName.value === "mysql" || assetName.value === "valkey")) return webPath(`/icons/database/${assetName.value}-dark.svg`);
+  }
   return webPath(assetName.value.includes(".") ? `/icons/database/${assetName.value}` : `/icons/database/${assetName.value}.svg`);
 });
 </script>

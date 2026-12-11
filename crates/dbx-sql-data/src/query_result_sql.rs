@@ -11,7 +11,7 @@ use crate::sql_dialect::{
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
-    SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan,
+    SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan, Visit, Visitor,
 };
 use sqlparser::dialect::{ClickHouseDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect};
 use sqlparser::parser::Parser;
@@ -255,8 +255,12 @@ pub fn build_query_pagination_execution_plan(
     }
 
     if let Some(db_type) = options.database_type {
+        let preserve_oracle_11g_query = db_type == DatabaseType::Oracle
+            && options.use_agent_cursor
+            && server_version.is_some_and(|version| version.trim_start().starts_with("11."))
+            && oracle_query_joins_hierarchical_subquery(&options.sql);
         if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-            && rownum_wrapper_is_unsupported(&options.sql, db_type)
+            && (preserve_oracle_11g_query || rownum_wrapper_is_unsupported(&options.sql, db_type))
         {
             if options.use_agent_cursor {
                 plan.page_limit = Some(options.pagination.limit.max(1));
@@ -2814,6 +2818,41 @@ fn has_top_level_lock(sql: &str) -> bool {
     let tokens = top_level_sql_tokens(sql);
     tokens.iter().enumerate().any(|(index, token)| {
         token.text == "FOR" && tokens.get(index + 1).is_some_and(|next| next.text == "UPDATE" || next.text == "SHARE")
+    })
+}
+
+// Oracle 11g can choose a much slower join order when an outer ROWNUM is
+// added above a derived hierarchy. Keep the original query plan available
+// while the Agent bounds each page on one retained cursor.
+fn oracle_query_joins_hierarchical_subquery(sql: &str) -> bool {
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return false;
+    };
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return false;
+    };
+    let SetExpr::Select(outer) = query.body.as_ref() else {
+        return false;
+    };
+
+    struct Hierarchy;
+    impl Visitor for Hierarchy {
+        type Break = ();
+
+        fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+            if select.connect_by.is_empty() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+    }
+
+    outer.from.iter().flat_map(|table| &table.joins).any(|join| {
+        let TableFactor::Derived { subquery, .. } = &join.relation else {
+            return false;
+        };
+        subquery.visit(&mut Hierarchy).is_break()
     })
 }
 
@@ -7222,6 +7261,48 @@ WHERE u.id = picked.id;
         assert_eq!(plan.page_offset, Some(200));
         assert!(plan.use_agent_result_session);
         assert!(plan.pagination_row_number_column.is_none());
+    }
+
+    #[test]
+    fn oracle_11g_cursor_keeps_original_plan_for_joined_hierarchy() {
+        let sql = "SELECT d.id, h.label FROM docs d LEFT JOIN (
+            SELECT label, COUNT(*) AS levels FROM (
+                SELECT label FROM categories CONNECT BY PRIOR id = parent_id
+            ) GROUP BY label
+        ) h ON h.label = d.label";
+        let mut options = QueryPaginationExecutionPlanOptions {
+            sql: sql.into(),
+            query_base_sql: sql.into(),
+            database_type: Some(DatabaseType::Oracle),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: Some("11.2.0.2.0".into()),
+            server_comment: None,
+        };
+        for offset in [0, 100, 200] {
+            options.pagination.offset = offset;
+            let plan = build_query_pagination_execution_plan(options.clone());
+            assert_eq!(plan.sql_to_execute, sql);
+            assert!(plan.use_agent_result_session);
+            assert!(plan.page_sql.is_none());
+            assert_eq!(plan.page_limit, Some(100));
+            assert_eq!(plan.page_offset, Some(offset));
+        }
+
+        options.pagination.offset = 0;
+        for version in [None, Some("19.0.0.0.0")] {
+            options.server_version = version.map(str::to_owned);
+            let plan = build_query_pagination_execution_plan(options.clone());
+            assert!(!plan.use_agent_result_session);
+            assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
+        }
+        options.server_version = Some("11.2.0.2.0".into());
+        options.use_agent_cursor = false;
+        let plan = build_query_pagination_execution_plan(options);
+        assert!(!plan.use_agent_result_session);
+        assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
     }
 
     #[test]

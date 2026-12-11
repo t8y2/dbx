@@ -192,6 +192,7 @@ struct Analyzer {
     is_mysql: bool,
     is_sqlserver: bool,
     is_spark: bool,
+    informix_colon_databases: HashMap<(u64, u64), String>,
     group_by_violations: Vec<SqlGroupByViolation>,
     /// Two-part column references, kept for the unknown-qualifier check.
     qualified_columns: Vec<QualifiedColumnRef>,
@@ -232,10 +233,13 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
             unknown_qualifiers: vec![],
         });
     }
-    let parser_sql = if normalized_dialect.id == "clickhouse" {
-        normalize_clickhouse_join_order_for_parser(sql)
+    let (parser_sql, informix_colon_databases) = if normalized_dialect.id == "clickhouse" {
+        (normalize_clickhouse_join_order_for_parser(sql), HashMap::new())
+    } else if normalized_dialect.id == "informix" {
+        let normalized = crate::sql_risk::normalize_informix_sql_for_parser(sql);
+        (normalized.sql, normalized.colon_database_parts)
     } else {
-        sql.to_string()
+        (sql.to_string(), HashMap::new())
     };
 
     let parsed_statements = match normalized_dialect.id {
@@ -276,6 +280,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         is_mysql: normalized_dialect.id == "mysql",
         is_sqlserver: normalized_dialect.id == "sqlserver",
         is_spark: normalized_dialect.id == "spark",
+        informix_colon_databases,
         ..Analyzer::default()
     };
     for statement in statements {
@@ -1530,6 +1535,7 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
         "duckdb" => NormalizedDialect::scoped("duckdb"),
         "spark" | "sparksql" => NormalizedDialect::scoped("spark"),
+        "informix" | "gbase8s" => NormalizedDialect::opaque("informix"),
         _ => NormalizedDialect::opaque("generic"),
     }
 }
@@ -1856,6 +1862,7 @@ impl Analyzer {
                         name,
                         alias.as_ref().map(|a| a.name.value.clone()),
                         self.current_scope_id(),
+                        &self.informix_colon_databases,
                     ) {
                         Some(table) => self.tables.push(table),
                         // Not a plain object name, so it cannot become a table
@@ -2260,11 +2267,28 @@ fn table_reference_from_name(
     name: &ObjectName,
     alias: Option<String>,
     scope_id: Option<usize>,
+    informix_colon_databases: &HashMap<(u64, u64), String>,
 ) -> Option<SqlTableReference> {
     let parts: Vec<&Ident> = name.0.iter().filter_map(ObjectNamePart::as_ident).collect();
     let table = parts.last()?;
-    let schema = if parts.len() >= 2 { parts.get(parts.len() - 2).map(|ident| ident.value.clone()) } else { None };
-    let database = if parts.len() >= 3 { parts.get(parts.len() - 3).map(|ident| ident.value.clone()) } else { None };
+    let (database, schema) = if parts.len() == 2 {
+        let first = parts[0];
+        if let Some(database) = informix_colon_databases.get(&(first.span.start.line, first.span.start.column)) {
+            (Some(database.clone()), None)
+        } else {
+            (None, Some(first.value.clone()))
+        }
+    } else if parts.len() >= 3 {
+        let database_part = parts[parts.len() - 3];
+        let database = informix_colon_databases
+            .get(&(database_part.span.start.line, database_part.span.start.column))
+            .cloned()
+            .unwrap_or_else(|| database_part.value.clone());
+        let schema = parts.get(parts.len() - 2).map(|ident| ident.value.clone());
+        (Some(database), schema)
+    } else {
+        (None, None)
+    };
 
     Some(SqlTableReference {
         name: table.value.clone(),
@@ -2886,5 +2910,66 @@ mod postgres_parser_gap_tests {
         assert!(!starts_with_postgres_parser_gap_sql("drop index if exists concurrently_idx"));
         assert!(!starts_with_postgres_parser_gap_sql("DROP INDEX CONCURRENTLYXY"));
         assert!(!starts_with_postgres_parser_gap_sql("select 1"));
+    }
+}
+
+#[cfg(test)]
+mod informix_cross_database_tests {
+    use super::*;
+
+    #[test]
+    fn analyzes_informix_and_gbase8s_cross_database_table_references() {
+        for dialect in ["informix", "gbase8s"] {
+            let three_part = analyze_sql_references(
+                "SELECT t.id FROM DB_A:OWNER_A.TBL_X t JOIN db_b:\"owner_b\".tbl_y y ON t.id = y.id",
+                Some(dialect),
+            )
+            .expect("3-part Informix cross-db syntax should analyze");
+            assert_eq!(three_part.tables.len(), 2, "{dialect}: {three_part:?}");
+            assert_eq!(three_part.tables[0].database.as_deref(), Some("DB_A"));
+            assert_eq!(three_part.tables[0].schema.as_deref(), Some("OWNER_A"));
+            assert_eq!(three_part.tables[0].name, "TBL_X");
+            assert_eq!(three_part.tables[0].alias.as_deref(), Some("t"));
+            assert_eq!(three_part.tables[1].database.as_deref(), Some("db_b"));
+            assert_eq!(three_part.tables[1].schema.as_deref(), Some("owner_b"));
+            assert_eq!(three_part.tables[1].name, "tbl_y");
+
+            let single_quoted_owner = analyze_sql_references("SELECT * FROM db_a:'owner_a'.tbl_x", Some(dialect))
+                .expect("single-quoted owner syntax should analyze");
+            assert_eq!(single_quoted_owner.tables.len(), 1);
+            assert_eq!(single_quoted_owner.tables[0].database.as_deref(), Some("db_a"));
+            assert_eq!(single_quoted_owner.tables[0].schema.as_deref(), Some("owner_a"));
+            assert_eq!(single_quoted_owner.tables[0].name, "tbl_x");
+
+            let two_part = analyze_sql_references(
+                "SELECT * FROM db_a:tbl_x JOIN owner_local.tbl_local ON tbl_x.id = tbl_local.id",
+                Some(dialect),
+            )
+            .expect("2-part Informix db:table syntax should analyze");
+            assert_eq!(two_part.tables.len(), 2);
+            assert_eq!(two_part.tables[0].database.as_deref(), Some("db_a"));
+            assert_eq!(two_part.tables[0].schema, None);
+            assert_eq!(two_part.tables[0].name, "tbl_x");
+            assert_eq!(two_part.tables[1].database, None);
+            assert_eq!(two_part.tables[1].schema.as_deref(), Some("owner_local"));
+            assert_eq!(two_part.tables[1].name, "tbl_local");
+
+            let server_qualified = analyze_sql_references(
+                "SELECT * FROM db_a@ol_srv:owner_a.tbl_x JOIN db_b@ol_srv2:tbl_y ON 1 = 1",
+                Some(dialect),
+            )
+            .expect("server-qualified Informix cross-db syntax should analyze");
+            assert_eq!(server_qualified.tables.len(), 2);
+            assert_eq!(server_qualified.tables[0].database.as_deref(), Some("db_a@ol_srv"));
+            assert_eq!(server_qualified.tables[0].schema.as_deref(), Some("owner_a"));
+            assert_eq!(server_qualified.tables[0].name, "tbl_x");
+            assert_eq!(server_qualified.tables[1].database.as_deref(), Some("db_b@ol_srv2"));
+            assert_eq!(server_qualified.tables[1].schema, None);
+            assert_eq!(server_qualified.tables[1].name, "tbl_y");
+
+            // `DATABASE <db>` parses cleanly without bogus syntax errors.
+            assert!(analyze_sql_references("DATABASE DB_A", Some(dialect)).is_ok());
+            assert!(analyze_sql_references("DATABASE DB_A EXCLUSIVE", Some(dialect)).is_ok());
+        }
     }
 }

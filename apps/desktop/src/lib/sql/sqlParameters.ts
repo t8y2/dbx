@@ -611,6 +611,7 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
         !duckDbStructFieldSeparators.has(i) &&
         !isPostgresSliceSeparator(postgresBracketStack, parenthesisDepth) &&
         !isDuckDbCompactPrefixAliasSeparator(sql, i, options?.databaseType) &&
+        !isInformixCrossDatabaseSeparator(sql, i, options?.databaseType) &&
         !triggerPseudoRecordFieldStarts.has(i) &&
         !isMysqlRoutineLabelSeparator(sql, i, name, options?.databaseType)
       ) {
@@ -642,7 +643,7 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
       const name = readParameterName(sql, i + 1);
       while (sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].to) sqlServerModuleIndex += 1;
       const insideSqlServerModule = sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].from;
-      if (name && next !== "@" && sql[i - 1] !== "@" && !insideSqlServerModule && !databaseLinkStarts.has(i) && !isJdbcxMcpScopedPackage(sql, i, i + 1 + name.length) && !nativeSqlServerParameters.declared.has(name.toLowerCase()) && !nativeSqlServerParameters.ignoredStarts.has(i)) {
+      if (name && next !== "@" && sql[i - 1] !== "@" && !insideSqlServerModule && !databaseLinkStarts.has(i) && !isInformixServerQualifier(sql, i, i + 1 + name.length, options?.databaseType) && !isJdbcxMcpScopedPackage(sql, i, i + 1 + name.length) && !nativeSqlServerParameters.declared.has(name.toLowerCase()) && !nativeSqlServerParameters.ignoredStarts.has(i)) {
         occurrences.push({
           key: name,
           name,
@@ -896,6 +897,19 @@ function isDuckDbCompactPrefixAliasSeparator(sql: string, index: number, databas
   if (databaseType !== "duckdb") return false;
   const previous = sql[index - 1] ?? "";
   return PARAMETER_NAME_CHAR_RE.test(previous) || previous === '"';
+}
+
+function isInformixCrossDatabaseSeparator(sql: string, index: number, databaseType?: DatabaseType): boolean {
+  if (databaseType !== "informix" && databaseType !== "gbase8s") return false;
+  const previous = sql[index - 1] ?? "";
+  return PARAMETER_NAME_CHAR_RE.test(previous) || previous === '"';
+}
+
+function isInformixServerQualifier(sql: string, atIndex: number, endIndex: number, databaseType?: DatabaseType): boolean {
+  if (databaseType !== "informix" && databaseType !== "gbase8s") return false;
+  const previous = sql[atIndex - 1] ?? "";
+  if (!PARAMETER_NAME_CHAR_RE.test(previous) && previous !== '"') return false;
+  return sql[endIndex] === ":" && sql[endIndex + 1] !== ":" && sql[endIndex + 1] !== "=";
 }
 
 function isPostgresQuestionMarkOperator(sql: string, index: number, databaseType: DatabaseType | undefined): boolean {

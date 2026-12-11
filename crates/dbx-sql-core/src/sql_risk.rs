@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
@@ -49,8 +50,345 @@ fn normalize_dialect(dialect: &str) -> &'static str {
         "sqlserver" | "mssql" => "sqlserver",
         "clickhouse" => "clickhouse",
         "duckdb" => "duckdb",
+        "informix" | "gbase8s" => "informix",
         _ => "generic",
     }
+}
+
+pub(crate) struct InformixNormalizedSql {
+    pub(crate) sql: String,
+    pub(crate) colon_database_parts: HashMap<(u64, u64), String>,
+}
+
+/// Normalize Informix / GBase 8s cross-database object syntax (`db:owner.table`,
+/// `db:table`, `db:'owner'.table`, `db@server:owner.table`) and `DATABASE <db>`
+/// switch statements into ANSI-shaped SQL so `sqlparser` can build an AST
+/// without mutating string literals, comments, `::` casts, `:=` assignments, or
+/// `:param` bind variables.
+pub(crate) fn normalize_informix_sql_for_parser(sql: &str) -> InformixNormalizedSql {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut colon_database_parts = HashMap::new();
+    let mut index = 0usize;
+    let mut line = 1u64;
+    let mut col = 1u64;
+    let mut at_statement_start = true;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+
+        // Whitespace
+        if byte.is_ascii_whitespace() {
+            let start = index;
+            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            let slice = &sql[start..index];
+            out.push_str(slice);
+            advance_line_col(slice, &mut line, &mut col);
+            continue;
+        }
+
+        // Line comment `-- ...`
+        if byte == b'-' && bytes.get(index + 1) == Some(&b'-') {
+            let start = index;
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            let slice = &sql[start..index];
+            out.push_str(slice);
+            advance_line_col(slice, &mut line, &mut col);
+            continue;
+        }
+
+        // Block comment `/* ... */`
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            let start = index;
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            let slice = &sql[start..index];
+            out.push_str(slice);
+            advance_line_col(slice, &mut line, &mut col);
+            continue;
+        }
+
+        // Statement boundary
+        if byte == b';' {
+            out.push(';');
+            index += 1;
+            col += 1;
+            at_statement_start = true;
+            continue;
+        }
+
+        // Single-quoted string literal
+        if byte == b'\'' {
+            let end = scan_informix_single_quoted(sql, index).map_or(bytes.len(), |(end, _)| end);
+            let slice = &sql[index..end];
+            out.push_str(slice);
+            advance_line_col(slice, &mut line, &mut col);
+            index = end;
+            at_statement_start = false;
+            continue;
+        }
+
+        // Identifier (unquoted or double-quoted)
+        if let Some((ident_end, ident_value, ident_quoted)) = scan_informix_ident(sql, index) {
+            let ident_line = line;
+            let ident_col = col;
+
+            // Informix `DATABASE <db>[@<server>] [EXCLUSIVE]` -> `USE <db>`
+            if at_statement_start && !ident_quoted && ident_value.eq_ignore_ascii_case("database") {
+                if let Some((stmt_end, rewritten)) = try_rewrite_informix_database_switch(sql, index, ident_end) {
+                    out.push_str(&rewritten);
+                    advance_line_col(&rewritten, &mut line, &mut col);
+                    index = stmt_end;
+                    at_statement_start = false;
+                    continue;
+                }
+            }
+
+            // Informix cross-database qualifier `<db>[@<server>]:<owner>.<table>` or `<db>[@<server>]:<table>`
+            if let Some((next_index, replacement, db_label)) =
+                try_rewrite_informix_cross_db_prefix(sql, index, ident_end, &ident_value)
+            {
+                out.push_str(&replacement);
+                colon_database_parts.insert((ident_line, ident_col), db_label);
+                advance_line_col(&replacement, &mut line, &mut col);
+                index = next_index;
+                at_statement_start = false;
+                continue;
+            }
+
+            let slice = &sql[index..ident_end];
+            out.push_str(slice);
+            advance_line_col(slice, &mut line, &mut col);
+            index = ident_end;
+            at_statement_start = false;
+            continue;
+        }
+
+        // Any other character (UTF-8 safe)
+        let ch = sql[index..].chars().next().expect("non-empty slice");
+        out.push(ch);
+        index += ch.len_utf8();
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+        at_statement_start = false;
+    }
+
+    InformixNormalizedSql { sql: out, colon_database_parts }
+}
+
+fn advance_line_col(slice: &str, line: &mut u64, col: &mut u64) {
+    for ch in slice.chars() {
+        if ch == '\n' {
+            *line += 1;
+            *col = 1;
+        } else {
+            *col += 1;
+        }
+    }
+}
+
+fn skip_horizontal_ws(bytes: &[u8], mut index: usize) -> usize {
+    while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+        index += 1;
+    }
+    index
+}
+
+fn skip_ascii_ws(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+        index += 1;
+    }
+    index
+}
+
+fn scan_informix_ident(sql: &str, start: usize) -> Option<(usize, String, bool)> {
+    let bytes = sql.as_bytes();
+    let first = *bytes.get(start)?;
+    if first == b'"' {
+        let mut index = start + 1;
+        let mut value = String::new();
+        while index < bytes.len() {
+            if bytes[index] == b'"' {
+                if bytes.get(index + 1) == Some(&b'"') {
+                    value.push('"');
+                    index += 2;
+                    continue;
+                }
+                return Some((index + 1, value, true));
+            }
+            let ch = sql[index..].chars().next()?;
+            value.push(ch);
+            index += ch.len_utf8();
+        }
+        return None;
+    }
+    if first.is_ascii_alphabetic() || first == b'_' {
+        let mut index = start + 1;
+        while bytes.get(index).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'#')) {
+            index += 1;
+        }
+        return Some((index, sql[start..index].to_string(), false));
+    }
+    None
+}
+
+fn scan_informix_single_quoted(sql: &str, start: usize) -> Option<(usize, String)> {
+    let bytes = sql.as_bytes();
+    if bytes.get(start) != Some(&b'\'') {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut value = String::new();
+    while index < bytes.len() {
+        if bytes[index] == b'\'' {
+            if bytes.get(index + 1) == Some(&b'\'') {
+                value.push('\'');
+                index += 2;
+                continue;
+            }
+            return Some((index + 1, value));
+        }
+        let ch = sql[index..].chars().next()?;
+        value.push(ch);
+        index += ch.len_utf8();
+    }
+    None
+}
+
+fn try_rewrite_informix_database_switch(sql: &str, kw_start: usize, kw_end: usize) -> Option<(usize, String)> {
+    let bytes = sql.as_bytes();
+    let after_kw = skip_ascii_ws(bytes, kw_end);
+    if after_kw == kw_end {
+        return None;
+    }
+    let (db_end, db_value, _) = scan_informix_ident(sql, after_kw)?;
+    let mut target_end = db_end;
+    let mut server_value: Option<String> = None;
+    let at_pos = skip_horizontal_ws(bytes, db_end);
+    if bytes.get(at_pos) == Some(&b'@') {
+        let srv_start = skip_horizontal_ws(bytes, at_pos + 1);
+        let (srv_end, srv_val, _) = scan_informix_ident(sql, srv_start)?;
+        target_end = srv_end;
+        server_value = Some(srv_val);
+    }
+
+    let mut stmt_end = target_end;
+    let after_target = skip_ascii_ws(bytes, target_end);
+    let mut exclusive_span: Option<(usize, usize)> = None;
+    if let Some((word_end, word, false)) = scan_informix_ident(sql, after_target) {
+        if word.eq_ignore_ascii_case("exclusive") {
+            exclusive_span = Some((after_target, word_end));
+            stmt_end = word_end;
+        } else {
+            return None;
+        }
+    }
+
+    let trailing = skip_ascii_ws(bytes, stmt_end);
+    let valid_boundary = trailing == bytes.len()
+        || bytes[trailing] == b';'
+        || (bytes[trailing] == b'-' && bytes.get(trailing + 1) == Some(&b'-'))
+        || (bytes[trailing] == b'/' && bytes.get(trailing + 1) == Some(&b'*'));
+    if !valid_boundary {
+        return None;
+    }
+
+    let mut rewritten = String::with_capacity(stmt_end - kw_start + 4);
+    // Preserve the 8-char width of `DATABASE` so column spans stay aligned.
+    rewritten.push_str("USE     ");
+    rewritten.push_str(&sql[kw_end..after_kw]);
+    if let Some(server) = server_value {
+        let combined = format!("{db_value}@{server}").replace('"', "\"\"");
+        rewritten.push('"');
+        rewritten.push_str(&combined);
+        rewritten.push('"');
+    } else {
+        rewritten.push_str(&sql[after_kw..db_end]);
+    }
+    if let Some((excl_start, excl_end)) = exclusive_span {
+        rewritten.push_str(&sql[target_end..excl_start]);
+        for _ in excl_start..excl_end {
+            rewritten.push(' ');
+        }
+    }
+    Some((stmt_end, rewritten))
+}
+
+fn try_rewrite_informix_cross_db_prefix(
+    sql: &str,
+    db_start: usize,
+    db_end: usize,
+    db_value: &str,
+) -> Option<(usize, String, String)> {
+    let bytes = sql.as_bytes();
+    let mut qualifier_end = db_end;
+    let mut server_value: Option<String> = None;
+
+    let at_pos = skip_horizontal_ws(bytes, db_end);
+    if bytes.get(at_pos) == Some(&b'@') {
+        let srv_start = skip_horizontal_ws(bytes, at_pos + 1);
+        let (srv_end, srv_val, _) = scan_informix_ident(sql, srv_start)?;
+        qualifier_end = srv_end;
+        server_value = Some(srv_val);
+    }
+
+    let colon_pos = skip_horizontal_ws(bytes, qualifier_end);
+    if bytes.get(colon_pos) != Some(&b':') {
+        return None;
+    }
+    // Never rewrite `::` casts or `:=` assignments.
+    if matches!(bytes.get(colon_pos + 1), Some(b':' | b'=')) {
+        return None;
+    }
+
+    let rhs_pos = skip_horizontal_ws(bytes, colon_pos + 1);
+    let mut replacement = String::new();
+    let db_label = if let Some(server) = server_value {
+        let combined = format!("{db_value}@{server}");
+        replacement.push('"');
+        replacement.push_str(&combined.replace('"', "\"\""));
+        replacement.push('"');
+        combined
+    } else {
+        replacement.push_str(&sql[db_start..db_end]);
+        db_value.to_string()
+    };
+    replacement.push_str(&sql[qualifier_end..colon_pos]);
+    replacement.push('.');
+
+    // Standard `db:owner.table`, `db:"owner".table`, `db:table`, `db:*`
+    if scan_informix_ident(sql, rhs_pos).is_some() || bytes.get(rhs_pos) == Some(&b'*') {
+        return Some((colon_pos + 1, replacement, db_label));
+    }
+
+    // Informix single-quoted owner `db:'owner'.table`
+    if let Some((sq_end, owner_val)) = scan_informix_single_quoted(sql, rhs_pos) {
+        let dot_pos = skip_horizontal_ws(bytes, sq_end);
+        if bytes.get(dot_pos) == Some(&b'.') {
+            let after_dot = skip_horizontal_ws(bytes, dot_pos + 1);
+            if scan_informix_ident(sql, after_dot).is_some() || bytes.get(after_dot) == Some(&b'*') {
+                replacement.push_str(&sql[colon_pos + 1..rhs_pos]);
+                replacement.push('"');
+                replacement.push_str(&owner_val.replace('"', "\"\""));
+                replacement.push('"');
+                return Some((sq_end, replacement, db_label));
+            }
+        }
+    }
+
+    None
 }
 
 /// Resolve dialect string to a sqlparser Dialect trait object.
@@ -752,7 +1090,13 @@ pub fn is_dangerous_sql_for_database(sql: &str, database_type: DatabaseType) -> 
     let has_unparsed_dialect_specific_write =
         !detect_select_into && crate::query_execution_sql::has_dialect_specific_write(sql, database_type);
 
-    match Parser::parse_sql(parser_dialect.as_ref(), sql) {
+    let parse_sql = if matches!(database_type, DatabaseType::Informix | DatabaseType::Gbase8s) {
+        std::borrow::Cow::Owned(normalize_informix_sql_for_parser(sql).sql)
+    } else {
+        std::borrow::Cow::Borrowed(sql)
+    };
+
+    match Parser::parse_sql(parser_dialect.as_ref(), &parse_sql) {
         Ok(statements) if !statements.is_empty() => {
             has_locking_clause
                 || has_unparsed_dialect_specific_write
@@ -763,8 +1107,9 @@ pub fn is_dangerous_sql_for_database(sql: &str, database_type: DatabaseType) -> 
 }
 
 /// MCP requests must select their database through the explicit request scope.
-/// A `USE` statement mutates pooled/session state and could redirect later SQL,
-/// so it is forbidden independently of read/write and high-risk permissions.
+/// A `USE` statement (or Informix / GBase 8s `DATABASE <db>`) mutates
+/// pooled/session state and could redirect later SQL, so it is forbidden
+/// independently of read/write and high-risk permissions.
 pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseType) -> bool {
     if crate::query_execution_sql::classify_search_engine_query_risk(sql, database_type).is_some() {
         return false;
@@ -781,6 +1126,11 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
     if sql_has_use_statement(sql, dialect.as_ref()) {
         return true;
     }
+    if matches!(database_type, DatabaseType::Informix | DatabaseType::Gbase8s)
+        && sql_has_informix_database_switch(sql, dialect.as_ref())
+    {
+        return true;
+    }
 
     if matches!(
         database_type,
@@ -794,6 +1144,35 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
         return sql_has_use_statement(&executable_comments_expanded, dialect.as_ref());
     }
     false
+}
+
+fn sql_has_informix_database_switch(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
+    if let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() {
+        let mut statement_start = true;
+        for token in tokens {
+            match token {
+                Token::Whitespace(_) => {}
+                Token::SemiColon => statement_start = true,
+                Token::Word(word) if statement_start => {
+                    if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("database") {
+                        return true;
+                    }
+                    statement_start = false;
+                }
+                Token::EOF => {}
+                _ if statement_start => statement_start = false,
+                _ => {}
+            }
+        }
+        return false;
+    }
+    // Fail closed if tokenization fails on dialect-specific punctuation.
+    crate::query_execution_sql::strip_sql_comments(sql).split(';').any(|statement| {
+        let trimmed = statement.trim_start();
+        trimmed.len() >= 8
+            && trimmed[..8].eq_ignore_ascii_case("database")
+            && trimmed[8..].chars().next().is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+    })
 }
 
 fn sql_has_use_statement(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
@@ -858,7 +1237,15 @@ fn classify_sql_risk_with_database(
         None => false,
     };
 
-    match Parser::parse_sql(parser_dialect.as_ref(), sql) {
+    let parse_sql = if normalized_dialect == "informix"
+        || matches!(database_type, Some(DatabaseType::Informix | DatabaseType::Gbase8s))
+    {
+        std::borrow::Cow::Owned(normalize_informix_sql_for_parser(sql).sql)
+    } else {
+        std::borrow::Cow::Borrowed(sql)
+    };
+
+    match Parser::parse_sql(parser_dialect.as_ref(), &parse_sql) {
         Ok(stmts) if !stmts.is_empty() => {
             let mut max_risk = SqlRisk::ReadOnly;
             for stmt in &stmts {
@@ -2428,5 +2815,86 @@ mod tests {
             assert!(is_dangerous_sql_for_database(statement, database_type), "{statement}");
             assert!(is_write_sql_for_database(statement, database_type), "{statement}");
         }
+    }
+
+    #[test]
+    fn informix_and_gbase8s_cross_db_queries_and_database_switches_classify_accurately() {
+        for database_type in [DatabaseType::Informix, DatabaseType::Gbase8s] {
+            for read_sql in [
+                "SELECT * FROM DB_A:OWNER_A.TBL_X",
+                "SELECT * FROM db_a:\"owner_a\".tbl_x",
+                "SELECT * FROM db_a:'owner_a'.tbl_x",
+                "SELECT * FROM \"db_a\":\"owner_a\".\"tbl_x\"",
+                "SELECT * FROM db_a:tbl_x",
+                "SELECT * FROM db_a@ol_srv:owner_a.tbl_x",
+                "SELECT FIRST 10 * FROM DB_A:OWNER_A.TBL_X WHERE col::varchar(20) = 'a:b'",
+            ] {
+                assert_eq!(
+                    classify_sql_risk_for_database(read_sql, database_type).unwrap(),
+                    SqlRisk::ReadOnly,
+                    "{read_sql}"
+                );
+                assert!(!is_dangerous_sql_for_database(read_sql, database_type), "{read_sql}");
+                assert!(!mcp_sql_has_forbidden_database_switch(read_sql, database_type), "{read_sql}");
+            }
+
+            // Scoped cross-database DML parses cleanly into safe writes instead of falling back to high-risk.
+            for safe_write in [
+                "INSERT INTO DB_A:OWNER_A.TBL_X (id) VALUES (1)",
+                "UPDATE DB_A:OWNER_A.TBL_X SET name = 'ok' WHERE id = 1",
+                "DELETE FROM db_a:\"owner_a\".tbl_x WHERE id = 1",
+                "DELETE FROM db_a:'owner_a'.tbl_x WHERE id = 1",
+            ] {
+                assert_eq!(
+                    classify_sql_risk_for_database(safe_write, database_type).unwrap(),
+                    SqlRisk::Write,
+                    "{safe_write}"
+                );
+                assert!(!is_dangerous_sql_for_database(safe_write, database_type), "{safe_write}");
+            }
+
+            // Unbounded cross-database DML and DDL remain high-risk.
+            assert_eq!(
+                classify_sql_risk_for_database("DELETE FROM DB_A:OWNER_A.TBL_X", database_type).unwrap(),
+                SqlRisk::Write
+            );
+            assert!(is_dangerous_sql_for_database("DELETE FROM DB_A:OWNER_A.TBL_X", database_type));
+            assert_eq!(
+                classify_sql_risk_for_database("DROP TABLE DB_A:OWNER_A.TBL_X", database_type).unwrap(),
+                SqlRisk::Ddl
+            );
+            assert!(is_dangerous_sql_for_database("DROP TABLE DB_A:OWNER_A.TBL_X", database_type));
+
+            // `DATABASE <db>` is a persistent database switch (blocked outside sessions,
+            // non-dangerous inside a pinned session just like `USE <db>`).
+            for switch_sql in [
+                "DATABASE DB_A",
+                "DATABASE DB_A EXCLUSIVE",
+                "DATABASE \"DB_A\";",
+                "DATABASE DB_A@ol_srv",
+                "-- switch\nDATABASE DB_A",
+                "SELECT 1; DATABASE DB_A",
+            ] {
+                assert!(mcp_sql_has_forbidden_database_switch(switch_sql, database_type), "{switch_sql}");
+            }
+            assert_eq!(classify_sql_risk_for_database("DATABASE DB_A", database_type).unwrap(), SqlRisk::Write);
+            assert!(!is_dangerous_sql_for_database("DATABASE DB_A", database_type));
+            assert!(!is_dangerous_sql_for_database("DATABASE DB_A EXCLUSIVE", database_type));
+            assert!(is_dangerous_sql_for_database("DATABASE DB_A; DROP TABLE tbl_x", database_type));
+            assert!(is_dangerous_sql_for_database("DATABASE DB_A; DELETE FROM tbl_x", database_type));
+
+            // Non-switch DDL and column/literal references must not trip the switch guard.
+            for non_switch in [
+                "CREATE DATABASE db_b",
+                "DROP DATABASE db_b",
+                "CLOSE DATABASE",
+                "SELECT database FROM systables",
+                "SELECT 'DATABASE DB_A' FROM systables",
+            ] {
+                assert!(!mcp_sql_has_forbidden_database_switch(non_switch, database_type), "{non_switch}");
+            }
+        }
+        // Non-Informix dialects do not treat `DATABASE ...` as a switch keyword.
+        assert!(!mcp_sql_has_forbidden_database_switch("DATABASE app", DatabaseType::Postgres));
     }
 }

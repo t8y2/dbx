@@ -1482,7 +1482,7 @@ fn build_neo4j_data_grid_column_distinct_values_sql(options: &DataGridColumnDist
     let mut predicates = Vec::new();
     let predicate = crate::sql_dialect::normalize_where_input(options.where_input.as_deref());
     if !predicate.is_empty() {
-        predicates.push(predicate);
+        predicates.push(format!("({predicate})"));
     }
     if options.exclude_nulls {
         predicates.push(format!("{column} IS NOT NULL"));
@@ -9523,8 +9523,35 @@ mod tests {
                 include_counts: true,
                 exclude_nulls: true,
             }),
-            "MATCH (n:`User`) WHERE n.active = true AND n.`status` IS NOT NULL RETURN n.`status` AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT 10"
+            "MATCH (n:`User`) WHERE (n.active = true) AND n.`status` IS NOT NULL RETURN n.`status` AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT 10"
         );
+    }
+
+    /// `normalize_where_input` hands back the bare predicate, so an `OR` typed by the
+    /// user must be grouped here before it is AND-joined with the search condition.
+    #[test]
+    fn neo4j_distinct_values_group_the_where_predicate_next_to_the_search() {
+        for where_input in ["(n.status = 1 OR n.kind = 2)", "n.status = 1 OR n.kind = 2"] {
+            assert_eq!(
+                build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+                    database_type: Some(DatabaseType::Neo4j),
+                    driver_profile: None,
+                    identifier_quote: None,
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "User".to_string(),
+                    column_name: "city".to_string(),
+                    column_info: Some(column("city", "string", true, None)),
+                    where_input: Some(where_input.to_string()),
+                    search_value: Some("Ber".to_string()),
+                    limit: Some(10),
+                    include_counts: false,
+                    exclude_nulls: false,
+                }),
+                "MATCH (n:`User`) WHERE (n.status = 1 OR n.kind = 2) AND toString(n.`city`) CONTAINS 'Ber' RETURN DISTINCT n.`city` AS dbx_value ORDER BY dbx_value LIMIT 10"
+            );
+        }
     }
 
     /// #14604: Teradata rejects `LIMIT`; the distinct-value statement caps with

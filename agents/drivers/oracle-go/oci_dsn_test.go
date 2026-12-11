@@ -148,3 +148,74 @@ func TestOCIProfileDetection(t *testing.T) {
 		t.Fatal("plain Oracle connections must keep using the thin driver")
 	}
 }
+
+func TestBuildOCIDSNAddsConfiguredConnectTimeout(t *testing.T) {
+	dsn, err := buildOCIDSN(connectParams{
+		Host:               "db.example.com",
+		Port:               1522,
+		Database:           "ORCLPDB1",
+		Username:           "scott",
+		Password:           "tiger",
+		ConnectTimeoutSecs: 60,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := `connectString="(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.example.com)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1))(CONNECT_TIMEOUT=60))"` +
+		` user="scott" password="tiger"` + ociDSNTail
+	if dsn != want {
+		t.Fatalf("dsn = %q, want %q", dsn, want)
+	}
+}
+
+func TestBuildOCIDSNClampsConfiguredConnectTimeout(t *testing.T) {
+	dsn, err := buildOCIDSN(connectParams{
+		Host:               "h",
+		Database:           "svc",
+		Username:           "u",
+		Password:           "p",
+		ConnectTimeoutSecs: 500,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(dsn, "(CONNECT_TIMEOUT=300)") {
+		t.Fatalf("dsn = %q, want the timeout clamped to 300s", dsn)
+	}
+}
+
+func TestBuildOCIDSNDoesNotRewriteUnsupportedTargets(t *testing.T) {
+	listDescriptor := "(DESCRIPTION_LIST=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=h)(PORT=1521))(CONNECT_DATA=(SID=x))))"
+	declaredDescriptor := "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=h)(PORT=1521))(CONNECT_DATA=(SID=x))(CONNECT_TIMEOUT=7))"
+	cases := map[string]struct {
+		connectionString string
+		wantTimeout      string
+		wantInjected     bool
+	}{
+		"tns alias":                    {connectionString: "jdbc:oracle:oci8:@ORCLPDB1"},
+		"description list":             {connectionString: "jdbc:oracle:oci8:@" + listDescriptor},
+		"descriptor declares timeout":  {connectionString: "jdbc:oracle:oci8:@" + declaredDescriptor, wantTimeout: "(CONNECT_TIMEOUT=7)"},
+		"padded description name":      {connectionString: "jdbc:oracle:oci8:@(DESCRIPTION = (ADDRESS=(PROTOCOL=TCP)(HOST=h)(PORT=1521))(CONNECT_DATA=(SID=x)))", wantTimeout: "(CONNECT_TIMEOUT=60)", wantInjected: true},
+		"padded declared timeout":      {connectionString: "jdbc:oracle:oci8:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=h)(PORT=1521))(CONNECT_DATA=(SID=x))(CONNECT_TIMEOUT = 7))", wantTimeout: "(CONNECT_TIMEOUT = 7)"},
+		"single user descriptor gains": {connectionString: "jdbc:oracle:oci8:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=h)(PORT=1521))(CONNECT_DATA=(SID=x)))", wantTimeout: "(CONNECT_TIMEOUT=60)", wantInjected: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dsn, err := buildOCIDSN(connectParams{
+				ConnectionString:   tc.connectionString,
+				Username:           "u",
+				Password:           "p",
+				ConnectTimeoutSecs: 60,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.Contains(dsn, tc.wantTimeout) {
+				t.Fatalf("dsn = %q, want %s", dsn, tc.wantTimeout)
+			}
+			if strings.Contains(dsn, "(CONNECT_TIMEOUT=60)") != tc.wantInjected {
+				t.Fatalf("dsn = %q, injected budget mismatch, want injected=%v", dsn, tc.wantInjected)
+			}
+		})
+	}
+}

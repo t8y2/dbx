@@ -85,6 +85,21 @@ describe("batchSqlRecovery", () => {
     });
   });
 
+  it("restarts the clock of the resumed statement only", () => {
+    const original = batch();
+    original.items[1]!.startedAt = 500;
+    original.items[2]!.startedAt = 600;
+
+    const before = Date.now();
+    const resumed = prepareBatchSqlRecovery(original, "second", 1);
+
+    expect(resumed.items[1]!.status).toBe("running");
+    expect(resumed.items[1]!.startedAt).toBeGreaterThanOrEqual(before);
+    expect(resumed.items[1]!.startedAt).toBeLessThanOrEqual(Date.now());
+    expect(resumed.items[2]!.status).toBe("pending");
+    expect(resumed.items[2]!.startedAt).toBeUndefined();
+  });
+
   it("replaces results by global statement index while retaining earlier results", () => {
     const previous = [
       { columns: [], rows: [], affected_rows: 1, execution_time_ms: 1, statement_index: 0 },

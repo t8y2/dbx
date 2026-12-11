@@ -11,12 +11,12 @@ import { resolveSqlDialectId, sqlSemanticDialectFor, type SqlSemanticDialectAdap
 import { sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
-import type { SqlSemanticBuildOptions, SqlSemanticSpan } from "@/lib/sql/semantic/types";
+import type { SqlSemanticBuildOptions, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
 import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 import { normalizePreferredTableAlias, requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
-import { isFullwidthParenthesis, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
+import { isFullwidthParenthesis, isSqlIdentifierStart, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
 import { identifierMatchScore, matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import type { SqlCompletionMatchMode } from "./sqlCompletionMatchMode";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -2342,6 +2342,106 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (context.exclusiveColumnSuggestions || shouldAutoOpenColumnCompletion(context, beforeCursor, beforeCursor.length, options.databaseType)) return true;
   if (context.dataTypeContext) return true;
   return /[A-Za-z_$@.\p{Script=Han}]/u.test(previousChar);
+}
+
+const WHITESPACE_PROJECTION_BOUNDARIES = new Set(["from", "where", "group", "order", "having", "limit", "union", "intersect", "except", "join", "on", "set", "values", "returning", "into", "window"]);
+
+/**
+ * Whether a whitespace-only edit landed where the old editor auto-opened column
+ * completion: directly after `SELECT`/`DISTINCT`/`ALL` or a projection comma,
+ * and directly after `SET` or an assignment comma in an UPDATE statement.
+ *
+ * #15925 treats whitespace as layout, but a blanket rule also swallowed these
+ * positions (#16676). This is deliberately token-based and cheap: callers run it
+ * before the full semantic analysis so ordinary `WHERE `/indentation spaces stay
+ * free of schema work.
+ */
+export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | null {
+  const safeCursor = Math.max(0, Math.min(cursor, sql.length));
+  if (!/\s/.test(sql[safeCursor - 1] ?? "")) return null;
+  if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
+  if (isSqlCompletionSuppressedContext(sql, safeCursor, options)) return null;
+  const dialectId = resolveSqlDialectId(options);
+  const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId);
+  const windowSql = sql.slice(window.from, window.to);
+  const tokens = tokenizeSqlSemantic(windowSql, dialectId, {
+    mysqlDashCommentRequiresWhitespace: !!options.databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(options.databaseType),
+    // Backslash escaping is a database-type trait, not a dialect-id one (Doris/StarRocks/ClickHouse do not resolve to "mysql");
+    // the dialect fallback only preserves the no-databaseType default.
+    mysqlBackslashEscape: (!!options.databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(options.databaseType)) || dialectId === "mysql",
+  }).filter((token) => token.kind !== "comment" && token.span.end <= safeCursor - window.from);
+  if (tokens.length === 0) return null;
+  if (tokens[tokens.length - 1]!.kind === "string") return null;
+
+  interface WhitespaceScope {
+    kind: "root" | "paren" | "case";
+    update: boolean;
+    select: boolean;
+    set: boolean;
+    boundary: boolean;
+    last: SqlSemanticToken | null;
+  }
+  const scopes: WhitespaceScope[] = [{ kind: "root", update: false, select: false, set: false, boundary: false, last: null }];
+  let active = scopes[0]!;
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    const normalized = token.normalized;
+    if (token.text === "(" || token.text === "\uFF08") {
+      scopes.push({ kind: "paren", update: false, select: false, set: false, boundary: false, last: null });
+      active = scopes[scopes.length - 1]!;
+      continue;
+    }
+    if (token.text === ")" || token.text === "\uFF09") {
+      if (scopes.length > 1) scopes.pop();
+      active = scopes[scopes.length - 1]!;
+      active.last = { ...token, text: ")", normalized: ")" };
+      continue;
+    }
+    if (normalized === "case") {
+      scopes.push({ kind: "case", update: false, select: false, set: false, boundary: false, last: token });
+      active = scopes[scopes.length - 1]!;
+      continue;
+    }
+    if (normalized === "end" && active.kind === "case") {
+      scopes.pop();
+      active = scopes[scopes.length - 1]!;
+      active.last = { ...token, text: "END", normalized: "END" };
+      continue;
+    }
+    if (active.kind === "case") {
+      active.last = token;
+      continue;
+    }
+    if (normalized === "update") {
+      active.update = true;
+      active.boundary = false;
+    } else if (normalized === "select") {
+      active.select = true;
+      active.boundary = false;
+    } else if (normalized === "set") {
+      active.set = true;
+      active.boundary = false;
+    } else if (WHITESPACE_PROJECTION_BOUNDARIES.has(normalized)) {
+      // ClickHouse's `SELECT * EXCEPT (col)` is a wildcard modifier, not a set operation.
+      const clickhouseWildcardExcept = normalized === "except" && dialectId === "clickhouse" && tokens[index + 1]?.text === "(";
+      if (!clickhouseWildcardExcept) active.boundary = true;
+    }
+    active.last = token;
+  }
+
+  if (active.boundary) return null;
+  const last = active.last;
+  if (!last) return null;
+
+  if (active.update && active.set) {
+    if (last.normalized === "set" || last.text === ",") return "update-set";
+  }
+  if (active.select) {
+    const lastWord = last.kind === "word" ? last.normalized : "";
+    if (lastWord === "select" || lastWord === "distinct" || lastWord === "all" || last.text === ",") return "select-list";
+  }
+  return null;
 }
 
 function shouldAutoOpenColumnCompletion(context: SqlCompletionContext, sql: string, cursor: number, databaseType: DatabaseType | undefined): boolean {

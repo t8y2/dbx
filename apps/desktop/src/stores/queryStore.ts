@@ -702,6 +702,7 @@ function createBatchSqlExecution(
       from: offset + statement.from,
       to: offset + statement.to,
       status: statementIndex === 0 ? "running" : "pending",
+      ...(statementIndex === 0 ? { startedAt: Date.now() } : {}),
     })),
   };
 }
@@ -751,7 +752,10 @@ function applyBatchSqlProgress(
   batch.completed = completed;
   if ((progress.success || continueOnError) && progress.completed < progress.total) {
     const next = batch.items[statementOffset + progress.completed];
-    if (next?.status === "pending") next.status = "running";
+    if (next?.status === "pending") {
+      next.status = "running";
+      next.startedAt = Date.now();
+    }
   }
 }
 

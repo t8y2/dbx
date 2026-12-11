@@ -6,8 +6,17 @@ import { pathToFileURL } from "node:url";
 
 const DEFAULT_API_BASE = "https://api.cnb.cool";
 const DEFAULT_REPOSITORY = "dbxio.com/dbx";
-const DEFAULT_CONCURRENCY = 3;
+const DEFAULT_CONCURRENCY = 4;
 const MAX_ATTEMPTS = 4;
+// Cross-border uploads can trickle along a degraded route without ever
+// erroring, stalling the whole sync. Give every upload a hard deadline based
+// on a minimum acceptable transfer rate so a stalled PUT aborts into the
+// retry loop (which re-opens the connection on a possibly better path).
+const MIN_UPLOAD_BYTES_PER_SECOND = 200_000;
+
+function uploadDeadlineMs(size) {
+  return 60_000 + Math.ceil(size / MIN_UPLOAD_BYTES_PER_SECOND) * 1_000;
+}
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -144,6 +153,7 @@ export class CnbClient {
       headers: { "Content-Type": "application/octet-stream", "Content-Length": `${size}` },
       body: createReadStream(filePath),
       duplex: "half",
+      signal: AbortSignal.timeout(uploadDeadlineMs(size)),
     });
     if (!uploadResponse.ok) {
       throw new Error(`CNB object upload failed with ${uploadResponse.status}: ${await uploadResponse.text()}`);

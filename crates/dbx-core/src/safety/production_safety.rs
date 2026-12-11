@@ -1030,6 +1030,8 @@ struct SqlScanLexerRules {
     postgres_escape_strings: bool,
     /// `q'...'` / `nq'...'` alternative-quoted literals (Oracle family).
     oracle_alternative_quotes: bool,
+    /// `{ ... }` delimits a comment (Informix family).
+    brace_comments: bool,
 }
 
 impl SqlScanLexerRules {
@@ -1065,6 +1067,7 @@ impl SqlScanLexerRules {
             backslash_escaped_quotes: mysql_family,
             postgres_escape_strings: postgres_family,
             oracle_alternative_quotes: oracle_family,
+            brace_comments: matches!(db_type, DatabaseType::Informix | DatabaseType::Gbase8s),
         }
     }
 }
@@ -1164,6 +1167,15 @@ fn append_sql_target_safety_text(chars: &[char], rules: SqlScanLexerRules, resul
                 index = (index + 2).min(chars.len());
                 result.text.push(' ');
             }
+            continue;
+        }
+        if ch == '{' && rules.brace_comments {
+            index += 1;
+            while index < chars.len() && chars[index] != '}' {
+                index += 1;
+            }
+            index = (index + 1).min(chars.len());
+            result.text.push(' ');
             continue;
         }
         if let Some((tag, tag_len)) = dollar_quote_tag_at(chars, index) {
@@ -2045,7 +2057,7 @@ mod tests {
     fn enforces_informix_and_gbase8s_cross_database_scope_and_database_switch() {
         for (db_type, server_field_is_gbase) in [(DatabaseType::Informix, false), (DatabaseType::Gbase8s, true)] {
             let mut conn = config();
-            conn.db_type = db_type.clone();
+            conn.db_type = db_type;
             conn.database = Some("DB_DEFAULT".to_string());
             if server_field_is_gbase {
                 conn.gbase_server = "ol_gbase".to_string();
@@ -2074,6 +2086,7 @@ mod tests {
                 "SELECT * FROM db_a:tbl_x",
                 "SELECT * FROM OWNER_B.T1 a, DB_A:OWNER_A.TBL_X b WHERE a.id = b.id",
                 "SELECT * FROM DB_A:OWNER_A.TBL_X a JOIN OWNER_B.T1 b ON a.id = b.id",
+                "SELECT * FROM {c} DB_A:OWNER_A.TBL_X",
                 "EXECUTE PROCEDURE DB_A:OWNER_A.run_job()",
                 "UPDATE DB_A:OWNER_A.TBL_X SET status = 'ok' WHERE id = 1",
                 "DATABASE DB_A",
@@ -2126,6 +2139,8 @@ mod tests {
 
             // Production write protection catches cross-db writes including remote @server and DATABASE switch.
             assert!(targets_production_database(&conn, "staging", "DELETE FROM prod_app:owner_a.users WHERE id = 1"));
+            // A brace comment inside the qualifier must not hide the write target.
+            assert!(targets_production_database(&conn, "staging", "DELETE FROM prod_app:{c}owner.users WHERE id = 1"));
             assert!(targets_production_database(
                 &conn,
                 "staging",

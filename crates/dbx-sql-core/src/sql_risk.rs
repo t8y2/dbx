@@ -116,6 +116,24 @@ pub(crate) fn normalize_informix_sql_for_parser(sql: &str) -> InformixNormalized
             continue;
         }
 
+        // Informix brace comment `{ ... }` (not nestable). sqlparser does not know
+        // this syntax, so blank it while keeping newlines: the parser then sees
+        // whitespace and every recorded line/column keeps pointing at the same text.
+        if byte == b'{' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && bytes[index] != b'}' {
+                index += 1;
+            }
+            index = (index + 1).min(bytes.len());
+            let slice = &sql[start..index];
+            for ch in slice.chars() {
+                out.push(if ch == '\n' { '\n' } else { ' ' });
+            }
+            advance_line_col(slice, &mut line, &mut col);
+            continue;
+        }
+
         // Statement boundary
         if byte == b';' {
             out.push(';');
@@ -1149,8 +1167,14 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
 fn sql_has_informix_database_switch(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
     if let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() {
         let mut statement_start = true;
+        // `{ ... }` is an Informix comment and sqlparser tokenizes its braces as
+        // ordinary punctuation, so everything between them is skipped here.
+        let mut brace_depth = 0usize;
         for token in tokens {
             match token {
+                Token::LBrace => brace_depth += 1,
+                Token::RBrace => brace_depth = brace_depth.saturating_sub(1),
+                _ if brace_depth > 0 => {}
                 Token::Whitespace(_) => {}
                 Token::SemiColon => statement_start = true,
                 Token::Word(word) if statement_start => {
@@ -1166,13 +1190,32 @@ fn sql_has_informix_database_switch(sql: &str, dialect: &dyn sqlparser::dialect:
         }
         return false;
     }
-    // Fail closed if tokenization fails on dialect-specific punctuation.
+    // Fail closed if tokenization fails on dialect-specific punctuation. Slice by
+    // character boundary: a multi-byte character can straddle byte 8 and panic.
     crate::query_execution_sql::strip_sql_comments(sql).split(';').any(|statement| {
-        let trimmed = statement.trim_start();
-        trimmed.len() >= 8
-            && trimmed[..8].eq_ignore_ascii_case("database")
-            && trimmed[8..].chars().next().is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+        let trimmed = trim_informix_leading_brace_comments(statement);
+        starts_with_database_keyword(trimmed)
     })
+}
+
+fn starts_with_database_keyword(trimmed: &str) -> bool {
+    let Some(keyword) = trimmed.get(..8) else { return false };
+    let Some(rest) = trimmed.get(8..) else { return false };
+    keyword.eq_ignore_ascii_case("database") && !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// `{ ... }` is an Informix brace comment and cannot nest. Only the part before
+/// the first real token is removed, which is all the statement-start fallback needs.
+fn trim_informix_leading_brace_comments(statement: &str) -> &str {
+    let mut rest = statement;
+    loop {
+        let trimmed = rest.trim_start();
+        let Some(after_open) = trimmed.strip_prefix('{') else { return trimmed };
+        match after_open.find('}') {
+            Some(close) => rest = &after_open[close + 1..],
+            None => return "",
+        }
+    }
 }
 
 fn sql_has_use_statement(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
@@ -2896,5 +2939,31 @@ mod tests {
         }
         // Non-Informix dialects do not treat `DATABASE ...` as a switch keyword.
         assert!(!mcp_sql_has_forbidden_database_switch("DATABASE app", DatabaseType::Postgres));
+    }
+
+    #[test]
+    fn informix_brace_comments_are_ignored_by_guards_and_classification() {
+        for database_type in [DatabaseType::Informix, DatabaseType::Gbase8s] {
+            // `{ ... }` is an Informix comment: a switch hidden behind it is still a
+            // switch, and a `DATABASE` that only appears inside the comment is not one.
+            assert!(mcp_sql_has_forbidden_database_switch("{note} DATABASE DB_A", database_type));
+            assert!(!mcp_sql_has_forbidden_database_switch("{a; DATABASE x} SELECT 1", database_type));
+
+            // A brace comment must not push a parseable statement onto the keyword fallback.
+            for guarded_write in [
+                "UPDATE DB_A:OWNER_A.TBL_X SET a = 1 WHERE id = 1 {by id}",
+                "UPDATE DB_A:OWNER_A.TBL_X SET a = 1 {by id} WHERE id = 1",
+            ] {
+                assert_eq!(
+                    classify_sql_risk_for_database(guarded_write, database_type).unwrap(),
+                    SqlRisk::Write,
+                    "{guarded_write}"
+                );
+                assert!(!is_dangerous_sql_for_database(guarded_write, database_type), "{guarded_write}");
+            }
+
+            // A multi-byte character must never split the tokenizer-failure fallback.
+            assert!(!mcp_sql_has_forbidden_database_switch("SELECT 'x; 日本語", database_type));
+        }
     }
 }

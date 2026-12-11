@@ -7208,6 +7208,11 @@ export default withEnglishFallback({
     exportSvg: "SVG 내보내기",
     zoomIn: "확대",
     zoomOut: "축소",
+    addLayer: "레이어 추가",
+    renameLayer: "레이어 이름 바꾸기",
+    deleteLayerConfirm: "이 레이어를 삭제하시겠습니까? 테이블은 다이어그램에 그대로 유지됩니다.",
+    layerColor: "레이어 색상 선택",
+    noLayersYet: "아직 레이어가 없습니다. + 를 클릭하여 레이어를 만드세요.",
   },
   etcd: {
     prefixPlaceholder: "키 경로 검색, 예: /app/ 또는 service",

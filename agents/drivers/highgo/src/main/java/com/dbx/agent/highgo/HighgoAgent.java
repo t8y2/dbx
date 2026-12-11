@@ -444,22 +444,69 @@ public final class HighgoAgent extends PostgresLikeAgent {
 
     @Override
     public CompletionAssistantResponse completionAssistantSearch(CompletionAssistantRequest request) {
-        if (request == null || !supportsOracleDictionaries()) {
+        if (request == null) {
+            return new CompletionAssistantResponse(new ArrayList<>(), false, false);
+        }
+        if (isPackageMemberRequest(request)) {
+            return completionPackageMembers(request);
+        }
+        List<CompletionAssistantObjectKind> kinds = request.getObject_kinds();
+        if (kinds.isEmpty()) {
+            kinds = List.of(CompletionAssistantObjectKind.TABLE, CompletionAssistantObjectKind.VIEW);
+        }
+        boolean wantsTables = kinds.contains(CompletionAssistantObjectKind.TABLE)
+            || kinds.contains(CompletionAssistantObjectKind.VIEW);
+        boolean wantsColumns = kinds.contains(CompletionAssistantObjectKind.COLUMN);
+        if (!wantsTables && !wantsColumns) {
+            // Schemas, sequences and standalone routines keep the generic path (or
+            // the core fallback) until those branches get dedicated queries.
             return super.completionAssistantSearch(request);
         }
+        Connection conn = getConnection();
+        if (conn == null) {
+            return new CompletionAssistantResponse(new ArrayList<>(), false, false);
+        }
+        int limit = completionLimit(request.getMax_results());
+        List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+        boolean incomplete = false;
+        if (wantsTables) {
+            CompletionAssistantResponse tables = completionTables(conn, request, kinds, limit);
+            candidates.addAll(tables.getCandidates());
+            incomplete = tables.getIncomplete();
+        }
+        if (wantsColumns && candidates.size() < limit) {
+            CompletionAssistantResponse columns = completionColumns(conn, request, limit - candidates.size());
+            candidates.addAll(columns.getCandidates());
+            incomplete = incomplete || columns.getIncomplete();
+        }
+        return new CompletionAssistantResponse(candidates, incomplete, false);
+    }
+
+    /**
+     * True when a routine completion is scoped to a package (sidebar or
+     * {@code package.member} completion). Those members only exist in the
+     * Oracle-compatible dictionaries.
+     */
+    private boolean isPackageMemberRequest(CompletionAssistantRequest request) {
+        if (!supportsOracleDictionaries()) {
+            return false;
+        }
         String packageName = request.getParent_name();
-        boolean routineRequested = false;
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return false;
+        }
         for (CompletionAssistantObjectKind kind : request.getObject_kinds()) {
             if (kind == CompletionAssistantObjectKind.ROUTINE
                 || kind == CompletionAssistantObjectKind.PROCEDURE
                 || kind == CompletionAssistantObjectKind.FUNCTION) {
-                routineRequested = true;
-                break;
+                return true;
             }
         }
-        if (!routineRequested || packageName == null || packageName.trim().isEmpty()) {
-            return super.completionAssistantSearch(request);
-        }
+        return false;
+    }
+
+    private CompletionAssistantResponse completionPackageMembers(CompletionAssistantRequest request) {
+        String packageName = request.getParent_name();
         String parentSchema = request.getParent_schema();
         String schema = parentSchema == null || parentSchema.trim().isEmpty()
             ? request.getSchema()
@@ -497,6 +544,203 @@ public final class HighgoAgent extends PostgresLikeAgent {
         }
         candidates.addAll(packageCandidates(matched, schema, package_, request, limit));
         return new CompletionAssistantResponse(candidates, members.size() > limit, false);
+    }
+
+    /**
+     * Server-side table/view completion. HighGo is a PostgreSQL fork, so
+     * {@code pg_class} holds the authoritative names in both native and Oracle
+     * compatibility modes, which keeps typing completion independent of how
+     * much of the object tree has been loaded.
+     */
+    private CompletionAssistantResponse completionTables(
+        Connection conn,
+        CompletionAssistantRequest request,
+        List<CompletionAssistantObjectKind> kinds,
+        int limit
+    ) {
+        if (limit <= 0) {
+            return new CompletionAssistantResponse(new ArrayList<>(), false, false);
+        }
+        String schema = completionSchema(request);
+        boolean caseSensitive = request.getCase_sensitive();
+        List<String> relkinds = new ArrayList<>();
+        if (kinds.contains(CompletionAssistantObjectKind.TABLE)) {
+            relkinds.add("r");
+            relkinds.add("p");
+            relkinds.add("f");
+        }
+        if (kinds.contains(CompletionAssistantObjectKind.VIEW)) {
+            relkinds.add("v");
+            relkinds.add("m");
+        }
+        StringBuilder sql = new StringBuilder()
+            .append("SELECT c.relname, n.nspname, ")
+            .append("CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED_VIEW' ELSE 'TABLE' END AS table_type, ")
+            .append("pg_catalog.obj_description(c.oid) AS table_comment ")
+            .append("FROM pg_catalog.pg_class c ")
+            .append("JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ")
+            .append("WHERE c.relkind IN (")
+            .append(placeholders(relkinds.size()))
+            .append(')');
+        List<Object> args = new ArrayList<>(relkinds);
+        if (schema != null) {
+            sql.append(" AND n.nspname = ?");
+            args.add(schema);
+        } else if (request.getGlobal_search()) {
+            sql.append(" AND n.nspname NOT LIKE 'pg~_%' ESCAPE '~'")
+                .append(" AND n.nspname <> 'information_schema'");
+        } else {
+            sql.append(" AND pg_catalog.pg_table_is_visible(c.oid)");
+        }
+        String pattern = completionLikePattern(request.getMask(), request.getMatch_mode());
+        if (!pattern.isEmpty()) {
+            sql.append(" AND c.relname ").append(caseSensitive ? "LIKE" : "ILIKE").append(" ? ESCAPE '~'");
+            args.add(pattern);
+        }
+        sql.append(" ORDER BY c.relname, n.nspname LIMIT ?");
+        args.add(limit);
+
+        String database = trimToNull(request.getDatabase());
+        List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+        try (PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
+            bindCompletionArgs(stmt, args);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String tableName = trimToNull(rs.getString(1));
+                    if (tableName == null) {
+                        continue;
+                    }
+                    String owner = trimToNull(rs.getString(2));
+                    String tableType = nullToEmpty(rs.getString(3)).trim().toUpperCase(Locale.ROOT);
+                    candidates.add(new CompletionAssistantCandidate(
+                        tableName,
+                        completionTableKind(tableType),
+                        database,
+                        owner,
+                        null,
+                        null,
+                        trimToNull(rs.getString(4)),
+                        null
+                    ));
+                }
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("highgo completion table query failed: " + e.getMessage(), e);
+        }
+        return new CompletionAssistantResponse(candidates, candidates.size() >= limit, false);
+    }
+
+    /**
+     * Column completion for {@code alias.} / {@code table.} references. The
+     * request carries the table in {@code parent_name}, so only that relation's
+     * columns are read instead of the whole schema.
+     */
+    private CompletionAssistantResponse completionColumns(
+        Connection conn,
+        CompletionAssistantRequest request,
+        int limit
+    ) {
+        String table = trimToNull(request.getParent_name());
+        if (table == null || limit <= 0) {
+            return new CompletionAssistantResponse(new ArrayList<>(), false, false);
+        }
+        String schema = completionSchema(request);
+        boolean caseSensitive = request.getCase_sensitive();
+        StringBuilder sql = new StringBuilder()
+            .append("SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type, ")
+            .append("pg_catalog.col_description(a.attrelid, a.attnum) AS column_comment, n.nspname ")
+            .append("FROM pg_catalog.pg_attribute a ")
+            .append("JOIN pg_catalog.pg_class c ON c.oid = a.attrelid ")
+            .append("JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ")
+            .append("WHERE a.attnum > 0 AND NOT a.attisdropped ")
+            .append("AND c.relkind IN ('r', 'p', 'f', 'v', 'm')");
+        List<Object> args = new ArrayList<>();
+        if (caseSensitive) {
+            sql.append(" AND c.relname = ?");
+        } else {
+            sql.append(" AND lower(c.relname) = lower(?)");
+        }
+        args.add(table);
+        if (schema != null) {
+            sql.append(" AND n.nspname = ?");
+            args.add(schema);
+        } else {
+            sql.append(" AND pg_catalog.pg_table_is_visible(c.oid)");
+        }
+        String pattern = completionLikePattern(request.getMask(), request.getMatch_mode());
+        if (!pattern.isEmpty()) {
+            sql.append(" AND a.attname ").append(caseSensitive ? "LIKE" : "ILIKE").append(" ? ESCAPE '~'");
+            args.add(pattern);
+        }
+        sql.append(" ORDER BY a.attnum LIMIT ?");
+        args.add(limit);
+
+        String database = trimToNull(request.getDatabase());
+        List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+        try (PreparedStatement stmt = conn.prepareStatement(sql.toString())) {
+            bindCompletionArgs(stmt, args);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String columnName = trimToNull(rs.getString(1));
+                    if (columnName == null) {
+                        continue;
+                    }
+                    String owner = trimToNull(rs.getString(4));
+                    candidates.add(new CompletionAssistantCandidate(
+                        columnName,
+                        CompletionAssistantCandidateKind.COLUMN,
+                        database,
+                        owner,
+                        owner,
+                        table,
+                        trimToNull(rs.getString(3)),
+                        trimToNull(rs.getString(2))
+                    ));
+                }
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("highgo completion column query failed: " + e.getMessage(), e);
+        }
+        return new CompletionAssistantResponse(candidates, candidates.size() >= limit, false);
+    }
+
+    /** Escape LIKE metacharacters and expand the mask into a prefix/contains pattern. */
+    static String completionLikePattern(String mask, CompletionAssistantMatchMode matchMode) {
+        String trimmed = mask == null ? "" : mask.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String escaped = trimmed.replace("~", "~~").replace("%", "~%").replace("_", "~_");
+        return matchMode == CompletionAssistantMatchMode.CONTAINS ? "%" + escaped + "%" : escaped + "%";
+    }
+
+    private static int completionLimit(Integer requested) {
+        return requested == null || requested <= 0 ? 200 : Math.min(requested, 1000);
+    }
+
+    private static String completionSchema(CompletionAssistantRequest request) {
+        String parentSchema = trimToNull(request.getParent_schema());
+        return parentSchema != null ? parentSchema : trimToNull(request.getSchema());
+    }
+
+    private static String placeholders(int count) {
+        return String.join(", ", java.util.Collections.nCopies(count, "?"));
+    }
+
+    private static void bindCompletionArgs(PreparedStatement stmt, List<Object> args) throws Exception {
+        for (int index = 0; index < args.size(); index++) {
+            stmt.setObject(index + 1, args.get(index));
+        }
+    }
+
+    private static CompletionAssistantCandidateKind completionTableKind(String tableType) {
+        if ("MATERIALIZED_VIEW".equals(tableType)) {
+            return CompletionAssistantCandidateKind.MATERIALIZED_VIEW;
+        }
+        if ("VIEW".equals(tableType)) {
+            return CompletionAssistantCandidateKind.VIEW;
+        }
+        return CompletionAssistantCandidateKind.TABLE;
     }
 
     private int loadPackageMemberNames(

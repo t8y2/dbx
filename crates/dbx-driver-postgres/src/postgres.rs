@@ -2913,6 +2913,35 @@ fn postgres_client_keys() -> &'static Mutex<PostgresClientKeys> {
     KEYS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Startup database name requested for each physical connection, keyed by its
+/// `StatementCache` pointer (same lifecycle guard as `postgres_client_keys` and
+/// `text_encoding`). Used to detect database-remapping proxies like PgBouncer
+/// where `current_database()` returns the backend physical name instead of the
+/// exposed virtual pool alias.
+type PostgresConfiguredDatabases = HashMap<usize, (Weak<deadpool_postgres::StatementCache>, String)>;
+
+fn postgres_configured_databases() -> &'static Mutex<PostgresConfiguredDatabases> {
+    static DATABASES: OnceLock<Mutex<PostgresConfiguredDatabases>> = OnceLock::new();
+    DATABASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_postgres_configured_database(client: &deadpool_postgres::ClientWrapper, database: &str) {
+    let cache = &client.statement_cache;
+    let mut databases = postgres_configured_databases().lock().unwrap_or_else(|error| error.into_inner());
+    databases.retain(|_, (weak, _)| weak.strong_count() > 0);
+    databases.insert(Arc::as_ptr(cache) as usize, (Arc::downgrade(cache), database.to_string()));
+}
+
+fn postgres_configured_database_for_client(client: &deadpool_postgres::Client) -> Option<String> {
+    let cache = &client.statement_cache;
+    postgres_configured_databases()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&(Arc::as_ptr(cache) as usize))
+        .filter(|(weak, _)| weak.ptr_eq(&Arc::downgrade(cache)))
+        .map(|(_, database)| database.clone())
+}
+
 /// Establishes connections like deadpool's `ConfigConnectImpl`, but drives
 /// each connection with a task that captures `NoticeResponse` messages
 /// (`RAISE NOTICE`/`WARNING`, etc.) into a per-backend buffer instead of
@@ -3385,9 +3414,11 @@ async fn connect_postgres_pool_attempt(
                 mgr_config,
             )
         };
+        let configured_database = pg_config.get_dbname().filter(|name| !name.trim().is_empty()).map(str::to_string);
         let text_encoding = postgres_url.text_encoding;
         let pool = Pool::builder(mgr)
             .post_create(deadpool_postgres::Hook::async_fn(move |client, _| {
+                let configured_database = configured_database.clone();
                 Box::pin(async move {
                     if let Some(encoding) = text_encoding {
                         let row = client
@@ -3414,6 +3445,9 @@ async fn connect_postgres_pool_attempt(
                             ));
                         }
                         crate::text_encoding::register(client, encoding);
+                    }
+                    if let Some(database) = configured_database.as_deref() {
+                        register_postgres_configured_database(client, database);
                     }
                     Ok(())
                 })
@@ -4157,8 +4191,137 @@ fn validate_postgres_ssl_paths(url: &str) -> Result<(), String> {
     postgres_connection_url(url).map(|_| ())
 }
 
+/// How PostgreSQL database enumeration compares the startup database name
+/// against backend `current_database()` to detect virtual pool aliases
+/// (such as PgBouncer `[databases]` mappings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostgresDatabaseAliasMode {
+    /// Exact match (standard PostgreSQL startup database semantics).
+    Exact,
+    /// ASCII case-insensitive match for engines that fold unquoted startup
+    /// database names to lowercase (Redshift).
+    AsciiCaseInsensitive,
+    /// Keep raw `pg_database` entries without collapsing to the startup name
+    /// (e.g. QuestDB, which ignores the startup database name).
+    Disabled,
+}
+
+fn postgres_database_names_match(left: &str, right: &str, alias_mode: PostgresDatabaseAliasMode) -> bool {
+    match alias_mode {
+        PostgresDatabaseAliasMode::Exact => left == right,
+        PostgresDatabaseAliasMode::AsciiCaseInsensitive => left.eq_ignore_ascii_case(right),
+        PostgresDatabaseAliasMode::Disabled => true,
+    }
+}
+
+fn configured_database_for_alias_mode(
+    client: &deadpool_postgres::Client,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Option<String> {
+    match alias_mode {
+        PostgresDatabaseAliasMode::Disabled => None,
+        PostgresDatabaseAliasMode::Exact | PostgresDatabaseAliasMode::AsciiCaseInsensitive => {
+            postgres_configured_database_for_client(client)
+        }
+    }
+}
+
+fn is_postgres_insufficient_privilege_error(error: &PgError) -> bool {
+    error.as_db_error().is_some_and(|db_error| db_error.code().code() == "42501")
+}
+
+fn current_database_from_rows(rows: &[Row], col: usize) -> Option<String> {
+    rows.first().map(|row| pg_row_try_string(row, col)).filter(|value| !value.trim().is_empty())
+}
+
+fn resolve_postgres_database_list(
+    mut databases: Vec<DatabaseInfo>,
+    configured_database: Option<&str>,
+    current_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Vec<DatabaseInfo> {
+    if alias_mode == PostgresDatabaseAliasMode::Disabled {
+        return databases;
+    }
+    let Some(configured) = configured_database.filter(|name| !name.trim().is_empty()) else {
+        return databases;
+    };
+    let current = current_database.filter(|name| !name.trim().is_empty());
+
+    // When `current_database()` differs from the startup database name, a proxy
+    // such as PgBouncer remapped the virtual alias to another physical backend
+    // database. Physical backend names from `pg_database` fail with
+    // `no such database` when dialed through the proxy, so expose only the
+    // configured alias while keeping the backing database's catalog metadata.
+    if let Some(actual) = current {
+        if !postgres_database_names_match(actual, configured, alias_mode) {
+            let mut aliased = databases
+                .into_iter()
+                .find(|db| postgres_database_names_match(&db.name, actual, alias_mode))
+                .unwrap_or_default();
+            aliased.name = configured.to_string();
+            return vec![aliased];
+        }
+    }
+
+    let has_configured = databases.iter().any(|db| postgres_database_names_match(&db.name, configured, alias_mode));
+    if !has_configured {
+        if current.is_none() || databases.is_empty() {
+            return vec![DatabaseInfo { name: configured.to_string(), ..Default::default() }];
+        }
+        databases.push(DatabaseInfo { name: configured.to_string(), ..Default::default() });
+        databases.sort_by(|left, right| left.name.cmp(&right.name));
+    }
+
+    databases
+}
+
+fn resolve_postgres_database_storage(
+    entries: Vec<DatabaseStorageInfo>,
+    requested_names: &[String],
+    configured_database: Option<&str>,
+    current_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Vec<DatabaseStorageInfo> {
+    if alias_mode == PostgresDatabaseAliasMode::Disabled {
+        return entries;
+    }
+    if let (Some(configured), Some(actual)) = (
+        configured_database.filter(|name| !name.trim().is_empty()),
+        current_database.filter(|name| !name.trim().is_empty()),
+    ) {
+        if !postgres_database_names_match(actual, configured, alias_mode) {
+            let Some(requested_alias) =
+                requested_names.iter().find(|name| postgres_database_names_match(name, configured, alias_mode))
+            else {
+                return Vec::new();
+            };
+            return entries
+                .into_iter()
+                .find(|entry| postgres_database_names_match(&entry.name, actual, alias_mode))
+                .map(|mut entry| {
+                    entry.name = requested_alias.clone();
+                    vec![entry]
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    entries
+        .into_iter()
+        .filter(|entry| requested_names.iter().any(|name| postgres_database_names_match(name, &entry.name, alias_mode)))
+        .collect()
+}
+
 fn list_databases_sql() -> &'static str {
     "SELECT datname \
+     FROM pg_database \
+     WHERE datallowconn = true \
+     ORDER BY datname"
+}
+
+fn list_databases_with_current_sql() -> &'static str {
+    "SELECT datname, current_database() \
      FROM pg_database \
      WHERE datallowconn = true \
      ORDER BY datname"
@@ -4171,10 +4334,18 @@ fn list_opengauss_databases_sql() -> &'static str {
      ORDER BY datname"
 }
 
-fn database_metadata_sql(shared_comments: bool) -> String {
+fn list_opengauss_databases_with_current_sql() -> &'static str {
+    "SELECT datname, datcompatibility::text, current_database() \
+     FROM pg_catalog.pg_database \
+     WHERE datallowconn = true \
+     ORDER BY datname"
+}
+
+fn database_metadata_sql_inner(shared_comments: bool, include_current_database: bool) -> String {
     // Database comments are shared objects on PostgreSQL and openGauss, but
     // other PG-protocol servers must keep their existing catalog query.
     let comment_function = if shared_comments { "shobj_description" } else { "obj_description" };
+    let current_database = if include_current_database { ", current_database()" } else { "" };
     format!(
         "SELECT d.datname, \
             CASE \
@@ -4188,11 +4359,19 @@ fn database_metadata_sql(shared_comments: bool) -> String {
               ELSE NULL \
             END AS size_bytes, \
             {comment_function}(d.oid, 'pg_database') AS comment, \
-            pg_encoding_to_char(d.encoding) AS default_charset \
+            pg_encoding_to_char(d.encoding) AS default_charset{current_database} \
      FROM pg_database d \
      WHERE datallowconn = true \
      ORDER BY d.datname"
     )
+}
+
+fn database_metadata_sql(shared_comments: bool) -> String {
+    database_metadata_sql_inner(shared_comments, false)
+}
+
+fn database_metadata_with_current_sql(shared_comments: bool) -> String {
+    database_metadata_sql_inner(shared_comments, true)
 }
 
 fn database_storage_sql() -> &'static str {
@@ -4213,28 +4392,117 @@ fn database_storage_sql() -> &'static str {
      ORDER BY d.datname"
 }
 
-pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let client = &EncodingClient::new(&client);
-    let rows = postgres_query_cached(client, list_databases_sql(), &[]).await.map_err(pg_error_to_string)?;
+fn database_storage_with_current_sql() -> &'static str {
+    "SELECT d.datname, \
+            CASE \
+              WHEN has_database_privilege(d.datname, 'CONNECT') \
+                OR COALESCE(( \
+                  SELECT pg_has_role(current_user, r.oid, 'MEMBER') \
+                  FROM pg_roles r \
+                  WHERE r.rolname = 'pg_read_all_stats' \
+                ), false) \
+              THEN pg_database_size(d.oid) \
+              ELSE NULL \
+            END AS size_bytes, \
+            current_database() \
+     FROM pg_database d \
+     WHERE d.datallowconn = true \
+       AND (d.datname = ANY($1::text[]) OR d.datname = current_database()) \
+     ORDER BY d.datname"
+}
 
-    Ok(rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect())
+fn database_metadata_info_from_row(row: &Row) -> DatabaseInfo {
+    DatabaseInfo {
+        name: pg_row_try_string(row, 0),
+        size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+        comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
+        default_charset: row.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty()),
+        ..Default::default()
+    }
+}
+
+fn opengauss_database_info_from_row(row: &Row) -> DatabaseInfo {
+    DatabaseInfo {
+        name: pg_row_try_string(row, 0),
+        compatibility_mode: row.try_get::<_, Option<String>>(1).ok().flatten().filter(|value| !value.trim().is_empty()),
+        ..Default::default()
+    }
+}
+
+async fn list_databases_on_client(
+    client: &deadpool_postgres::Client,
+    configured_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, PgError> {
+    let Some(configured) = configured_database else {
+        let rows = postgres_query_cached(client, list_databases_sql(), &[]).await?;
+        return Ok(rows
+            .iter()
+            .map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() })
+            .collect());
+    };
+
+    match postgres_query_cached(client, list_databases_with_current_sql(), &[]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 1);
+            let databases =
+                rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect();
+            Ok(resolve_postgres_database_list(databases, Some(configured), current_db.as_deref(), alias_mode))
+        }
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            log::warn!(
+                "[postgres][list_databases] pg_database permission denied; falling back to configured database '{configured}'"
+            );
+            Ok(vec![DatabaseInfo { name: configured.to_string(), ..Default::default() }])
+        }
+        Err(primary_error) if primary_error.as_db_error().is_some() => {
+            let rows = postgres_query_cached(client, list_databases_sql(), &[]).await?;
+            let databases =
+                rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect();
+            Ok(resolve_postgres_database_list(databases, Some(configured), None, alias_mode))
+        }
+        Err(primary_error) => Err(primary_error),
+    }
+}
+
+pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
+    list_databases_with_alias_mode(pool, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_databases_with_alias_mode(
+    pool: &Pool,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
+    let client = &EncodingClient::new(&client);
+    list_databases_on_client(client, configured_database.as_deref(), alias_mode).await.map_err(pg_error_to_string)
 }
 
 pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, PostgresDatabaseAliasMode::Exact);
     let client = &EncodingClient::new(&client);
-    let rows = match postgres_query_cached(client, list_opengauss_databases_sql(), &[]).await {
+    let primary_sql = if configured_database.is_some() {
+        list_opengauss_databases_with_current_sql()
+    } else {
+        list_opengauss_databases_sql()
+    };
+    let rows = match postgres_query_cached(client, primary_sql, &[]).await {
         Ok(rows) => rows,
-        Err(primary_error) => {
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            if let Some(configured) = configured_database {
+                log::warn!(
+                    "[postgres][list_opengauss_databases] pg_database permission denied; falling back to configured database '{configured}'"
+                );
+                return Ok(vec![DatabaseInfo { name: configured, ..Default::default() }]);
+            }
+            return Err(pg_error_to_string(primary_error));
+        }
+        Err(primary_error) if primary_error.as_db_error().is_some() => {
             let primary_error = pg_error_to_string(primary_error);
-            return postgres_query_cached(client, list_databases_sql(), &[])
+            return list_databases_on_client(client, configured_database.as_deref(), PostgresDatabaseAliasMode::Exact)
                 .await
-                .map(|rows| {
-                    rows.iter()
-                        .map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() })
-                        .collect()
-                })
                 .map_err(|fallback_error| {
                     let fallback_error = pg_error_to_string(fallback_error);
                     format!(
@@ -4242,57 +4510,123 @@ pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, 
                     )
                 });
         }
+        Err(primary_error) => return Err(pg_error_to_string(primary_error)),
     };
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseInfo {
-            name: pg_row_try_string(row, 0),
-            compatibility_mode: row
-                .try_get::<_, Option<String>>(1)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
-            ..Default::default()
-        })
-        .collect())
+    let current_db = configured_database.as_ref().and_then(|_| current_database_from_rows(&rows, 2));
+    let databases = rows.iter().map(opengauss_database_info_from_row).collect();
+    Ok(resolve_postgres_database_list(
+        databases,
+        configured_database.as_deref(),
+        current_db.as_deref(),
+        PostgresDatabaseAliasMode::Exact,
+    ))
 }
 
 pub async fn list_database_metadata(pool: &Pool, shared_comments: bool) -> Result<Vec<DatabaseInfo>, String> {
+    list_database_metadata_with_alias_mode(pool, shared_comments, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_database_metadata_with_alias_mode(
+    pool: &Pool,
+    shared_comments: bool,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
     let client = &EncodingClient::new(&client);
-    let sql = database_metadata_sql(shared_comments);
-    let rows = postgres_query_cached(client, &sql, &[]).await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseInfo {
-            name: pg_row_try_string(row, 0),
-            size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
-            comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
-            default_charset: row
-                .try_get::<_, Option<String>>(3)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
-            ..Default::default()
-        })
-        .collect())
+    let Some(configured) = configured_database else {
+        let sql = database_metadata_sql(shared_comments);
+        let rows = postgres_query_cached(client, &sql, &[]).await.map_err(pg_error_to_string)?;
+        return Ok(rows.iter().map(database_metadata_info_from_row).collect());
+    };
+
+    let sql = database_metadata_with_current_sql(shared_comments);
+    match postgres_query_cached(client, &sql, &[]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 4);
+            let databases = rows.iter().map(database_metadata_info_from_row).collect();
+            Ok(resolve_postgres_database_list(databases, Some(&configured), current_db.as_deref(), alias_mode))
+        }
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            log::warn!(
+                "[postgres][list_database_metadata] pg_database permission denied; falling back to configured database '{configured}'"
+            );
+            Ok(vec![DatabaseInfo { name: configured, ..Default::default() }])
+        }
+        Err(primary_error) if primary_error.as_db_error().is_some() => {
+            let fallback_sql = database_metadata_sql(shared_comments);
+            let rows = postgres_query_cached(client, &fallback_sql, &[]).await.map_err(pg_error_to_string)?;
+            let databases = rows.iter().map(database_metadata_info_from_row).collect();
+            Ok(resolve_postgres_database_list(databases, Some(&configured), None, alias_mode))
+        }
+        Err(primary_error) => Err(pg_error_to_string(primary_error)),
+    }
 }
 
 pub async fn list_database_storage(pool: &Pool, database_names: &[String]) -> Result<Vec<DatabaseStorageInfo>, String> {
+    list_database_storage_with_alias_mode(pool, database_names, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_database_storage_with_alias_mode(
+    pool: &Pool,
+    database_names: &[String],
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseStorageInfo>, String> {
     if database_names.is_empty() {
         return Ok(Vec::new());
     }
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
     let client = &EncodingClient::new(&client);
-    let rows =
-        postgres_query_cached(client, database_storage_sql(), &[&database_names]).await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseStorageInfo {
-            name: pg_row_try_string(row, 0),
-            size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
-        })
-        .collect())
+    let requests_configured = configured_database.as_deref().is_some_and(|configured| {
+        database_names.iter().any(|name| postgres_database_names_match(name, configured, alias_mode))
+    });
+    if !requests_configured {
+        let rows = postgres_query_cached(client, database_storage_sql(), &[&database_names])
+            .await
+            .map_err(pg_error_to_string)?;
+        return Ok(rows
+            .iter()
+            .map(|row| DatabaseStorageInfo {
+                name: pg_row_try_string(row, 0),
+                size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+            })
+            .collect());
+    }
+
+    let configured = configured_database.as_deref();
+    match postgres_query_cached(client, database_storage_with_current_sql(), &[&database_names]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 2);
+            let entries = rows
+                .iter()
+                .map(|row| DatabaseStorageInfo {
+                    name: pg_row_try_string(row, 0),
+                    size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+                })
+                .collect();
+            Ok(resolve_postgres_database_storage(
+                entries,
+                database_names,
+                configured,
+                current_db.as_deref(),
+                alias_mode,
+            ))
+        }
+        Err(primary_error) if primary_error.as_db_error().is_some() => {
+            let rows = postgres_query_cached(client, database_storage_sql(), &[&database_names])
+                .await
+                .map_err(pg_error_to_string)?;
+            Ok(rows
+                .iter()
+                .map(|row| DatabaseStorageInfo {
+                    name: pg_row_try_string(row, 0),
+                    size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+                })
+                .collect())
+        }
+        Err(primary_error) => Err(pg_error_to_string(primary_error)),
+    }
 }
 
 pub async fn list_tables(pool: &Pool, schema: &str) -> Result<Vec<TableInfo>, String> {

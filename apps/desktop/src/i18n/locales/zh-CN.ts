@@ -4553,6 +4553,7 @@ export default withEnglishFallback({
     sqlLibraryFile: "SQL库",
     pluginWorkbench: "插件",
     searchingContent: "正在搜索文件内容…",
+    searchingRemote: "正在搜索数据库对象…",
     contentSearchFailed: "无法搜索文件内容",
     globalSearchHint: "全局文件内容搜索",
     modeObjects: "搜索对象与文件",

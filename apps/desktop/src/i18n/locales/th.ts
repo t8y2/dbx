@@ -4591,6 +4591,7 @@ export default withEnglishFallback({
     homeRecentObjects: "ออบเจ็กต์ล่าสุด",
     homeRecentCommands: "คำสั่งล่าสุด",
     homeNoRecentWork: "ยังไม่มีงานล่าสุด เริ่มจากทางลัดด้านบน",
+    searchingRemote: "กำลังค้นหาออบเจ็กต์ฐานข้อมูล…",
   },
   explain: {
     copyRaw: "คัดลอก {format}",

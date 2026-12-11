@@ -4404,6 +4404,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Недавние объекты",
     homeRecentCommands: "Недавние команды",
     homeNoRecentWork: "Недавних действий пока нет. Начните с одной из подсказок выше.",
+    searchingRemote: "Поиск объектов базы данных…",
   },
   explain: {
     copyRaw: "Копировать {format}",

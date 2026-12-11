@@ -3599,6 +3599,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Objek terbaru",
     homeRecentCommands: "Perintah terbaru",
     homeNoRecentWork: "Belum ada aktivitas terbaru. Mulai dengan salah satu pintasan di atas.",
+    searchingRemote: "Mencari objek database…",
   },
   explain: {
     copyRaw: "Salin {format}",

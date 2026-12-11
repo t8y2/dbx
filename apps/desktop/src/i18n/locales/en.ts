@@ -4630,6 +4630,7 @@ export default {
     sqlLibraryFile: "SQL Library",
     pluginWorkbench: "Plugin",
     searchingContent: "Searching file contents…",
+    searchingRemote: "Searching database objects…",
     contentSearchFailed: "Unable to search file contents.",
     globalSearchHint: "Global content search",
     modeObjects: "Search objects and files",

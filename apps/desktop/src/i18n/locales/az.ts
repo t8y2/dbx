@@ -3276,6 +3276,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Son obyektlər",
     homeRecentCommands: "Son əmrlər",
     homeNoRecentWork: "Hələ son iş yoxdur. Yuxarıdakı qısayollardan biri ilə başlayın.",
+    searchingRemote: "Verilənlər bazası obyektləri axtarılır…",
   },
   explain: {
     copyRaw: "{format} kopyala",

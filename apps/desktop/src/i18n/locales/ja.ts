@@ -4632,6 +4632,7 @@ export default withEnglishFallback({
     homeRecentObjects: "最近のオブジェクト",
     homeRecentCommands: "最近のコマンド",
     homeNoRecentWork: "最近の作業はありません。上のショートカットから始めてください",
+    searchingRemote: "データベースオブジェクトを検索しています…",
   },
   explain: {
     copyRaw: "{format} をコピー",

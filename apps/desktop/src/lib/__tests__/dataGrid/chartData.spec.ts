@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { axisColumnLabel, buildQueryChartOption, chartableColumnIndexes, timeColumnTimestamps, toChartNumber, toChartTimestamp } from "@/lib/dataGrid/chartData";
+import { axisColumnLabel, buildQueryChartOption, chartableColumnIndexes, queryChartGroups, timeColumnTimestamps, toChartNumber, toChartTimestamp } from "@/lib/dataGrid/chartData";
 import type { QueryResult } from "@/types/database";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
@@ -433,22 +433,67 @@ describe("chartData", () => {
       ]);
     });
 
-    it("forces a time axis when xAxisType is time, skipping unparseable rows", () => {
+    it.each(["line", "bar"] as const)("keeps missing and malformed timestamps out of the %s value axis", (chartType) => {
       const timed = result(
-        ["time", "value"],
+        ["time", "usage", "idle"],
         [
-          ["2026-11-25T10:00:00Z", 10],
-          ["not-a-time", 20],
-          [1700000300000, 30],
+          ["2026-11-25T10:00:00Z", 10, 5],
+          [null, 1e12, 2e12],
+          ["not-a-time", 3e12, 4e12],
+          ["2026-11-25T10:30:00Z", 30, 15],
         ],
       );
-      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time" });
+      const option = buildQueryChartOption(timed, { chartType, xColumnIndex: 0, yColumnIndexes: [1, 2], xAxisType: "time" });
       expect(option?.xAxis).toMatchObject({ type: "time" });
       expect(option?.series[0].data).toEqual([
         [Date.parse("2026-11-25T10:00:00Z"), 10],
-        [null, 20],
-        [1700000300000, 30],
+        [null, null],
+        [null, null],
+        [Date.parse("2026-11-25T10:30:00Z"), 30],
       ]);
+      expect(option?.series[1].data).toEqual([
+        [Date.parse("2026-11-25T10:00:00Z"), 5],
+        [null, null],
+        [null, null],
+        [Date.parse("2026-11-25T10:30:00Z"), 15],
+      ]);
+
+      const category = buildQueryChartOption(timed, { chartType, xColumnIndex: 0, yColumnIndexes: [1, 2] });
+      expect(category?.xAxis).toMatchObject({ type: "category", data: ["2026-11-25T10:00:00Z", "", "not-a-time", "2026-11-25T10:30:00Z"] });
+      expect(category?.series[0].data).toEqual([10, 1e12, 3e12, 30]);
+      expect(category?.series[1].data).toEqual([5, 2e12, 4e12, 15]);
+    });
+
+    it.each(["line", "bar"] as const)("keeps valid duplicate timestamps in sorted %s groups", (chartType) => {
+      const earlier = Date.parse("2026-11-25T10:00:00Z");
+      const later = Date.parse("2026-11-25T10:30:00Z");
+      const timed = result(
+        ["time", "value", "site"],
+        [
+          [later, 30, "east"],
+          [earlier, 40, "west"],
+          [earlier, 10, "east"],
+          [null, 1e12, "west"],
+          [earlier, 20, "east"],
+          ["not-a-time", 2e12, "east"],
+          [later, "not-a-number", "west"],
+        ],
+      );
+      const groups = queryChartGroups(timed, 2, 1);
+      const option = buildQueryChartOption(timed, { chartType, xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time", groups: groups ?? undefined });
+      expect(option?.series).toMatchObject([
+        {
+          name: "east",
+          type: chartType,
+          data: [
+            [earlier, 10],
+            [earlier, 20],
+            [later, 30],
+          ],
+        },
+        { name: "west", type: chartType, data: [[earlier, 40]] },
+      ]);
+      expect(option?.series[1].showSymbol).toBe(chartType === "line" ? true : undefined);
     });
 
     it("forces a category axis when xAxisType is category even for timestamp values", () => {

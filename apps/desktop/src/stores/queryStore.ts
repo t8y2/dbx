@@ -104,7 +104,7 @@ import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
+import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
@@ -141,7 +141,7 @@ import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock }
 import { appendIndexedResultCells, remapIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, remapLargeValueCells, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
 import { simpleDataGridOrderByReferencesMissingColumn, sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
-import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached } from "@/lib/dataGrid/queryResultRowLimit";
+import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
@@ -172,7 +172,17 @@ import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode"
 import { recordQueryCancellationLatency, resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
 import { appendDebugLog } from "@/lib/backend/debugLog";
 import { BackendErrorException, formatError, isManualTransactionSessionExpired, isUnsupportedManualTransactionMethod, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
-import { createSavedSqlEditorPosition, initSavedSqlEditorPositions, restoreSavedSqlEditorPosition, saveSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
+import {
+  createSavedSqlEditorFoldSnapshot,
+  createSavedSqlEditorPosition,
+  initSavedSqlEditorPositions,
+  refreshSavedSqlEditorPositions,
+  restoreSavedSqlEditorFoldSnapshot,
+  restoreSavedSqlEditorPosition,
+  savedSqlFoldDocument,
+  saveSavedSqlEditorPosition,
+  type SavedSqlEditorFold,
+} from "@/lib/app/savedSqlEditorPosition";
 import { isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
 import { normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -198,6 +208,7 @@ import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileEx
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
+export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
 
 const ORACLE_LIKE_METADATA_TYPES = new Set<string>(["oracle", "dameng", "oceanbase-oracle"]);
 const ORACLE_DEFERRED_LOB_TYPES = new Set<string>(["CLOB", "NCLOB", "BLOB", "BFILE", "XMLTYPE", "SYS.XMLTYPE"]);
@@ -659,7 +670,16 @@ function clearLiveBatchSqlExecution(tab: QueryTab, executionId: string) {
   if (liveBatchSqlExecutions.get(tab)?.executionId === executionId) liveBatchSqlExecutions.delete(tab);
 }
 
-function createBatchSqlExecution(executionId: string, editorSql: string, submittedSql: string, databaseType: DatabaseType | undefined, sourceOffset: number | undefined, executionTarget: MultiDbExecutionTarget, parameterOptions?: SqlParameterOptions): BatchSqlExecution | undefined {
+function createBatchSqlExecution(
+  executionId: string,
+  editorSql: string,
+  submittedSql: string,
+  databaseType: DatabaseType | undefined,
+  sourceOffset: number | undefined,
+  executionTarget: MultiDbExecutionTarget,
+  parameterOptions?: SqlParameterOptions,
+  timeoutSecsOverride?: number,
+): BatchSqlExecution | undefined {
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const statements = databaseType === "mongodb" ? splitMongoCommandRanges(submittedSql).map(({ from, to, text }) => ({ from, to, sql: text })) : splitSqlStatementRanges(submittedSql, databaseType, parameterOptions, mysqlDelimiterCommands);
   if (statements.length === 0) return undefined;
@@ -675,12 +695,14 @@ function createBatchSqlExecution(executionId: string, editorSql: string, submitt
     total: statements.length,
     startedAt: Date.now(),
     executionTarget: { ...executionTarget },
+    ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}),
     items: statements.map((statement, statementIndex) => ({
       statementIndex,
       sql: statement.sql,
       from: offset + statement.from,
       to: offset + statement.to,
       status: statementIndex === 0 ? "running" : "pending",
+      ...(statementIndex === 0 ? { startedAt: Date.now() } : {}),
     })),
   };
 }
@@ -730,7 +752,10 @@ function applyBatchSqlProgress(
   batch.completed = completed;
   if ((progress.success || continueOnError) && progress.completed < progress.total) {
     const next = batch.items[statementOffset + progress.completed];
-    if (next?.status === "pending") next.status = "running";
+    if (next?.status === "pending") {
+      next.status = "running";
+      next.startedAt = Date.now();
+    }
   }
 }
 
@@ -3214,6 +3239,7 @@ export const useQueryStore = defineStore("query", () => {
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
       editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
+      editorFolds: t.savedSqlId ? t.editorFolds : undefined,
       savedSqlId: t.savedSqlId,
       isDefaultQuery: t.isDefaultQuery,
       externalSqlPath: t.externalSqlPath,
@@ -3452,9 +3478,11 @@ export const useQueryStore = defineStore("query", () => {
     if (restoredTab.savedSqlId && restoredTab.mode === "query" && !restoredTab.sql && restoredTab.originalSql === undefined) {
       const file = await api.loadSavedSqlFile(restoredTab.savedSqlId).catch(() => undefined);
       if (file) {
+        const folds = restoreSavedSqlEditorFoldSnapshot(restoredTab.editorFolds, file.sql);
         restoredTab.title = restoredTab.customTitle ? restoredTab.title : file.name;
         setTabSql(restoredTab, file.sql);
         restoredTab.originalSql = file.sql;
+        restoredTab.editorFolds = folds;
       }
     }
     Object.assign(restoredTab, normalizeDetachedTabRuntime(handoff.runtime));
@@ -4913,7 +4941,11 @@ export const useQueryStore = defineStore("query", () => {
         if (!groupForTab(existing.id)) {
           ensureTabInWorkspace(existing.id);
         }
+        const wasAlreadyActive = activeTabId.value === existing.id;
         switchTab(existing.id);
+        if (wasAlreadyActive && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent(QUERY_TAB_REVEAL_EVENT, { detail: { tabId: existing.id } }));
+        }
         return existing.id;
       }
     }
@@ -5406,26 +5438,27 @@ export const useQueryStore = defineStore("query", () => {
 
   function persistSavedSqlEditorPosition(tab: QueryTab | undefined) {
     if (!tab?.savedSqlId || tab.mode !== "query") return;
+    // A restored session tab may still be waiting for its SQL library file.
+    if (!tab.sql && tab.originalSql === undefined) return;
     const pending = savedSqlEditorPositionTimers.get(tab.savedSqlId);
-    if (pending) {
-      clearTimeout(pending);
-      savedSqlEditorPositionTimers.delete(tab.savedSqlId);
-    }
-    saveSavedSqlEditorPosition(
+    if (!pending) return;
+    clearTimeout(pending);
+    savedSqlEditorPositionTimers.delete(tab.savedSqlId);
+    return saveSavedSqlEditorPosition(
       createSavedSqlEditorPosition({
         savedSqlId: tab.savedSqlId,
         sql: tab.sql,
         selection: tab.editorSelection,
         viewport: tab.editorViewport,
+        folds: tab.editorFolds,
       }),
     );
   }
 
-  function flushEditorState(id: string): Promise<void> {
+  async function flushEditorState(id: string): Promise<void> {
     const tab = tabs.value.find((item) => item.id === id);
-    if (!tab) return Promise.resolve();
-    persistSavedSqlEditorPosition(tab);
-    return flushPendingPersist();
+    if (!tab) return;
+    await Promise.all([persistSavedSqlEditorPosition(tab), flushPendingPersist()]);
   }
 
   function queueSavedSqlEditorPositionPersist(tab: QueryTab | undefined) {
@@ -5435,8 +5468,9 @@ export const useQueryStore = defineStore("query", () => {
     const tabId = tab.id;
     const savedSqlId = tab.savedSqlId;
     const timer = setTimeout(() => {
+      const current = tabs.value.find((item) => item.id === tabId);
+      if (current?.savedSqlId === savedSqlId) persistSavedSqlEditorPosition(current);
       savedSqlEditorPositionTimers.delete(savedSqlId);
-      persistSavedSqlEditorPosition(tabs.value.find((item) => item.id === tabId));
     }, SAVED_SQL_EDITOR_POSITION_PERSIST_DELAY_MS);
     savedSqlEditorPositionTimers.set(savedSqlId, timer);
   }
@@ -6054,6 +6088,7 @@ export const useQueryStore = defineStore("query", () => {
       queryExecutionStartedAt: undefined,
       editorViewport: undefined,
       editorSelection: undefined,
+      editorFolds: undefined,
       executionId: undefined,
       executingResultRunId: undefined,
       isExplaining: false,
@@ -6600,6 +6635,7 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.editorBookmarks.length && tab.sql !== sql) tab.editorBookmarks = mapPersistedBookmarks(tab.sql, sql, tab.editorBookmarks);
       tab.editorBookmarksDocument = sql;
     }
+    if (tab.sql !== sql) tab.editorFolds = undefined;
     tab.sql = sql;
     if (changed) markSqlDocumentBookmarksChanged(tab);
     else queueSqlDocumentBookmarks(tab);
@@ -6967,9 +7003,10 @@ export const useQueryStore = defineStore("query", () => {
   function updateEditorViewport(id: string, viewport: { scrollTop: number; scrollLeft: number }) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
-    if (tab.editorViewport?.scrollTop === viewport.scrollTop && tab.editorViewport?.scrollLeft === viewport.scrollLeft) return;
+    const previous = tab.editorViewport;
+    if (previous?.scrollTop === viewport.scrollTop && previous.scrollLeft === viewport.scrollLeft) return;
     tab.editorViewport = viewport;
-    queueSavedSqlEditorPositionPersist(tab);
+    if (previous || viewport.scrollTop !== 0 || viewport.scrollLeft !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
   function updateTabUiState(id: string, patch: Partial<NonNullable<QueryTab["uiState"]>>) {
@@ -7005,7 +7042,20 @@ export const useQueryStore = defineStore("query", () => {
   function updateEditorSelection(id: string, selection: { anchor: number; head: number }) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    const previous = tab.editorSelection;
+    if (previous?.anchor === selection.anchor && previous.head === selection.head) return;
     tab.editorSelection = selection;
+    if (previous || selection.anchor !== 0 || selection.head !== 0) queueSavedSqlEditorPositionPersist(tab);
+  }
+
+  function updateEditorFolds(id: string, folds: SavedSqlEditorFold[], document: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || tab.mode !== "query") return;
+    if (!tab.savedSqlId && (tab.ddlViewer || tab.objectSource || tab.externalSqlPath)) return;
+    if (savedSqlFoldDocument(tab.sql) !== document) return;
+    const previous = tab.editorFolds?.ranges ?? [];
+    if (previous.length === folds.length && previous.every((range, index) => range.from === folds[index].from && range.to === folds[index].to)) return;
+    tab.editorFolds = createSavedSqlEditorFoldSnapshot(document, folds);
     queueSavedSqlEditorPositionPersist(tab);
   }
 
@@ -7092,6 +7142,7 @@ export const useQueryStore = defineStore("query", () => {
   function linkSavedSql(id: string, savedSqlId: string, title?: string) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    const wasLinkedToSameFile = tab.savedSqlId === savedSqlId;
     tab.savedSqlId = savedSqlId;
     tab.isDefaultQuery = useSavedSqlStore().getFile(savedSqlId)?.isDefaultQuery === true;
     tab.externalSqlPath = undefined;
@@ -7105,6 +7156,9 @@ export const useQueryStore = defineStore("query", () => {
       tab.customTitle = true;
     }
     queueSqlDocumentBookmarks(tab);
+    if (!wasLinkedToSameFile && tab.editorFolds?.ranges.length) {
+      queueSavedSqlEditorPositionPersist(tab);
+    }
   }
 
   function linkExternalSqlPath(id: string, path: string, title?: string, version?: QueryTab["externalSqlFileVersion"], encoding: QueryTab["externalSqlEncoding"] = "auto") {
@@ -7117,6 +7171,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = undefined;
     tab.savedSqlId = undefined;
     tab.isDefaultQuery = false;
+    tab.editorFolds = undefined;
     if (title && !tab.externalSqlCustomTitle) {
       tab.title = title;
       tab.customTitle = true;
@@ -7158,6 +7213,7 @@ export const useQueryStore = defineStore("query", () => {
     const file = await useSavedSqlStore().ensureDefaultQuery({ ...target, schema: undefined });
     // Another action may have opened this file while loading it. Its live
     // bookmarks take precedence over a recently closed snapshot.
+    if (!tabs.value.some((tab) => tab.savedSqlId === file.id)) await refreshSavedSqlEditorPositions();
     const alreadyOpen = tabs.value.some((tab) => tab.savedSqlId === file.id);
     const id = openSavedSql(file);
     if (!alreadyOpen && bookmarkSnapshot?.savedSqlId === file.id && bookmarkSnapshot.editorBookmarks !== undefined) {
@@ -7186,14 +7242,8 @@ export const useQueryStore = defineStore("query", () => {
     if (existing) {
       existing.isDefaultQuery = file.isDefaultQuery === true;
       persistSavedSqlEditorPosition(existing);
-      if (!existing.sql && file.sql && existing.originalSql === undefined) {
-        setTabSql(existing, file.sql);
-        existing.originalSql = file.sql;
-        queueSqlDocumentBookmarks(existing);
-        restoreDocumentBookmarks(existing.id);
-        const restored = restoreSavedSqlEditorPosition(file.id, file.sql);
-        existing.editorSelection = restored.selection;
-        existing.editorViewport = restored.viewport;
+      if (!existing.sql && existing.originalSql === undefined && file.sqlLoaded !== false) {
+        hydrateSavedSqlTab(existing, file);
       }
       applySavedSqlExecutionTarget(existing, target);
       if (options.reveal) {
@@ -7226,10 +7276,23 @@ export const useQueryStore = defineStore("query", () => {
       editorRevealRequest: options.reveal ? { id: ++contentRevealSeq, line: options.reveal.line, column: options.reveal.column } : undefined,
       editorSelection: restoredPosition.selection,
       editorViewport: restoredPosition.viewport,
+      editorFolds: restoredPosition.folds,
     };
     registerOpenTab(tab);
     restoreDocumentBookmarks(id);
     return id;
+  }
+
+  function hydrateSavedSqlTab(tab: QueryTab, file: SavedSqlFile) {
+    const restored = restoreSavedSqlEditorPosition(file.id, file.sql);
+    const folds = restoreSavedSqlEditorFoldSnapshot(tab.editorFolds, file.sql) ?? restored.folds;
+    setTabSql(tab, file.sql);
+    tab.originalSql = file.sql;
+    queueSqlDocumentBookmarks(tab);
+    restoreDocumentBookmarks(tab.id);
+    tab.editorSelection = restored.selection;
+    tab.editorViewport = restored.viewport;
+    tab.editorFolds = folds;
   }
 
   async function hydrateSavedSqlTabs() {
@@ -7248,13 +7311,7 @@ export const useQueryStore = defineStore("query", () => {
       // Only hydrate the same still-empty snapshot selected above.
       if (!file || !tabs.value.includes(tab) || tab.savedSqlId !== savedSqlId || tab.sql !== "" || tab.originalSql !== undefined) continue;
       tab.title = tab.customTitle ? tab.title : file.name;
-      setTabSql(tab, file.sql);
-      tab.originalSql = file.sql;
-      queueSqlDocumentBookmarks(tab);
-      restoreDocumentBookmarks(tab.id);
-      const restored = restoreSavedSqlEditorPosition(file.id, file.sql);
-      tab.editorSelection = restored.selection;
-      tab.editorViewport = restored.viewport;
+      hydrateSavedSqlTab(tab, file);
     }
   }
 
@@ -7621,7 +7678,7 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; onExecutionStarted?: () => void }) {
+  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number }) {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -8908,6 +8965,8 @@ export const useQueryStore = defineStore("query", () => {
     sql: string,
     options?: {
       resultBaseSql?: string;
+      /** Overrides the connection/global query timeout for this execution only; 0 = no client-side limit. */
+      timeoutSecsOverride?: number;
       resultSortedSql?: string | undefined;
       querySort?: {
         resultColumns: string[];
@@ -8927,8 +8986,10 @@ export const useQueryStore = defineStore("query", () => {
       retainDisplayedResult?: boolean;
       skipRedisSafetyCheck?: boolean;
       sourceOffset?: number;
+      syntaxDialect?: SqlParameterOptions["syntaxDialect"];
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
+      tablePreviewMetadata?: Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
       openInNewResultTab?: boolean;
       /**
        * Re-run the displayed result in place: refresh / auto-refresh / page /
@@ -9191,12 +9252,12 @@ export const useQueryStore = defineStore("query", () => {
       const executionSchema = connectionQueryExecutionSchema(conn, targetDatabase, sqlServerQualifiesSqlWithTabSchema(conn) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
       const executionDatabase = targetDatabase;
       const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
-      const sqlStatementParameterOptions = sqlStatementParameterOptionsForCompatibility(
-        effectiveDbType,
-        effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined,
-      );
+      const sqlStatementParameterOptions = {
+        ...sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined),
+        syntaxDialect: options?.syntaxDialect,
+      };
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
-      const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
+      const queryTimeoutSecs = options?.timeoutSecsOverride ?? queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
       if (!batchResume) {
         const statementExecution =
           tab.mode === "query"
@@ -9213,6 +9274,7 @@ export const useQueryStore = defineStore("query", () => {
                   schema: executionSchema,
                 },
                 sqlStatementParameterOptions,
+                options?.timeoutSecsOverride,
               )
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;
@@ -9917,7 +9979,10 @@ export const useQueryStore = defineStore("query", () => {
         }
         const requestedPagination = options?.pagination ?? { limit: settingsStore.editorSettings.pageSize, offset: 0 };
         requestedPageLimit = requestedPagination.limit;
-        const pagination = limitQueryPagination(requestedPagination, queryResultMaxRows);
+        // Discrete server-side SQL pages only return `limit` rows per request,
+        // so do not clamp their offset against `queryResultMaxRows` before
+        // planning; append runs and Agent cursor sessions still apply the cap.
+        const pagination = options?.appendResult ? limitQueryPagination(requestedPagination, queryResultMaxRows) : requestedPagination;
         const sqlBeforePagination = sqlToExecute;
         const sqlServerUseScript = effectiveDbType === "sqlserver" && sqlToExecute === queryBaseSql ? sqlServerLeadingUseScript(sqlToExecute) : undefined;
         const plan = await api.prepareQueryPaginationExecutionPlan({
@@ -9933,7 +9998,9 @@ export const useQueryStore = defineStore("query", () => {
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
-        if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && pagination.offset > 0 && !pagination.sessionId) {
+        const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, queryResultMaxRows) : undefined;
+        const effectiveCursorOffset = boundedCursorPagination?.offset ?? pagination.offset;
+        if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && effectiveCursorOffset > 0 && !pagination.sessionId) {
           throw new Error("This query requires an existing result session for offset pagination in a manual transaction");
         }
         if (sqlServerUseScript && !canPaginateSqlServerUseScript) {
@@ -9945,8 +10012,8 @@ export const useQueryStore = defineStore("query", () => {
           sqlToExecute = sqlServerUseScript ? replaceSqlServerLeadingUseQuery(sqlBeforePagination, sqlServerUseScript, plan.sqlToExecute) : (probeSql ?? plan.sqlToExecute);
           pageSql = sqlServerUseScript && plan.pageSql ? replaceSqlServerLeadingUseQuery(sqlBeforePagination, sqlServerUseScript, plan.pageSql) : plan.pageSql;
           pageProbeLimit = probeSql && typeof plan.pageLimit === "number" ? plan.pageLimit + 1 : undefined;
-          pageLimit = plan.pageLimit;
-          pageOffset = plan.pageOffset;
+          pageLimit = boundedCursorPagination?.limit ?? plan.pageLimit;
+          pageOffset = boundedCursorPagination?.offset ?? plan.pageOffset;
           countSql = sqlServerUseScript && plan.countSql ? replaceSqlServerLeadingUseQuery(queryBaseSql, sqlServerUseScript, plan.countSql) : plan.countSql;
           exactQueryRowBound = plan.exactQueryRowBound;
           useAgentResultSession = plan.useAgentResultSession;
@@ -10045,7 +10112,11 @@ export const useQueryStore = defineStore("query", () => {
       // DDL and writes must not be abandoned by the client: a production
       // partition rebuild legitimately outlives any read budget, and giving up
       // halfway leaves the server rolling back while it holds metadata locks.
-      const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
+      // A script run opts out of the client deadline entirely: the user asked for
+      // a job that may outlive any read budget, and cancelling halfway leaves the
+      // server working while the tab has already given up.
+      const frontendDeadline =
+        options?.timeoutSecsOverride === 0 ? { afterSecs: 0, cancelOnTimeout: false } : frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
       const frontendTimeoutSecs = frontendDeadline.afterSecs;
       const transactionReadTimeoutSecs = frontendDeadline.cancelOnTimeout ? frontendTimeoutSecs : 0;
       if (tab.mode === "data" && effectiveDbType === "oceanbase-oracle") {
@@ -10121,7 +10192,7 @@ export const useQueryStore = defineStore("query", () => {
         return false;
       }
 
-      const dataTabMeta = tab.mode === "data" ? tableMetaForDataTab(tab) : undefined;
+      const dataTabMeta = tab.mode === "data" ? (options?.tablePreviewMetadata ?? tableMetaForDataTab(tab)) : undefined;
       const useTableDataPreview = canUseTableDataLargeValuePreview(effectiveDbType, dataTabMeta?.columns ?? [], dataTabMeta?.primaryKeys ?? []);
       const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
@@ -10616,11 +10687,18 @@ export const useQueryStore = defineStore("query", () => {
         // Appends already include all earlier rows. Measure the merged result
         // from its logical start, not from the offset of the latest tail page.
         const resultStartOffset = shouldAppendResult ? current.resultPageOffset : pageOffset;
-        const resultLimitReached = !!current.result && queryResultLimitReached(resultStartOffset, resultRowCount, queryResultMaxRows);
+        const resultRowLimit = shouldAppendResult
+          ? queryResultMaxRows
+          : resolveDiscreteQueryPaginationMaxRows({
+              isResultsContext: current.mode === "query",
+              maxRows: queryResultMaxRows,
+              hasServerSqlPagination: !useAgentResultSession && pageSql !== undefined && typeof pageLimit === "number",
+            });
+        const resultLimitReached = !!current.result && queryResultLimitReached(resultStartOffset, resultRowCount, resultRowLimit);
         if (resultLimitReached && current.result) {
           current.result.has_more = false;
           current.result.truncated = current.result.page_has_more !== false;
-          current.resultTotalRowCount = queryResultMaxRows;
+          current.resultTotalRowCount = resultRowLimit;
         }
         const paginationPageResult = shouldAppendResult ? results[0] : current.result;
         const exactIncompletePageTotal = paginationPageResult ? exactTotalFromIncompletePage(paginationPageResult, pageLimit, pageOffset, useAgentResultSession) : undefined;
@@ -10937,6 +11015,7 @@ export const useQueryStore = defineStore("query", () => {
     const previousResults = tab.results?.slice() ?? (tab.result ? [tab.result] : []);
     return await executeTabSql(id, resumed.sql, {
       sourceOffset: resumed.sourceOffset,
+      ...(batch.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: batch.timeoutSecsOverride } : {}),
       preserveResultDuringExecution: true,
       batchResume: {
         batch: cloneBatchSqlExecution(batch)!,
@@ -12469,7 +12548,7 @@ export const useQueryStore = defineStore("query", () => {
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
-        nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
+        nullLiteral: options.format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
         executionId: uuid(),
         exportTableName: options.format === "sql" && hasUniqueInsertTarget ? options.exportTableName : undefined,
         exportSchema: options.format === "sql" && hasUniqueInsertTarget && options.exportTableName ? options.exportSchema : undefined,
@@ -12519,7 +12598,7 @@ export const useQueryStore = defineStore("query", () => {
       csvQuoteMode: settings.csvQuoteMode,
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
-      nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
+      nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
       executionId: uuid(),
       numericColumnRightAlign: settings.numericColumnRightAlign,
       columnComments: columnComments ? [...columnComments] : undefined,
@@ -12726,6 +12805,7 @@ export const useQueryStore = defineStore("query", () => {
     rollbackDatabaseTransactions,
     updateSql,
     updateEditorBookmarks,
+    updateEditorFolds,
     revealBookmark,
     updateDataGridLocalColumnFilters,
     updateDataGridHiddenColumnKeys,

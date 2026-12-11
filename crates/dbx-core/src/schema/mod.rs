@@ -2155,10 +2155,6 @@ fn object_statistics_owner_filter(schema: &str, exact_identity: bool) -> String 
     }
 }
 
-fn oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS", exact_identity)
-}
-
 fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool) -> String {
     oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS", exact_identity)
 }
@@ -2166,8 +2162,12 @@ fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool)
 fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str, exact_identity: bool) -> String {
     let owner = object_statistics_owner_filter(schema, exact_identity);
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT owner, table_name, SUM(bytes) AS BYTES \
            FROM ( \
@@ -2197,8 +2197,12 @@ fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool
     // USER_SEGMENTS exposes objects owned by the login/current user, while DBX
     // may switch CURRENT_SCHEMA before metadata queries for cross-schema browsing.
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN USER_OBJECTS o \
+           ON o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT table_name, SUM(bytes) AS BYTES \
            FROM ( \
@@ -2219,6 +2223,20 @@ fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool
            GROUP BY table_name \
          ) s ON s.TABLE_NAME = t.TABLE_NAME \
          WHERE t.OWNER = {owner} AND t.OWNER = USER AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
+    )
+}
+
+fn oracle_object_statistics_rows_and_timestamps_sql(schema: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
+    format!(
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
+         FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
+         WHERE t.OWNER = {owner} AND t.NESTED = 'NO' \
          ORDER BY t.TABLE_NAME"
     )
 }
@@ -2262,10 +2280,12 @@ fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
 type ObjectStatisticsAttempt = (&'static str, String, bool);
 
 fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
+    // Oracle ships no ALL_SEGMENTS view — the dictionary only has USER_SEGMENTS
+    // and DBA_SEGMENTS — so the former first attempt raised ORA-00942 everywhere.
     vec![
-        ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
         ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
         ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
+        ("rows-and-timestamps", oracle_object_statistics_rows_and_timestamps_sql(schema, exact_identity), true),
         ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
@@ -2351,6 +2371,10 @@ fn query_result_cell_i64(row: &[serde_json::Value], index: usize) -> Option<i64>
         .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
 }
 
+fn oracle_timestamp_cell(row: &[serde_json::Value], index: usize) -> Option<String> {
+    query_result_cell_string(row, index).map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
 fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db::ObjectStatistics> {
     result
         .rows
@@ -2365,6 +2389,8 @@ fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db
                 schema: query_result_cell_string(&row, 1),
                 estimated_rows: query_result_cell_i64(&row, 2),
                 total_bytes: query_result_cell_i64(&row, 3),
+                created_at: oracle_timestamp_cell(&row, 4),
+                updated_at: oracle_timestamp_cell(&row, 5),
                 ..Default::default()
             })
         })
@@ -3774,12 +3800,12 @@ mod tests {
         oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
         oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
         oracle_object_statistics_from_query_result, oracle_object_statistics_rows_only_sql,
-        oracle_object_statistics_sql, oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result,
-        oracle_object_type_sql, oracle_synonym_target_from_query_result, oracle_synonym_target_sql,
-        oracle_table_comment_sql, oracle_table_comments_sql, presto_like_columns_from_query_result,
-        presto_like_information_schema_columns_sql, presto_like_information_schema_tables_sql,
-        presto_like_tables_from_query_result, reference_key_columns_from_indexes, reference_keys_from_indexes,
-        replace_metadata_runtime, should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
+        oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result, oracle_object_type_sql,
+        oracle_synonym_target_from_query_result, oracle_synonym_target_sql, oracle_table_comment_sql,
+        oracle_table_comments_sql, presto_like_columns_from_query_result, presto_like_information_schema_columns_sql,
+        presto_like_information_schema_tables_sql, presto_like_tables_from_query_result,
+        reference_key_columns_from_indexes, reference_keys_from_indexes, replace_metadata_runtime,
+        should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
         single_table_comment_from_query_result, split_oracle_database_link, table_comments_from_query_result,
         table_name_filter_matches, tdengine_table_comment_like_pattern, tdengine_table_comment_sql,
         tdengine_table_comments_sql, uses_mongodb_agent_collection_listing, visible_schema_filter,
@@ -4920,10 +4946,12 @@ done
         let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["all-segments", "dba-segments", "user-segments", "rows-only"]
+            vec!["dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
         );
-        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
+        assert_eq!(oracle[0].1, oracle_object_statistics_dba_segments_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
+        // Oracle has no ALL_SEGMENTS view, so no attempt may reference one.
+        assert!(oracle.iter().all(|(_, sql, _)| !sql.contains("ALL_SEGMENTS")));
 
         let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
@@ -7873,35 +7901,50 @@ done
 
     #[test]
     fn oracle_object_statistics_sql_reads_rows_and_segment_bytes() {
-        let sql = oracle_object_statistics_sql("app's", false);
-
-        assert!(sql.contains("ALL_TABLES"));
-        assert!(sql.contains("ALL_SEGMENTS"));
-        assert!(sql.contains("ALL_INDEXES"));
-        assert!(sql.contains("ALL_LOBS"));
-        assert!(sql.contains("t.NUM_ROWS"));
-        assert!(sql.contains("OWNER = 'APP''S'"));
-        assert!(sql.contains("t.NESTED = 'NO'"));
-
         let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
+
+        assert!(dba_sql.contains("ALL_TABLES"));
+        assert!(dba_sql.contains("ALL_OBJECTS"));
+        assert!(dba_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(dba_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(dba_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("o.SUBOBJECT_NAME IS NULL"));
         assert!(dba_sql.contains("DBA_SEGMENTS"));
+        assert!(dba_sql.contains("ALL_INDEXES"));
+        assert!(dba_sql.contains("ALL_LOBS"));
+        assert!(dba_sql.contains("t.NUM_ROWS"));
+        assert!(dba_sql.contains("OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("t.NESTED = 'NO'"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
         let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
         assert!(user_sql.contains("USER_SEGMENTS"));
+        assert!(user_sql.contains("USER_OBJECTS"));
         assert!(user_sql.contains("OWNER = 'APP''S'"));
         assert!(user_sql.contains("t.OWNER = USER"));
         assert!(!user_sql.contains("CURRENT_SCHEMA"));
+
+        let rows_and_timestamps_sql = super::oracle_object_statistics_rows_and_timestamps_sql("app's", false);
+        assert!(rows_and_timestamps_sql.contains("ALL_TABLES"));
+        assert!(rows_and_timestamps_sql.contains("ALL_OBJECTS"));
+        assert!(rows_and_timestamps_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(!rows_and_timestamps_sql.contains("ALL_SEGMENTS"));
 
         let rows_only_sql = oracle_object_statistics_rows_only_sql("app's", false);
         assert!(rows_only_sql.contains("ALL_TABLES"));
         assert!(rows_only_sql.contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert!(!rows_only_sql.contains("ALL_SEGMENTS"));
+        assert!(!rows_only_sql.contains("ALL_OBJECTS"));
 
         for dialect in [ExternalDriverStatisticsDialect::Oracle, ExternalDriverStatisticsDialect::OceanbaseOracle] {
-            for (_, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
+            for (source, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
                 assert!(sql.contains("t.OWNER = 'Mixed''Owner'"));
                 assert!(!sql.contains("'MIXED''OWNER'"));
+                if matches!(source, "all-segments" | "dba-segments" | "rows-and-timestamps") {
+                    assert!(sql.contains("o.OWNER = 'Mixed''Owner'"), "{source}: {sql}");
+                }
             }
         }
     }
@@ -8239,6 +8282,62 @@ done
         assert_eq!(stats[0].total_bytes, Some(65536));
         assert_eq!(stats[1].estimated_rows, None);
         assert_eq!(stats[1].total_bytes, Some(8192));
+        assert_eq!(stats[0].created_at, None);
+        assert_eq!(stats[0].updated_at, None);
+    }
+
+    #[test]
+    fn oracle_object_statistics_from_query_result_maps_optional_timestamps() {
+        let result = db::QueryResult {
+            columns: vec![
+                "TABLE_NAME".to_string(),
+                "OWNER".to_string(),
+                "NUM_ROWS".to_string(),
+                "TOTAL_BYTES".to_string(),
+                "CREATED_AT".to_string(),
+                "UPDATED_AT".to_string(),
+            ],
+            column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: Vec::new(),
+            spatial_columns: vec![],
+            raw_key_cells: Vec::new(),
+            spatial_values: vec![],
+            rows: vec![
+                vec![
+                    serde_json::json!("ORDERS"),
+                    serde_json::json!("APP"),
+                    serde_json::json!(10),
+                    serde_json::json!(4096),
+                    serde_json::json!(" 2026-01-01 08:00:00 "),
+                    serde_json::json!("2026-01-02 09:30:00"),
+                ],
+                vec![
+                    serde_json::json!("AUDIT_LOG"),
+                    serde_json::json!("APP"),
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                    serde_json::json!("   "),
+                    serde_json::Value::Null,
+                ],
+            ],
+            affected_rows: 0,
+            execution_time_ms: 0,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        };
+
+        let stats = oracle_object_statistics_from_query_result(result);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].created_at.as_deref(), Some("2026-01-01 08:00:00"));
+        assert_eq!(stats[0].updated_at.as_deref(), Some("2026-01-02 09:30:00"));
+        assert_eq!(stats[1].created_at, None);
+        assert_eq!(stats[1].updated_at, None);
     }
 
     #[test]
@@ -10987,6 +11086,11 @@ pub async fn list_partitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+                return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
+            }
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client.list_partitions(database, schema, table, agent_metadata_timeout(db_config.as_ref())).await;
@@ -11394,6 +11498,45 @@ fn goldendb_table_partitioning_from_query_result(
         partitions: nodes,
         server_version_num: None,
     }
+}
+
+/// Read-only Doris partition listing used by the "Partitions & Buckets" tab.
+///
+/// Doris `SHOW PARTITIONS` works for internal-catalog tables. External catalogs
+/// need a session-level `SET CATALOG`, which must not leak into a pooled
+/// connection, so they are reported as unsupported instead of returning an
+/// empty list that would look like "no partitions".
+pub async fn list_doris_partitions_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    catalog: Option<&str>,
+) -> Result<db::DorisPartitionsResult, String> {
+    if catalog.is_some_and(|value| !value.trim().is_empty() && !value.eq_ignore_ascii_case("internal")) {
+        return Ok(db::doris::unsupported_partitions("external_catalog"));
+    }
+    let config = connection_config(state, connection_id).await;
+    if !config.as_ref().is_some_and(db::doris::is_config) {
+        return Ok(db::doris::unsupported_partitions("not_doris"));
+    }
+    // MySQL-family connections carry the database in either field depending on
+    // the caller; Doris has no separate schema namespace.
+    let effective_database = if schema.trim().is_empty() { database } else { schema };
+    retry_metadata_connection(state, connection_id, Some(effective_database), || async {
+        let pool_key =
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(effective_database), None).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        match pool_handle.as_ref() {
+            Some(PoolKind::Mysql(pool, _)) => {
+                let partitions = db::doris::list_table_partitions(pool, effective_database, table).await?;
+                Ok(db::DorisPartitionsResult { supported: true, reason: None, partitions })
+            }
+            _ => Ok(db::doris::unsupported_partitions("not_doris")),
+        }
+    })
+    .await
 }
 
 /// Same-table index names whose `pg_index.indisvalid` is `false` (left behind
@@ -11951,16 +12094,31 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
     client_session_id: Option<&str>,
+    separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
+    if let Some(tables) = separately_exported_or_excluded_tables {
+        if let Some(ddl) = get_postgres_selected_partition_ddl(
+            state,
+            connection_id,
+            database,
+            schema,
+            table,
+            tables,
+            client_session_id,
+        )
+        .await?
+        {
+            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+        }
+    }
     let ddl = get_table_ddl_core_with_options(
         state,
         connection_id,
         database,
         schema,
         table,
-        object_type,
+        None,
         TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
@@ -12800,6 +12958,105 @@ pub(crate) fn is_oracle_external_driver_config(config: &ConnectionConfig) -> boo
         (None, Some(driver_matches)) => driver_matches,
         (None, None) => false,
     }
+}
+
+/// ClickHouse over a generic JDBC connection uses the ClickHouse statement
+/// profile so line comments and nested block comments are preserved while
+/// splitting scripts.
+pub(crate) fn is_clickhouse_external_driver_config(config: &ConnectionConfig) -> bool {
+    if config.db_type != DatabaseType::Jdbc {
+        return false;
+    }
+
+    let identity = [
+        config.driver_profile.as_deref(),
+        config.driver_label.as_deref(),
+        config.connection_string.as_deref(),
+        config.jdbc_driver_class.as_deref(),
+        config.database_info.as_ref().and_then(|info| info.product_name.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.server_comment.as_deref()),
+        config.database_info.as_ref().and_then(|info| info.driver_name.as_deref()),
+    ];
+    identity.into_iter().flatten().any(|value| value.to_ascii_lowercase().contains("clickhouse"))
+        || config.jdbc_driver_paths.iter().any(|path| path.to_ascii_lowercase().contains("clickhouse"))
+}
+
+/// Maps common generic JDBC connections to the SQL splitter profile that matches
+/// the vendor lexer using standard JDBC URL prefixes and driver classes.
+/// Vendor-specific profiles (e.g. Doris, StarRocks, GaussDB, openGauss, Kingbase)
+/// keep their own handling instead of being forced into generic MySQL/PostgreSQL.
+/// The transport remains `DatabaseType::Jdbc`.
+pub(crate) fn jdbc_common_external_driver_database_type(config: &ConnectionConfig) -> Option<DatabaseType> {
+    if config.db_type != DatabaseType::Jdbc {
+        return None;
+    }
+
+    let profile = config.driver_profile.as_deref().map(|value| value.trim().to_ascii_lowercase());
+    if let Some(profile) = profile.as_deref() {
+        if matches!(
+            profile,
+            "doris"
+                | "starrocks"
+                | "gaussdb"
+                | "gaussdb-m"
+                | "opengauss"
+                | "kingbase"
+                | "dameng"
+                | "databend"
+                | "gbase"
+                | "gbase8s"
+                | "gbase8c"
+                | "goldendb"
+                | "hive"
+                | "kyuubi"
+                | "tdengine"
+                | "impala"
+                | "spark"
+        ) {
+            return None;
+        }
+    }
+
+    let url = config
+        .connection_string
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+        .map(str::to_ascii_lowercase);
+    let driver = config
+        .jdbc_driver_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let matches_vendor = |url_prefixes: &[&str], driver_classes: &[&str]| -> bool {
+        let url_match = url.as_deref().map(|value| url_prefixes.iter().any(|prefix| value.starts_with(prefix)));
+        let driver_match = driver.as_deref().map(|value| driver_classes.contains(&value));
+        match (url_match, driver_match) {
+            (Some(u), Some(d)) => u && d,
+            (Some(u), None) => u,
+            (None, Some(d)) => d,
+            (None, None) => false,
+        }
+    };
+
+    if matches_vendor(&["jdbc:postgresql:"], &["org.postgresql.driver"]) {
+        return Some(DatabaseType::Postgres);
+    }
+    if matches_vendor(
+        &["jdbc:mysql:", "jdbc:mariadb:"],
+        &["com.mysql.cj.jdbc.driver", "com.mysql.jdbc.driver", "org.mariadb.jdbc.driver"],
+    ) {
+        return Some(DatabaseType::Mysql);
+    }
+    if matches_vendor(&["jdbc:db2:"], &["com.ibm.db2.jcc.db2driver"]) {
+        return Some(DatabaseType::Db2);
+    }
+    if matches_vendor(&["jdbc:firebird:", "jdbc:firebirdsql:"], &["org.firebirdsql.jdbc.fbdriver"]) {
+        return Some(DatabaseType::Firebird);
+    }
+    None
 }
 
 /// SQL Server over a generic JDBC connection runs T-SQL through the JDBC
@@ -14800,7 +15057,9 @@ pub fn oracle_list_objects_sql(schema: &str) -> String {
 fn oracle_list_objects_sql_for_owner(owner: &str, type_owner: &str) -> String {
     format!(
         "SELECT o.object_name, CASE o.object_type WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.object_type END AS object_type, o.owner, \
-         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status \
+         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status, \
+         TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at, \
+         TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at \
          FROM all_objects o LEFT JOIN all_indexes i ON o.object_type = 'INDEX' AND i.owner = o.owner AND i.index_name = o.object_name \
          WHERE ((o.owner = {owner} AND o.object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX')) \
             OR (o.owner = {type_owner} AND o.object_type IN ('TYPE', 'TYPE BODY'))) \
@@ -14888,7 +15147,7 @@ async fn oracle_agent_list_objects(
         oracle_list_objects_sql(schema)
     };
     if index_only {
-        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM ({sql}) WHERE object_type = 'INDEX'");
+        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM ({sql}) WHERE object_type = 'INDEX'");
         if let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) {
             let pattern = crate::sql::fuzzy_like_pattern_with_escape(&filter.to_lowercase(), |value| {
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
@@ -14905,7 +15164,7 @@ async fn oracle_agent_list_objects(
     while objects.len() < requested {
         let page_size = PAGE_SIZE.min(requested - objects.len());
         let end = start.checked_add(page_size).ok_or("Oracle metadata page overflow")?;
-        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
+        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
         let params = agent_execute_query_params(
             &page_sql,
             (!database.is_empty()).then_some(database),
@@ -14930,8 +15189,8 @@ async fn oracle_agent_list_objects(
                 custom_type_kind: None,
                 has_members: None,
                 comment: None,
-                created_at: None,
-                updated_at: None,
+                created_at: oracle_timestamp_cell(&row, 6),
+                updated_at: oracle_timestamp_cell(&row, 7),
                 parent_schema: row.get(3).and_then(|value| value.as_str()).map(str::to_owned),
                 parent_name: row.get(4).and_then(|value| value.as_str()).map(str::to_owned),
                 trigger: None,
@@ -15425,6 +15684,62 @@ async fn postgres_object_source_catalog_caps(pool: &deadpool_postgres::Pool) -> 
     }
 }
 
+fn postgres_view_source_fallback_sqls(
+    schema: &str,
+    name: &str,
+    object_type: &db::ObjectSourceKind,
+    signature: Option<&str>,
+    isolate_view_search_path: bool,
+    caps: PostgresCatalogCaps,
+    primary_err: &str,
+) -> Vec<(&'static str, String)> {
+    let mut fallbacks = Vec::new();
+    if postgres_missing_relispopulated_error(primary_err) {
+        fallbacks.push((
+            "relispopulated",
+            postgres_object_source_sql_inner(
+                schema,
+                name,
+                object_type,
+                signature,
+                false,
+                false,
+                isolate_view_search_path,
+                caps,
+            ),
+        ));
+        if isolate_view_search_path {
+            fallbacks.push((
+                "relispopulated without search_path isolation",
+                postgres_object_source_sql_inner(schema, name, object_type, signature, false, false, false, caps),
+            ));
+        }
+    } else if isolate_view_search_path {
+        // Distributed/compatible forks (such as Postgres-XL) may reject the CTE
+        // `set_config('search_path', '', true)` guard or treat `''` as NULL.
+        fallbacks.push((
+            "without search_path isolation",
+            postgres_object_source_sql_inner(schema, name, object_type, signature, true, false, false, caps),
+        ));
+    }
+    if matches!(object_type, db::ObjectSourceKind::View) {
+        if isolate_view_search_path {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, true)));
+            fallbacks.push((
+                "pg_views without search_path isolation",
+                postgres_view_source_fallback_sql_inner(schema, name, false),
+            ));
+        } else {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, false)));
+        }
+    }
+    fallbacks
+}
+
+fn postgres_legacy_signature_fallback_trigger(err: &str) -> bool {
+    err == "Object source not found" || err.to_ascii_lowercase().contains("pg_get_function_identity_arguments")
+}
+
 async fn postgres_object_source(
     pool: &deadpool_postgres::Pool,
     schema: &str,
@@ -15455,23 +15770,46 @@ async fn postgres_object_source(
     match db::postgres::execute_query(pool, &sql).await.and_then(first_string_cell) {
         Ok(source) => Ok(source),
         Err(primary_err)
-            if postgres_missing_relispopulated_error(&primary_err)
-                && matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
+            if matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
         {
-            let fallback_sql = postgres_object_source_sql_inner(
+            let mut errors = vec![primary_err];
+            for (label, fallback_sql) in postgres_view_source_fallback_sqls(
                 schema,
                 name,
                 object_type,
                 signature,
-                false,
-                false,
                 isolate_view_search_path,
                 caps,
-            );
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; relispopulated fallback failed: {fallback_err}"))
+                &errors[0],
+            ) {
+                match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                    Ok(source) => return Ok(source),
+                    Err(fallback_err) => {
+                        let retry_without_relispopulated = label == "without search_path isolation"
+                            && postgres_missing_relispopulated_error(&fallback_err);
+                        errors.push(format!("{label} fallback failed: {fallback_err}"));
+                        if retry_without_relispopulated {
+                            let compat_sql = postgres_object_source_sql_inner(
+                                schema,
+                                name,
+                                object_type,
+                                signature,
+                                false,
+                                false,
+                                false,
+                                caps,
+                            );
+                            match db::postgres::execute_query(pool, &compat_sql).await.and_then(first_string_cell) {
+                                Ok(source) => return Ok(source),
+                                Err(compat_err) => {
+                                    errors.push(format!("relispopulated fallback failed: {compat_err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(errors.join("; "))
         }
         Err(primary_err)
             if unwrap_opengauss_record
@@ -15504,14 +15842,32 @@ async fn postgres_object_source(
                 && matches!(object_type, db::ObjectSourceKind::Function | db::ObjectSourceKind::Procedure) =>
         {
             let fallback_sql = postgres_function_object_source_sql_without_prokind(schema, name, signature, false);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; prokind fallback failed: {fallback_err}"))
+            match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                Ok(source) => Ok(source),
+                Err(fallback_err)
+                    if signature.is_some() && postgres_legacy_signature_fallback_trigger(&fallback_err) =>
+                {
+                    let legacy_sql = postgres_function_object_source_sql_with_legacy_signature(
+                        schema,
+                        name,
+                        object_type,
+                        signature,
+                        false,
+                    );
+                    db::postgres::execute_query(pool, &legacy_sql).await.and_then(first_string_cell).map_err(
+                        |legacy_err| {
+                            format!(
+                                "{primary_err}; prokind fallback failed: {fallback_err}; legacy signature fallback failed: {legacy_err}"
+                            )
+                        },
+                    )
+                }
+                Err(fallback_err) => Err(format!("{primary_err}; prokind fallback failed: {fallback_err}")),
+            }
         }
         Err(primary_err)
             if !unwrap_opengauss_record
-                && primary_err == "Object source not found"
+                && postgres_legacy_signature_fallback_trigger(&primary_err)
                 && signature.is_some()
                 && matches!(object_type, db::ObjectSourceKind::Procedure | db::ObjectSourceKind::Function) =>
         {
@@ -15526,13 +15882,6 @@ async fn postgres_object_source(
                 .await
                 .and_then(first_string_cell)
                 .map_err(|fallback_err| format!("{primary_err}; legacy signature fallback failed: {fallback_err}"))
-        }
-        Err(primary_err) if matches!(object_type, db::ObjectSourceKind::View) => {
-            let fallback_sql = postgres_view_source_fallback_sql_inner(schema, name, isolate_view_search_path);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; fallback failed: {fallback_err}"))
         }
         Err(err) => Err(err),
     }
@@ -16161,6 +16510,85 @@ mod object_source_tests {
     }
 
     #[test]
+    fn postgres_view_source_fallbacks_drop_search_path_isolation_for_views_and_materialized_views() {
+        let caps = PostgresCatalogCaps::default();
+
+        // When isolated `WITH dbx_search_path ... set_config('search_path', '', true)` fails
+        // (e.g. Postgres-XL / compatible forks), fall back to non-isolated `pg_get_viewdef`
+        // before trying `pg_views`, and include a non-isolated `pg_views` tier as well.
+        let view_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(view_fallbacks.len(), 3);
+        assert_eq!(view_fallbacks[0].0, "without search_path isolation");
+        assert!(!view_fallbacks[0].1.contains("set_config"));
+        assert!(view_fallbacks[0].1.contains("pg_get_viewdef(c.oid, 0)"));
+        assert_eq!(view_fallbacks[1].0, "pg_views");
+        assert!(view_fallbacks[1].1.contains("set_config"));
+        assert_eq!(view_fallbacks[2].0, "pg_views without search_path isolation");
+        assert!(!view_fallbacks[2].1.contains("set_config"));
+        assert!(view_fallbacks[2].1.contains("FROM pg_catalog.pg_views"));
+
+        let matview_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "mv_orders",
+            &ObjectSourceKind::MaterializedView,
+            None,
+            true,
+            caps,
+            "ERROR: cannot execute set_config in CTE",
+        );
+        assert_eq!(matview_fallbacks.len(), 1);
+        assert_eq!(matview_fallbacks[0].0, "without search_path isolation");
+        assert!(!matview_fallbacks[0].1.contains("set_config"));
+        assert!(matview_fallbacks[0].1.contains("CREATE MATERIALIZED VIEW"));
+
+        let relispopulated_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "ERROR: column c.relispopulated does not exist",
+        );
+        assert_eq!(relispopulated_fallbacks[0].0, "relispopulated");
+        assert!(!relispopulated_fallbacks[0].1.contains("relispopulated"));
+        assert_eq!(relispopulated_fallbacks[1].0, "relispopulated without search_path isolation");
+        assert!(!relispopulated_fallbacks[1].1.contains("set_config"));
+        assert!(!relispopulated_fallbacks[1].1.contains("relispopulated"));
+
+        // Non-isolated callers keep only the plain pg_views fallback for regular views.
+        let non_isolated = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            false,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(non_isolated.len(), 1);
+        assert_eq!(non_isolated[0].0, "pg_views");
+        assert!(!non_isolated[0].1.contains("set_config"));
+    }
+
+    #[test]
+    fn postgres_legacy_signature_fallback_triggers_on_not_found_or_missing_formatter() {
+        assert!(postgres_legacy_signature_fallback_trigger("Object source not found"));
+        assert!(postgres_legacy_signature_fallback_trigger(
+            "ERROR: function pg_get_function_identity_arguments(oid) does not exist"
+        ));
+        assert!(!postgres_legacy_signature_fallback_trigger("ERROR: permission denied for function f"));
+    }
+
+    #[test]
     fn builds_oracle_object_source_sql_using_metadata_api() {
         assert_eq!(
             oracle_object_source_sql("HR", "ACTIVE_USERS", &ObjectSourceKind::View),
@@ -16200,6 +16628,8 @@ mod object_source_tests {
         assert!(sql.contains("'INDEX'"));
         assert!(sql.contains("i.table_owner AS parent_schema, i.table_name AS parent_name"));
         assert!(sql.contains("o.status AS object_status"));
+        assert!(sql.contains("TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at"));
+        assert!(sql.contains("TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at"));
     }
 
     #[test]
@@ -16218,29 +16648,51 @@ mod object_source_tests {
         // Execute the dictionary query against fixture rows so a missing object
         // kind or a widened owner predicate cannot silently empty the transfer list.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.create_scalar_function("TO_CHAR", 2, rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            ctx.get::<Option<String>>(0)
+        })
+        .unwrap();
         conn.execute_batch(
-            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT);
+            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT, created TEXT, last_ddl_time TEXT);
              CREATE TABLE all_indexes (owner TEXT, index_name TEXT, table_owner TEXT, table_name TEXT, generated TEXT);
              INSERT INTO all_objects VALUES
-               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID'),
-               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID'),
-               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID'),
-               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID');",
+               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID', '2026-01-01 10:00:00', '2026-01-02 11:00:00'),
+               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID', '2026-01-01 10:00:00', '2026-01-01 10:00:00'),
+               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-03 08:00:00', '2026-01-04 09:00:00'),
+               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-05 08:00:00', '2026-01-06 09:00:00');",
         )
         .unwrap();
 
-        for owner in ["APP", "OTHER"] {
+        for (owner, expected_created, expected_updated) in [
+            ("APP", "2026-01-03 08:00:00", "2026-01-04 09:00:00"),
+            ("OTHER", "2026-01-05 08:00:00", "2026-01-06 09:00:00"),
+        ] {
             let sql = format!(
-                "SELECT object_name, owner FROM ({}) WHERE object_type = 'TRIGGER'",
+                "SELECT object_name, owner, created_at, updated_at FROM ({}) WHERE object_type = 'TRIGGER'",
                 oracle_list_objects_sql(owner)
             );
             let mut statement = conn.prepare(&sql).unwrap();
             let triggers = statement
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
-            assert_eq!(triggers, vec![("TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(), owner.to_string())]);
+            assert_eq!(
+                triggers,
+                vec![(
+                    "TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(),
+                    owner.to_string(),
+                    Some(expected_created.to_string()),
+                    Some(expected_updated.to_string()),
+                )]
+            );
         }
     }
 
@@ -18681,6 +19133,46 @@ pub async fn pg_ddl_with_partitions(
     table: &str,
 ) -> Result<String, String> {
     let tree = db::postgres::fetch_postgres_partition_tree(pool, schema, table).await?;
+    render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
+}
+
+/// A selected parent already supplies the rows of its partitions. Include their
+/// definitions together when the caller is not handling any of them separately.
+pub(crate) async fn get_postgres_selected_partition_ddl(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    separately_handled_tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
+        return Ok(None);
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+    let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else { return Ok(None) };
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let tree = db::postgres::fetch_postgres_partition_tree(&pool, schema, table).await?;
+    if tree.len() < 2
+        || tree.iter().any(|node| {
+            node.schema != schema
+                || node.partition_info.is_foreign
+                || (node.table != table && separately_handled_tables.contains(&node.table))
+        })
+    {
+        return Ok(None);
+    }
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+}
+
+async fn render_fetched_postgres_partition_tree_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    tree: Vec<db::postgres::PostgresPartitionTreeNode>,
+) -> Result<String, String> {
     let tree_oids: HashSet<i64> = tree.iter().map(|node| node.oid).collect();
     // The requested relation is the tree root: it's the only node whose parent
     // (if it has one at all — it may itself be a partition of a table outside

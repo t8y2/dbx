@@ -443,6 +443,229 @@ pub async fn set_scope_rule(
     state.storage.set_mcp_plugin_scope_rule(&connection.id, kind.trim(), value, rule, sub_scope).await
 }
 
+/// Exposed external MCP tool names (`dbx_<prefix>__<tool>`) that a scoped
+/// built-in CLI agent (such as Codex CLI or Claude Code CLI) may discover and
+/// invoke on `connection_id`.
+///
+/// Only **read-only** tools (`access: "read"` in the plugin's manifest `mcp`
+/// contribution) are returned: DBX spawns CLI agents with non-interactive tool
+/// approval (`default_tools_approval_mode="approve"` / `--permission-mode
+/// dontAsk`), so write and full-access plugin tools stay excluded even when
+/// granted to external MCP clients.
+///
+/// Every layer of MCP governance still applies:
+/// 1. `connection_id` must resolve to a saved/active plugin connection whose
+///    plugin is installed, compatible, has a backend entrypoint, and opts in
+///    with `external_tools: true`.
+/// 2. The plugin's effective external grant (`external`, `ceiling`,
+///    `disabled_tools`) must expose the tool.
+/// 3. Global MCP connection allowlist and v2 access policy (visibility, access
+///    level capped to `Read`, toolset ceiling, and sub-scope admission) must
+///    allow `Read` access on `connection_id`.
+/// 4. Global MCP tool allowlist (`allowed_tool_names`, including
+///    `dbx_<prefix>__*` and `dbx_*__*` wildcards) must allow the exposed name.
+///
+/// Any storage or registry error fails closed to an empty list.
+pub async fn cli_readonly_external_tool_names(state: &crate::connection::AppState, connection_id: &str) -> Vec<String> {
+    let connection_id = connection_id.trim();
+    if connection_id.is_empty() {
+        return Vec::new();
+    }
+    let connection = {
+        let configs = state.configs.read().await;
+        configs.get(connection_id).cloned()
+    };
+    let connection = match connection {
+        Some(connection) => connection,
+        None => match state.storage.load_connections().await {
+            Ok(connections) => match connections.into_iter().find(|connection| connection.id == connection_id) {
+                Some(connection) => connection,
+                None => return Vec::new(),
+            },
+            Err(error) => {
+                log::warn!("[agent][cli-plugin-tools] cannot load connections: {error}");
+                return Vec::new();
+            }
+        },
+    };
+    let Some(plugin_id) = connection.plugin_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
+        return Vec::new();
+    };
+    let installed = match state.plugins.list_installed() {
+        Ok(plugins) => plugins,
+        Err(error) => {
+            log::warn!("[agent][cli-plugin-tools] cannot list installed plugins: {error}");
+            return Vec::new();
+        }
+    };
+    let grants = match state.storage.load_plugin_mcp_grants().await {
+        Ok(grants) => grants,
+        Err(error) => {
+            log::warn!("[agent][cli-plugin-tools] cannot read plugin MCP grants: {error}");
+            return Vec::new();
+        }
+    };
+    let external_candidates: Vec<&PluginManifest> = installed
+        .iter()
+        .filter(|plugin| {
+            plugin.compatibility.compatible
+                && plugin.manifest.backend_entrypoint().is_some()
+                && author_allows_external(&plugin.manifest)
+                && grants.get(&plugin.manifest.id).is_none_or(|grant| grant.external)
+        })
+        .map(|plugin| &plugin.manifest)
+        .filter(|manifest| {
+            let grant = effective_grant(manifest, grants.get(&manifest.id));
+            manifest
+                .mcp_contribution()
+                .is_some_and(|mcp| mcp.tools.keys().any(|tool| tool_exposure(manifest, &grant, tool).is_exposed()))
+        })
+        .collect();
+    let Some(target_manifest) = external_candidates.iter().copied().find(|manifest| manifest.id == plugin_id) else {
+        return Vec::new();
+    };
+    let policy_state = match state.storage.load_enforced_mcp_policy().await {
+        Ok(policy_state) => policy_state,
+        Err(error) => {
+            log::warn!("[agent][cli-plugin-tools] cannot read MCP policy: {error}");
+            return Vec::new();
+        }
+    };
+    let policy = policy_state.policy();
+    let access = match state.storage.load_mcp_access_policy().await {
+        Ok(access) => access,
+        Err(error) => {
+            log::warn!("[agent][cli-plugin-tools] cannot read MCP access policy: {error}");
+            return Vec::new();
+        }
+    };
+    let uses_groups = crate::mcp_policy::policy_uses_connection_groups(&policy)
+        || access.rules.keys().any(|target| matches!(target, crate::mcp_access::McpRuleTarget::Group { .. }));
+    let group_paths = match state.storage.load_sidebar_layout().await {
+        Ok(Some(layout)) => match crate::mcp_policy::connection_group_paths(&layout) {
+            Ok(paths) => paths,
+            Err(error) if uses_groups => {
+                log::warn!("[agent][cli-plugin-tools] invalid sidebar layout for group policy: {error}");
+                return Vec::new();
+            }
+            Err(_) => HashMap::new(),
+        },
+        Ok(None) => HashMap::new(),
+        Err(error) if uses_groups => {
+            log::warn!("[agent][cli-plugin-tools] cannot read sidebar layout for group policy: {error}");
+            return Vec::new();
+        }
+        Err(_) => HashMap::new(),
+    };
+    let external_plugin_ids: Vec<&str> = external_candidates.iter().map(|manifest| manifest.id.as_str()).collect();
+    cli_readonly_external_tool_names_for_policy(
+        target_manifest,
+        &external_plugin_ids,
+        grants.get(plugin_id),
+        &connection.id,
+        group_paths.get(&connection.id),
+        &policy,
+        &access,
+    )
+}
+
+/// Pure policy evaluation for [`cli_readonly_external_tool_names`], separated
+/// so tests can exercise every access/grant/toolset/allowlist combination
+/// without filesystem fixtures.
+pub fn cli_readonly_external_tool_names_for_policy(
+    target_manifest: &PluginManifest,
+    external_plugin_ids: &[&str],
+    saved_grant: Option<&PluginMcpGrant>,
+    connection_id: &str,
+    group_path: Option<&crate::mcp_policy::McpConnectionGroupPath>,
+    policy: &crate::storage::McpGlobalPolicy,
+    access: &crate::mcp_access::McpAccessPolicy,
+) -> Vec<String> {
+    if !crate::mcp_policy::policy_allows_connection(policy, group_path, connection_id) {
+        return Vec::new();
+    }
+    let Some(contribution) = target_manifest.mcp_contribution() else {
+        return Vec::new();
+    };
+    if !author_allows_external(target_manifest) {
+        return Vec::new();
+    }
+    let grant = effective_grant(target_manifest, saved_grant);
+    if !grant.external {
+        return Vec::new();
+    }
+    let prefixes = crate::ai::plugin_tools::plugin_prefixes(external_plugin_ids.iter().copied());
+    let Some(prefix) = prefixes.get(&target_manifest.id) else {
+        return Vec::new();
+    };
+
+    // Cap the access policy to Read, matching the non-interactive CLI boundary.
+    let mut read_access = access.clone();
+    let read = crate::mcp_access::McpAccessLevel::Read;
+    read_access.default_access = read_access.default_access.min(read);
+    for rule in read_access.rules.values_mut() {
+        rule.access = rule.access.map(|level| level.min(read));
+    }
+
+    let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or(&[]);
+    let scope_kind = contribution.scope.as_ref().map(|scope| scope.kind.as_str());
+    let mut used = HashSet::new();
+    let mut names = Vec::new();
+    for tool_name in contribution.tools.keys() {
+        if !tool_exposure(target_manifest, &grant, tool_name).is_exposed() {
+            continue;
+        }
+        let exposed_name = format!("dbx_{}", crate::ai::plugin_tools::exposed_tool_name(prefix, tool_name, &mut used));
+        if tool_access(Some(contribution), tool_name) != Some(PluginMcpAccessLevel::Read) {
+            continue;
+        }
+        if !crate::mcp_policy::policy_allows_tool(policy, &exposed_name) {
+            continue;
+        }
+        let toolset = tool_toolset(Some(contribution), tool_name);
+        if !plugin_connection_allows_read(&read_access, group_ids, connection_id, &toolset, scope_kind) {
+            continue;
+        }
+        names.push(exposed_name);
+        if names.len() >= crate::ai::plugin_tools::MAX_TOOLS_PER_PLUGIN {
+            break;
+        }
+    }
+    names
+}
+
+fn plugin_connection_allows_read(
+    access: &crate::mcp_access::McpAccessPolicy,
+    group_ids: &[String],
+    connection_id: &str,
+    toolset: &str,
+    scope_kind: Option<&str>,
+) -> bool {
+    use crate::mcp_access::{McpAccessLevel, McpRuleTarget, McpSubScopeMode};
+    let ceiling = access.toolset_ceiling(connection_id, toolset);
+    let allowed = |scope| {
+        let resolved = access.resolve(group_ids, connection_id, scope);
+        resolved.visible
+            && ceiling.map_or(resolved.level, |ceiling| resolved.level.min(ceiling)) >= McpAccessLevel::Read
+    };
+    let Some(scope_kind) = scope_kind else {
+        return allowed(None);
+    };
+    let any_scope_allowed = || {
+        access.rules.keys().any(|target| match target {
+            McpRuleTarget::Scope { connection_id: id, scope, value } if id == connection_id && scope == scope_kind => {
+                allowed(Some((scope.as_str(), value.as_str())))
+            }
+            _ => false,
+        })
+    };
+    match access.sub_scope_mode(connection_id) {
+        McpSubScopeMode::None => false,
+        McpSubScopeMode::Selected => any_scope_allowed(),
+        McpSubScopeMode::All => allowed(None) || any_scope_allowed(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,5 +952,354 @@ mod tests {
         assert!(failed.tools.is_empty());
         assert_eq!(failed.discovery_error.as_deref(), Some("sidecar crashed"));
         assert!(!failed.has_saved_grant);
+    }
+
+    fn ssh_manifest(id: &str, mcp: serde_json::Value) -> PluginManifest {
+        let mut contribution = json!({ "type": "mcp", "id": format!("{id}.mcp") });
+        contribution.as_object_mut().unwrap().extend(mcp.as_object().cloned().unwrap_or_default());
+        serde_json::from_value(json!({
+            "manifest_version": 1,
+            "id": id,
+            "name": "SSH Terminal",
+            "version": "1.2.0",
+            "publisher": "dbx",
+            "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+            "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+            "contributions": [contribution]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cli_readonly_external_tool_names_enforces_readonly_grants_and_policy() {
+        use crate::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpSubScopeMode};
+        use crate::storage::McpGlobalPolicy;
+
+        let ssh = ssh_manifest(
+            "io.dbx.ssh",
+            json!({
+                "external_tools": true,
+                "toolsets": [
+                    { "id": "files", "title": "SFTP Files" },
+                    { "id": "terminal", "title": "Terminal" }
+                ],
+                "tools": {
+                    "sftp_stat": { "toolset": "files", "access": "read" },
+                    "sftp_list_dir": { "toolset": "files", "access": "read" },
+                    "sftp_write_file": { "toolset": "files", "access": "write" },
+                    "ssh_exec": { "toolset": "terminal", "access": "full" },
+                    "ssh_debug": {}
+                }
+            }),
+        );
+        let default_policy = McpGlobalPolicy::default();
+        let default_access = McpAccessPolicy::default();
+
+        // Zero-setup default exposes declared read-only SFTP tools and never write/full/undeclared tools.
+        assert_eq!(
+            cli_readonly_external_tool_names_for_policy(
+                &ssh,
+                &["io.dbx.ssh"],
+                None,
+                "ssh-1",
+                None,
+                &default_policy,
+                &default_access,
+            ),
+            ["dbx_ssh__sftp_list_dir", "dbx_ssh__sftp_stat"]
+        );
+
+        // Even when the user grants Full access externally, CLI runs stay strictly read-only.
+        let full_grant = PluginMcpGrant {
+            external: true,
+            ceiling: PluginMcpAccessLevel::Full,
+            approved_tools: [
+                ("sftp_stat".to_string(), PluginMcpAccessLevel::Read),
+                ("sftp_list_dir".to_string(), PluginMcpAccessLevel::Read),
+                ("sftp_write_file".to_string(), PluginMcpAccessLevel::Write),
+                ("ssh_exec".to_string(), PluginMcpAccessLevel::Full),
+            ]
+            .into(),
+            disabled_tools: Vec::new(),
+        };
+        let full_access = McpAccessPolicy { default_access: McpAccessLevel::Full, ..Default::default() };
+        assert_eq!(
+            cli_readonly_external_tool_names_for_policy(
+                &ssh,
+                &["io.dbx.ssh"],
+                Some(&full_grant),
+                "ssh-1",
+                None,
+                &default_policy,
+                &full_access,
+            ),
+            ["dbx_ssh__sftp_list_dir", "dbx_ssh__sftp_stat"]
+        );
+
+        // Disabled plugin switch or disabled individual tool hides them.
+        let mut disabled_tool_grant = full_grant.clone();
+        disabled_tool_grant.disabled_tools = vec!["sftp_list_dir".to_string()];
+        assert_eq!(
+            cli_readonly_external_tool_names_for_policy(
+                &ssh,
+                &["io.dbx.ssh"],
+                Some(&disabled_tool_grant),
+                "ssh-1",
+                None,
+                &default_policy,
+                &default_access,
+            ),
+            ["dbx_ssh__sftp_stat"]
+        );
+        let mut disabled_plugin_grant = full_grant.clone();
+        disabled_plugin_grant.external = false;
+        assert!(cli_readonly_external_tool_names_for_policy(
+            &ssh,
+            &["io.dbx.ssh"],
+            Some(&disabled_plugin_grant),
+            "ssh-1",
+            None,
+            &default_policy,
+            &default_access,
+        )
+        .is_empty());
+
+        // Connection allowlist and tool allowlist (exact & plugin wildcards) are enforced.
+        let out_of_scope =
+            McpGlobalPolicy { allowed_connection_ids: Some(vec!["other".to_string()]), ..Default::default() };
+        assert!(cli_readonly_external_tool_names_for_policy(
+            &ssh,
+            &["io.dbx.ssh"],
+            Some(&full_grant),
+            "ssh-1",
+            None,
+            &out_of_scope,
+            &default_access,
+        )
+        .is_empty());
+
+        for (allowed_tools, expected) in [
+            (vec!["dbx_list_connections"], vec![]),
+            (vec!["dbx_ssh__sftp_stat"], vec!["dbx_ssh__sftp_stat"]),
+            (vec!["dbx_ssh__*"], vec!["dbx_ssh__sftp_list_dir", "dbx_ssh__sftp_stat"]),
+            (vec!["dbx_*__*"], vec!["dbx_ssh__sftp_list_dir", "dbx_ssh__sftp_stat"]),
+        ] {
+            let policy = McpGlobalPolicy {
+                allowed_tool_names: Some(allowed_tools.into_iter().map(str::to_string).collect()),
+                ..Default::default()
+            };
+            assert_eq!(
+                cli_readonly_external_tool_names_for_policy(
+                    &ssh,
+                    &["io.dbx.ssh"],
+                    Some(&full_grant),
+                    "ssh-1",
+                    None,
+                    &policy,
+                    &default_access,
+                ),
+                expected
+            );
+        }
+
+        // V2 visibility, connection access=none, and toolset ceiling=none all block exposure.
+        for rule in [
+            McpAccessRule { visible: Some(false), ..Default::default() },
+            McpAccessRule { access: Some(McpAccessLevel::None), ..Default::default() },
+            McpAccessRule {
+                toolset_ceilings: [("files".to_string(), McpAccessLevel::None)].into(),
+                ..Default::default()
+            },
+        ] {
+            let mut restricted = McpAccessPolicy::default();
+            restricted.rules.insert(McpRuleTarget::Connection { id: "ssh-1".to_string() }, rule);
+            assert!(cli_readonly_external_tool_names_for_policy(
+                &ssh,
+                &["io.dbx.ssh"],
+                Some(&full_grant),
+                "ssh-1",
+                None,
+                &default_policy,
+                &restricted,
+            )
+            .is_empty());
+        }
+
+        // Prefix disambiguation matches dbx-mcp's build_catalog across colliding plugin ids.
+        let plugin_a =
+            ssh_manifest("a.ssh", json!({ "external_tools": true, "tools": { "sftp_stat": { "access": "read" } } }));
+        assert_eq!(
+            cli_readonly_external_tool_names_for_policy(
+                &plugin_a,
+                &["a.ssh", "b.ssh"],
+                None,
+                "ssh-1",
+                None,
+                &default_policy,
+                &default_access,
+            ),
+            ["dbx_a_ssh__sftp_stat"]
+        );
+
+        // Sub-scope admission (`none` vs `selected` with/without visible scope).
+        let scoped = ssh_manifest(
+            "io.dbx.k8s",
+            json!({
+                "external_tools": true,
+                "scope": { "kind": "namespace", "title": "Namespace", "argument": "namespace" },
+                "tools": { "get_pods": { "access": "read" } }
+            }),
+        );
+        let mut scope_none = McpAccessPolicy::default();
+        scope_none.rules.insert(
+            McpRuleTarget::Connection { id: "k1".to_string() },
+            McpAccessRule { sub_scope: Some(McpSubScopeMode::None), ..Default::default() },
+        );
+        assert!(cli_readonly_external_tool_names_for_policy(
+            &scoped,
+            &["io.dbx.k8s"],
+            None,
+            "k1",
+            None,
+            &default_policy,
+            &scope_none,
+        )
+        .is_empty());
+
+        let mut scope_selected = McpAccessPolicy::default();
+        scope_selected.rules.insert(
+            McpRuleTarget::Connection { id: "k1".to_string() },
+            McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() },
+        );
+        assert!(cli_readonly_external_tool_names_for_policy(
+            &scoped,
+            &["io.dbx.k8s"],
+            None,
+            "k1",
+            None,
+            &default_policy,
+            &scope_selected,
+        )
+        .is_empty());
+        scope_selected.rules.insert(
+            McpRuleTarget::Scope {
+                connection_id: "k1".to_string(),
+                scope: "namespace".to_string(),
+                value: "dev".to_string(),
+            },
+            McpAccessRule { visible: Some(true), ..Default::default() },
+        );
+        assert_eq!(
+            cli_readonly_external_tool_names_for_policy(
+                &scoped,
+                &["io.dbx.k8s"],
+                None,
+                "k1",
+                None,
+                &default_policy,
+                &scope_selected,
+            ),
+            ["dbx_k8s__get_pods"]
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_readonly_external_tool_names_loads_from_app_state_and_enforces_scope() {
+        use crate::models::connection::ConnectionConfig;
+        use crate::storage::McpGlobalPolicy;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_root = plugins_dir.join("io.dbx.ssh");
+        std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+        std::fs::write(plugin_root.join("bin").join("ssh-backend"), b"fake").unwrap();
+        std::fs::write(
+            plugin_root.join("manifest.json"),
+            serde_json::to_vec(&json!({
+                "manifest_version": 1,
+                "id": "io.dbx.ssh",
+                "name": "SSH Terminal",
+                "version": "1.2.0",
+                "publisher": "dbx",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+                "contributions": [{
+                    "type": "mcp",
+                    "id": "io.dbx.ssh.mcp",
+                    "external_tools": true,
+                    "toolsets": [{ "id": "files", "title": "SFTP" }],
+                    "tools": {
+                        "sftp_stat": { "toolset": "files", "access": "read" },
+                        "sftp_list_dir": { "toolset": "files", "access": "read" },
+                        "sftp_write_file": { "toolset": "files", "access": "write" },
+                        "ssh_exec": { "access": "full" }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
+        let state = crate::connection::AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            plugins_dir,
+            dir.path().join("agents"),
+            "1.0.0",
+        );
+
+        let ssh_allowed: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-1",
+            "name": "Allowed SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.1",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        let ssh_denied: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-2",
+            "name": "Denied SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.2",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        let pg: ConnectionConfig = serde_json::from_value(json!({
+            "id": "pg-1",
+            "name": "Postgres",
+            "db_type": "postgres",
+            "host": "localhost",
+            "port": 5432,
+            "username": "postgres",
+            "password": "",
+            "database": "app"
+        }))
+        .unwrap();
+        state.storage.save_connections(&[ssh_allowed, ssh_denied, pg]).await.unwrap();
+        state
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["ssh-1".to_string(), "pg-1".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Works from persisted storage even before the connection is opened in `state.configs`.
+        assert_eq!(
+            cli_readonly_external_tool_names(&state, "ssh-1").await,
+            ["dbx_ssh__sftp_list_dir", "dbx_ssh__sftp_stat"]
+        );
+        assert!(cli_readonly_external_tool_names(&state, "ssh-2").await.is_empty());
+        assert!(cli_readonly_external_tool_names(&state, "pg-1").await.is_empty());
+        assert!(cli_readonly_external_tool_names(&state, "missing").await.is_empty());
     }
 }

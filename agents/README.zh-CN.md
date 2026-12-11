@@ -100,6 +100,12 @@ HikariCP 会直接打进启用连接池的 Agent JAR。已经使用 DBX 托管 J
 
 原生 agent 实现与 Java agent 相同的 JSON-RPC 契约和 `versions.json` 登记；它发布的是 `agent` 可执行文件而非 `agent.jar`。若同一数据库同时保留原生和 Java 源码实现，默认只发布原生产物；只有 Java 变体以独立兼容配置登记时才同时发布，例如 `oracle-legacy` / `oracle-10g`。
 
+### Windows 7 兼容性
+
+Windows 7 / Server 2008 R2 只能运行用 Go 1.20 及更早工具链编译的二进制——Go 1.21 起最低要求 Windows 10 / Server 2016。因此面向 Windows x64 发布的原生 Go agent（`hive`——同时服务 Impala 和 Kyuubi、`oracle`、`kingbase`、`xugu`、`rabbitmq`）统一用 Go 1.20.14 构建，发布流水线用 `go version -m` 断言产物确实由 go1.20.14 生成。
+
+给 Go agent 加功能时不要引入 Go 1.21+ 的语言或标准库能力（`min`/`max` 内建、`clear`、`slices`/`maps`/`cmp`、`math/rand/v2`、`log/slog` 等），第三方依赖也要挑 `go` directive ≤ 1.20 的版本。`hive-go` 的 HiveServer2 Thrift 绑定因此用上游仍声明 go 1.19 的 `github.com/beltran/gohive v1.8.0`（HS2 协议 V6），而不是声明 go 1.23 的 v2 模块。
+
 ## 构建
 
 需要 JDK 21（Gradle toolchain 会自动下载）。

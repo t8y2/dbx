@@ -3,6 +3,8 @@ import type { EditorState } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
+import { supportsSqlRegionFolding } from "./sqlRegionDialectPolicy";
 
 // `@lezer/common` is only a transitive dependency here (see sqlSyntaxTreeWindow.ts's comment on
 // the same pattern), so derive the node types structurally instead of importing them.
@@ -309,6 +311,9 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
+    if (supportsSqlRegionFolding(databaseType)) {
+      for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);
+    }
   }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
   nextCacheByDatabaseType.set(cacheKey, byOpenerLine);
@@ -348,7 +353,7 @@ export const sqlBeginEndMatching = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-/** Creates folding for REST requests, procedural blocks, query regions, parentheses, and UNION branches. */
+/** Creates folding for REST requests, SQL regions, procedural blocks, query regions, parentheses, and UNION branches. */
 export function createSqlBlockFoldService(databaseType?: DatabaseType | (() => DatabaseType | undefined), cachedRange?: (state: EditorState, lineStart: number) => FoldRange | null | undefined) {
   return foldService.of((state, lineStart) => {
     const cached = cachedRange?.(state, lineStart);

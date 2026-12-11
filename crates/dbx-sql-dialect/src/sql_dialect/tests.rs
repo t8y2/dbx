@@ -286,10 +286,10 @@ fn maps_table_pagination_strategy_by_database_type() {
     );
     assert_eq!(table_pagination_strategy(Some(DatabaseType::Jdbc)), TablePaginationStrategy::AgentMaxRows);
     for trino_family in [DatabaseType::Trino, DatabaseType::PrestoSql] {
-        assert_eq!(table_pagination_strategy(Some(trino_family)), TablePaginationStrategy::FetchFirst);
+        assert_eq!(table_pagination_strategy(Some(trino_family)), TablePaginationStrategy::OffsetLimit);
         assert_eq!(
             pagination_strategy(Some(trino_family), PaginationContext::BoundedRead),
-            TablePaginationStrategy::FetchFirst
+            TablePaginationStrategy::OffsetLimit
         );
         assert_eq!(
             pagination_strategy(Some(trino_family), PaginationContext::UserQuery),
@@ -355,9 +355,14 @@ fn oscar_table_data_pages_use_one_limit_pagination_form_without_rownum() {
 }
 
 #[test]
-fn trino_table_data_pages_put_offset_before_the_row_limit() {
-    // Trino and PrestoSQL reject `LIMIT n OFFSET m` ("mismatched input
-    // 'OFFSET'"), so page 2 of the table data grid failed (#15231).
+fn trino_and_presto_table_data_pages_use_offset_before_limit() {
+    // Trino and PrestoDB both put `OFFSET` before the row limit, so
+    // `LIMIT n OFFSET m` is a syntax error and every table data page after
+    // the first failed (#15231). `FETCH FIRST` is not a safe replacement
+    // across the family: PrestoDB only learned it in 0.280, and older
+    // PrestoDB parses `FETCH` as a table alias, so even page 1 failed
+    // ("mismatched input 'FIRST'", #16800). `OFFSET m LIMIT n` is accepted
+    // by both engines on every release.
     for database_type in [DatabaseType::Trino, DatabaseType::PrestoSql] {
         let options = TableDataSelectSqlOptions {
             database_type: Some(database_type),
@@ -369,10 +374,10 @@ fn trino_table_data_pages_put_offset_before_the_row_limit() {
         };
 
         let first_page = build_table_data_select_sql(options.clone());
-        assert_eq!(first_page, "SELECT * FROM \"demo\".\"orders\" FETCH FIRST 100 ROWS ONLY");
+        assert_eq!(first_page, "SELECT * FROM \"demo\".\"orders\" LIMIT 100");
 
         let second_page = build_table_data_select_sql(TableDataSelectSqlOptions { offset: Some(100), ..options });
-        assert_eq!(second_page, "SELECT * FROM \"demo\".\"orders\" OFFSET 100 ROWS FETCH FIRST 100 ROWS ONLY");
+        assert_eq!(second_page, "SELECT * FROM \"demo\".\"orders\" OFFSET 100 LIMIT 100");
     }
 }
 
@@ -1145,10 +1150,31 @@ fn builds_mysql_table_data_large_value_previews_without_truncating_keys() {
     assert!(sql.contains("CONCAT('T:4096:', LENGTH(`payload`)) AS `__DBX_LARGE_VALUE_BYTES_T_1`"));
     assert!(sql.contains("LEFT(`raw_value`, 4097) AS `raw_value`"));
     assert!(sql.contains("CONCAT('B:4096:', LENGTH(`raw_value`)) AS `__DBX_LARGE_VALUE_BYTES_B_2`"));
-    assert!(sql.contains("LEFT(`metadata`, 4097) AS `metadata`"));
-    assert!(sql.contains("CONCAT('T:4096:', LENGTH(`metadata`)) AS `__DBX_LARGE_VALUE_BYTES_J_3`"));
+    assert!(sql.contains("LEFT(CAST(`metadata` AS CHAR), 4097) AS `metadata`"));
+    assert!(sql.contains("CONCAT('T:4096:', LENGTH(CAST(`metadata` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_3`"));
     assert!(!sql.contains("OCTET_LENGTH"));
     assert!(!sql.contains("__DBX_LARGE_VALUE_BYTES_0"));
+}
+
+#[test]
+fn casts_mysql_json_columns_before_previewing_them() {
+    // MatrixOne and other MySQL-protocol servers have no `left(json, integer)`
+    // overload and reject a JSON column holding a non-string scalar with
+    // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+    let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Mysql),
+        table_name: "drawing_source".to_string(),
+        primary_keys: vec!["source_id".to_string()],
+        columns: vec!["source_id".to_string(), "source_payload".to_string()],
+        column_types: vec!["char(64)".to_string(), "json".to_string()],
+        large_value_preview_size: Some(4194),
+        limit: Some(500),
+        ..Default::default()
+    });
+
+    assert!(sql.contains("LEFT(CAST(`source_payload` AS CHAR), 4195) AS `source_payload`"));
+    assert!(sql.contains("CONCAT('T:4194:', LENGTH(CAST(`source_payload` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_1`"));
+    assert!(!sql.contains("LEFT(`source_payload`"));
 }
 
 #[test]
@@ -2199,6 +2225,58 @@ fn normalizes_where_input_with_multibyte_identifier_prefix() {
     assert_eq!(normalize_where_input(Some("WHERE `客户名称` = '示例客户';")), "`客户名称` = '示例客户'");
 }
 
+// #16555: the footer SQL is rebuilt from the statement that just ran, which already
+// carries the builder's `WHERE ( ... )` wrapper. Re-feeding that text must not nest a
+// second layer, so layers enclosing the whole predicate are dropped here.
+#[test]
+fn normalize_where_input_drops_parentheses_that_enclosed_the_whole_predicate() {
+    assert_eq!(normalize_where_input(Some("(api_param like '%C_TEST_112601%')")), "api_param like '%C_TEST_112601%'");
+    assert_eq!(normalize_where_input(Some("WHERE ((status = 4))")), "status = 4");
+    assert_eq!(normalize_where_input(Some(" ( status = 4 ) ; ")), "status = 4");
+}
+
+#[test]
+fn normalize_where_input_keeps_parentheses_that_are_not_redundant() {
+    // Only a group spanning the whole predicate is redundant.
+    assert_eq!(normalize_where_input(Some("(status = 4) AND (kind = 1)")), "(status = 4) AND (kind = 1)");
+    assert_eq!(normalize_where_input(Some("status IN (1, 2)")), "status IN (1, 2)");
+    assert_eq!(normalize_where_input(Some("(status = 4) OR kind = 1")), "(status = 4) OR kind = 1");
+    // An empty group carries no predicate to unwrap.
+    assert_eq!(normalize_where_input(Some("()")), "()");
+    // Unbalanced input is left exactly as typed.
+    assert_eq!(normalize_where_input(Some("(status = 4")), "(status = 4");
+    assert_eq!(normalize_where_input(Some("status = 4)")), "status = 4)");
+}
+
+#[test]
+fn normalize_where_input_ignores_parentheses_inside_literals_identifiers_and_comments() {
+    assert_eq!(normalize_where_input(Some("(note = '(x)' /* ) */)")), "note = '(x)' /* ) */");
+    assert_eq!(normalize_where_input(Some("(note = ')')")), "note = ')'");
+    assert_eq!(normalize_where_input(Some("(`a)` = 1)")), "`a)` = 1");
+    assert_eq!(normalize_where_input(Some("(\"a)\" = 1)")), "\"a)\" = 1");
+    assert_eq!(normalize_where_input(Some("([a)] = 1)")), "[a)] = 1");
+    assert_eq!(normalize_where_input(Some("(note = 'a''(b' )")), "note = 'a''(b'");
+    // A literal that only ends with a backslash still closes on its real quote.
+    assert_eq!(normalize_where_input(Some(r"(path = 'C:\dir\')")), r"path = 'C:\dir\'");
+}
+
+#[test]
+fn table_data_select_sql_does_not_nest_a_read_back_predicate() {
+    let options = TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Mysql),
+        database: Some("zte_crm_eva_mobedeliver_db".to_string()),
+        table_name: "mobile_deliver_interface_log".to_string(),
+        where_input: Some("(api_param like '%C_TEST_112601%')".to_string()),
+        limit: Some(100),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        build_table_data_select_sql_with_database(options, true),
+        "SELECT * FROM `zte_crm_eva_mobedeliver_db`.`mobile_deliver_interface_log` WHERE (api_param like '%C_TEST_112601%') LIMIT 100;"
+    );
+}
+
 // Grid saves re-quote the table identity carried by the query result. For
 // PostgreSQL-family engines reached through an agent-reported identifier quote,
 // `quote_gaussdb_jdbc_identifier` only leaves all-lower-case identifiers
@@ -2256,5 +2334,54 @@ fn postgres_family_table_data_quoting_resolves_folded_identifiers() {
             quote.as_deref()
         ),
         "\"term\".\"mss_check_sales_item\""
+    );
+}
+
+#[test]
+fn transwarp_table_select_uses_backtick_quoting_and_limit_offset_sorting() {
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Transwarp), "user`name"), "`user``name`");
+    assert_eq!(
+        qualified_table_name(Some(DatabaseType::Transwarp), Some("analytics"), "orders"),
+        "`analytics`.`orders`"
+    );
+
+    assert_eq!(
+        build_table_select_sql(TableSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics"),
+            table_name: "orders",
+            columns: &["id".to_string(), "amount".to_string()],
+            order_columns: &["amount".to_string()],
+            limit: 100,
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` ASC LIMIT 100;"
+    );
+
+    assert_eq!(
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics".to_string()),
+            table_name: "orders".to_string(),
+            columns: vec!["id".to_string(), "amount".to_string()],
+            order_by: Some("`amount` DESC".to_string()),
+            limit: Some(100),
+            offset: Some(0),
+            ..Default::default()
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` DESC LIMIT 100;"
+    );
+
+    assert_eq!(
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics".to_string()),
+            table_name: "orders".to_string(),
+            columns: vec!["id".to_string(), "amount".to_string()],
+            order_by: Some("`amount` DESC".to_string()),
+            limit: Some(100),
+            offset: Some(100),
+            ..Default::default()
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` DESC LIMIT 100 OFFSET 100;"
     );
 }

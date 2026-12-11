@@ -9,6 +9,7 @@ export interface SavedSqlDirectoryImportFile {
   name: string;
   path: string;
   folderNames: string[];
+  browserFile?: File;
 }
 
 export function collectSavedSqlDirectoryImportFiles(entries: SavedSqlDirectoryImportEntry[], folderNames: string[] = []): SavedSqlDirectoryImportFile[] {
@@ -21,4 +22,15 @@ export function collectSavedSqlDirectoryImportFiles(entries: SavedSqlDirectoryIm
     }
   }
   return files;
+}
+
+export function collectBrowserSavedSqlDirectoryImportFiles(files: readonly File[]): SavedSqlDirectoryImportFile[] {
+  const sqlFiles: SavedSqlDirectoryImportFile[] = [];
+  for (const browserFile of files) {
+    const path = browserFile.webkitRelativePath;
+    const parts = path.split("/");
+    if (parts.length < 2 || parts.some((part) => !part || part === "." || part === "..") || !/\.sql$/i.test(browserFile.name)) continue;
+    sqlFiles.push({ name: browserFile.name, path, folderNames: parts.slice(1, -1), browserFile });
+  }
+  return sqlFiles;
 }

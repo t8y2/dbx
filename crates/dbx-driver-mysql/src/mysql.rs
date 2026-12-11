@@ -9742,8 +9742,10 @@ fn partition_info_from_row(row: &mysql_async::Row) -> Option<PartitionInfo> {
 
 pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    // Use the text protocol like other metadata queries so MySQL proxies such
-    // as TDSQL that restrict COM_STMT_PREPARE on information_schema succeed.
+    // Use the text protocol like every other metadata query in this driver.
+    // TDSQL documents COM_STMT_PREPARE as supported, but proxy behaviour on
+    // information_schema varies by version; keep the one path all metadata
+    // reads share instead of relying on server-side prepare.
     let sql = mysql_list_partitions_sql(database, table, conn_uses_no_backslash_escapes(&conn));
     let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|error| error.to_string())?;

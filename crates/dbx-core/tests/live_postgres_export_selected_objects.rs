@@ -210,3 +210,128 @@ async fn live_postgres_export_selected_objects_matches_type_and_signature() {
     assert_eq!(empty.unwrap_err(), "No objects are selected for export");
     assert!(!empty_path.exists());
 }
+
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL endpoint"]
+async fn live_postgres_export_whole_schema_objects_includes_sequences_views_and_functions() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let database = format!("dbx_eval_obj_{}", &suffix[..10]);
+    let admin_connection_id = format!("pg-objects-admin-{suffix}");
+    let connection_id = format!("pg-objects-source-{suffix}");
+    let dir = std::env::temp_dir().join(format!("dbx-objects-export-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state
+        .configs
+        .write()
+        .await
+        .insert(admin_connection_id.clone(), live_postgres_config(&admin_connection_id, "postgres"));
+    execute_sql_statement(
+        &state,
+        &admin_connection_id,
+        "postgres",
+        &format!("CREATE DATABASE \"{database}\""),
+        None,
+        None,
+    )
+    .await
+    .expect("create disposable PostgreSQL database");
+    state.configs.write().await.insert(connection_id.clone(), live_postgres_config(&connection_id, &database));
+
+    for statement in [
+        "CREATE TABLE public.orders (id serial PRIMARY KEY, total integer NOT NULL)",
+        "CREATE SEQUENCE public.standalone_seq START WITH 10 INCREMENT BY 2",
+        "SELECT nextval('public.standalone_seq')",
+        "CREATE SEQUENCE public.untouched_seq START WITH 100",
+        "CREATE VIEW public.v_orders AS SELECT id, total FROM public.orders",
+        "CREATE MATERIALIZED VIEW public.mv_orders AS SELECT id, total FROM public.orders WITH NO DATA",
+        "CREATE FUNCTION public.calc_double(v integer) RETURNS integer LANGUAGE sql AS $$ SELECT v * 2 $$",
+        "CREATE FUNCTION public.calc_triple(v integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RETURN v * 3; END; $$",
+    ] {
+        execute_sql_statement(&state, &connection_id, &database, statement, None, None).await.expect("create fixture");
+    }
+
+    let objects_only_path = dir.join("objects-only.sql");
+    let objects_only = export_database_sql_core(
+        &state,
+        &export_request(&connection_id, &database, &objects_only_path, Vec::new(), None, false),
+        |_| {},
+    )
+    .await
+    .map(|_| std::fs::read_to_string(&objects_only_path).expect("read objects-only export"));
+
+    let full_path = dir.join("full.sql");
+    let full = export_database_sql_core(
+        &state,
+        &export_request(&connection_id, &database, &full_path, Vec::new(), None, true),
+        |_| {},
+    )
+    .await
+    .map(|_| std::fs::read_to_string(&full_path).expect("read full export"));
+
+    let _ = execute_sql_statement(
+        &state,
+        &admin_connection_id,
+        "postgres",
+        &format!("DROP DATABASE \"{database}\" WITH (FORCE)"),
+        None,
+        None,
+    )
+    .await;
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let objects_sql = objects_only.expect("objects-only whole-schema export should succeed");
+    assert!(!objects_sql.contains("CREATE TABLE"), "objects-only export must not emit tables\n{objects_sql}");
+    assert!(
+        objects_sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"standalone_seq\""),
+        "objects-only export missing standalone sequence\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("setval('\"public\".\"standalone_seq\"', 10, true)"),
+        "objects-only export missing standalone sequence setval\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"untouched_seq\""),
+        "objects-only export missing untouched standalone sequence\n{objects_sql}"
+    );
+    assert!(
+        !objects_sql.contains("orders_id_seq"),
+        "objects-only export must not emit table-owned serial sequence\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("CREATE OR REPLACE VIEW public.v_orders"),
+        "objects-only export missing regular view\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("CREATE MATERIALIZED VIEW public.mv_orders"),
+        "objects-only export missing materialized view\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("FUNCTION public.calc_double("),
+        "objects-only export missing SQL function\n{objects_sql}"
+    );
+    assert!(
+        objects_sql.contains("FUNCTION public.calc_triple("),
+        "objects-only export missing PL/pgSQL function\n{objects_sql}"
+    );
+
+    let full_sql = full.expect("full whole-schema export should succeed");
+    assert!(full_sql.contains("CREATE TABLE"), "full export missing table\n{full_sql}");
+    assert!(
+        full_sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"standalone_seq\""),
+        "full export missing standalone sequence\n{full_sql}"
+    );
+    assert!(
+        full_sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"untouched_seq\""),
+        "full export missing untouched standalone sequence\n{full_sql}"
+    );
+    assert!(full_sql.contains("CREATE OR REPLACE VIEW public.v_orders"), "full export missing view\n{full_sql}");
+    assert!(
+        full_sql.contains("CREATE MATERIALIZED VIEW public.mv_orders"),
+        "full export missing materialized view\n{full_sql}"
+    );
+    assert!(full_sql.contains("FUNCTION public.calc_double("), "full export missing SQL function\n{full_sql}");
+    assert!(full_sql.contains("FUNCTION public.calc_triple("), "full export missing PL/pgSQL function\n{full_sql}");
+}

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { sqlSemanticCompletionScope, sqlSemanticLocalColumnsByTable, sqlSemanticProjectionAliasColumns, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSource, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { SQL_SEMANTIC_BASELINE_FIXTURES, sqlFixtureCursor } from "@/lib/sql/semantic/fixtures";
 import { buildSqlSemanticModel, sqlSemanticHighlightSpans, sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
+import { sqlAliasHighlightGroups } from "@/lib/sql/semantic/aliasHighlights";
+import { resolveSqlSemanticNavigationTarget } from "@/lib/sql/semantic/references";
 
 describe("sqlSemanticModel baseline fixtures", () => {
   for (const fixture of SQL_SEMANTIC_BASELINE_FIXTURES) {
@@ -193,6 +195,28 @@ describe("sqlSemanticModel baseline fixtures", () => {
 
     expect(model.rowSources.some((source) => source.name === "aa")).toBe(false);
     expect(model.cursorIntent).toEqual(expect.objectContaining({ kind: "table", qualifierParts: ["aa"], confidence: "high" }));
+  });
+
+  it("resolves Oracle partition aliases for star expansion, navigation, and highlights", () => {
+    const options = { databaseType: "oracle" } as const;
+    const { sql, cursor } = sqlFixtureCursor("SELECT T.*| FROM APP.T_PART PARTITION(P30) T");
+    const model = buildSqlSemanticModel(sql, cursor, options);
+
+    expect(sqlSemanticSelectStarTableSource(model)).toMatchObject({
+      name: "T_PART",
+      alias: "T",
+      columnAliases: undefined,
+      metadataTarget: { schema: "APP", table: "T_PART" },
+    });
+    expect(resolveSqlSemanticNavigationTarget(model, ["T", "ID"])).toMatchObject({ name: "T_PART", schema: "APP" });
+    expect(sqlAliasHighlightGroups(sql, options).map(({ declaration }) => sql.slice(declaration.start, declaration.end))).toEqual(["T"]);
+  });
+
+  it("keeps a partitioned table without an alias and continues parsing the FROM list", () => {
+    const sql = "SELECT * FROM T_PART PARTITION(P30), OTHER_TABLE O";
+    const model = buildSqlSemanticModel(sql, sql.length, { databaseType: "oracle" });
+
+    expect(model.rowSources).toEqual([expect.objectContaining({ name: "T_PART", alias: undefined, columnAliases: undefined }), expect.objectContaining({ name: "OTHER_TABLE", alias: "O" })]);
   });
 
   it("does not treat an Oracle FOR UPDATE clause as a table alias", () => {

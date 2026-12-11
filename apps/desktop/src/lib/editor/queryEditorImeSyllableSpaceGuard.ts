@@ -177,9 +177,10 @@ export function createQueryEditorImeSyllableSpaceGuard(plugin: typeof ViewPlugin
         this.pendingCleanup = {
           ranges: session.ranges,
           normalizedCommitted,
-          // Attempt once after CodeMirror's compositionend microtask flush,
-          // with one microtask fallback if a post-compositionend DOM mutation
-          // delivers on the next microtask turn.
+          // Attempt once after CodeMirror's own compositionend flush, with one
+          // microtask retry in case that flush ran after our first attempt. A DOM
+          // change that lands after compositionend is flushed as plain `input.type`
+          // and does not extend these ranges, so it is not picked up.
           attemptsRemaining: 2,
         };
         Promise.resolve().then(() => this.tryFlushPendingCleanup());

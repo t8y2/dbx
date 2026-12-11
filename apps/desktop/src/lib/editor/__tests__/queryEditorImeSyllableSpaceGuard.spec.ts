@@ -437,4 +437,31 @@ describe("createQueryEditorImeSyllableSpaceGuard", () => {
 
     expect(readOnlyView.state.doc.toString()).toBe("se lect");
   });
+
+  it("strips when desktop WebKit delivers IME letter keydowns without a physical code", async () => {
+    const view = createEditor();
+    dispatchComposition(view, "compositionstart", "");
+    const preedits = ["c", "ce", "ce s", "ce sh", "ce shi"];
+    let rangeEnd = 0;
+    // WebKit orders each IME keystroke as compositionupdate and input first, keydown
+    // after it (webkit.org/b/165004), and reports the key without a physical code.
+    for (let index = 0; index < preedits.length; index += 1) {
+      const preedit = preedits[index];
+      dispatchComposition(view, "compositionupdate", preedit);
+      view.dispatch({
+        changes: { from: 0, to: rangeEnd, insert: preedit },
+        selection: { anchor: preedit.length },
+        userEvent: index === 0 ? "input.type.compose.start" : "input.type.compose",
+      });
+      dispatchKey(view, { key: "Process", code: "", keyCode: 229, isComposing: true });
+      rangeEnd = preedit.length;
+    }
+    // The committing keydown arrives after compositionend, once no session is tracked.
+    dispatchComposition(view, "compositionend", "ce shi");
+    dispatchKey(view, { key: "Process", code: "CapsLock", keyCode: 229, isComposing: false });
+    await flushMicrotasks();
+
+    expect(view.state.doc.toString()).toBe("ceshi");
+    expect(view.state.selection.main.head).toBe(5);
+  });
 });

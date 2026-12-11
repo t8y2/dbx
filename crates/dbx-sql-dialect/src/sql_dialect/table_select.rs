@@ -192,11 +192,13 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
                 (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "B")
             }
             // MySQL protocol servers other than MySQL itself (MatrixOne, HighGo's
-            // MySQL endpoint, ...) have no `left(json, integer)` overload: a JSON
+            // MySQL endpoint, ...) may have no `left(json, integer)` overload: a JSON
             // column holding a non-string scalar fails the whole preview with
             // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
             // MySQL coerces JSON implicitly, and `CAST(json AS CHAR)` renders the
-            // same text there, so the cast is safe for every MySQL-protocol server.
+            // same text there. The cast is verified against MySQL and MatrixOne
+            // only; other MySQL-protocol servers, HighGo's MySQL compatibility
+            // mode included, are unverified.
             Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::TextCast => {
                 (format!("LEFT(CAST({quoted} AS CHAR), {prefix_size}) AS {quoted}"), "T")
             }

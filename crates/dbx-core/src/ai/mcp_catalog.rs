@@ -40,8 +40,8 @@ pub enum McpCoverage {
     /// Every connection type the MCP server can reach.
     AllConnections,
     /// Connection types whose manifest entry advertises the capability,
-    /// minus `exclude` (types the tool rejects explicitly).
-    Capability { capability: DatabaseCapability, exclude: &'static [DatabaseType] },
+    /// plus engine-specific implementations in `include`, minus explicit exclusions.
+    Capability { capability: DatabaseCapability, include: &'static [DatabaseType], exclude: &'static [DatabaseType] },
     /// A fixed list of connection types.
     Types(&'static [DatabaseType]),
 }
@@ -97,7 +97,34 @@ const NON_SQL_SESSION: &[DatabaseType] = &[DatabaseType::Redis, DatabaseType::Mo
 /// `dbx_execute_batch` and sessions reject the same types (see their
 /// `DBX_BATCH_UNSUPPORTED` / `SESSION_UNSUPPORTED` guards in `dbx-mcp`).
 const SQL_QUERY: McpCoverage =
-    McpCoverage::Capability { capability: DatabaseCapability::QueryExecution, exclude: NON_SQL_SESSION };
+    McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: NON_SQL_SESSION };
+
+/// Connection types whose dialect has an unconditional estimated execution
+/// plan strategy in `dbx_sql_core::query_execution_sql::estimated_plan_strategy`.
+/// Explicit profile-gated connections (Huawei GaussDB DWS, Oracle custom JDBC)
+/// are also recognized dynamically by the MCP server.
+const EXPLAIN_QUERY: McpCoverage = McpCoverage::Types(&[
+    DatabaseType::Mysql,
+    DatabaseType::Postgres,
+    DatabaseType::Sqlite,
+    DatabaseType::SqlServer,
+    DatabaseType::Oracle,
+    DatabaseType::OceanbaseOracle,
+    DatabaseType::Doris,
+    DatabaseType::DuckDb,
+    DatabaseType::OpenGauss,
+    DatabaseType::Dameng,
+    DatabaseType::Db2,
+    DatabaseType::Xugu,
+    DatabaseType::Questdb,
+]);
+
+// Both MCP backends implement these reads through MongoDB collection listing and field sampling.
+const TABLE_METADATA: McpCoverage = McpCoverage::Capability {
+    capability: DatabaseCapability::MetadataBrowse,
+    include: &[DatabaseType::MongoDb],
+    exclude: &[],
+};
 
 /// Product providers (design §5): one product, one connection type.
 const NACOS: McpCoverage = McpCoverage::Types(&[DatabaseType::Nacos]);
@@ -127,56 +154,57 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     // right, so it remains available when the workspace has no connections.
     tool("dbx_list_connections", "core.discovery", Read, McpCoverage::None),
     tool("dbx_list_databases", "core.discovery", Read, McpCoverage::AllConnections),
-    tool(
-        "dbx_get_schema_context",
-        "core.discovery",
-        Read,
-        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: &[] },
-    ),
+    tool("dbx_get_schema_context", "core.discovery", Read, TABLE_METADATA),
     classified(
         "dbx_execute_query",
         "sql.query",
-        McpCoverage::Capability { capability: DatabaseCapability::QueryExecution, exclude: &[] },
+        McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: &[] },
     ),
     // Static Read: the handler rejects writes before dispatch, so the settings
     // UI can grant this tool without the per-call SQL classifier.
     tool("dbx_query", "sql.query", Read, SQL_QUERY),
+    // Static Read: estimated execution plan only; never executes writes or EXPLAIN ANALYZE.
+    tool("dbx_explain_query", "sql.query", Read, EXPLAIN_QUERY),
     classified(
         "dbx_execute_batch",
         "sql.query",
-        McpCoverage::Capability { capability: DatabaseCapability::SqlFileExecution, exclude: NON_SQL_SESSION },
+        McpCoverage::Capability {
+            include: &[],
+            capability: DatabaseCapability::SqlFileExecution,
+            exclude: NON_SQL_SESSION,
+        },
     ),
     tool("dbx_open_session", "sql.session", Read, SQL_QUERY),
     tool("dbx_begin_transaction", "sql.session", Write, TRANSACTIONS),
     tool("dbx_commit_transaction", "sql.session", Write, TRANSACTIONS),
     tool("dbx_rollback_transaction", "sql.session", Read, TRANSACTIONS),
     tool("dbx_close_session", "sql.session", Read, SQL_QUERY),
+    tool("dbx_list_tables", "sql.schema", Read, TABLE_METADATA),
+    tool("dbx_describe_table", "sql.schema", Read, TABLE_METADATA),
     tool(
-        "dbx_list_tables",
+        "dbx_search_schema",
         "sql.schema",
         Read,
-        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: &[] },
-    ),
-    tool(
-        "dbx_describe_table",
-        "sql.schema",
-        Read,
-        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: &[] },
+        McpCoverage::Capability {
+            capability: DatabaseCapability::MetadataBrowse,
+            include: &[],
+            exclude: NON_SQL_SESSION,
+        },
     ),
     tool(
         "dbx_list_routines",
         "sql.schema",
         Read,
-        McpCoverage::Capability { capability: DatabaseCapability::ObjectSource, exclude: &[] },
+        McpCoverage::Capability { include: &[], capability: DatabaseCapability::ObjectSource, exclude: &[] },
     ),
     tool(
         "dbx_get_routine_source",
         "sql.schema",
         Read,
-        McpCoverage::Capability { capability: DatabaseCapability::ObjectSource, exclude: &[] },
+        McpCoverage::Capability { include: &[], capability: DatabaseCapability::ObjectSource, exclude: &[] },
     ),
     classified("dbx_execute_redis_command", "redis", McpCoverage::Types(&[DatabaseType::Redis])),
-    tool("dbx_peek_messages", "mq", Read, McpCoverage::Types(&[DatabaseType::MessageQueue])),
+    classified("dbx_peek_messages", "mq", McpCoverage::Types(&[DatabaseType::MessageQueue])),
     tool("dbx_send_message", "mq", Write, McpCoverage::Types(&[DatabaseType::MessageQueue])),
     tool("dbx_salesforce_current_user", "salesforce", Read, McpCoverage::Types(&[DatabaseType::Salesforce])),
     // Preparing a write does not send it yet, but it is part of the DML
@@ -205,16 +233,11 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     tool("dbx_consul_list_nodes", "consul.service", Read, CONSUL),
     tool("dbx_consul_service_health", "consul.service", Read, CONSUL),
     tool("dbx_consul_set_maintenance", "consul.service", Write, CONSUL),
-    tool(
-        "dbx_open_table",
-        "workbench",
-        Read,
-        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: &[] },
-    ),
+    tool("dbx_open_table", "workbench", Read, TABLE_METADATA),
     classified(
         "dbx_execute_and_show",
         "workbench",
-        McpCoverage::Capability { capability: DatabaseCapability::QueryExecution, exclude: &[] },
+        McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: &[] },
     ),
     tool("dbx_add_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_duplicate_connection", "admin.connections", Write, McpCoverage::None),
@@ -236,11 +259,11 @@ impl McpCoverage {
         match self {
             McpCoverage::None => Vec::new(),
             McpCoverage::AllConnections => manifest_types().filter(mcp_reachable).collect(),
-            McpCoverage::Capability { capability, exclude } => manifest_types()
+            McpCoverage::Capability { capability, include, exclude } => manifest_types()
                 .filter(|db_type| {
                     mcp_reachable(db_type)
                         && !exclude.contains(db_type)
-                        && database_manifest::supports_capability(db_type, *capability)
+                        && (include.contains(db_type) || database_manifest::supports_capability(db_type, *capability))
                 })
                 .collect(),
             McpCoverage::Types(types) => types.to_vec(),
@@ -533,6 +556,20 @@ mod tests {
 
         assert_eq!(descriptor("dbx_begin_transaction").unwrap().coverage.database_types(), vec![DatabaseType::Mysql]);
         assert!(descriptor("dbx_add_connection").unwrap().coverage.database_types().is_empty());
+
+        let explain = descriptor("dbx_explain_query").unwrap();
+        assert_eq!(explain.toolset, "sql.query");
+        assert_eq!(explain.access, McpAccessLevel::Read);
+        assert_eq!(explain.access_mode, McpAccessMode::Static);
+        let explain_types = explain.coverage.database_types().into_iter().collect::<HashSet<_>>();
+        let expected_explain_types = database_manifest::entries()
+            .iter()
+            .map(|entry| entry.db_type)
+            .filter(|db_type| {
+                mcp_reachable(db_type) && crate::query_execution_sql::supports_explain_plan(Some(*db_type))
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(explain_types, expected_explain_types);
     }
 
     #[test]

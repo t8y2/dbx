@@ -1,6 +1,7 @@
 <script lang="ts">
 // Aliased because `<script setup>` imports the same binding and the two blocks
 // share one module scope.
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { reactive as createReactiveMap } from "vue";
 
 /**
@@ -59,6 +60,7 @@ import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, re
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { deferUntilPanelResizeEnd, isPanelResizing } from "@/lib/app/panelResizeState";
 import {
   ArrowDown,
@@ -2909,8 +2911,34 @@ const aiSchemaOptions = computed(() => {
 async function loadAiSchemas() {
   const connection = boundConnection.value;
   if (!connection || !showAiSchemaSelector.value) return;
-  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value);
+  // Opening the picker is the user's explicit "show me the current schemas"
+  // signal. A list can go stale without a target change (CREATE SCHEMA in
+  // another client), so re-read it instead of trusting the shared cache
+  // (#16609).
+  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value, true);
 }
+
+// #16609: the schema picker used to load only when it was opened, so a list
+// cached before the chat was retargeted (often just `public`) survived the
+// database switch and hid schemas created later in the new target. Follow the
+// editor toolbar's pattern and treat a target change as a metadata boundary:
+// force a fresh read for the new database instead of reusing the old answer.
+watch([boundConnectionId, aiSchemaDatabaseKey], ([connectionId, database], [previousConnectionId, previousDatabase]) => {
+  if (!connectionId || !database || !showAiSchemaSelector.value) return;
+  // Not `immediate`, so the first callback already carries a real previous
+  // binding. Only a move between two bound targets is a retarget: a binding
+  // arriving from empty (an unbound chat's first connection, or its first
+  // database) is the initial selection settling, and the picker reads that
+  // list when it is first opened.
+  const targetChanged = !!previousConnectionId && previousConnectionId === connectionId && !!previousDatabase && previousDatabase !== database;
+  const connectionChanged = !!previousConnectionId && previousConnectionId !== connectionId;
+  if (!targetChanged && !connectionChanged) return;
+  // Passive refresh, like the toolbar's prefetch: it is not a request to
+  // connect, so a connection the user closed in the sidebar stays closed. The
+  // picker re-reads when the user opens it.
+  if (connectionStore.isConnectionClosedByUser(connectionId)) return;
+  void loadSchemaOptions(connectionId, database, true).catch(() => {});
+});
 
 async function loadDatabases(connection = boundConnection.value): Promise<string[]> {
   if (!connection || !supportsAiAssistantContext(connection.db_type)) return [];
@@ -2950,7 +2978,7 @@ async function changeConnection(connectionId: string) {
     }
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, message) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(conn, translateBackendError(t, message), t) }), 5000);
   }
   await rebindConversation(conn, database, schema);
 }
@@ -3853,6 +3881,7 @@ async function openMessageMention(mention: AiMessageMention) {
     if (mention.kind === "sqlFile") {
       const file = await savedSqlStore.ensureFileContent(mention.id);
       if (file) {
+        await refreshSavedSqlEditorPositions();
         const tabId = queryStore.openSavedSql(file);
         connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
       }
@@ -4238,10 +4267,12 @@ function queueAttachmentFiles(files: File[], expectedEpoch = attachmentDraftEpoc
 }
 
 function onPromptPaste(event: ClipboardEvent) {
-  const images = Array.from(event.clipboardData?.files || []).filter(isImageAttachment);
-  if (!images.length || isGenerating.value) return;
+  // A file-manager paste carries the selected files (SQL scripts included);
+  // text-only pastes have no files and keep the editor's normal behavior.
+  const files = Array.from(event.clipboardData?.files || []);
+  if (!files.length || isGenerating.value) return;
   event.preventDefault();
-  void queueAttachmentFiles(images);
+  void queueAttachmentFiles(files);
 }
 
 function hasDraggedFiles(event: DragEvent): boolean {
@@ -8447,7 +8478,7 @@ async function openExternalUrl(url: string) {
             @keydown="onPromptKeydown"
             @paste="onPromptPaste"
           />
-          <input ref="csvFileInputRef" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,.csv,.md,.markdown,.txt,.text,.json,.yaml,.yml,.xml,.log,.tsv" class="hidden" @change="onCsvFileSelected" />
+          <input ref="csvFileInputRef" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,.csv,.md,.markdown,.txt,.text,.json,.yaml,.yml,.xml,.log,.tsv,.sql" class="hidden" @change="onCsvFileSelected" />
           <!-- Gentle >60s hint (Issue #6743 feature 1): never asserts the request is
                stuck/hung, only that it is running long and may be waited on or stopped. -->
           <div v-if="statusLongRunningHintVisible" class="mb-1.5 flex items-center gap-1.5 rounded-[7px] border border-warning/30 bg-warning/10 px-[9px] py-[5px] text-[11px] text-warning">
@@ -8919,11 +8950,14 @@ async function openExternalUrl(url: string) {
   padding: 0.5em 0.75em;
   margin: 0.3em 0;
   overflow-x: auto;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-ai-code-font-size, 0.75rem);
 }
 .ai-markdown :deep(pre code) {
   background: none;
   padding: 0;
-  font-family: ui-monospace, monospace;
+  font-family: inherit;
+  font-size: inherit;
 }
 .ai-markdown :deep(table) {
   border-collapse: collapse;
@@ -8994,8 +9028,13 @@ html.dbx-legacy-webview.dark .ai-markdown :deep(.ai-markdown-table-wrap:hover::-
 }
 
 .ai-code-block {
-  font-family: ui-monospace, monospace;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
   font-size: var(--dbx-ai-code-font-size, 0.75rem);
+}
+
+.ai-code-block :deep(code) {
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .ai-message-scroll :deep([data-slot="scroll-area-viewport"]) {

@@ -418,6 +418,32 @@ func TestVastbaseObjectSourceNormalization(t *testing.T) {
 	}
 }
 
+// The A-compatibility package grammar only finishes the package after the
+// `END <name>;` terminator, so trimming the trailing semicolon off a CREATE
+// PACKAGE statement makes the server reject it. Everything else keeps the
+// historical separator-stripping behavior.
+func TestVastbaseTrimStatementSQLKeepsPackageTerminator(t *testing.T) {
+	const spec = `CREATE OR REPLACE PACKAGE app.pkg AS FUNCTION f() RETURN INTEGER; END pkg;`
+	const body = `CREATE OR REPLACE PACKAGE BODY app.pkg AS BEGIN NULL; END pkg;`
+	for _, statement := range []string{spec, body} {
+		if got := trimStatementSQL(statement); got != statement {
+			t.Fatalf("trimStatementSQL(%q) = %q, want the statement with its terminator", statement, got)
+		}
+	}
+	if got := trimStatementSQL("-- header comment\n" + spec); got != "-- header comment\n"+spec {
+		t.Fatalf("trimStatementSQL must skip leading comments before the package check: %q", got)
+	}
+	// Non-package statements still lose the separator.
+	for input, expected := range map[string]string{
+		"SELECT 1;":                    "SELECT 1",
+		"CREATE TABLE t (id integer);": "CREATE TABLE t (id integer)",
+	} {
+		if got := trimStatementSQL(input); got != expected {
+			t.Fatalf("trimStatementSQL(%q) = %q, want %q", input, got, expected)
+		}
+	}
+}
+
 func TestVastbaseDataTypesIncludeVectorFamilies(t *testing.T) {
 	types := agentDataTypes()
 	for _, expected := range []string{"floatvector", "halfvector", "int8vector", "sparsevector"} {

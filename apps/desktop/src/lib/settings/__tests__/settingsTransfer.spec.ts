@@ -24,6 +24,11 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it.each([{ names: null }, { names: [] }, { names: ["created_at"] }])("round-trips common column visibility with $names", ({ names }) => {
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+  });
+
   it.each([false, true])("round-trips database activation auto-expansion %s as a navigation preference", (enabled) => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
     expect(result.ok).toBe(true);
@@ -32,6 +37,24 @@ describe("settingsTransfer", () => {
     for (const invalid of ["false", 0, null]) {
       expect(parseSettingsTransferFile(fileWith({ sidebarAutoExpandOnDatabaseActivation: invalid })).ok).toBe(false);
     }
+  });
+
+  it("round-trips the sidebar table double-click action and migrates the legacy boolean", () => {
+    for (const action of ["default", "new-tab", "structure"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarTableDoubleClickAction: action }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.sidebarTableDoubleClickAction).toBe(action);
+      expect(transferCategoryForKey("sidebarTableDoubleClickAction")).toBe("navigation");
+    }
+    // Files exported before the enum existed carried the boolean.
+    const legacyTrue = parseSettingsTransferFile(fileWith({ sidebarTableClickNavigation: true, fontSize: 14 }));
+    expect(legacyTrue.ok).toBe(true);
+    if (legacyTrue.ok) expect(legacyTrue.value.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    const legacyFalse = parseSettingsTransferFile(fileWith({ sidebarTableClickNavigation: false, fontSize: 14 }));
+    expect(legacyFalse.ok).toBe(true);
+    if (legacyFalse.ok) expect(legacyFalse.value.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: "open" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {
@@ -616,12 +639,14 @@ describe("settingsTransfer", () => {
     const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
     delete legacy.commaPosition;
     delete legacy.layoutStyle;
+    delete legacy.autoCaseKeywordsOnSpace;
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.editorSettings.sqlFormatter?.layoutStyle).toBe("dbx");
     expect(result.value.editorSettings.sqlFormatter?.commaPosition).toBe("after");
+    expect(result.value.editorSettings.sqlFormatter?.autoCaseKeywordsOnSpace).toBe(false);
   });
 
   it("imports a pre-custom-rules application backup without dropping existing settings", () => {
@@ -654,6 +679,13 @@ describe("settingsTransfer", () => {
 
   it("preserves custom rules and a 76-column width in application backups", () => {
     const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, customRulesEnabled: true, selectListLayout: "wrap", updateListLayout: "vertical", expressionWidth: 76 };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("preserves tabularRightFirstKeyword indent style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
@@ -860,5 +892,17 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWithSections({ desktop: { show_tray_icon: false } }), { includeDesktopSettings: false });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe("empty-settings");
+  });
+
+  it("round-trips connectionTabTitleFormat under navigation and rejects invalid values", () => {
+    for (const format of ["connection", "user-at-connection"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, connectionTabTitleFormat: format }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.connectionTabTitleFormat).toBe(format);
+      expect(transferCategoryForKey("connectionTabTitleFormat")).toBe("navigation");
+    }
+    for (const invalid of ["user@connection", 1, true, null]) {
+      expect(parseSettingsTransferFile(fileWith({ connectionTabTitleFormat: invalid })).ok).toBe(false);
+    }
   });
 });

@@ -42,6 +42,7 @@ pub mod mq_cmd;
 pub mod mqtt_cmd;
 pub mod nacos_cmd;
 pub mod observability;
+pub mod oracle_datapump;
 pub mod pl_debug;
 pub mod plugin_download;
 pub mod plugin_download_file;

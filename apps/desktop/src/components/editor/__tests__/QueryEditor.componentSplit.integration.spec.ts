@@ -96,7 +96,115 @@ function foldedRangeCount(view: EditorView): number {
   return count;
 }
 
+function currentFoldRanges(view: EditorView): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  foldedRanges(view.state).between(0, view.state.doc.length, (from, to) => {
+    ranges.push({ from, to });
+  });
+  return ranges.sort((a, b) => a.from - b.from);
+}
+
+function visibleFoldMarkers(host: HTMLElement, side: "start" | "end", action: "fold" | "unfold" = "fold"): HTMLElement[] {
+  return [...host.querySelectorAll<HTMLElement>(`.cm-foldGutter [data-fold-side="${side}"][data-fold-action="${action}"]`)].filter((marker) => (marker.closest(".cm-gutterElement") as HTMLElement | null)?.style.visibility !== "hidden");
+}
+
+function clickFoldMarker(view: EditorView, marker: HTMLElement, position: number) {
+  // happy-dom has no layout. Only stub hit testing; the SVG click still passes
+  // through the real gutter handler and updates CodeMirror folding state.
+  const hitTest = vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(view.lineBlockAt(position));
+  try {
+    marker.querySelector("path")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  } finally {
+    hitTest.mockRestore();
+  }
+}
+
 describe("QueryEditor component split integration", () => {
+  it.each(["mysql", "sqlserver"] as const)("folds the outer SQL statement from a shared ending line in %s", async (databaseType) => {
+    const source = "SELECT\n  (\n    SELECT 1\n  ) AS value;";
+    const { host, view } = await mountEditor({ modelValue: source, databaseType, dialect: databaseType });
+    const endLine = view.state.doc.line(4);
+
+    await vi.waitFor(() => expect(visibleFoldMarkers(host, "end")).toHaveLength(1));
+    clickFoldMarker(view, visibleFoldMarkers(host, "end")[0], endLine.from);
+
+    expect(currentFoldRanges(view)).toEqual([{ from: view.state.doc.line(1).to, to: source.length - 1 }]);
+    expect(visibleFoldMarkers(host, "end")).toHaveLength(0);
+    expect(view.state.doc.toString()).toBe(source);
+
+    expect(visibleFoldMarkers(host, "start", "unfold")).toHaveLength(1);
+    clickFoldMarker(view, visibleFoldMarkers(host, "start", "unfold")[0], 0);
+    expect(foldedRangeCount(view)).toBe(0);
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it.each(["mysql", "sqlserver"] as const)("folds an outer statement from the bottom after its subquery is collapsed in %s", async (databaseType) => {
+    const source = "SELECT\n  (\n    SELECT 1\n  ) AS value;";
+    const { host, view, props } = await mountEditor({ modelValue: source, databaseType, dialect: databaseType });
+    const innerLine = view.state.doc.line(2);
+    const endLine = view.state.doc.line(4);
+    const inner = { from: innerLine.to, to: source.indexOf(")") };
+    const outer = { from: view.state.doc.line(1).to, to: source.length - 1 };
+
+    await vi.waitFor(() => expect(visibleFoldMarkers(host, "start")).toHaveLength(2));
+    clickFoldMarker(view, visibleFoldMarkers(host, "start")[1], innerLine.from);
+    expect(currentFoldRanges(view)).toEqual([inner]);
+    expect(view.lineBlockAt(endLine.from).from).toBe(innerLine.from);
+    expect(view.lineBlockAt(endLine.from).to).toBe(endLine.to);
+
+    // The closing SQL is still visible on the joined line, alongside the
+    // subquery placeholder. Its bottom marker must target the outer query.
+    expect(visibleFoldMarkers(host, "end")).toHaveLength(1);
+    expect(visibleFoldMarkers(host, "end")[0].parentElement).toBe(visibleFoldMarkers(host, "start", "unfold")[0].parentElement);
+    clickFoldMarker(view, visibleFoldMarkers(host, "end")[0], endLine.from);
+    expect(currentFoldRanges(view)).toEqual([outer, inner]);
+    expect(visibleFoldMarkers(host, "end")).toHaveLength(0);
+
+    // Unfolding the parent preserves the child fold and restores the bottom
+    // action; unfolding the child then restores the original document view.
+    clickFoldMarker(view, visibleFoldMarkers(host, "start", "unfold")[0], 0);
+    expect(currentFoldRanges(view)).toEqual([inner]);
+    expect(visibleFoldMarkers(host, "end")).toHaveLength(1);
+    clickFoldMarker(view, visibleFoldMarkers(host, "start", "unfold")[0], innerLine.from);
+    expect(currentFoldRanges(view)).toEqual([]);
+    expect(visibleFoldMarkers(host, "end")).toHaveLength(1);
+    expect(view.state.doc.toString()).toBe(source);
+    expect(props.modelValue).toBe(source);
+  });
+
+  it("keeps end and start folding independent on an END ELSE BEGIN line", async () => {
+    const source = "IF @condition = 1\nBEGIN\n  SELECT 1;\nEND ELSE BEGIN\n  SELECT 2;\nEND";
+    const { host, view, props } = await mountEditor({ modelValue: source, databaseType: "sqlserver", dialect: "sqlserver" });
+    const sharedLine = view.state.doc.line(4);
+    const first = { from: view.state.doc.line(2).to, to: sharedLine.from };
+    const second = { from: sharedLine.to, to: view.state.doc.line(6).from };
+    const sharedMarkers = () => visibleFoldMarkers(host, "end")[0].closest(".cm-gutterElement")!;
+
+    await vi.waitFor(() => {
+      expect(visibleFoldMarkers(host, "end")).toHaveLength(2);
+      expect(sharedMarkers().querySelectorAll(".cm-foldMarker-svg")).toHaveLength(2);
+    });
+    clickFoldMarker(view, sharedMarkers().querySelector<HTMLElement>('[data-fold-side="end"]')!, sharedLine.from);
+    expect(currentFoldRanges(view)).toEqual([first]);
+
+    clickFoldMarker(view, visibleFoldMarkers(host, "start", "unfold")[0], view.state.doc.line(2).from);
+    expect(currentFoldRanges(view)).toEqual([]);
+    clickFoldMarker(view, sharedMarkers().querySelector<HTMLElement>('[data-fold-side="start"]')!, sharedLine.from);
+    expect(currentFoldRanges(view)).toEqual([second]);
+
+    // Collapsing the following block must not hide or hijack the ending action.
+    expect(sharedMarkers().querySelector('[data-fold-action="unfold"]')).not.toBeNull();
+    clickFoldMarker(view, sharedMarkers().querySelector<HTMLElement>('[data-fold-side="end"]')!, sharedLine.from);
+    expect(currentFoldRanges(view)).toEqual([first, second]);
+
+    clickFoldMarker(view, visibleFoldMarkers(host, "start", "unfold")[0], view.state.doc.line(2).from);
+    expect(currentFoldRanges(view)).toEqual([second]);
+    clickFoldMarker(view, sharedMarkers().querySelector<HTMLElement>('[data-fold-side="start"]')!, sharedLine.from);
+    expect(currentFoldRanges(view)).toEqual([]);
+    expect(view.state.doc.toString()).toBe(source);
+    expect(props.modelValue).toBe(source);
+  });
+
   it("returns keyboard focus without changing SQL, cursor selection, or scroll position", async () => {
     const { editor, view } = await mountEditor({ modelValue: Array.from({ length: 80 }, (_, index) => `SELECT ${index};`).join("\n") });
     const selection = EditorSelection.range(37, 45);
@@ -273,6 +381,35 @@ describe("QueryEditor component split integration", () => {
     view.dispatch({ selection: { anchor: 0 } });
     expect(snapshot?.selectedSql).toBe("SELECT 2");
     expect(editor.captureExecutionSnapshot()).toBeUndefined();
+  });
+
+  it.each(["first range", "last range", "empty caret"] as const)("executes disjoint SQL selections in document order with the %s as main", async (main) => {
+    const setup = "SET @dealer_id = 42;";
+    const query = "# selected query\nSELECT @dealer_id\nWHERE @dealer_id = 42;";
+    const modelValue = `${setup}\n\nSELECT 'skipped';\n\n${query}`;
+    const queryFrom = modelValue.indexOf(query);
+    const { editor, view, props, host, settingsStore, onExecute, onExecuteInNewResultTab } = await mountEditor({ modelValue });
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    const selection = EditorSelection.create([EditorSelection.range(0, setup.length), EditorSelection.cursor(setup.length + 2), EditorSelection.range(modelValue.length, queryFrom)], main === "first range" ? 0 : main === "empty caret" ? 1 : 2);
+    view.dispatch({ selection });
+
+    const snapshot = editor.captureExecutionSnapshot();
+    expect(snapshot).toMatchObject({ fullSql: modelValue, selectedSql: `${setup}\n${query}`, selectionFrom: 0, selectionTo: modelValue.length, disjointSelection: true });
+    expect(editor.requestExecute()).toBe(true);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    view.dispatch({ selection });
+    const mac = /Mac/.test(navigator.platform);
+    const executeShortcut = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(executeShortcut);
+    expect(executeShortcut.defaultPrevented).toBe(true);
+    expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
+    view.dispatch({ selection });
+    expect(editor.requestExecuteInNewResultTab()).toBe(true);
+    expect(onExecuteInNewResultTab).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(editor.requestExecuteAll()).toBe(true);
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
   });
 
   it.each(["current", "all"] as const)("keeps %s execution ranges without a manual selection", async (executeMode) => {

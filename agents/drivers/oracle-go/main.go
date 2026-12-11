@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/sijms/go-ora/v2"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -40,6 +41,15 @@ const legacyAgentSessionID = "__legacy__"
 const maxAgentSessions = 256
 const oracleLegacyLOBMaxMajorVersion = 10
 const oracleDatabaseVersionProbeTimeout = 3 * time.Second
+
+// Oracle 自身的默认值，仅在旧客户端未下发 connect_timeout_secs 时兜底。
+// 配置值只受 maxOracleConnectTimeoutSecs 约束（与 Rust 侧
+// ConnectionConfig::effective_connect_timeout_secs 的 1..300 保持一致）。
+const (
+	defaultOracleConnectTimeout = 15 * time.Second
+	defaultOracleTestTimeout    = 5 * time.Second
+	maxOracleConnectTimeoutSecs = 300
+)
 
 const oracleDatabaseVersionSQL = `
 SELECT VERSION
@@ -155,13 +165,16 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -181,7 +194,10 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -192,18 +208,24 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -222,7 +244,10 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -231,7 +256,10 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -308,6 +336,23 @@ type connectParams struct {
 	ConnectionString string `json:"connection_string"`
 	// DriverProfile 由 DBX 下传；"oci" 走 OCI（thick）驱动，其余走内置的 thin 驱动。
 	DriverProfile string `json:"driver_profile"`
+	// ConnectTimeoutSecs 是 DBX 下发的有效连接超时（秒）。旧客户端不下发，
+	// 因此各建连入口仍保留自己的默认值作为兜底。
+	ConnectTimeoutSecs int `json:"connect_timeout_secs"`
+}
+
+// effectiveConnectTimeout 返回本次建连预算。传入的 fallback 只用于
+// ConnectTimeoutSecs 缺省/非法的旧客户端；配置值不会被 fallback 压低，
+// 只按 maxOracleConnectTimeoutSecs 截断。
+func (p connectParams) effectiveConnectTimeout(fallback time.Duration) time.Duration {
+	if p.ConnectTimeoutSecs <= 0 {
+		return fallback
+	}
+	secs := p.ConnectTimeoutSecs
+	if secs > maxOracleConnectTimeoutSecs {
+		secs = maxOracleConnectTimeoutSecs
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // usesOCIProfile 判断本次连接是否选择了 OCI（thick）驱动。
@@ -339,6 +384,12 @@ type completionAssistantCandidate struct {
 	Comment      *string `json:"comment"`
 	DataType     *string `json:"data_type"`
 	Signature    *string `json:"signature"`
+	// A synonym candidate names the object the synonym resolves to. The editor
+	// needs the target identity so right-click on the synonym opens the real
+	// view/table instead of treating the synonym itself as a table.
+	TargetSchema *string `json:"target_schema"`
+	TargetName   *string `json:"target_name"`
+	TargetType   *string `json:"target_type"`
 }
 
 type completionAssistantResponse struct {
@@ -507,6 +558,8 @@ type objectInfo struct {
 	ObjectType   string       `json:"object_type"`
 	Schema       string       `json:"schema"`
 	Comment      *string      `json:"comment"`
+	CreatedAt    *string      `json:"created_at,omitempty"`
+	UpdatedAt    *string      `json:"updated_at,omitempty"`
 	Valid        *bool        `json:"valid,omitempty"`
 	ParentSchema *string      `json:"parent_schema,omitempty"`
 	ParentName   *string      `json:"parent_name,omitempty"`
@@ -656,6 +709,8 @@ type server struct {
 	manualConn             *sql.Conn
 	manualTx               *sql.Tx
 	legacyJob              *legacyJobSession
+	datapumpMu             sync.Mutex
+	datapumps              map[string]*datapumpEntry
 	sessions               map[string]*querySession
 	tableReadSessions      map[string]*querySession
 	nextSessionID          int64
@@ -846,7 +901,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1093,6 +1148,7 @@ func newServer() *server {
 		sessions:          map[string]*querySession{},
 		tableReadSessions: map[string]*querySession{},
 		activeRows:        map[*sql.Rows]context.CancelFunc{},
+		datapumps:         map[string]*datapumpEntry{},
 	}
 }
 
@@ -1125,7 +1181,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1138,7 +1194,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		db, err := openAndPingDB(cp, 5*time.Second)
+		db, err := openAndPingDB(cp, cp.effectiveConnectTimeout(defaultOracleTestTimeout))
 		if err != nil {
 			return nil, false, err
 		}
@@ -1306,6 +1362,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return s.finishLegacyJob(stringParam(params, "operationId"), stringParam(params, "jobId"), method == "commit_legacy_job"), false, nil
 	case "legacy_job_status":
 		return s.legacyJobStatus(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_start":
+		var request datapumpStartRequest
+		if err := decodeParams(params, &request); err != nil {
+			return nil, false, err
+		}
+		return s.startDatapump(request), false, nil
+	case "oracle_datapump_status":
+		return s.datapumpStatusResultFor(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_stop":
+		return s.stopDatapump(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_close":
+		s.closeDatapump()
+		return map[string]bool{"ok": true}, false, nil
 	case "commit_manual_transaction":
 		return map[string]bool{"ok": true}, false, s.commitManualTransaction()
 	case "rollback_manual_transaction":
@@ -1333,11 +1402,12 @@ func (s *server) connect(params connectParams) error {
 		return nil
 	}
 	_ = s.disconnect()
-	db, err := openConfiguredSessionDB(params, 15*time.Second)
+	timeout := params.effectiveConnectTimeout(defaultOracleConnectTimeout)
+	db, err := openConfiguredSessionDB(params, timeout)
 	if err != nil {
 		return err
 	}
-	majorVersion, versionKnown := oracleServerMajorVersion(db, 15*time.Second)
+	majorVersion, versionKnown := oracleServerMajorVersion(db, timeout)
 	s.db = db
 	s.params = params
 	s.legacyLOBFetchDeferred = shouldUseLegacyOracleLOBFetch(params, majorVersion, versionKnown)
@@ -1467,7 +1537,10 @@ func (s *server) ensureLegacyOracleLOBFetch() error {
 		s.legacyLOBFetchDeferred = false
 		return nil
 	}
-	db, err := openConfiguredSessionDB(effectiveParams, 15*time.Second)
+	db, err := openConfiguredSessionDB(
+		effectiveParams,
+		effectiveParams.effectiveConnectTimeout(defaultOracleConnectTimeout),
+	)
 	if err != nil {
 		return err
 	}
@@ -1538,6 +1611,7 @@ func (s *server) disconnect() error {
 	}
 	s.closeAllQuerySessions()
 	_ = s.rollbackManualTransactionQuiet()
+	s.closeDatapump()
 	jobErr := s.closeLegacyJob()
 	s.dbmsOutput.reset()
 	s.legacyLOBFetchDeferred = false
@@ -1643,6 +1717,12 @@ func openDBWithStringConverter(params connectParams, stringConverter converters.
 }
 
 func openAndPingDB(params connectParams, timeout time.Duration) (*sql.DB, error) {
+	// OCI（godror）的 Ping 只认连接串里的 connect_timeout，不认 context
+	// deadline（godror README），因此把本次实际预算写回参数，供
+	// buildOCIDSN 注入。thin 路径由 pingDB 的 ctx 约束，不读取该值。
+	if secs := int(timeout / time.Second); secs > 0 {
+		params.ConnectTimeoutSecs = secs
+	}
 	db, err := openDB(params)
 	if err != nil {
 		return nil, err
@@ -1736,12 +1816,14 @@ func buildDSN(params connectParams) string {
 		}
 		values := parsed.Query()
 		setOracleDefaultPrefetchRows(values)
+		setOracleDefaultConnectTimeoutValues(values, params.ConnectTimeoutSecs)
 		parsed.RawQuery = values.Encode()
 		return parsed.String()
 	}
 	username := params.Username
 	options := parseURLParams(params.URLParams)
 	setOracleDefaultPrefetchRowsMap(options)
+	setOracleDefaultConnectTimeoutMap(options, params.ConnectTimeoutSecs)
 	if params.SysDBA {
 		options["AUTH TYPE"] = "SYSDBA"
 	}
@@ -1784,6 +1866,82 @@ func setOracleDefaultPrefetchRowsMap(options map[string]string) {
 		}
 	}
 	options["PREFETCH_ROWS"] = oracleDefaultPrefetchRows
+}
+
+// go-ora 的 Dialer 默认只给 60s 建连超时（configurations.ParseConfig），
+// 用户配置更大的预算必须在 DSN 里显式下发，否则 TCP 建连会先被截断。
+const oracleConnectTimeoutOption = "CONNECTION TIMEOUT"
+
+type oracleConnectTimeoutKeyKind int
+
+const (
+	oracleTimeoutKeyNone oracleConnectTimeoutKeyKind = iota
+	oracleTimeoutKeyCanonical
+	// go-ora 只解析带空格的 CONNECT/CONNECTION TIMEOUT；下划线写法是常见
+	// 笔误，识别后按原值改写成驱动可读的键，避免既忽略用户意图又覆盖配置。
+	oracleTimeoutKeyAlias
+)
+
+func setOracleDefaultConnectTimeoutValues(values url.Values, secs int) {
+	var aliasValue []string
+	hasAlias, hasCanonical := false, false
+	for key, entries := range values {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = entries
+			}
+			hasAlias = true
+			// go-ora 会把不认识的键当成致命错误，必须先移除再改写。
+			delete(values, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		values[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		values.Set(oracleConnectTimeoutOption, strconv.Itoa(secs))
+	}
+}
+
+func setOracleDefaultConnectTimeoutMap(options map[string]string, secs int) {
+	var aliasValue string
+	hasAlias, hasCanonical := false, false
+	for key, value := range options {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = value
+			}
+			hasAlias = true
+			delete(options, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		options[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		options[oracleConnectTimeoutOption] = strconv.Itoa(secs)
+	}
+}
+
+func classifyOracleConnectTimeoutKey(key string) oracleConnectTimeoutKeyKind {
+	normalized := strings.ToUpper(strings.TrimSpace(key))
+	switch normalized {
+	case "CONNECT TIMEOUT", "CONNECTION TIMEOUT":
+		return oracleTimeoutKeyCanonical
+	}
+	normalized = strings.ReplaceAll(normalized, "_", " ")
+	if normalized == "CONNECT TIMEOUT" || normalized == "CONNECTION TIMEOUT" {
+		return oracleTimeoutKeyAlias
+	}
+	return oracleTimeoutKeyNone
 }
 
 func oracleConnectionDatabaseName(database string) string {
@@ -2210,7 +2368,10 @@ SELECT o.OBJECT_NAME,
        CASE o.OBJECT_TYPE WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.OBJECT_TYPE END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2218,7 +2379,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2236,7 +2397,7 @@ func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) orac
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2381,9 +2542,13 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName); err != nil {
+		var status, createdAt, updatedAt sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
+		item.Valid = oracleObjectValidStatus(status)
+		item.CreatedAt = oracleObjectTimestamp(createdAt)
+		item.UpdatedAt = oracleObjectTimestamp(updatedAt)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -2395,6 +2560,7 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	}
 	s.closeRows(rows)
 	s.enrichObjectComments(result, schema, useSessionUser)
+	s.enrichObjectTimestamps(result, schema, useSessionUser)
 	if constraints.Exact {
 		s.enrichExactTriggerObjects(result, schema)
 	}
@@ -2505,24 +2671,33 @@ func (s *server) completionAssistantTables(request completionAssistantRequest, p
 	}
 	candidates := make([]completionAssistantCandidate, 0, limit+1)
 	for _, row := range rawRows {
+		var targetSchema, targetName, targetType *string
 		if strings.EqualFold(row.objectType, "SYNONYM") {
 			if !row.targetOwner.Valid || !row.targetName.Valid {
 				continue
 			}
-			if _, ok := validTargets[oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)]; !ok {
+			key := oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)
+			targetObjectType, ok := validTargets[key]
+			if !ok {
 				continue
 			}
+			targetSchema = stringPointer(row.targetOwner.String)
+			targetName = stringPointer(row.targetName.String)
+			targetType = stringPointer(targetObjectType)
 		}
 		kind := "table"
 		if strings.EqualFold(row.objectType, "VIEW") {
 			kind = "view"
 		}
 		candidates = append(candidates, completionAssistantCandidate{
-			Name:     row.name,
-			Kind:     kind,
-			Database: stringPointer(request.Database),
-			Schema:   stringPointer(row.owner),
-			DataType: stringPointer(row.objectType),
+			Name:         row.name,
+			Kind:         kind,
+			Database:     stringPointer(request.Database),
+			Schema:       stringPointer(row.owner),
+			DataType:     stringPointer(row.objectType),
+			TargetSchema: targetSchema,
+			TargetName:   targetName,
+			TargetType:   targetType,
 		})
 	}
 	incomplete := len(candidates) > limit || len(rawRows) > scanLimit
@@ -2543,7 +2718,9 @@ func oracleCompletionSynonymTargetKey(owner, name string) string {
 	return owner + "\x00" + name
 }
 
-func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]struct{}, error) {
+// oracleCompletionValidSynonymTargets returns the resolved object type for each
+// synonym target, so synonyms of views and tables keep their real nature.
+func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]string, error) {
 	unique := make([]oracleCompletionSynonymTarget, 0, len(targets))
 	seen := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
@@ -2555,7 +2732,7 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 		unique = append(unique, target)
 	}
 
-	valid := make(map[string]struct{}, len(unique))
+	valid := make(map[string]string, len(unique))
 	const batchSize = 100
 	for start := 0; start < len(unique); start += batchSize {
 		end := start + batchSize
@@ -2568,12 +2745,12 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 			return nil, err
 		}
 		for rows.Next() {
-			var owner, name string
-			if err := rows.Scan(&owner, &name); err != nil {
+			var owner, name, objectType string
+			if err := rows.Scan(&owner, &name, &objectType); err != nil {
 				s.closeRows(rows)
 				return nil, err
 			}
-			valid[oracleCompletionSynonymTargetKey(owner, name)] = struct{}{}
+			valid[oracleCompletionSynonymTargetKey(owner, name)] = objectType
 		}
 		rowsErr := rows.Err()
 		closeErr := s.closeRows(rows)
@@ -2893,7 +3070,7 @@ func oracleCompletionSynonymTargetsQuery(targets []oracleCompletionSynonymTarget
 		predicates = append(predicates, fmt.Sprintf("(o.OWNER = :%d AND o.OBJECT_NAME = :%d)", len(args)-1, len(args)))
 	}
 	return oracleMetadataListQuery{
-		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
+		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
 		Args: args,
 	}
 }
@@ -3676,6 +3853,24 @@ func oracleTriggerEnabled(status sql.NullString) *bool {
 	return nil
 }
 
+// oracleObjectValidStatus maps ALL_OBJECTS.STATUS to the tri-state validity the
+// object browser understands. Unknown or absent values stay nil so the UI omits
+// the badge instead of showing a false INVALID mark.
+func oracleObjectValidStatus(status sql.NullString) *bool {
+	if !status.Valid {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(status.String)) {
+	case "VALID":
+		valid := true
+		return &valid
+	case "INVALID":
+		invalid := false
+		return &invalid
+	}
+	return nil
+}
+
 func oracleTriggerBody(source, description string) (string, bool) {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
 	description = strings.ReplaceAll(description, "\r\n", "\n")
@@ -3809,12 +4004,21 @@ func (s *server) loadObjectSourceText(schema, name, objectType string) (string, 
 	return s.loadObjectSourceTextRows(schema, name, objectType)
 }
 
+// loadAggregatedObjectSourceText reads the whole source in one round trip.
+//
+// XMLAGG is fast but not faithful: XML whitespace handling drops text nodes that
+// hold only whitespace, so an ALL_SOURCE row whose TEXT is a bare newline (a blank
+// line inside the body) can disappear from the aggregate. The loss is silent and
+// proportional to the source, and a lost blank line changes the stored definition
+// that strict routine readback compares against. The dictionary's own character
+// count travels with the aggregate so the caller can fall back to the row-by-row
+// read instead of returning a shorter source.
 func (s *server) loadAggregatedObjectSourceText(schema, name, objectType string) (string, bool, error) {
 	rows, err := s.queryRows(`
 SELECT DBMS_XMLGEN.CONVERT(
   XMLAGG(XMLELEMENT(E, TEXT) ORDER BY LINE).EXTRACT('//text()').GETCLOBVAL(),
   1
-)
+) AS SOURCE, SUM(LENGTH4(TEXT)) AS SOURCE_CHARS
 FROM ALL_SOURCE
 WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 	if err != nil {
@@ -3825,11 +4029,15 @@ WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 		return "", false, rows.Err()
 	}
 	var source sql.NullString
-	if err := rows.Scan(&source); err != nil {
+	var expectedChars sql.NullInt64
+	if err := rows.Scan(&source, &expectedChars); err != nil {
 		return "", false, err
 	}
 	if err := rows.Err(); err != nil {
 		return "", false, err
+	}
+	if source.Valid && expectedChars.Valid && int64(utf8.RuneCountInString(source.String)) != expectedChars.Int64 {
+		return "", false, errors.New("aggregated object source lost characters; reading it line by line")
 	}
 	return source.String, source.Valid, nil
 }
@@ -5319,24 +5527,25 @@ func isOracleExtprocAgentFailure(err error) bool {
 // isOracleSpatialUnavailable reports whether err shows that the server cannot
 // run Oracle Spatial code, so SDO_UTIL.TO_WKTGEOMETRY fails for every value.
 // A missing or invalid MDSYS.SDO_GEOMETRY type body is reported as ORA-04067
-// with ORA-06508 (issue #13827). Matching stays deliberately narrow: one of
-// those ORA codes must appear together with an MDSYS.SDO_ unit name, so an
-// ORA-13xxx error about a single geometry does not match.
+// with ORA-06508 (issue #13827). ORA-06598 identifies a missing inheritance
+// grant when the stack names MDSYS.SDO_UTIL. Errors about an individual
+// geometry or inheritance failures in unrelated packages do not match.
 func isOracleSpatialUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
 	message := strings.ToUpper(err.Error())
-	if !strings.Contains(message, "MDSYS.SDO_") {
-		return false
+	if strings.Contains(message, "ORA-06598") && strings.Contains(message, `"MDSYS.SDO_UTIL"`) {
+		return true
 	}
-	return strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508")
+	return strings.Contains(message, "MDSYS.SDO_") &&
+		(strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508"))
 }
 
 // isOracleGeometryFunctionFailure reports whether a value-rewritten statement
 // failed because the server cannot run the geometry conversion it calls:
 // SDE.ST_AsText behind a broken extproc agent, or SDO_UTIL.TO_WKTGEOMETRY
-// without a usable Oracle Spatial installation.
+// when Oracle Spatial is unavailable or the session lacks the required grant.
 func isOracleGeometryFunctionFailure(err error) bool {
 	return isOracleExtprocAgentFailure(err) || isOracleSpatialUnavailable(err)
 }

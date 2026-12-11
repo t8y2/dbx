@@ -220,7 +220,7 @@ describe("connectionStore completion assistant", () => {
     expect(connectDb).toHaveBeenCalledOnce();
     expect(store.connectedIds.has("pg-1")).toBe(true);
     expect(store.activeConnectionId).toBe("already-active");
-    expect(tables).toEqual([{ name: "users", schema: "public", type: "table", detail: "→ Application users" }]);
+    expect(tables).toEqual([{ name: "users", schema: "public", type: "table", detail: "→ Application users", comment: "Application users" }]);
   });
 
   it("preserves materialized view candidates from the remote completion catalog", async () => {
@@ -470,7 +470,7 @@ describe("connectionStore completion assistant", () => {
 
     expect(completionAssistantSearch).toHaveBeenCalledTimes(1);
     expect(listTables).toHaveBeenCalledWith("pg-1", "app", "public", "acc", 20);
-    expect(tables).toEqual([{ name: "accounts", schema: "public", type: "table", detail: "→ Customer accounts" }]);
+    expect(tables).toEqual([{ name: "accounts", schema: "public", type: "table", detail: "→ Customer accounts", comment: "Customer accounts" }]);
   });
 
   it("verifies selected-schema tables when the completion index is stale", async () => {
@@ -498,7 +498,7 @@ describe("connectionStore completion assistant", () => {
 
     expect(completionAssistantSearch.mock.calls.map(([request]) => (request as { match_mode?: string }).match_mode)).toEqual(["prefix", "contains"]);
     expect(listTables).toHaveBeenCalledWith("pg-1", "app", "reporting", "accounts", 200);
-    expect(tables).toEqual([{ name: "accounts", schema: "reporting", type: "table", detail: "→ Customer accounts" }]);
+    expect(tables).toEqual([{ name: "accounts", schema: "reporting", type: "table", detail: "→ Customer accounts", comment: "Customer accounts" }]);
   });
 
   it("widens a sparse prefix search with substring matches", async () => {
@@ -2162,12 +2162,90 @@ describe("connectionStore completion assistant", () => {
     const internal = await store.listCompletionTables("doris-1", "sales", "orders", 20);
     const external = await store.listCompletionTables("doris-1", "sales", "orders", 20, undefined, false, undefined, "hive_catalog");
 
-    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", "orders", 20);
-    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", "orders", 20, undefined, undefined, "hive_catalog");
+    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", undefined, undefined);
+    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", undefined, undefined, undefined, undefined, "hive_catalog");
     expect(internal).toEqual([{ name: "internal_orders", catalog: undefined, type: "table" }]);
     expect(external).toEqual([{ name: "external_orders", catalog: "hive_catalog", type: "table" }]);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20)).toEqual(internal);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20, undefined, "hive_catalog")).toEqual(external);
+  });
+
+  it.each([{ db_type: "mysql" }, { db_type: "mysql", driver_profile: "tidb" }, { db_type: "sqlite" }] as const)("recovers leading-prefix table names from a saturated metadata lookup (%j)", async (profile) => {
+    const looseMatches = Array.from({ length: 200 }, (_, index) => ({ name: `aa_dense_${index}`, table_type: "BASE TABLE", comment: null }));
+    const listTables = vi.fn().mockResolvedValueOnce(looseMatches).mockResolvedValueOnce(looseMatches.slice(0, 1));
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [{ name: "dense_policy", kind: "view", schema: "app", comment: "Live policy" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const tables = await store.listCompletionTables(config.id, "app", "dense", 200);
+    expect(tables).toHaveLength(200);
+    expect(tables[0]).toEqual(expect.objectContaining({ name: "dense_policy", type: "view", detail: expect.stringContaining("Live policy") }));
+    expect(tables.map((table) => table.name)).toContain("aa_dense_0");
+    expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ object_kinds: ["table", "view"], mask: "dense", match_mode: "prefix", max_results: 200 }));
+    const refreshed = await store.refreshCompletionTables(config.id, "app", "dense", 200);
+    expect(refreshed[0]?.name).toBe("dense_policy");
+    expect(refreshed).toHaveLength(200);
+    await store.listCompletionTables(config.id, "app", "aa_dense_0", 200);
+    expect(completionAssistantSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps broad table matches when the supplemental prefix request fails", async () => {
+    const table = { name: "archived_policy", table_type: "BASE TABLE", comment: null };
+    const listTables = vi.fn().mockResolvedValue([table]);
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("prefix metadata unavailable"));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mysqlConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    await expect(store.listCompletionTables(config.id, "app", "policy", 1)).resolves.toEqual([expect.objectContaining({ name: table.name })]);
+    expect(completionAssistantSearch).toHaveBeenCalledOnce();
+  });
+
+  it("shares a full Doris table and view list across prefixes, including misses", async () => {
+    const objects = [
+      ...Array.from({ length: 1963 }, (_, i) => ({ name: `base_${i}`, table_type: "BASE TABLE", comment: null })),
+      ...Array.from({ length: 58 }, (_, i) => ({ name: `report_${i}`, table_type: "VIEW", comment: null })),
+      { name: "report_zebra", table_type: "VIEW", comment: "Year-end warehouse" },
+    ];
+    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+    const getColumns = vi.fn();
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, getColumns }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [dorisConnection()];
+    store.connectedIds.add("doris-1");
+
+    const [prefetch, typed] = await Promise.all([store.listCompletionTables("doris-1", "sales", "", 500), store.listCompletionTables("doris-1", "sales", "report_z", 20)]);
+    expect(prefetch).toHaveLength(500);
+    expect(prefetch.some((table) => table.name === "report_zebra")).toBe(false);
+    expect(typed).toEqual([expect.objectContaining({ name: "report_zebra", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "warehouse", 20)).toEqual(typed);
+    expect(await store.refreshCompletionTables("doris-1", "sales", "no_matches", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(getColumns).not.toHaveBeenCalled();
+
+    listTables.mockResolvedValueOnce([{ name: "report_new", table_type: "VIEW", comment: null }]);
+    store.invalidateCompletionCache("doris-1", "sales");
+    expect(await store.listCompletionTables("doris-1", "sales", "report", 20)).toEqual([expect.objectContaining({ name: "report_new", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "report_z", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("passes Doris catalog to column metadata and isolates same-name table caches", async () => {

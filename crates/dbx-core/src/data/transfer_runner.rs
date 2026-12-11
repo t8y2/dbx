@@ -72,10 +72,9 @@ fn cancelled_table_counts(
     moved_rows: Option<u64>,
     source_rows: Option<u64>,
 ) -> (u64, Option<u64>) {
-    // Cancellation does not roll back batches already committed to Xugu. Keep
-    // the current table's acknowledged writes, never a previous table's count.
-    // Preserve the existing terminal-event contract for every other DB pair.
-    if super::transfer::mysql_xugu::is_pair(source, target)
+    // Paged writers can already have committed part of the current table.
+    if matches!((source, target), (DatabaseType::Mysql, DatabaseType::Mysql))
+        || super::transfer::mysql_xugu::is_pair(source, target)
         || super::transfer::oracle_xugu::is_pair(source, target)
         || super::transfer::postgres_xugu::is_pair(source, target)
     {
@@ -966,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn native_xugu_adapters_preserve_only_current_table_acknowledged_rows() {
+    fn transfer_cancellation_preserves_only_current_table_acknowledged_rows() {
         assert_eq!(
             cancelled_table_counts(&DatabaseType::Oracle, &DatabaseType::Xugu, Some(413), Some(10_000)),
             (413, Some(10_000))
@@ -981,11 +980,14 @@ mod tests {
         );
         assert_eq!(cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Xugu, None, None), (0, None));
         assert_eq!(
+            cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Mysql, Some(1_000), Some(160_000)),
+            (1_000, Some(160_000))
+        );
+        assert_eq!(
             cancelled_table_counts(&DatabaseType::Postgres, &DatabaseType::Xugu, Some(413), Some(10_000)),
             (413, Some(10_000))
         );
         for (source, target) in [
-            (DatabaseType::Mysql, DatabaseType::Mysql),
             (DatabaseType::Xugu, DatabaseType::Xugu),
             (DatabaseType::Kingbase, DatabaseType::Xugu),
         ] {

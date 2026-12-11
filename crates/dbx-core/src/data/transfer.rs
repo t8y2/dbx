@@ -2,7 +2,7 @@ pub use dbx_sql::value_literals::quote_string_literal;
 pub use dbx_sql::value_literals::{
     format_ch_array_element, format_ch_array_sql_literal, format_pg_array_element, format_pg_array_sql_literal,
     format_postgres_vector_element, format_postgres_vector_sql_literal, is_postgres_vector_type,
-    quote_postgres_string_literal,
+    quote_postgres_string_literal, recover_string_literal,
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
@@ -24,6 +24,12 @@ mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mysql_batch;
+mod mysql_binary;
+use mysql_remote_read::CompressedSession;
+mod mysql_load;
+mod mysql_local_copy;
+mod mysql_remote_read;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -63,6 +69,39 @@ pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
     static TRANSFER_OPERATION_TIMEOUT_SECS: Option<u64>;
+    static MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
+}
+
+pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
+    target_pool_key: Option<String>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+}
+
+pub async fn validate_transfer_target_foreign_key_checks(
+    state: &AppState,
+    request: &TransferRequest,
+    skip_checks: bool,
+) -> Result<(), String> {
+    if !skip_checks {
+        return Ok(());
+    }
+    let configs = state.configs.read().await;
+    if request.content == TransferContent::StructureOnly
+        || request.tables.is_empty()
+        || request.drop_target_before_create
+        || !configs.get(&request.target_connection_id).is_some_and(|config| {
+            config.db_type == DatabaseType::Mysql
+                && config
+                    .driver_profile
+                    .as_deref()
+                    .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("mysql"))
+        })
+    {
+        return Err("Skipping foreign key checks requires a native MySQL target and a transfer with data without rebuilding tables".into());
+    }
+    Ok(())
 }
 
 pub fn validate_transfer_operation_timeout(timeout_secs: Option<u64>) -> Result<(), String> {
@@ -187,7 +226,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris => 1,
+            DatabaseType::Iris | DatabaseType::Oscar => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });
@@ -361,6 +400,7 @@ pub struct TransferRequest {
     pub quote_target_column_names: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
+    /// 0 selects a batch size automatically. A positive value is an explicit row count.
     pub batch_size: usize,
     /// Optional per-table source filter for this transfer.
     ///
@@ -2356,6 +2396,16 @@ fn writable_transfer_columns(
         .collect()
 }
 
+/// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
+/// target and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
+/// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
+fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
+    column
+        .extra
+        .as_deref()
+        .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
+}
+
 fn mysql_generated_only_transfer(
     columns: &[db::ColumnInfo],
     source_db_type: &DatabaseType,
@@ -2556,12 +2606,219 @@ fn validate_preexisting_target_columns(
 }
 
 fn transfer_key_columns(columns: &[db::ColumnInfo], db_type: &DatabaseType) -> Vec<String> {
-    let uses_unique_key_model = matches!(db_type, DatabaseType::Doris | DatabaseType::StarRocks);
+    let uses_unique_key_model = transfer_uses_unique_key_model(db_type);
     columns
         .iter()
         .filter(|column| column.is_primary_key || (uses_unique_key_model && column.is_unique))
         .map(|column| column.name.clone())
         .collect()
+}
+
+fn transfer_uses_unique_key_model(db_type: &DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Doris | DatabaseType::StarRocks)
+}
+
+/// Doris and StarRocks key columns as seen through the source column metadata.
+/// A `Mysql` connection saved with a Doris/StarRocks driver profile reports the
+/// same model, so the gate follows the profile as well as the database type.
+fn transfer_unique_key_columns(columns: &[db::ColumnInfo], db_type: &DatabaseType, doris_like: bool) -> Vec<String> {
+    if !doris_like {
+        return transfer_key_columns(columns, db_type);
+    }
+    columns
+        .iter()
+        .filter(|column| column.is_primary_key || column.is_unique)
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+/// Picks the columns that give paging a stable order when the source column
+/// metadata does not expose Doris/StarRocks key columns: prefer the primary key
+/// index, then any unique index. Order matters because a composite key only
+/// orders rows deterministically as a whole.
+fn transfer_ordering_columns_from_indexes(indexes: &[db::IndexInfo]) -> Vec<String> {
+    indexes
+        .iter()
+        .find(|index| index.is_primary)
+        .or_else(|| indexes.iter().find(|index| index.is_unique))
+        .map(|index| index.columns.clone())
+        .unwrap_or_default()
+}
+
+/// DUPLICATE KEY and AGGREGATE KEY tables expose no index at all, so the read
+/// loop needs an order of its own: unordered `LIMIT/OFFSET` paging can visit one
+/// row on two pages and never read another, silently dropping rows (#15649).
+/// Ordering by every sortable column keeps page boundaries deterministic for the
+/// columns it can sort; rows that differ only in a skipped type (blob, bitmap,
+/// json...) can still tie, so this only narrows the window rather than closing it.
+fn transfer_fallback_order_columns(columns: &[db::ColumnInfo]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|column| transfer_column_is_sortable(&column.data_type))
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+fn transfer_column_is_sortable(data_type: &str) -> bool {
+    if crate::types::is_opaque_aggregate_state_type(data_type) {
+        return false;
+    }
+    let data_type = data_type.trim().to_ascii_lowercase();
+    // Compare the base type so `varbinary` and `binary(16)` both read as binary
+    // and `string` is not mistaken for a `struct`.
+    let base = data_type.split('(').next().unwrap_or("").trim();
+    if base.ends_with("blob") || matches!(base, "binary" | "varbinary") {
+        return false;
+    }
+    ![
+        "bitmap",
+        "hll",
+        "percentile",
+        "quantile_state",
+        "agg_state",
+        "array",
+        "map",
+        "struct",
+        "json",
+        "variant",
+        "geometry",
+        "object",
+    ]
+    .iter()
+    .any(|needle| base.contains(needle))
+}
+
+/// The order a transfer read path pages with, plus whether it is provably
+/// unique. Keyset paging compares against the cursor, so it may only run on a
+/// unique order: a fallback over every sortable column can still tie on the
+/// columns it skipped (bitmap/array/json...), and a keyset seek would drop the
+/// rows that differ only there.
+#[derive(Clone)]
+struct TransferPagingOrder {
+    columns: Vec<String>,
+    unique: bool,
+}
+
+impl TransferPagingOrder {
+    fn none() -> Self {
+        Self { columns: Vec::new(), unique: false }
+    }
+}
+
+/// The order the transfer read path uses for one source table.
+///
+/// `ColumnInfo.is_unique` is shared with the target-side upsert key detection,
+/// so this never fills it: doing that made a Doris/StarRocks upsert target emit
+/// `INSERT ... ON DUPLICATE KEY UPDATE`, which neither engine supports. Index
+/// metadata is a paging-only input and must not leak into column metadata.
+fn transfer_paging_order_columns(
+    columns: &[db::ColumnInfo],
+    db_type: &DatabaseType,
+    doris_like: bool,
+    index_columns: Option<Vec<String>>,
+) -> TransferPagingOrder {
+    let key_columns = transfer_unique_key_columns(columns, db_type, doris_like);
+    if !key_columns.is_empty() {
+        return TransferPagingOrder { columns: key_columns, unique: true };
+    }
+    if !(doris_like || transfer_uses_unique_key_model(db_type)) {
+        return TransferPagingOrder::none();
+    }
+    // A composite unique index only orders rows uniquely as a whole: when the
+    // transfer does not read one of its columns the remaining prefix can tie, so
+    // it stays a usable `ORDER BY` but must not drive a keyset cursor.
+    let index_columns = index_columns.map(|index_columns| {
+        let total = index_columns.len();
+        let kept: Vec<String> =
+            index_columns.into_iter().filter(|name| columns.iter().any(|column| column.name == *name)).collect();
+        (kept, total)
+    });
+    match index_columns {
+        Some((index_columns, total)) if !index_columns.is_empty() => {
+            TransferPagingOrder { unique: index_columns.len() == total, columns: index_columns }
+        }
+        _ => TransferPagingOrder { columns: transfer_fallback_order_columns(columns), unique: false },
+    }
+}
+
+/// Resolves the paging order for one source table. Table-level inputs, so both
+/// read loops call it once per table, never per page.
+async fn transfer_paging_order_for_table(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    catalog: Option<&str>,
+    database: &str,
+    table: &str,
+    columns: &[db::ColumnInfo],
+    db_type: &DatabaseType,
+) -> TransferPagingOrder {
+    let key_columns = transfer_unique_key_columns(columns, db_type, false);
+    if !key_columns.is_empty() {
+        return TransferPagingOrder { columns: key_columns, unique: true };
+    }
+    let (doris_like, starrocks) = {
+        let configs = state.configs.read().await;
+        match configs.get(connection_id) {
+            Some(config) => (
+                db::doris::is_profile(&config.db_type, config.driver_profile.as_deref()),
+                db::starrocks::is_profile(&config.db_type, config.driver_profile.as_deref()),
+            ),
+            None => (false, false),
+        }
+    };
+    if !(doris_like || starrocks || transfer_uses_unique_key_model(db_type)) {
+        return TransferPagingOrder::none();
+    }
+    let starrocks = starrocks || *db_type == DatabaseType::StarRocks;
+    // A built-in catalog name (`internal` / `default_catalog`) still addresses
+    // the internal namespace, so normalise it exactly like every other transfer
+    // entry point before deciding whether this is an external catalog.
+    let catalog = resolve_external_transfer_catalog(catalog, db_type);
+    let index_columns = read_transfer_index_order_columns(state, pool_key, catalog, database, table, starrocks).await;
+    let order = transfer_paging_order_columns(columns, db_type, doris_like || starrocks, index_columns);
+    if !order.unique && !order.columns.is_empty() {
+        log::warn!(
+            "[transfer] {database}.{table}: no unique paging order, ordering by {} sortable column(s); large tables pay a full sort per page and rows that differ only in a skipped column type can still tie",
+            order.columns.len()
+        );
+    }
+    order
+}
+
+/// Reads the Doris/StarRocks index metadata that `transfer_paging_order_columns`
+/// consumes. External catalogs address tables through the catalog, so an
+/// internal index lookup would read a same-named table in the internal
+/// namespace; skip it there and let the caller fall back to a column order.
+async fn read_transfer_index_order_columns(
+    state: &AppState,
+    pool_key: &str,
+    catalog: Option<&str>,
+    database: &str,
+    table: &str,
+    starrocks: bool,
+) -> Option<Vec<String>> {
+    if normalize_external_catalog_name(catalog).is_some() {
+        return None;
+    }
+    let pool_handle = state.pool_handle(pool_key).await;
+    let Some(PoolKind::Mysql(pool, _)) = pool_handle.as_ref() else {
+        return None;
+    };
+    let indexes = if starrocks {
+        db::starrocks::list_indexes(pool, database, table).await
+    } else {
+        db::doris::list_indexes(pool, database, table).await
+    };
+    match indexes {
+        Ok(indexes) => Some(transfer_ordering_columns_from_indexes(&indexes)),
+        Err(error) => {
+            log::warn!(
+                "[transfer] {table}: cannot read the Doris/StarRocks index metadata for ordered paging, falling back to a column order: {error}"
+            );
+            None
+        }
+    }
 }
 
 fn identity_insert_statement(table: &str, schema: &str, db_type: &DatabaseType, enabled: bool) -> String {
@@ -2922,6 +3179,7 @@ fn keeps_backslash_literal(target_db: &DatabaseType) -> bool {
         DatabaseType::Oracle
             | DatabaseType::OceanbaseOracle
             | DatabaseType::Dameng
+            | DatabaseType::Oscar
             | DatabaseType::Xugu
             | DatabaseType::Sqlite
             | DatabaseType::Rqlite
@@ -2979,6 +3237,19 @@ fn looks_like_numeric_literal(raw: &str) -> bool {
         || trimmed.parse::<f64>().is_ok_and(|value| value.is_finite())
 }
 
+fn is_mysql_bit_literal(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if let Some(bits) = trimmed.strip_prefix("0b").or_else(|| trimmed.strip_prefix("0B")) {
+        return !bits.is_empty() && bits.bytes().all(|byte| byte == b'0' || byte == b'1');
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && (bytes[0] == b'b' || bytes[0] == b'B')
+        && bytes[1] == b'\''
+        && bytes[bytes.len() - 1] == b'\''
+        && bytes[2..bytes.len() - 1].iter().all(|byte| *byte == b'0' || *byte == b'1')
+}
+
 fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("NULL") {
@@ -2987,8 +3258,17 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     if is_mysql_function_default(trimmed) {
         return trimmed.to_string();
     }
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+    // OceanBase (MySQL mode) reports BIT defaults as native bit literals such as
+    // b'0'. Quoting them as strings produced a doubly escaped string literal,
+    // which MySQL rejects for a BIT column (#15604). Keep bit literal syntax
+    // for BIT columns; a string column with the same text still gets quoted.
+    if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
+    }
+    // Quoted metadata: keep complete literals, recover the closing quote of a
+    // truncated one so the rendered statement never leaves a literal open.
+    if trimmed.starts_with('\'') {
+        return recover_string_literal(trimmed);
     }
     if is_mysql_numeric_base_type(data_type) && looks_like_numeric_literal(trimmed) {
         return trimmed.to_string();
@@ -6096,7 +6376,7 @@ fn generate_upsert_typed_for_transfer(
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {
     match (db_type, mode) {
-        (DatabaseType::Iris, _) => 1,
+        (DatabaseType::Iris | DatabaseType::Oscar, _) => 1,
         (DatabaseType::SqlServer, TransferMode::Append | TransferMode::Overwrite) => MAX_SQLSERVER_INSERT_ROWS,
         (
             DatabaseType::Hive
@@ -7185,7 +7465,7 @@ pub(crate) fn generate_insert_typed_sql_batches_from_value_rows_with_options(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -7388,7 +7668,7 @@ fn generate_insert_sql_batches_from_value_rows(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -9460,7 +9740,13 @@ async fn execute_on_pool_once(
             // resets for every row the server delivers, so a large table is no
             // longer cancelled just for taking longer than the timeout overall.
             let progress_clock = Arc::new(StreamProgressClock::new());
-            db::mysql::execute_query_with_max_rows_progress(
+            let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+                .try_with(|target_key| target_key.as_deref() == Some(pool_key))
+                .unwrap_or(false);
+            if skip_foreign_key_checks && p.is_stateless_http_tunnel() {
+                return Err("Skipping foreign key checks requires a persistent MySQL session".into());
+            }
+            db::mysql::execute_query_with_max_rows_progress_and_foreign_key_policy(
                 &p,
                 sql,
                 bare,
@@ -9468,6 +9754,7 @@ async fn execute_on_pool_once(
                 Default::default(),
                 progress_clock,
                 query_timeout,
+                skip_foreign_key_checks,
             )
             .await
         }
@@ -12300,6 +12587,8 @@ where
     // every previously read row (quadratic in table size).
     let mut keyset_cursor: Vec<serde_json::Value> = Vec::new();
     let mut keyset_usable = true;
+    // Table-level paging order, resolved on the first page and reused after.
+    let mut paging_order_cache: Option<TransferPagingOrder> = None;
 
     loop {
         if is_cancelled(&request.transfer_id).await {
@@ -12342,8 +12631,26 @@ where
             )
             .await?;
             let col_names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
-            let primary_key_columns = transfer_key_columns(&columns, source_db_type);
-            let keyset_indexes = if keyset_usable {
+            let paging_order = match paging_order_cache.as_ref() {
+                Some(paging_order) => paging_order.clone(),
+                None => {
+                    let paging_order = transfer_paging_order_for_table(
+                        state,
+                        &request.source_connection_id,
+                        source_pool_key,
+                        request.source_catalog.as_deref(),
+                        &request.source_database,
+                        table,
+                        &columns,
+                        source_db_type,
+                    )
+                    .await;
+                    paging_order_cache = Some(paging_order.clone());
+                    paging_order
+                }
+            };
+            let primary_key_columns = paging_order.columns.clone();
+            let keyset_indexes = if keyset_usable && paging_order.unique {
                 transfer_keyset_column_indexes(&columns, &primary_key_columns, source_db_type)
             } else {
                 None
@@ -12483,18 +12790,12 @@ where
                 }
 
                 if request.mode == TransferMode::Overwrite {
-                    let full_table = qualified_table(
+                    let truncate_sql = transfer_clear_table_sql(
                         &target_table,
                         &request.target_schema,
                         target_db_type,
                         request.target_catalog.as_deref(),
                     );
-                    let truncate_sql = match target_db_type {
-                        DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb => {
-                            format!("DELETE FROM {full_table}")
-                        }
-                        _ => format!("TRUNCATE TABLE {full_table}"),
-                    };
                     execute_on_pool(state, target_pool_key, &truncate_sql)
                         .await
                         .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
@@ -13683,7 +13984,7 @@ where
     )
     .await?;
 
-    let writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
+    let mut writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
     let xugu_clob_indexes = xugu_transfer_clob_indexes(&writable_columns, source_db_type, target_db_type);
     let default_rows_only = mysql_generated_only_transfer(&columns, source_db_type, target_db_type)
         || xugu_rowversion_only_transfer(&columns, source_db_type, target_db_type);
@@ -13702,7 +14003,23 @@ where
             .map(|column| columns.iter().position(|c| c.name == column.name).map(|index| types[index].clone()))
             .collect();
     }
-    let primary_key_columns = transfer_key_columns(&writable_columns, source_db_type);
+    // Resolved once per table: the index metadata lookup must not run per page.
+    let paging_order = if should_copy_data(&request.content) {
+        transfer_paging_order_for_table(
+            state,
+            &request.source_connection_id,
+            source_pool_key,
+            request.source_catalog.as_deref(),
+            &request.source_database,
+            table,
+            &writable_columns,
+            source_db_type,
+        )
+        .await
+    } else {
+        TransferPagingOrder::none()
+    };
+    let primary_key_columns = paging_order.columns.clone();
     if should_copy_data(&request.content) {
         log::info!("[transfer] {} has {} columns, counting rows...", table, columns.len());
     }
@@ -13960,7 +14277,7 @@ where
 
     // Read SQL keeps the source names (the source table is untouched); write SQL
     // has to use the names the target table actually declares.
-    let write_col_names = if target_table_preexisting && !target_columns.is_empty() {
+    let mut write_col_names = if target_table_preexisting && !target_columns.is_empty() {
         // A preexisting target keeps its own declared spelling (exact, then
         // case-insensitive match against the source name); only columns it does not
         // declare fall back to the requested case.
@@ -13968,6 +14285,40 @@ where
     } else {
         target_col_names
     };
+
+    // PostgreSQL computes generated expressions at the target. Filter the
+    // resolved target names so a computed source stays writable into a plain target.
+    let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
+        target_columns
+            .iter()
+            .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if write_col_names
+        .iter()
+        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    {
+        let keep =
+            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let mut kept_columns = Vec::with_capacity(writable_columns.len());
+        let mut kept_names = Vec::with_capacity(write_col_names.len());
+        let mut kept_types = Vec::with_capacity(col_types.len());
+        for ((column, name), column_type) in writable_columns.into_iter().zip(write_col_names).zip(col_types) {
+            if keep(&name) {
+                kept_columns.push(column);
+                kept_names.push(name);
+                kept_types.push(column_type);
+            }
+        }
+        (writable_columns, write_col_names, col_types) = (kept_columns, kept_names, kept_types);
+        if writable_columns.is_empty() {
+            return Err(format!("No writable columns found for table {target_table}"));
+        }
+        col_names = writable_columns.iter().map(|column| column.name.clone()).collect();
+    }
 
     if *target_db_type == DatabaseType::Db2 {
         let sql = db2::generated_columns_sql(&request.target_schema, &target_table, &write_col_names);
@@ -14020,7 +14371,10 @@ where
         } else {
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
-                .filter(|name| col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name)))
+                .filter(|name| {
+                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
+                        || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
+                })
                 .collect();
             if pks.is_empty() {
                 log::warn!("[transfer] table {} has no primary key, falling back to append", table);
@@ -14038,7 +14392,16 @@ where
     let overrides_postgres_system_values = matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
     // Transfer data in batches
-    let batch_size = if request.batch_size == 0 { 1000 } else { request.batch_size };
+    let batch_size = mysql_batch::rows_per_page(
+        state,
+        request,
+        *source_db_type,
+        *target_db_type,
+        [source_pool_key, target_pool_key],
+        table_filter.is_some(),
+        &writable_columns,
+    )
+    .await;
     let mut offset: u64 = 0;
     let mut total_transferred: u64 = 0;
 
@@ -14074,6 +14437,49 @@ where
             terminal: false,
         });
         return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+    }
+
+    if mysql_local_copy::is_candidate(
+        request,
+        *source_db_type,
+        *target_db_type,
+        target_table_preexisting,
+        table_filter.is_some(),
+        &col_names,
+    ) {
+        let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+            .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
+            .unwrap_or(false);
+        if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
+            state,
+            request,
+            source_pool_key,
+            target_pool_key,
+            table,
+            &target_table,
+            &col_names,
+            &primary_key_columns,
+            skip_foreign_key_checks,
+        ))
+        .await?
+        {
+            log::info!("[transfer] {table}: MySQL server-side copy moved {copied} rows");
+            progress_callback(TransferProgress {
+                oracle_package_approval: None,
+                oracle_package_preflight: None,
+                oracle_routine_operation: None,
+                transfer_id: request.transfer_id.clone(),
+                table: table.to_string(),
+                table_index,
+                total_tables,
+                rows_transferred: copied,
+                total_rows,
+                status: TransferStatus::Running,
+                error: None,
+                terminal: false,
+            });
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
     }
 
     // COPY fast path: PG-family append/overwrite transfers stream the whole
@@ -14164,7 +14570,7 @@ where
     // and discards every previously read row (quadratic in table size). Falls
     // back to OFFSET (keeping the same key ordering) when the key metadata
     // does not hold up mid-table.
-    let mut keyset_indexes = if table_filter.is_some() {
+    let mut keyset_indexes = if table_filter.is_some() || !paging_order.unique {
         None
     } else {
         transfer_keyset_column_indexes(&writable_columns, &primary_key_columns, source_db_type)
@@ -14235,8 +14641,171 @@ where
         None
     };
 
+    // Compression reduces network traffic independently of the chosen row budget.
+    let mut compressed_reader = if request.batch_size == 0
+        && keyset_indexes.is_some()
+        && total_rows.is_some_and(|rows| rows > batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            source_pool_key,
+            mysql_remote_read::TransferSide::Source,
+        )
+        .await
+    } else {
+        None
+    };
+    let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+        .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
+        .unwrap_or(false);
+    if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
+        if expected_rows >= 40_000
+            && source.binary_utf8()
+            && request.source_connection_id != request.target_connection_id
+            && request.create_table
+            && matches!(request.mode, TransferMode::Append | TransferMode::Overwrite)
+            && !request.drop_target_before_create
+            && !target_table_preexisting
+            && !default_rows_only
+            && !skip_foreign_key_checks
+            && table_filter.is_none()
+            && mysql_load::supports_columns(&writable_columns)
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let loaded = mysql_load::try_copy(
+                source,
+                mysql_load::Plan {
+                    state,
+                    request,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    table: &target_table,
+                    target: &qualified,
+                    names: &write_col_names,
+                    columns: &writable_columns,
+                    expected_rows,
+                },
+            )
+            .await;
+            if !matches!(loaded, Ok(None)) {
+                compressed_reader.take().expect("MySQL bulk source").close().await;
+                let moved_rows = loaded?.expect("MySQL bulk result");
+                log::debug!("[transfer] {table}: LOAD DATA moved {moved_rows} rows in {:?}", started.elapsed());
+                progress_callback(TransferProgress {
+                    oracle_package_approval: None,
+                    oracle_package_preflight: None,
+                    oracle_routine_operation: None,
+                    transfer_id: request.transfer_id.clone(),
+                    table: table.to_string(),
+                    table_index,
+                    total_tables,
+                    rows_transferred: moved_rows,
+                    total_rows,
+                    status: TransferStatus::Running,
+                    error: None,
+                    terminal: false,
+                });
+                return Ok(TransferTableResult { moved_rows, source_row_count: total_rows });
+            }
+        }
+    }
+    let mut compressed_writer = if request.batch_size == 0
+        && request.source_connection_id != request.target_connection_id
+        && matches!(effective_mode, TransferMode::Append | TransferMode::Overwrite)
+        && !target_table_preexisting
+        && table_filter.is_none()
+        && !skip_foreign_key_checks
+        && total_rows.is_some_and(|rows| rows >= batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            target_pool_key,
+            mysql_remote_read::TransferSide::Target,
+        )
+        .await
+    } else {
+        None
+    };
+    let measure_phases = log::log_enabled!(log::Level::Debug);
+    let mut elapsed_read = std::time::Duration::ZERO;
+    let mut elapsed_encode = std::time::Duration::ZERO;
+    let mut elapsed_write = std::time::Duration::ZERO;
+    let mut prefetched_page: Option<(Result<db::QueryResult, String>, bool)> = None;
     // Query once for the whole table: caps every write batch page below.
     let write_hard_limit = transfer_write_mysql_hard_limit(state, target_pool_key).await;
+    if let (Some(source), Some(target), Some(packet_limit)) =
+        (compressed_reader.as_mut(), compressed_writer.as_mut(), write_hard_limit)
+    {
+        if packet_limit > TRANSFER_WRITE_SQL_FALLBACK_BYTES
+            && source.binary_utf8()
+            && target.binary_utf8()
+            && request.create_table
+            && !request.drop_target_before_create
+            && !default_rows_only
+            && total_rows.is_some_and(|rows| rows >= 40_000)
+            && mysql_binary::supports_columns(&writable_columns)
+            && primary_key_columns
+                .iter()
+                .all(|key| writable_columns.iter().any(|column| column.name == *key && column.is_primary_key))
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let copied = mysql_binary::copy(
+                source,
+                target,
+                mysql_binary::Plan {
+                    state,
+                    transfer_id: &request.transfer_id,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    target_table: &qualified,
+                    target_columns: &write_col_names,
+                    packet_limit,
+                },
+                |rows| {
+                    progress_callback(TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: request.transfer_id.clone(),
+                        table: table.to_string(),
+                        table_index,
+                        total_tables,
+                        rows_transferred: rows,
+                        total_rows,
+                        status: TransferStatus::Running,
+                        error: None,
+                        terminal: false,
+                    });
+                },
+            )
+            .await;
+            compressed_reader.take().expect("binary transfer source").close().await;
+            compressed_writer.take().expect("binary transfer target").close().await;
+            let copied = copied?;
+            log::debug!("[transfer] {table}: binary transfer moved {copied} rows in {:?}", started.elapsed());
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
+    }
     let transfer_result: Result<(), String> = async {
         if copy_rows.is_some() {
             // The COPY fast path already streamed the whole table.
@@ -14247,7 +14816,10 @@ where
                 return Err("Cancelled".to_string());
             }
 
-            let (mut result, mysql_spatial_markers) = if let Some(sql) = agent_transfer_sql.as_deref() {
+            let read_started = measure_phases.then(std::time::Instant::now);
+            let (mut result, mysql_spatial_markers) = if let Some((page, spatial_markers)) = prefetched_page.take() {
+                (page?, spatial_markers)
+            } else if let Some(sql) = agent_transfer_sql.as_deref() {
                 (
                     fetch_agent_transfer_batch(state, source_pool_key, request, sql, batch_size, &mut agent_cursor)
                         .await?,
@@ -14329,10 +14901,24 @@ where
                 // Cap the result at `batch_size` (not the 10k default row limit), so a
                 // large batch is never truncated into looking like a short final page.
                 (
-                    execute_on_pool_with_max_rows(state, source_pool_key, &sql, Some(batch_size)).await?,
+                    mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await?,
                     mysql_spatial_markers,
                 )
             };
+            if let Some(started) = read_started {
+                elapsed_read += started.elapsed();
+            }
+            if is_cancelled(&request.transfer_id).await {
+                return Err("Cancelled".to_string());
+            }
             let has_more = result.has_more;
             let row_count = result.rows.len();
             normalize_xugu_transfer_clobs(&mut result.rows, &writable_columns, &xugu_clob_indexes)?;
@@ -14392,66 +14978,129 @@ where
                     row.clear();
                 }
             }
-            let write_statements = if cross_engine_to_xugu {
-                mysql_xugu::write_batches(
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    request.target_catalog.as_deref(),
-                    SqlBatchLimits::for_database(
+            let write_rows = result.rows;
+            let elapsed_encode = &mut elapsed_encode;
+            let elapsed_write = &mut elapsed_write;
+            let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
+                (&write_col_names, &col_types, &target_table, &pk_columns, &effective_mode);
+            let mut writer = compressed_writer.as_mut();
+            let write_page = async move {
+                let encode_started = measure_phases.then(std::time::Instant::now);
+                let write_statements = if cross_engine_to_xugu {
+                    mysql_xugu::write_batches(
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
+                        request.target_catalog.as_deref(),
+                        SqlBatchLimits::for_database(
+                            target_db_type,
+                            max_transfer_write_rows(target_db_type, effective_mode),
+                        )
+                        .with_hard_sql_bytes(write_hard_limit),
+                        request.quote_target_column_names,
+                    )?
+                } else {
+                    generate_transfer_write_sql_batches_with_column_quoting(
+                        effective_mode,
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
                         target_db_type,
-                        max_transfer_write_rows(target_db_type, &effective_mode),
-                    )
-                    .with_hard_sql_bytes(write_hard_limit),
-                    request.quote_target_column_names,
-                )?
-            } else {
-                generate_transfer_write_sql_batches_with_column_quoting(
-                    &effective_mode,
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    target_db_type,
-                    &pk_columns,
-                    request.target_catalog.as_deref(),
-                    overrides_postgres_system_values,
-                    mysql_spatial_markers,
-                    request.quote_target_column_names,
-                    write_hard_limit,
-                )?
-            };
-            for (statement_index, batch_sql) in write_statements.iter().enumerate() {
-                execute_transfer_write_statement(
-                    state,
-                    target_pool_key,
-                    batch_sql,
-                    target_db_type,
-                    &target_table,
-                    &request.target_schema,
-                    writes_identity_insert_columns,
-                )
-                .await
-                .map_err(|e| {
-                    let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
-                    match absolute_row {
-                        Some(row) => format!(
-                            "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                        None => format!(
-                            "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                    }
-                })?;
-            }
+                        pk_columns,
+                        request.target_catalog.as_deref(),
+                        overrides_postgres_system_values,
+                        mysql_spatial_markers,
+                        request.quote_target_column_names,
+                        write_hard_limit,
+                    )?
+                };
+                if let Some(started) = encode_started {
+                    *elapsed_encode += started.elapsed();
+                }
+                drop(write_rows);
+                let write_started = measure_phases.then(std::time::Instant::now);
+                for (statement_index, batch_sql) in write_statements.iter().enumerate() {
+                    let result = match writer.as_deref_mut() {
+                        Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                            writer.write(state, target_pool_key, batch_sql).await
+                        }
+                        _ => {
+                            execute_transfer_write_statement(
+                                state,
+                                target_pool_key,
+                                batch_sql,
+                                target_db_type,
+                                target_table,
+                                &request.target_schema,
+                                writes_identity_insert_columns,
+                            )
+                            .await
+                        }
+                    };
+                    result.map_err(|e| {
+                        let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
+                        match absolute_row {
+                            Some(row) => format!(
+                                "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                            None => format!(
+                                "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                        }
+                    })?;
+                }
 
+                if let Some(started) = write_started {
+                    *elapsed_write += started.elapsed();
+                }
+                Ok::<_, String>(())
+            };
+
+            // One read may run ahead while the current page is written in order.
+            // Keep it in this task so failure drops the pending read before cleanup
+            // and database task-local policies remain in scope.
+            if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
+                let sql = keyset_pagination_sql(
+                    &col_names,
+                    table,
+                    &request.source_schema,
+                    source_db_type,
+                    &primary_key_columns,
+                    &keyset_cursor,
+                    batch_size,
+                );
+                let (sql, spatial_markers) =
+                    mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
+                let read_page = async {
+                    let started = measure_phases.then(std::time::Instant::now);
+                    let page = mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await;
+                    if let Some(started) = started {
+                        elapsed_read += started.elapsed();
+                    }
+                    // Consume the read error only after acknowledging the current write.
+                    Ok::<_, String>(page)
+                };
+                let (page, ()) = tokio::try_join!(biased; read_page, write_page)?;
+                prefetched_page = Some((page, spatial_markers));
+            } else {
+                write_page.await?;
+            }
             total_transferred += row_count as u64;
             log::info!("[transfer] {} batch +{} rows (total {})", table, row_count, total_transferred);
             offset += row_count as u64;
@@ -14484,6 +15133,20 @@ where
     }
     .await;
     close_agent_transfer_cursor(state, source_pool_key, &mut agent_cursor).await;
+    if let Some(reader) = compressed_reader {
+        reader.close().await;
+    }
+    if let Some(writer) = compressed_writer {
+        writer.close().await;
+    }
+    if measure_phases {
+        log::debug!(
+            "[transfer] {table}: read_ms={} build_ms={} write_ms={}",
+            elapsed_read.as_millis(),
+            elapsed_encode.as_millis(),
+            elapsed_write.as_millis()
+        );
+    }
     transfer_result?;
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {
@@ -14950,8 +15613,9 @@ where
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(TRANSFER_PROGRESS_CHANNEL_CAPACITY);
     let (source_count_tx, mut source_count_rx) = tokio::sync::mpsc::channel(1);
     let operation_timeout_secs = current_transfer_operation_timeout_secs();
+    let checks_disabled_pool = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
 
-    let mut task = tokio::spawn(async move {
+    let transfer_table = async move {
         let mut task_pending_fk_alters = Vec::new();
         let result = with_transfer_operation_timeout(
             operation_timeout_secs,
@@ -14978,7 +15642,8 @@ where
         )
         .await;
         (result, task_pending_fk_alters)
-    });
+    };
+    let mut task = tokio::spawn(with_transfer_target_foreign_key_checks_disabled(checks_disabled_pool, transfer_table));
     let _abort_on_drop = AbortTransferTaskOnDrop(task.abort_handle());
 
     loop {
@@ -16317,6 +16982,120 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             enum_values: None,
             ..Default::default()
         }
+    }
+
+    fn unique_key_index(columns: &[&str]) -> db::IndexInfo {
+        db::IndexInfo {
+            owner: None,
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            name: "UNIQUE KEY".to_string(),
+            columns: columns.iter().map(|column| column.to_string()).collect(),
+            is_unique: true,
+            is_primary: false,
+            filter: None,
+            index_type: Some("UNIQUE KEY".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        }
+    }
+
+    #[test]
+    fn doris_transfer_orders_paging_by_the_unique_key_columns() {
+        // A Doris UNIQUE KEY table reports no key flags through
+        // information_schema.COLUMNS, so the transfer used to page with
+        // `LIMIT/OFFSET` and no ORDER BY and silently drop rows (#15649).
+        let index_keys = transfer_ordering_columns_from_indexes(&[unique_key_index(&["info_date", "info_time"])]);
+        assert_eq!(index_keys, vec!["info_date".to_string(), "info_time".to_string()]);
+
+        let columns = vec![
+            test_column("info_date", "date"),
+            test_column("info_time", "datetime"),
+            test_column("payload", "varchar"),
+        ];
+        // Target-side upsert key detection still sees no key: filling
+        // `ColumnInfo.is_unique` here would make a Doris upsert target emit
+        // INSERT ... ON DUPLICATE KEY UPDATE, which Doris rejects.
+        assert!(transfer_key_columns(&columns, &DatabaseType::Doris).is_empty());
+
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Doris, false, Some(index_keys));
+        assert_eq!(order.columns, vec!["info_date".to_string(), "info_time".to_string()]);
+        assert!(order.unique, "a unique index is a keyset-safe order");
+        assert!(columns.iter().all(|column| !column.is_unique), "paging must not mutate the column metadata");
+
+        let names = vec!["info_date".to_string(), "info_time".to_string(), "payload".to_string()];
+        let ordered =
+            pagination_sql_with_order(&names, "t", "db", &DatabaseType::Doris, 10000, 10000, &order.columns, None);
+        assert!(ordered.contains("ORDER BY"), "expected ORDER BY in {ordered}");
+        let unordered = pagination_sql_with_order(&names, "t", "db", &DatabaseType::Doris, 10000, 10000, &[], None);
+        assert!(!unordered.contains("ORDER BY"), "unexpected ORDER BY in {unordered}");
+        assert_eq!(transfer_ordering_columns_from_indexes(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn doris_transfer_paging_falls_back_to_every_sortable_column_without_an_index() {
+        // DUPLICATE KEY / AGGREGATE KEY tables have no index, so paging keeps a
+        // deterministic order over the sortable columns instead of dropping rows.
+        let columns = vec![
+            test_column("id", "bigint"),
+            test_column("value", "decimal(10,2)"),
+            test_column("raw", "bitmap"),
+            test_column("tags", "array<varchar>"),
+        ];
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Doris, false, None);
+        assert_eq!(order.columns, vec!["id".to_string(), "value".to_string()]);
+        assert!(!order.unique, "an all-column order cannot drive a keyset cursor");
+    }
+
+    #[test]
+    fn doris_paging_order_covers_a_mysql_connection_with_the_doris_profile() {
+        let columns = vec![test_column("id", "bigint"), test_column("name", "varchar(32)")];
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Mysql, true, None);
+        assert_eq!(order.columns, vec!["id".to_string(), "name".to_string()]);
+        assert!(!order.unique);
+        // Plain MySQL keeps the previous behaviour: no ORDER BY is forced.
+        let plain = transfer_paging_order_columns(&columns, &DatabaseType::Mysql, false, None);
+        assert!(plain.columns.is_empty());
+        assert!(!plain.unique);
+    }
+
+    #[test]
+    fn transfer_sortable_columns_skip_opaque_aggregate_states() {
+        assert!(!transfer_column_is_sortable("agg_state<sum(int)>"));
+        for excluded in ["blob", "tinyblob", "mediumblob", "longblob", "binary", "binary(16)", "varbinary(16)"] {
+            assert!(!transfer_column_is_sortable(excluded), "{excluded} must not be sorted");
+        }
+        for sortable in ["bigint", "varchar(64)", "datetime", "decimal(12, 2)"] {
+            assert!(transfer_column_is_sortable(sortable), "{sortable} should be sorted");
+        }
+        assert!(!transfer_column_is_sortable(" QUANTILE_STATE "));
+        assert!(!transfer_column_is_sortable("bitmap"));
+        assert!(!transfer_column_is_sortable("array<varchar>"));
+        assert!(!transfer_column_is_sortable("percentile_union(0.5)"));
+        assert!(!transfer_column_is_sortable("AGG_STATE"));
+        assert!(!transfer_column_is_sortable("binary(16)"));
+        assert!(transfer_column_is_sortable("varchar(32)"));
+        assert!(transfer_column_is_sortable("decimal(10,2)"));
+    }
+
+    #[test]
+    fn doris_paging_order_drops_index_columns_the_transfer_does_not_read() {
+        let columns = vec![test_column("id", "bigint")];
+        let order = transfer_paging_order_columns(
+            &columns,
+            &DatabaseType::Doris,
+            false,
+            Some(vec!["id".to_string(), "not_read".to_string()]),
+        );
+        assert_eq!(order.columns, vec!["id".to_string()]);
+        // The unique index lost a column: the remaining prefix can tie, so the
+        // order may still sort but must not drive a keyset cursor.
+        assert!(!order.unique);
     }
 
     fn test_table(name: &str) -> db::TableInfo {
@@ -18760,6 +19539,18 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn postgres_generated_columns_are_detected_but_identity_columns_stay_writable() {
+        let generated =
+            |name: &str, extra: &str| db::ColumnInfo { extra: Some(extra.into()), ..test_column(name, "int") };
+        assert!(is_postgres_generated_column(&generated("a", "GENERATED ALWAYS AS (b + 1) STORED")));
+        assert!(is_postgres_generated_column(&generated("a", "generated always as (b + 1) virtual")));
+        assert!(is_postgres_generated_column(&generated("a", "  GENERATED ALWAYS AS (b * 2) STORED")));
+        assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
+        assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
+        assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
+    }
+
+    #[test]
     fn mysql_generated_only_transfer_requires_nonempty_same_engine_generated_metadata() {
         let generated = vec![
             db::ColumnInfo { extra: Some("STORED GENERATED".into()), ..test_column("a", "int") },
@@ -18950,6 +19741,24 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(
             missing_transfer_target_columns(&target_columns, &col_names, &DatabaseType::Gaussdb, true),
             vec!["USER_ID".to_string()]
+        );
+    }
+
+    #[test]
+    fn mysql_bit_default_literals_keep_their_literal_syntax() {
+        assert_eq!(format_mysql_default_literal("b'0'", "bit(1)"), "b'0'");
+        assert_eq!(format_mysql_default_literal("B'01'", "BIT(2)"), "B'01'");
+        assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
+        // A string column whose default merely looks like a bit literal is still a string.
+        assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+        // #16581: a lone quote is an empty-string default that lost its terminator.
+        assert_eq!(format_mysql_default_literal("'", "varchar(8)"), "''");
+        assert_eq!(format_mysql_default_literal("'abc", "varchar(8)"), "'abc'");
+
+        let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            Some("DEFAULT b'0'".to_string())
         );
     }
 
@@ -21961,6 +22770,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn doris_keyset_pagination_expands_a_composite_key_instead_of_a_row_value() {
+        let sql = keyset_pagination_sql(
+            &[String::from("info_date"), String::from("info_time"), String::from("amount")],
+            "orders",
+            "demo",
+            &DatabaseType::Doris,
+            &[String::from("info_date"), String::from("info_time")],
+            &[json!("2026-01-01"), json!("00:00:00")],
+            500,
+        );
+
+        assert!(sql.contains("info_date") && sql.contains("info_time"), "{sql}");
+        // Doris rejects row-value comparisons, so the predicate must stay expanded.
+        assert!(sql.contains(" OR ("), "{sql}");
+        assert!(sql.contains("ORDER BY"), "{sql}");
+        assert!(!sql.contains(") > ("), "{sql}");
+    }
+
+    #[test]
     fn keyset_column_indexes_require_keyset_capable_dialect() {
         let columns = vec![db::ColumnInfo {
             name: "id".to_string(),
@@ -24924,6 +25752,41 @@ SELECT 1 FROM dual"#
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("tinyint(1)")), "1");
         assert_eq!(escape_value_typed(&serde_json::json!(false), &DatabaseType::Mysql, Some("tinyint(1)")), "0");
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("bit(1)")), "b'1'");
+    }
+
+    #[test]
+    fn oscar_keeps_literal_backslashes_and_single_row_insert_batches() {
+        assert_eq!(
+            escape_value_typed(&serde_json::json!(r"C:\tmp\o'clock"), &DatabaseType::Oscar, None),
+            r"'C:\tmp\o''clock'"
+        );
+        assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Oscar, Some("BOOLEAN")), "TRUE");
+        assert_eq!(SqlBatchLimits::for_database(&DatabaseType::Oscar, 500).max_rows, 1);
+        assert!(!supports_primary_key_upsert(&DatabaseType::Oscar));
+
+        let rows = ["(1, 'Ada')".to_string(), "(2, 'Grace')".to_string()];
+        let limits = SqlBatchLimits { max_rows: 500, target_sql_bytes: 64 * 1024, hard_sql_bytes: None };
+        let batches = generate_insert_sql_batches_from_value_rows(
+            &["ID".to_string(), "NAME".to_string()],
+            &rows,
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            None,
+            limits,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(), 1),
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(), 1),
+            ]
+        );
     }
 
     #[test]

@@ -40,18 +40,23 @@ wry = { path = "vendor/wry" }
 tokio-postgres = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
 postgres-types = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
 postgres-protocol = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
-# Temporary compatibility patches for deprecated sha256_password accounts and
-# rustls dangerous-mode connections to legacy certificates. Remove after upstream support lands.
-mysql_async = { git = "https://github.com/t8y2/mysql_async.git", rev = "4cd84d86bb86b060320ce3459561e8093e4422fa" }
+# Temporary compatibility patches for deprecated sha256_password accounts,
+# rustls dangerous-mode connections to legacy certificates, and opt-in
+# CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS (t8y2/mysql_async#7). Remove after upstream support lands.
+mysql_async = { git = "https://github.com/t8y2/mysql_async.git", rev = "9841c72453e613c0ea5b3bbda703e7ca9a562440" }
 # Preserve readable SQL Server result sets when a row contains an unpaired
 # UTF-16 surrogate, or varchar/text bytes that are invalid in the column's
 # collation (replaced with U+FFFD, no BOM sniffing). Remove after the behavior
 # is available in upstream tiberius.
 tiberius = { path = "vendor/tiberius" }
 
-[profile.dev.package."*"]
-# Dependencies are never breakpoint-inspected in dev; line tables keep
-# backtraces resolvable while shrinking dev/test build time and artifacts.
+[profile.dev]
+# Keep dev debuginfo at line tables for ALL crates, workspace members included.
+# Full debuginfo inflated workspace rlibs past the 4 GiB GNU-archive limit that
+# rust-lld can link (dbx_lib reached 4.34 GB, dbx_core 4.6 GB on windows-msvc,
+# failing with "truncated or malformed archive"), and dominated dev compile and
+# link time. Line tables keep backtraces, breakpoints and panic locations
+# accurate while shrinking rlibs roughly 10x.
 debug = "line-tables-only"
 
 [profile.release]

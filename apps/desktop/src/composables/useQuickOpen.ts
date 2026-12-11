@@ -1,37 +1,46 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
-import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog } from "@/lib/database/databaseCapabilities";
+import { databaseObjectTreeQuerySchema } from "@/lib/database/databaseFeatureSupport";
 import { runDatabaseStructureSearch, supportsDatabaseStructureSearchFromManifest, type DatabaseStructureSearchHit } from "@/lib/database/databaseStructureSearch";
 import { usesDocumentStructureSearch, usesSqlCatalogStructureSearch } from "@/lib/database/databaseStructureSearchCapabilities";
-import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import {
   decodeQuickOpenMetadataCache,
   encodeQuickOpenMetadataCache,
+  encodeQuickOpenMetadataStatusCache,
   isPersistedQuickOpenResultType,
+  invalidateQuickOpenMetadataCache,
   quickOpenMetadataCacheGeneration,
   quickOpenMetadataCacheKey,
   quickOpenMetadataConnectionFingerprint,
+  quickOpenMetadataStatusKey,
   type PersistedQuickOpenItem,
   type PersistedQuickOpenResultType,
+  type QuickOpenMetadataCache,
 } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import * as api from "@/lib/backend/api";
 import type { SqlFileEntry } from "@/lib/backend/api";
 import { getSqlFileFilter, getSqlFileFolderPaths, sqlFileFoldersVersion } from "@/lib/sqlFile/sqlFileFolders";
-import { composeGlobalSearchRoots, getGlobalSearchExtensions, globalSearchSettingsVersion } from "@/lib/globalSearch/globalSearchSettings";
+import { composeGlobalSearchRoots, getGlobalSearchExtensions, getGlobalSearchIndexColumns, getGlobalSearchIndexMaxItems, getGlobalSearchItemTypes, globalSearchSettingsVersion, type GlobalSearchItemType, type GlobalSearchMatchMode } from "@/lib/globalSearch/globalSearchSettings";
 import { isQuickOpenScopeActive, pruneQuickOpenScope, quickOpenScopeIds, quickOpenScopeIncludes, setQuickOpenScopeIds } from "@/lib/quickOpen/quickOpenScope";
 import { containsHan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import {
+  createQuickSearchEntry,
   quickSearchCategory,
   type QuickSearchCategory,
+  type QuickSearchIndexEntry,
   type QuickSearchQuery,
-  matchQuickSearchField,
+  matchQuickSearchFieldNormalized,
   matchesQuickSearchContext,
-  matchesQuickSearchQuery,
+  matchesIndexedQuickSearchQuery,
   parseQuickSearchQuery,
+  quickSearchCandidateEntries,
   updateQuickSearchIndex,
   type QuickSearchIndex,
   type QuickSearchResult,
@@ -39,6 +48,7 @@ import {
   type QuickSearchSource,
 } from "@/lib/quickOpen/quickSearch";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
+import { isQuickOpenMetadataIndexSupported, quickOpenIndexStatus, type QuickOpenIndexProgress, type QuickOpenIndexStatus } from "@/lib/quickOpen/quickOpenIndex";
 import i18n, { currentLocale } from "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 
@@ -58,6 +68,12 @@ const RECENT_QUICK_OPEN_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 30;
 
 const CONTENT_SEARCH_DEBOUNCE_MS = 200;
 const CONTENT_SEARCH_MAX_RESULTS = 500;
+const METADATA_INDEX_TABLE_PAGE_SIZE = 200;
+const METADATA_INDEX_ROUTINE_LIMIT = 1000;
+const METADATA_INDEX_CONNECTION_CONCURRENCY = 2;
+const METADATA_INDEX_SCOPE_CONCURRENCY = 2;
+const QUICK_OPEN_RESULTS_DEBOUNCE_MS = 120;
+const QUICK_OPEN_RESULTS_DEBOUNCE_THRESHOLD = 500;
 
 function utf16OffsetForUnicodeColumn(text: string, column: number): number {
   let remainingCharacters = Math.max(0, column - 1);
@@ -109,6 +125,19 @@ export interface QuickOpenItem extends QuickSearchResult {
   pluginIcon?: string; // For plugin workbenches: contribution icon path, falling back to the manifest icon
 }
 
+function globalSearchItemType(item: Pick<QuickOpenItem, "type">): GlobalSearchItemType {
+  if (item.type === "connection") return "connection";
+  if (item.type === "database") return "database";
+  if (item.type === "schema") return "schema";
+  if (item.type === "table") return "table";
+  if (item.type === "view" || item.type === "materialized_view") return "view";
+  if (["procedure", "function", "sequence", "package", "package-body"].includes(item.type)) return "routine";
+  if (item.type === "column") return "column";
+  if (item.type === "sql_file" || item.type === "sql_library_file") return "file";
+  if (item.type === "content_match") return "content";
+  return "command";
+}
+
 export interface UseQuickOpenOptions {
   /**
    * External extra items (e.g. plugin commandPalette commands): merged into the initial list and the search result pool,
@@ -118,6 +147,8 @@ export interface UseQuickOpenOptions {
   category?: Ref<QuickSearchCategory>;
   /** Dialog visibility; standalone callers are enabled by default. */
   enabled?: Readonly<Ref<boolean>>;
+  /** Object-name matching policy. Standalone callers retain enhanced matching for compatibility. */
+  matchMode?: Readonly<Ref<GlobalSearchMatchMode>>;
 }
 
 export type QuickOpenMatchKind = "exact" | "initials" | "prefix" | "word-prefix" | "substring" | "fuzzy";
@@ -230,20 +261,23 @@ function matchWordPrefixes(words: IdentifierWord[], query: string): number[] | n
   return [...states.values()].filter((state) => state.queryIndex === query.length && state.usedWords >= 2).sort((a, b) => stateScore(a) - stateScore(b))[0]?.indices ?? null;
 }
 
-/** Match one quick-open field and return label-relative highlight indices. */
-export function matchQuickOpenText(query: string, text: string): QuickOpenMatch | null {
-  const lowerQuery = query.trim().toLowerCase();
-  const lowerText = text.toLowerCase();
-  if (!lowerQuery) return { kind: "exact", score: Infinity, indices: [] };
+const EMPTY_MATCH_INDICES: number[] = [];
+
+/** Match one quick-open field using pre-lowercased text and optional precomputed pinyin initials. */
+function matchQuickOpenTextNormalized(lowerQuery: string, lowerText: string, text: string, mode: GlobalSearchMatchMode = "enhanced", precomputedPinyin?: string): QuickOpenMatch | null {
+  if (!lowerQuery) return { kind: "exact", score: Infinity, indices: EMPTY_MATCH_INDICES };
 
   if (lowerText === lowerQuery) {
     return { kind: "exact", score: 1, indices: rangeIndices(0, text.length) };
   }
 
-  const words = identifierWords(text);
-  const initials = words.map((word) => word.text[0]?.toLowerCase() ?? "").join("");
-  if (words.length >= 2 && initials === lowerQuery) {
-    return { kind: "initials", score: 100 + Math.min(words.length, 99), indices: words.map((word) => word.start) };
+  let words: IdentifierWord[] | undefined;
+  if (mode === "enhanced") {
+    words = identifierWords(text);
+    const initials = words.map((word) => word.text[0]?.toLowerCase() ?? "").join("");
+    if (words.length >= 2 && initials === lowerQuery) {
+      return { kind: "initials", score: 100 + Math.min(words.length, 99), indices: words.map((word) => word.start) };
+    }
   }
 
   if (lowerText.startsWith(lowerQuery)) {
@@ -253,9 +287,10 @@ export function matchQuickOpenText(query: string, text: string): QuickOpenMatch 
   // DataGrip-style pinyin-initials matching for Chinese identifiers, e.g. "总租金" via "zzj".
   // Only tried after literal matches fail, so a mixed Han+Latin name that literally prefix-matches
   // (e.g. "abc表" via "abc") keeps its better literal-prefix score instead of being intercepted here.
-  const isPinyinQuery = PINYIN_QUERY_RE.test(lowerQuery) && containsHan(text);
+  const isPinyinQuery = mode === "enhanced" && PINYIN_QUERY_RE.test(lowerQuery) && (precomputedPinyin !== undefined ? precomputedPinyin.length > 0 : containsHan(text));
+  let pinyinLetters: string | undefined;
   if (isPinyinQuery) {
-    const pinyinLetters = pinyinFirstLetters(text);
+    pinyinLetters = precomputedPinyin !== undefined ? precomputedPinyin : pinyinFirstLetters(text);
     if (pinyinLetters === lowerQuery) {
       return { kind: "initials", score: 150 + Math.min(text.length, 99), indices: pinyinLetterPositions(text) };
     }
@@ -264,9 +299,11 @@ export function matchQuickOpenText(query: string, text: string): QuickOpenMatch 
     }
   }
 
-  const wordPrefixIndices = matchWordPrefixes(words, lowerQuery);
-  if (wordPrefixIndices) {
-    return { kind: "word-prefix", score: 300 + Math.min(text.length - lowerQuery.length, 99), indices: wordPrefixIndices };
+  if (mode === "enhanced" && words) {
+    const wordPrefixIndices = matchWordPrefixes(words, lowerQuery);
+    if (wordPrefixIndices) {
+      return { kind: "word-prefix", score: 300 + Math.min(text.length - lowerQuery.length, 99), indices: wordPrefixIndices };
+    }
   }
 
   const substringIndex = lowerText.indexOf(lowerQuery);
@@ -274,7 +311,7 @@ export function matchQuickOpenText(query: string, text: string): QuickOpenMatch 
     return { kind: "substring", score: 400 + Math.min(substringIndex, 99), indices: rangeIndices(substringIndex, lowerQuery.length) };
   }
 
-  if (lowerQuery.length < 2) return null;
+  if (mode !== "enhanced" || lowerQuery.length < 2) return null;
   const indices: number[] = [];
   let queryIndex = 0;
   for (let index = 0; index < lowerText.length && queryIndex < lowerQuery.length; index++) {
@@ -289,8 +326,7 @@ export function matchQuickOpenText(query: string, text: string): QuickOpenMatch 
 
   // Non-contiguous pinyin-initials fallback, e.g. "zj" matching "总租金" (pinyin initials "zzj"),
   // matching the ordered-subsequence behavior every other pinyin call site in the app already has.
-  if (isPinyinQuery) {
-    const pinyinLetters = pinyinFirstLetters(text);
+  if (isPinyinQuery && pinyinLetters) {
     const positions = pinyinLetterPositions(text);
     const letterIndices: number[] = [];
     let letterQueryIndex = 0;
@@ -313,6 +349,11 @@ export function matchQuickOpenText(query: string, text: string): QuickOpenMatch 
   }
 
   return null;
+}
+
+/** Match one quick-open field and return label-relative highlight indices. */
+export function matchQuickOpenText(query: string, text: string, mode: GlobalSearchMatchMode = "enhanced"): QuickOpenMatch | null {
+  return matchQuickOpenTextNormalized(query.trim().toLowerCase(), text.toLowerCase(), text, mode);
 }
 
 interface MatchedItem extends QuickOpenItem {
@@ -345,9 +386,13 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const savedSqlStore = useSavedSqlStore();
   const extraItems = options.extraItems;
   const searchQuery = ref("");
+  const enabledSearchItemTypes = shallowRef(getGlobalSearchItemTypes());
+  const displayedSearchQuery = ref("");
   const selectedIndex = ref(0);
-  const remoteItems = ref<QuickOpenItem[]>([]);
-  const sqlFileItems = ref<QuickOpenItem[]>([]);
+  const resultPageLimit = ref(QUICK_OPEN_MAX_RESULTS);
+  const remoteItems = shallowRef<QuickOpenItem[]>([]);
+  let resultsDisplayTimer: ReturnType<typeof setTimeout> | undefined;
+  const sqlFileItems = shallowRef<QuickOpenItem[]>([]);
   let remoteSearchGeneration = 0;
   let remoteSearchTimer: ReturnType<typeof setTimeout> | undefined;
   let activeRemoteRequests = 0;
@@ -358,20 +403,70 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   let sqlFilesLoaded = false;
   let sqlFilesLoadingPromise: Promise<void> | null = null;
   let sqlFilesLoadGeneration = 0;
-  const pluginWorkbenchItems = ref<QuickOpenItem[]>([]);
+  const pluginWorkbenchItems = shallowRef<QuickOpenItem[]>([]);
   let pluginWorkbenchesLoading = false;
-  const persistedMetadataItems = ref<QuickOpenItem[]>([]);
+  const persistedMetadataItems = shallowRef<QuickOpenItem[]>([]);
   let persistedMetadataDisposed = false;
   let persistedMetadataLoadPromise: Promise<void> | null = null;
   let persistedMetadataLoadGeneration = 0;
   let persistedMetadataConnectionSignature = "";
   const persistedMetadataWriteQueues = new Map<string, Promise<void>>();
-  const persistedMetadataWriteSignatures = new Map<string, { generation: number; signature: string }>();
+  type MetadataBuildStatus = Pick<QuickOpenMetadataCache, "state" | "error" | "truncated" | "maxItems">;
+  const persistedMetadataWriteSignatures = new Map<string, { generation: number; connectionFingerprint: string; signature: string; status: MetadataBuildStatus }>();
+  const metadataIndexStatuses = ref<Record<string, QuickOpenIndexStatus>>({});
+  const metadataIndexBuilds = new Map<string, Promise<boolean>>();
+  const metadataIndexBuildGenerations = new Map<string, number>();
+  let metadataIndexBatchGeneration = 0;
+  let metadataIndexStatusGeneration = 0;
+  const metadataIndexBuildingConnections = new Set<string>();
+  const metadataIndexPreviousStatuses = new Map<string, QuickOpenIndexStatus | undefined>();
+  const metadataIndexClearedConnections = new Set<string>();
 
   function persistedQuickOpenItemKey(item: PersistedQuickOpenItem): string {
-    if (item.type === "column") return JSON.stringify(["column", item.connectionId, item.catalog ?? "", item.database ?? "", item.schema ?? "", item.tableName ?? "", item.columnName ?? item.label]);
-    if (item.type === "table" || item.type === "view" || item.type === "materialized_view") return JSON.stringify(["relation", item.connectionId, item.catalog ?? "", item.database ?? "", item.schema ?? "", item.tableName ?? item.objectName ?? item.label]);
-    return JSON.stringify(["item", item.type, item.connectionId, item.catalog ?? "", item.database ?? "", item.schema ?? "", item.objectName ?? item.label, item.signature ?? null]);
+    if (item.type === "column") return `column\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.tableName ?? ""}\u001f${item.columnName ?? item.label}`;
+    if (item.type === "table" || item.type === "view" || item.type === "materialized_view") return `relation\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.tableName ?? item.objectName ?? item.label}`;
+    return `item\u001f${item.type}\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.objectName ?? item.label}\u001f${item.signature ?? ""}`;
+  }
+
+  /** Compact streaming fingerprint so write-dedup never retains a 50MB JSON string in memory. */
+  function computePersistedSnapshotHash(connectionFingerprint: string, items: readonly PersistedQuickOpenItem[], status: MetadataBuildStatus): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixStr = (value: string | undefined) => {
+      if (!value) {
+        h1 = Math.imul(h1 ^ 0x1f, 0x01000193);
+        h2 = Math.imul(h2 ^ 0x1f, 0x85ebca6b);
+        return;
+      }
+      for (let index = 0; index < value.length; index++) {
+        const code = value.charCodeAt(index);
+        h1 = Math.imul(h1 ^ code, 0x01000193);
+        h2 = Math.imul(h2 ^ (code + index), 0x85ebca6b);
+      }
+      h1 = Math.imul(h1 ^ 0xff, 0x01000193);
+      h2 = Math.imul(h2 ^ 0xff, 0x85ebca6b);
+    };
+    mixStr(connectionFingerprint);
+    mixStr(status.state);
+    mixStr(status.error);
+    mixStr(status.truncated ? "1" : "0");
+    mixStr(status.maxItems == null ? "" : String(status.maxItems));
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      mixStr(item.type);
+      mixStr(item.label);
+      mixStr(item.catalog);
+      mixStr(item.database);
+      mixStr(item.schema);
+      mixStr(item.tableName);
+      mixStr(item.objectName);
+      mixStr(item.columnName);
+      mixStr(item.columnComment);
+      mixStr(item.tableComment);
+      mixStr(item.tableType);
+      mixStr(item.signature);
+    }
+    return `${items.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
   }
 
   function persistedQuickOpenSnapshot(item: QuickOpenItem): PersistedQuickOpenItem | null {
@@ -806,7 +901,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
 
     const seenConnections = new Set<string>();
-    function indexConnectionNodes(nodes: TreeNode[]) {
+    function indexConnectionNodes(nodes: TreeNode[]): void {
       for (const node of nodes) {
         const connectionId = node.connectionId;
         if (node.type === "connection" && connectionId && !seenConnections.has(connectionId)) {
@@ -853,22 +948,48 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   });
 
   const searchableMetadataItems = computed<QuickOpenItem[]>(() => {
+    const live = allItems.value;
+    const persisted = persistedMetadataItems.value;
+    const result: QuickOpenItem[] = [];
     const seen = new Set<string>();
-    const scopedPersistedMetadataItems = persistedMetadataItems.value.filter((item) => !item.connectionId || quickOpenScopeIncludes(item.connectionId));
-    return [...allItems.value, ...scopedPersistedMetadataItems].filter((item) => {
+    const liveTypesByConnection = new Map<string, Set<string>>();
+    for (let index = 0; index < live.length; index++) {
+      const item = live[index]!;
       const key = quickOpenItemKey(item);
-      if (seen.has(key)) return false;
+      if (seen.has(key)) continue;
       seen.add(key);
-      return true;
-    });
+      result.push(item);
+      if (item.connectionId && isPersistedQuickOpenResultType(item.type)) {
+        let types = liveTypesByConnection.get(item.connectionId);
+        if (!types) {
+          types = new Set<string>();
+          liveTypesByConnection.set(item.connectionId, types);
+        }
+        types.add(item.type);
+      }
+    }
+    const scopeActive = isQuickOpenScopeActive();
+    for (let index = 0; index < persisted.length; index++) {
+      const item = persisted[index]!;
+      if (scopeActive && item.connectionId && !quickOpenScopeIncludes(item.connectionId)) continue;
+      // Persisted snapshots are already deduplicated on load. Skip key hashing
+      // unless a live tree node of the same (connectionId, type) can shadow it.
+      if (item.connectionId && liveTypesByConnection.get(item.connectionId)?.has(item.type)) {
+        const key = quickOpenItemKey(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      result.push(item);
+    }
+    return result;
   });
 
-  // Update the index from reactive snapshots while reusing unchanged entries.
-  // Query keystrokes only read this index; source updates rebuild changed keys.
+  // Update the local inverted index only when stable local sources change —
+  // never when ephemeral remote search results arrive or clear on keystrokes.
   let previousQuickSearchIndex: QuickSearchIndex<QuickOpenItem> | undefined;
-  const quickSearchIndex = computed(() => {
-    const results = [...searchableMetadataItems.value, ...sqlLibraryAllItems.value, ...sqlFileItems.value, ...remoteItems.value, ...(extraItems?.value ?? [])];
-    previousQuickSearchIndex = updateQuickSearchIndex(previousQuickSearchIndex, results);
+  const localQuickSearchIndex = computed(() => {
+    const results = [...searchableMetadataItems.value, ...sqlLibraryAllItems.value, ...sqlFileItems.value, ...(extraItems?.value ?? [])];
+    previousQuickSearchIndex = updateQuickSearchIndex(previousQuickSearchIndex, results, quickOpenItemKey);
     return previousQuickSearchIndex;
   });
 
@@ -1112,14 +1233,16 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   });
 
   function quickOpenItemKey(item: QuickOpenItem): string {
-    if (item.type === "sql_file" && item.filePath) return JSON.stringify(["file", item.filePath]);
+    if (item.type === "plugin_command" || item.type === "plugin_workbench") return `plugin\u001f${item.id}`;
+    if (item.type === "sql_file" && item.filePath) return `file\u001f${item.filePath}`;
+    if (item.type === "sql_library_file") return `library-file\u001f${item.sqlFileId ?? item.id}`;
     if (item.type === "column") {
-      return JSON.stringify(["column", item.connectionId, item.catalog ?? "", item.database ?? "", item.schema ?? "", item.tableName ?? "", item.columnName ?? item.label]);
+      return `column\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.tableName ?? ""}\u001f${item.columnName ?? item.label}`;
     }
     if (item.type === "table" || item.type === "view" || item.type === "materialized_view") {
-      return JSON.stringify(["relation", item.connectionId, item.catalog ?? "", item.database ?? "", item.schema ?? "", item.tableName ?? item.objectName ?? item.label]);
+      return `relation\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.tableName ?? item.objectName ?? item.label}`;
     }
-    return JSON.stringify(["item", item.id]);
+    return `item\u001f${item.type}\u001f${item.connectionId}\u001f${item.catalog ?? ""}\u001f${item.database ?? ""}\u001f${item.schema ?? ""}\u001f${item.objectName ?? item.label}\u001f${item.signature ?? ""}`;
   }
 
   function routineIdentity(node: { label: string; signature?: string }): string {
@@ -1141,7 +1264,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     const merged = new Map<string, QuickOpenItem>();
     for (const item of items) {
       const key = quickOpenItemKey(item);
-      if (!merged.has(key)) merged.set(key, item);
+      merged.set(key, item);
     }
     return [...merged.values()];
   }
@@ -1231,8 +1354,17 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
   }
 
-  async function persistLiveQuickOpenMetadata(items: readonly QuickOpenItem[]): Promise<void> {
-    if (persistedMetadataDisposed) return;
+  function persistedItemMatchesMetadataScope(item: PersistedQuickOpenItem, scope: MetadataIndexScope): boolean {
+    if (item.database !== scope.database || (item.catalog ?? "") !== (scope.catalog ?? "")) return false;
+    return scope.schema === undefined || (item.schema ?? "") === scope.schema;
+  }
+
+  async function persistLiveQuickOpenMetadata(
+    items: readonly QuickOpenItem[],
+    options: { replaceConnectionId?: string; replaceScopes?: readonly MetadataIndexScope[]; throwOnError?: boolean; status?: MetadataBuildStatus; previousStatus?: QuickOpenIndexStatus; isCancelled?: () => boolean; onPersistedStatus?: (status: QuickOpenIndexStatus) => void } = {},
+  ): Promise<void> {
+    if (persistedMetadataDisposed || options.isCancelled?.()) return;
+    const loadSchemaCache = optionalQuickOpenCacheApiMethod("loadSchemaCache");
     const saveSchemaCache = optionalQuickOpenCacheApiMethod("saveSchemaCache");
     if (!saveSchemaCache) return;
     const deleteSchemaCachePrefix = optionalQuickOpenCacheApiMethod("deleteSchemaCachePrefix");
@@ -1243,9 +1375,10 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       connectionItems.push(item);
       byConnection.set(item.connectionId, connectionItems);
     }
+    if (byConnection.size === 0 && options.replaceConnectionId) byConnection.set(options.replaceConnectionId, []);
     if (byConnection.size === 0) return;
     await loadPersistedQuickOpenMetadata();
-    if (persistedMetadataDisposed) return;
+    if (persistedMetadataDisposed || options.isCancelled?.()) return;
     await Promise.all(
       [...byConnection.entries()].map(async ([connectionId, liveItems]) => {
         const conn = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
@@ -1256,45 +1389,187 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
           const snapshot = persistedQuickOpenSnapshot(item);
           return snapshot ? [snapshot] : [];
         });
-        if (snapshots.length === 0) return;
-        const mergedByKey = new Map<string, PersistedQuickOpenItem>();
-        for (const item of persistedMetadataItems.value) {
-          if (item.connectionId !== connectionId) continue;
-          const snapshot = persistedQuickOpenSnapshot(item);
-          if (snapshot) mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
-        }
-        for (const snapshot of snapshots) mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
-        const merged = [...mergedByKey.values()];
-        const writeSignature = JSON.stringify({ connectionFingerprint, items: merged });
+        if (snapshots.length === 0 && options.replaceConnectionId !== connectionId && !options.replaceScopes?.some((scope) => scope.database === conn.database)) return;
         const cacheKey = quickOpenMetadataCacheKey(connectionId);
-        const previousWrite = persistedMetadataWriteSignatures.get(cacheKey);
-        if (previousWrite?.generation === cacheGeneration && previousWrite.signature === writeSignature) return;
+        const statusKey = quickOpenMetadataStatusKey(connectionId);
         const previous = persistedMetadataWriteQueues.get(cacheKey) ?? Promise.resolve();
         const pending = previous
           .catch(() => undefined)
           .then(async () => {
-            if (persistedMetadataDisposed || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+            if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
             const current = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
             if (!current || quickOpenMetadataConnectionFingerprint(current) !== connectionFingerprint) return;
-            await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, merged));
+            const lastWrite = persistedMetadataWriteSignatures.get(cacheKey);
+            const sameCache = lastWrite?.generation === cacheGeneration && lastWrite.connectionFingerprint === connectionFingerprint;
+            let status = options.status ?? (sameCache ? lastWrite.status : {});
+            if (!options.status && !sameCache && loadSchemaCache) {
+              // A passive update must preserve a previous explicit build, including after restart.
+              let storedStatus: unknown = null;
+              try {
+                storedStatus = await loadSchemaCache(statusKey);
+              } catch {
+                storedStatus = null;
+              }
+              if (storedStatus == null) storedStatus = await loadSchemaCache(cacheKey);
+              const parsedStatus = quickOpenIndexStatus(connectionId, storedStatus, Date.now(), connectionFingerprint);
+              if (parsedStatus.state === "ready" || parsedStatus.state === "partial") {
+                status = {
+                  state: parsedStatus.state,
+                  ...(parsedStatus.error ? { error: parsedStatus.error } : {}),
+                  ...(parsedStatus.truncated ? { truncated: true } : {}),
+                  ...(typeof parsedStatus.maxItems === "number" ? { maxItems: parsedStatus.maxItems } : {}),
+                };
+              }
+              if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+            }
+            const previousPersistedSnapshots: PersistedQuickOpenItem[] = [];
+            for (const item of persistedMetadataItems.value) {
+              if (item.connectionId !== connectionId) continue;
+              const snapshot = persistedQuickOpenSnapshot(item);
+              if (snapshot) previousPersistedSnapshots.push(snapshot);
+            }
+            const mergedByKey = new Map<string, PersistedQuickOpenItem>();
+            if (options.replaceConnectionId !== connectionId) {
+              const replaceScopes = options.replaceScopes ?? [];
+              for (const snapshot of previousPersistedSnapshots) {
+                if (replaceScopes.some((scope) => persistedItemMatchesMetadataScope(snapshot, scope))) continue;
+                mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
+              }
+            }
+            for (const snapshot of snapshots) mergedByKey.set(persistedQuickOpenItemKey(snapshot), snapshot);
+            const merged = [...mergedByKey.values()];
+            const writeSignature = computePersistedSnapshotHash(connectionFingerprint, merged, status);
+            if (persistedMetadataDisposed || options.isCancelled?.() || quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) return;
+            if (sameCache && lastWrite.signature === writeSignature) {
+              if (options.onPersistedStatus && status.state) {
+                const existing = metadataIndexStatuses.value[connectionId];
+                options.onPersistedStatus({
+                  connectionId,
+                  state: status.state,
+                  itemCount: merged.length,
+                  capturedAt: existing?.capturedAt ?? new Date().toISOString(),
+                  ...(status.error ? { error: status.error } : {}),
+                  ...(status.truncated ? { truncated: true } : {}),
+                  ...(typeof status.maxItems === "number" ? { maxItems: status.maxItems } : {}),
+                });
+              }
+              return;
+            }
+            const nowMs = Date.now();
+            let statusWrite: Promise<unknown> | null = null;
+            if (status.state) {
+              try {
+                statusWrite = Promise.resolve(saveSchemaCache(statusKey, encodeQuickOpenMetadataStatusCache(connectionId, connectionFingerprint, merged.length, nowMs, status))).catch(() => undefined);
+              } catch {
+                statusWrite = null;
+              }
+            }
+            try {
+              await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, merged, nowMs, status));
+              if (statusWrite) await statusWrite;
+            } catch (error) {
+              if (statusWrite) await statusWrite;
+              if (status.state && deleteSchemaCachePrefix) {
+                try {
+                  await deleteSchemaCachePrefix(statusKey);
+                } catch {
+                  // Best-effort rollback.
+                }
+              }
+              throw error;
+            }
+            const cleanupCacheKeys = async (): Promise<void> => {
+              if (!deleteSchemaCachePrefix) return;
+              try {
+                await deleteSchemaCachePrefix(cacheKey);
+              } catch {
+                // Best-effort cleanup.
+              }
+              try {
+                await deleteSchemaCachePrefix(statusKey);
+              } catch {
+                // Best-effort cleanup.
+              }
+            };
             if (quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) {
-              if (deleteSchemaCachePrefix) await deleteSchemaCachePrefix(cacheKey).catch(() => undefined);
+              await cleanupCacheKeys();
+              return;
+            }
+            if (options.isCancelled?.()) {
+              // Roll back the cancelled disk write so on-disk cache and status stay aligned with the restored UI status.
+              const prevStatus = options.previousStatus;
+              const prevBuildStatus: MetadataBuildStatus | null =
+                prevStatus && (prevStatus.state === "ready" || prevStatus.state === "partial")
+                  ? {
+                      state: prevStatus.state,
+                      ...(prevStatus.error ? { error: prevStatus.error } : {}),
+                      ...(prevStatus.truncated ? { truncated: true } : {}),
+                      ...(typeof prevStatus.maxItems === "number" ? { maxItems: prevStatus.maxItems } : {}),
+                    }
+                  : sameCache && lastWrite.status.state
+                    ? lastWrite.status
+                    : null;
+              if (prevBuildStatus) {
+                const parsedCapturedAt = prevStatus?.capturedAt ? Date.parse(prevStatus.capturedAt) : Number.NaN;
+                const prevNowMs = Number.isFinite(parsedCapturedAt) ? parsedCapturedAt : Date.now();
+                try {
+                  await saveSchemaCache(statusKey, encodeQuickOpenMetadataStatusCache(connectionId, connectionFingerprint, previousPersistedSnapshots.length, prevNowMs, prevBuildStatus));
+                } catch {
+                  // Best-effort rollback.
+                }
+                try {
+                  await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, previousPersistedSnapshots, prevNowMs, prevBuildStatus));
+                } catch {
+                  // Best-effort rollback.
+                }
+              } else if (previousPersistedSnapshots.length > 0) {
+                if (deleteSchemaCachePrefix) {
+                  try {
+                    await deleteSchemaCachePrefix(statusKey);
+                  } catch {
+                    // Best-effort rollback.
+                  }
+                }
+                try {
+                  await saveSchemaCache(cacheKey, encodeQuickOpenMetadataCache(connectionId, connectionFingerprint, previousPersistedSnapshots));
+                } catch {
+                  // Best-effort rollback.
+                }
+              } else {
+                await cleanupCacheKeys();
+              }
+              if (quickOpenMetadataCacheGeneration(connectionId) !== cacheGeneration) {
+                await cleanupCacheKeys();
+              }
               return;
             }
             if (persistedMetadataDisposed) return;
             const latest = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
             if (!latest || quickOpenMetadataConnectionFingerprint(latest) !== connectionFingerprint) return;
-            persistedMetadataWriteSignatures.set(cacheKey, { generation: cacheGeneration, signature: writeSignature });
-            const cachedItems = merged.flatMap((item) => {
-              const cached = cachedQuickOpenItem(item, latest);
-              return cached ? [cached] : [];
-            });
-            persistedMetadataItems.value = mergePersistedMetadataItems([...persistedMetadataItems.value.filter((item) => item.connectionId !== connectionId), ...cachedItems]);
+            persistedMetadataWriteSignatures.set(cacheKey, { generation: cacheGeneration, connectionFingerprint, signature: writeSignature, status });
+            const cachedItems: QuickOpenItem[] = [];
+            for (let index = 0; index < merged.length; index++) {
+              const cached = cachedQuickOpenItem(merged[index]!, latest);
+              if (cached) cachedItems.push(cached);
+            }
+            persistedMetadataItems.value = [...persistedMetadataItems.value.filter((item) => item.connectionId !== connectionId), ...cachedItems];
+            if (options.onPersistedStatus && status.state) {
+              options.onPersistedStatus({
+                connectionId,
+                state: status.state,
+                itemCount: merged.length,
+                capturedAt: new Date(nowMs).toISOString(),
+                ...(status.error ? { error: status.error } : {}),
+                ...(status.truncated ? { truncated: true } : {}),
+                ...(typeof status.maxItems === "number" ? { maxItems: status.maxItems } : {}),
+              });
+            }
           });
         persistedMetadataWriteQueues.set(cacheKey, pending);
         try {
           await pending;
-        } catch {
+        } catch (error) {
+          if (options.throwOnError) throw error;
           // Persistence is best-effort; live tree results remain available.
         } finally {
           if (persistedMetadataWriteQueues.get(cacheKey) === pending) persistedMetadataWriteQueues.delete(cacheKey);
@@ -1303,18 +1578,492 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     );
   }
 
+  async function refreshMetadataIndexStatuses(): Promise<void> {
+    const generation = ++metadataIndexStatusGeneration;
+    const loadSchemaCache = optionalQuickOpenCacheApiMethod("loadSchemaCache");
+    if (!loadSchemaCache) return;
+    const statuses: Record<string, QuickOpenIndexStatus> = {};
+    await Promise.all(
+      connectionStore.connections.map(async (connection) => {
+        if (metadataIndexBuildingConnections.has(connection.id) && metadataIndexStatuses.value[connection.id]?.state === "building") {
+          statuses[connection.id] = metadataIndexStatuses.value[connection.id]!;
+          return;
+        }
+        try {
+          const expectedFingerprint = quickOpenMetadataConnectionFingerprint(connection);
+          let lightStatus: unknown = null;
+          try {
+            lightStatus = await loadSchemaCache(quickOpenMetadataStatusKey(connection.id));
+          } catch {
+            lightStatus = null;
+          }
+          const payload = lightStatus ?? (await loadSchemaCache(quickOpenMetadataCacheKey(connection.id)));
+          statuses[connection.id] = quickOpenIndexStatus(connection.id, payload, Date.now(), expectedFingerprint);
+        } catch (error) {
+          statuses[connection.id] = { connectionId: connection.id, state: "failed", itemCount: 0, error: String(error) };
+        }
+      }),
+    );
+    if (generation === metadataIndexStatusGeneration) metadataIndexStatuses.value = statuses;
+  }
+
+  class MetadataIndexBuildCancelled extends Error {
+    constructor() {
+      super("Metadata index build cancelled");
+      this.name = "MetadataIndexBuildCancelled";
+    }
+  }
+
+  interface MetadataIndexScope {
+    database: string;
+    catalog?: string;
+    schema?: string;
+  }
+
+  interface MetadataIndexBuildResult {
+    items: QuickOpenItem[];
+    failedScopes: MetadataIndexScope[];
+    incompleteScopes: MetadataIndexScope[];
+    coveredScopes: MetadataIndexScope[];
+    incomplete: boolean;
+    truncated: boolean;
+    maxItems: number;
+  }
+
+  const metadataIndexScopeLabel = (scope: MetadataIndexScope): string => [scope.catalog, scope.database, scope.schema].filter(Boolean).join(" / ");
+
+  async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = [];
+    let nextIndex = 0;
+    const run = async (): Promise<void> => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        results[index] = await worker(items[index]!);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, () => run()));
+    return results;
+  }
+
+  async function loadMetadataIndexTables(connection: ConnectionConfig, scope: MetadataIndexScope, assertCurrent: () => void): Promise<{ tables: SqlCompletionTable[]; complete: boolean }> {
+    const { database, catalog, schema } = scope;
+    const querySchema = catalog ? databaseObjectTreeQuerySchema(effectiveDatabaseTypeForConnection(connection), database, schema) : connectionObjectTreeQuerySchema(connection, database, schema);
+    const tables: SqlCompletionTable[] = [];
+    const seen = new Set<string>();
+    for (let offset = 0; ;) {
+      assertCurrent();
+      const page = await api.listTables(connection.id, database, querySchema, undefined, METADATA_INDEX_TABLE_PAGE_SIZE, offset, undefined, catalog);
+      assertCurrent();
+      for (const table of page) {
+        const tableSchema = table.schema ?? schema;
+        const identity = JSON.stringify([tableSchema, table.name]);
+        // A repeated row can indicate an unstable listing or a driver ignoring the offset.
+        if (seen.has(identity)) return { tables, complete: false };
+        seen.add(identity);
+        tables.push({ name: table.name, schema: tableSchema, catalog, type: sqlObjectNavigationTypeFromTableType(table.table_type), comment: table.comment });
+      }
+      if (page.length < METADATA_INDEX_TABLE_PAGE_SIZE) return { tables, complete: true };
+      offset += page.length;
+    }
+  }
+
+  async function loadAllMetadataIndexObjects(connection: ConnectionConfig, assertCurrent: () => void, buildOptions: { maxItems: number; includeColumns: boolean; onProgress?: (progress: QuickOpenIndexProgress) => void }): Promise<MetadataIndexBuildResult> {
+    const items = new Map<string, QuickOpenItem>();
+    const scopes = new Map<string, { database: string; catalog?: string }>();
+    const { maxItems, includeColumns, onProgress } = buildOptions;
+    let incomplete = false;
+    let truncated = false;
+    let scannedTables = 0;
+    let totalTables = 0;
+    let lastProgressAt = 0;
+    const emitProgress = (currentScope?: string, force = false): void => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastProgressAt < 120) return;
+      lastProgressAt = now;
+      onProgress({ scannedTables, totalTables, collectedItems: items.size, ...(currentScope ? { currentScope } : {}) });
+    };
+    const addScope = (database: string, catalog?: string): void => {
+      if (!database) return;
+      scopes.set(JSON.stringify([catalog ?? "", database]), { database, catalog });
+    };
+
+    const treeScopes = new Map<string, { database: string; catalog?: string }>();
+    collectConnectionDatabases(connectionStore.treeNodes, connection.id, treeScopes);
+    for (const scope of treeScopes.values()) addScope(scope.database, scope.catalog);
+    if (connectionIsDorisFamilyCatalogCapable(connection) && typeof api.listDorisCatalogs === "function" && typeof api.listDorisCatalogDatabases === "function") {
+      try {
+        const catalogs = await api.listDorisCatalogs(connection.id);
+        for (const catalog of catalogs) {
+          const databases = await api.listDorisCatalogDatabases(connection.id, catalog.name);
+          for (const database of databases) addScope(database.name, catalog.name);
+        }
+      } catch {
+        // Keep tree/configured database scopes when catalog discovery is unavailable,
+        // but preserve the old cache for scopes that could not be confirmed.
+        incomplete = true;
+      }
+    }
+    if (typeof connectionStore.listCompletionDatabases === "function") {
+      try {
+        for (const database of await connectionStore.listCompletionDatabases(connection.id)) addScope(database);
+      } catch {
+        // Keep configured/tree-discovered scopes when database discovery is unavailable,
+        // but do not treat the resulting snapshot as complete.
+        incomplete = true;
+      }
+    }
+    if (connection.database?.trim()) addScope(connection.database.trim());
+    for (const database of connection.visible_databases ?? []) if (database.trim()) addScope(database.trim());
+    for (const database of connection.attached_databases ?? []) if (database.name.trim()) addScope(database.name.trim());
+    if (scopes.size === 0) {
+      const fallback = resolveDefaultDatabase(connection, []);
+      if (fallback) addScope(fallback);
+    }
+
+    const addItem = (item: QuickOpenItem): boolean => {
+      const key = quickOpenItemKey(item);
+      if (items.has(key)) {
+        items.set(key, item);
+        return true;
+      }
+      if (items.size >= maxItems) {
+        truncated = true;
+        return false;
+      }
+      items.set(key, item);
+      return true;
+    };
+    const createDatabaseItem = (database: string, catalog?: string): QuickOpenItem => ({
+      id: JSON.stringify(["database", connection.id, catalog ?? "", database]),
+      type: "database",
+      label: database,
+      description: [connection.name, catalog].filter(Boolean).join(" / "),
+      connectionId: connection.id,
+      database,
+      ...(catalog ? { catalog } : {}),
+      connectionName: connection.name,
+      schemaNamespace: databaseIsSearchSchema(connection) ? database : undefined,
+      searchText: [connection.name, catalog, database].filter(Boolean).join(" "),
+      source: "remote",
+    });
+    const createSchemaItem = (database: string, schema: string, catalog?: string): QuickOpenItem => ({
+      id: JSON.stringify(["schema", connection.id, catalog ?? "", database, schema]),
+      type: "schema",
+      label: schema,
+      description: [connection.name, catalog, database].filter(Boolean).join(" / "),
+      connectionId: connection.id,
+      database,
+      schema,
+      ...(catalog ? { catalog } : {}),
+      connectionName: connection.name,
+      searchText: [connection.name, catalog, database, schema].filter(Boolean).join(" "),
+      source: "remote",
+    });
+    const createColumnItem = (table: SqlCompletionTable, column: SqlCompletionColumn, database: string, catalog?: string): QuickOpenItem => {
+      const schema = connectionObjectTreeNodeSchema(connection, database, column.schema ?? table.schema);
+      const tableType = table.type === "view" ? "VIEW" : table.type === "materialized_view" ? "MATERIALIZED_VIEW" : "TABLE";
+      return {
+        id: JSON.stringify(["column", connection.id, catalog ?? "", database, schema ?? "", table.name, column.name]),
+        type: "column",
+        label: column.name,
+        description: [connection.name, catalog, database, schema, table.name, column.dataType].filter(Boolean).join(" / "),
+        connectionId: connection.id,
+        database,
+        schema,
+        ...(catalog ? { catalog } : {}),
+        tableName: table.name,
+        columnName: column.name,
+        columnComment: column.comment ?? undefined,
+        tableComment: table.comment ?? undefined,
+        tableType,
+        connectionName: connection.name,
+        searchText: [connection.name, catalog, database, schema, table.name, column.name, column.comment].filter(Boolean).join(" "),
+        source: "remote",
+      };
+    };
+    const createRoutineItem = (object: SqlCompletionObject, database: string, schema?: string, catalog?: string): QuickOpenItem | null => {
+      if (!["procedure", "function", "sequence", "package"].includes(object.type)) return null;
+      const type = object.type as "procedure" | "function" | "sequence" | "package";
+      return {
+        id: JSON.stringify([type, connection.id, catalog ?? "", database, schema ?? "", object.name, object.signature ?? null]),
+        type,
+        label: object.name,
+        description: [connection.name, database, schema].filter(Boolean).join(" / "),
+        connectionId: connection.id,
+        database,
+        ...(catalog ? { catalog } : {}),
+        ...(schema ? { schema } : {}),
+        objectName: object.name,
+        signature: object.signature,
+        connectionName: connection.name,
+        searchText: [connection.name, catalog, database, schema, object.name, object.signature, object.comment].filter(Boolean).join(" "),
+        source: "remote",
+      };
+    };
+
+    const failedScopes: MetadataIndexScope[] = [];
+    const incompleteScopes: MetadataIndexScope[] = [];
+    const coveredScopes: MetadataIndexScope[] = [];
+    interface DiscoveredTableScope {
+      tableScope: MetadataIndexScope;
+      scopeLabel: string;
+      tables: SqlCompletionTable[];
+      scopeComplete: boolean;
+    }
+    const discoveredScopes: DiscoveredTableScope[] = [];
+
+    // Phase 1: discover databases, schemas, tables/views, and routines across all
+    // scopes first so every object stays searchable even if column count hits maxItems.
+    for (const { database, catalog } of scopes.values()) {
+      assertCurrent();
+      addItem(createDatabaseItem(database, catalog));
+      let schemas: string[] = [];
+      try {
+        if (!catalog && !databaseIsSearchSchema(connection) && typeof connectionStore.listCompletionSchemas === "function") {
+          schemas = await connectionStore.listCompletionSchemas(connection.id, database);
+        }
+      } catch {
+        failedScopes.push({ database, catalog });
+        continue;
+      }
+      for (const schema of schemas) addItem(createSchemaItem(database, schema, catalog));
+      const tableScopes: MetadataIndexScope[] = schemas.length > 0 ? schemas.map((schema) => ({ database, schema, catalog })) : [{ database, schema: undefined, catalog }];
+
+      await mapWithConcurrency(tableScopes, METADATA_INDEX_SCOPE_CONCURRENCY, async (tableScope) => {
+        try {
+          assertCurrent();
+          const scopeLabel = metadataIndexScopeLabel(tableScope);
+          const { tables, complete } = await loadMetadataIndexTables(connection, tableScope, assertCurrent);
+          let scopeComplete = complete;
+          totalTables += tables.length;
+
+          for (const table of tables) {
+            addItem(remoteTableItem(table, connection, database, catalog));
+          }
+
+          if (!catalog) {
+            try {
+              assertCurrent();
+              // The completion endpoint caps results at 1,000 and does not expose a next page.
+              const objects = await connectionStore.listCompletionObjects(connection.id, database, "", METADATA_INDEX_ROUTINE_LIMIT, tableScope.schema, undefined, tableScope.schema === undefined, undefined, ["routine"], false, { requireComplete: true });
+              if (objects.length >= METADATA_INDEX_ROUTINE_LIMIT) scopeComplete = false;
+              for (const object of objects) {
+                const item = createRoutineItem(object, database, object.schema ?? tableScope.schema, catalog);
+                if (item) addItem(item);
+              }
+            } catch (error) {
+              if (error instanceof MetadataIndexBuildCancelled) throw error;
+              scopeComplete = false;
+            }
+          }
+          emitProgress(scopeLabel, true);
+          discoveredScopes.push({ tableScope, scopeLabel, tables, scopeComplete });
+        } catch (error) {
+          if (error instanceof MetadataIndexBuildCancelled) throw error;
+          failedScopes.push({ database, catalog, schema: tableScope.schema });
+        }
+      });
+    }
+
+    // Phase 2: collect columns within the remaining per-connection item cap.
+    await mapWithConcurrency(discoveredScopes, METADATA_INDEX_SCOPE_CONCURRENCY, async (entry) => {
+      const { tableScope, scopeLabel, tables } = entry;
+      let { scopeComplete } = entry;
+      if (includeColumns && !truncated) {
+        await mapWithConcurrency(tables, 4, async (table) => {
+          assertCurrent();
+          if (truncated || items.size >= maxItems) {
+            truncated = true;
+            return;
+          }
+          try {
+            const columns = await connectionStore.listCompletionColumns(connection.id, tableScope.database, table.name, table.schema, undefined, tableScope.catalog, { activateConnection: false, requireComplete: true });
+            assertCurrent();
+            for (const column of columns) {
+              if (!addItem(createColumnItem(table, column, tableScope.database, tableScope.catalog))) break;
+            }
+          } catch (error) {
+            if (error instanceof MetadataIndexBuildCancelled) throw error;
+            scopeComplete = false;
+          } finally {
+            scannedTables += 1;
+            emitProgress(scopeLabel);
+          }
+        });
+      } else {
+        scannedTables += tables.length;
+        emitProgress(scopeLabel);
+      }
+      assertCurrent();
+      (scopeComplete ? coveredScopes : incompleteScopes).push(tableScope);
+    });
+    emitProgress(undefined, true);
+    return { items: [...items.values()], failedScopes, incompleteScopes, coveredScopes, incomplete, truncated, maxItems };
+  }
+
+  async function rebuildMetadataIndex(connectionId: string): Promise<boolean> {
+    const existing = metadataIndexBuilds.get(connectionId);
+    if (existing) return existing;
+    metadataIndexClearedConnections.delete(connectionId);
+    const buildGeneration = (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1;
+    metadataIndexBuildGenerations.set(connectionId, buildGeneration);
+    const isCancelled = (): boolean => metadataIndexBuildGenerations.get(connectionId) !== buildGeneration;
+    const assertCurrent = (): void => {
+      if (isCancelled()) throw new MetadataIndexBuildCancelled();
+    };
+    metadataIndexStatusGeneration += 1;
+    metadataIndexBuildingConnections.add(connectionId);
+    const build = (async () => {
+      const connection = typeof connectionStore.getConfig === "function" ? connectionStore.getConfig(connectionId) : connectionStore.connections.find((candidate) => candidate.id === connectionId);
+      const previousStatus = metadataIndexStatuses.value[connectionId];
+      metadataIndexPreviousStatuses.set(connectionId, previousStatus);
+      try {
+        if (!connection) throw new Error(`Connection not found: ${connectionId}`);
+        if (!isQuickOpenMetadataIndexSupported(connection.db_type)) throw new Error(`Metadata indexes are not supported for ${connection.db_type}`);
+        const maxItems = getGlobalSearchIndexMaxItems();
+        const includeColumns = getGlobalSearchIndexColumns();
+        metadataIndexStatuses.value = {
+          ...metadataIndexStatuses.value,
+          [connectionId]: { connectionId, state: "building", itemCount: previousStatus?.itemCount ?? 0, capturedAt: previousStatus?.capturedAt, progress: { scannedTables: 0, totalTables: 0, collectedItems: 0 } },
+        };
+        if (typeof connectionStore.invalidateCompletionCache === "function") connectionStore.invalidateCompletionCache(connectionId);
+        await connectionStore.ensureConnected(connectionId, { activate: false, passive: true });
+        assertCurrent();
+        const buildResult = await loadAllMetadataIndexObjects(connection, assertCurrent, {
+          maxItems,
+          includeColumns,
+          onProgress: (progress) => {
+            if (metadataIndexBuildGenerations.get(connectionId) !== buildGeneration) return;
+            metadataIndexStatuses.value = {
+              ...metadataIndexStatuses.value,
+              [connectionId]: {
+                connectionId,
+                state: "building",
+                itemCount: progress.collectedItems,
+                capturedAt: previousStatus?.capturedAt,
+                progress,
+              },
+            };
+          },
+        });
+        assertCurrent();
+        if (buildResult.failedScopes.length > 0 && buildResult.coveredScopes.length === 0 && buildResult.incompleteScopes.length === 0 && !buildResult.incomplete) throw new Error(`Metadata index collection failed for ${buildResult.failedScopes.length} scope(s)`);
+        const preserveExistingScopes = buildResult.failedScopes.length > 0 || buildResult.incompleteScopes.length > 0 || buildResult.incomplete;
+        const partial = preserveExistingScopes || buildResult.truncated;
+        const failedScopeText = buildResult.failedScopes.map(metadataIndexScopeLabel).join(", ");
+        const incompleteScopeText = buildResult.incompleteScopes.map(metadataIndexScopeLabel).join(", ");
+        const truncatedText = buildResult.truncated ? i18n.global.t("quickOpen.indexLimitReached", { limit: buildResult.maxItems.toLocaleString() }) : "";
+        const statusError = [truncatedText, buildResult.incomplete ? "Database discovery was incomplete" : "", failedScopeText ? `Failed scopes: ${failedScopeText}` : "", incompleteScopeText ? `Incomplete scopes: ${incompleteScopeText}` : ""].filter(Boolean).join("; ");
+        let persistedStatus: QuickOpenIndexStatus | undefined;
+        await persistLiveQuickOpenMetadata(buildResult.items, {
+          ...(preserveExistingScopes ? { replaceScopes: buildResult.coveredScopes } : { replaceConnectionId: connectionId }),
+          throwOnError: true,
+          previousStatus,
+          isCancelled,
+          status: partial ? { state: "partial", ...(statusError ? { error: statusError } : {}), ...(buildResult.truncated ? { truncated: true, maxItems: buildResult.maxItems } : {}) } : { state: "ready" },
+          onPersistedStatus: (status) => {
+            persistedStatus = status;
+          },
+        });
+        assertCurrent();
+        metadataIndexStatuses.value = {
+          ...metadataIndexStatuses.value,
+          [connectionId]: partial
+            ? {
+                connectionId,
+                state: "partial",
+                itemCount: persistedStatus?.itemCount ?? buildResult.items.length,
+                capturedAt: persistedStatus?.capturedAt ?? new Date().toISOString(),
+                error: statusError,
+                ...(buildResult.truncated ? { truncated: true, maxItems: buildResult.maxItems } : {}),
+              }
+            : (persistedStatus ?? { connectionId, state: "ready", itemCount: buildResult.items.length, capturedAt: new Date().toISOString() }),
+        };
+        return true;
+      } catch (error) {
+        if (error instanceof MetadataIndexBuildCancelled || metadataIndexBuildGenerations.get(connectionId) !== buildGeneration) {
+          if (!metadataIndexBuildingConnections.has(connectionId) && metadataIndexStatuses.value[connectionId]?.state === "building") {
+            metadataIndexStatuses.value = {
+              ...metadataIndexStatuses.value,
+              [connectionId]: previousStatus ?? { connectionId, state: "not-built", itemCount: 0 },
+            };
+          }
+          return false;
+        }
+        // A failed build did not replace the cache. Subsequent live metadata
+        // loads continue refreshing the previous snapshot normally.
+        metadataIndexStatuses.value = {
+          ...metadataIndexStatuses.value,
+          [connectionId]: { connectionId, state: "failed", itemCount: previousStatus?.itemCount ?? 0, capturedAt: previousStatus?.capturedAt, error: error instanceof Error ? error.message : String(error) },
+        };
+        throw error;
+      } finally {
+        if (metadataIndexBuildGenerations.get(connectionId) === buildGeneration) {
+          metadataIndexBuildingConnections.delete(connectionId);
+          metadataIndexPreviousStatuses.delete(connectionId);
+        }
+      }
+    })();
+    metadataIndexBuilds.set(connectionId, build);
+    try {
+      return await build;
+    } finally {
+      if (metadataIndexBuilds.get(connectionId) === build) metadataIndexBuilds.delete(connectionId);
+    }
+  }
+
+  async function rebuildAllMetadataIndexes(): Promise<boolean> {
+    const indexable = connectionStore.connections.filter((connection) => isQuickOpenMetadataIndexSupported(connection.db_type));
+    const generation = metadataIndexBatchGeneration;
+    let failures = 0;
+    const results = await mapWithConcurrency(indexable, METADATA_INDEX_CONNECTION_CONCURRENCY, async (connection) => {
+      if (generation !== metadataIndexBatchGeneration) return false;
+      try {
+        return await rebuildMetadataIndex(connection.id);
+      } catch {
+        failures += 1;
+        return false;
+      }
+    });
+    if (generation !== metadataIndexBatchGeneration) return false;
+    if (failures > 0) throw new Error(`${failures} search index build(s) failed`);
+    return results.some(Boolean);
+  }
+
+  async function clearMetadataIndex(connectionId: string): Promise<void> {
+    const deleteSchemaCachePrefix = optionalQuickOpenCacheApiMethod("deleteSchemaCachePrefix");
+    if (!deleteSchemaCachePrefix) return;
+    metadataIndexStatusGeneration += 1;
+    metadataIndexBuildGenerations.set(connectionId, (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1);
+    metadataIndexBuilds.delete(connectionId);
+    metadataIndexBuildingConnections.delete(connectionId);
+    metadataIndexPreviousStatuses.delete(connectionId);
+    metadataIndexClearedConnections.add(connectionId);
+    invalidateQuickOpenMetadataCache(connectionId);
+    await deleteSchemaCachePrefix(quickOpenMetadataCacheKey(connectionId));
+    persistedMetadataItems.value = persistedMetadataItems.value.filter((item) => item.connectionId !== connectionId);
+    persistedMetadataWriteSignatures.delete(quickOpenMetadataCacheKey(connectionId));
+    metadataIndexStatuses.value = { ...metadataIndexStatuses.value, [connectionId]: { connectionId, state: "not-built", itemCount: 0 } };
+  }
+
   function watchPersistedQuickOpenMetadata(): void {
     watch(
       liveMetadataItemsForPersistence,
       (items) => {
-        void persistLiveQuickOpenMetadata(items);
+        const writableItems = items.filter((item) => item.connectionId && !metadataIndexBuildingConnections.has(item.connectionId) && !metadataIndexClearedConnections.has(item.connectionId));
+        void persistLiveQuickOpenMetadata(writableItems);
       },
       { flush: "post", immediate: true },
     );
     watch(
       () => options.enabled?.value ?? true,
-      (enabled) => {
-        if (enabled) void loadPersistedQuickOpenMetadata();
+      (enabled, prevEnabled) => {
+        if (enabled) {
+          void loadPersistedQuickOpenMetadata();
+          if (prevEnabled === false) refreshDisplayedResults();
+        }
       },
       { immediate: true },
     );
@@ -1334,6 +2083,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   }
 
   watchPersistedQuickOpenMetadata();
+  if (options.enabled?.value !== false) void refreshMetadataIndexStatuses();
 
   function remoteTableItem(table: SqlCompletionTable, conn: ConnectionConfig, database: string, contextCatalog?: string): QuickOpenItem {
     const catalog = table.catalog ?? contextCatalog;
@@ -1353,6 +2103,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       schema,
       schemaNamespace: databaseIsSearchSchema(conn) ? database : undefined,
       ...(type === "table" ? { tableName: table.name } : { objectName: table.name }),
+      tableComment: table.comment ?? undefined,
       tableType: type === "view" ? "VIEW" : type === "materialized_view" ? "MATERIALIZED_VIEW" : "TABLE",
       connectionName: conn.name,
       searchText: `${conn.name} ${catalog || ""} ${database} ${table.schema || ""} ${table.name}`,
@@ -1677,14 +2428,37 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
    * Both the query watcher and the scope watcher funnel through here: bumping the
    * generation keeps stale responses from landing, and the debounce coalesces bursts.
    */
+  function cancelMetadataIndexBuilds(): void {
+    metadataIndexBatchGeneration += 1;
+    let nextStatuses: Record<string, QuickOpenIndexStatus> | null = null;
+    for (const connectionId of metadataIndexBuilds.keys()) {
+      metadataIndexBuildGenerations.set(connectionId, (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1);
+      metadataIndexBuilds.delete(connectionId);
+      metadataIndexBuildingConnections.delete(connectionId);
+      if (metadataIndexStatuses.value[connectionId]?.state === "building") {
+        nextStatuses ??= { ...metadataIndexStatuses.value };
+        nextStatuses[connectionId] = metadataIndexPreviousStatuses.get(connectionId) ?? { connectionId, state: "not-built", itemCount: 0 };
+      }
+      metadataIndexPreviousStatuses.delete(connectionId);
+    }
+    if (nextStatuses) metadataIndexStatuses.value = nextStatuses;
+  }
+
   function cancelSearch(): void {
     remoteSearchGeneration += 1;
     contentSearchGeneration += 1;
+    cancelMetadataIndexBuilds();
     cancelActiveContentSearch();
+    if (searchQuery.value !== "") searchQuery.value = "";
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     if (contentSearchTimer) clearTimeout(contentSearchTimer);
+    if (resultsDisplayTimer) clearTimeout(resultsDisplayTimer);
     remoteSearchTimer = undefined;
     contentSearchTimer = undefined;
+    resultsDisplayTimer = undefined;
+    displayedSearchQuery.value = "";
+    displayedMatchingItems.value = [];
+    resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
     for (const executionId of activeRemoteExecutionIds) {
       if (typeof api.cancelQuery === "function") void api.cancelQuery(executionId).catch(() => undefined);
     }
@@ -1693,6 +2467,27 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     activeRemoteExecutionIds.clear();
     remoteItems.value = [];
     clearContentResults();
+  }
+
+  function refreshDisplayedResults(): void {
+    if (resultsDisplayTimer) clearTimeout(resultsDisplayTimer);
+    resultsDisplayTimer = undefined;
+    displayedSearchQuery.value = searchQuery.value;
+    displayedMatchingItems.value = matchingItems.value;
+  }
+
+  function scheduleResultDisplay(): void {
+    if (resultsDisplayTimer) clearTimeout(resultsDisplayTimer);
+    resultsDisplayTimer = undefined;
+    if (options.enabled?.value === false) return;
+    const resultCount = searchableMetadataItems.value.length + sqlLibraryAllItems.value.length + sqlFileItems.value.length + remoteItems.value.length + (extraItems?.value.length ?? 0);
+    if (resultCount < QUICK_OPEN_RESULTS_DEBOUNCE_THRESHOLD || !searchQuery.value.trim()) {
+      refreshDisplayedResults();
+      return;
+    }
+    resultsDisplayTimer = setTimeout(() => {
+      refreshDisplayedResults();
+    }, QUICK_OPEN_RESULTS_DEBOUNCE_MS);
   }
 
   function scheduleRemoteSearch(rawQuery: string): void {
@@ -1726,6 +2521,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   watch(
     searchQuery,
     (query) => {
+      resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
       const normalizedQuery = query.trim();
 
       // Ensure external SQL files are loaded when the user starts searching
@@ -1736,124 +2532,318 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         void loadPluginWorkbenches();
       }
 
+      scheduleResultDisplay();
       scheduleRemoteSearch(query);
     },
     { flush: "sync" },
   );
 
+  watch(globalSearchSettingsVersion, () => {
+    enabledSearchItemTypes.value = getGlobalSearchItemTypes();
+    scheduleResultDisplay();
+  });
+
   // Changing the connection scope re-runs the current query immediately, without retyping.
   watch(quickOpenScopeIds, () => {
+    resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
     scheduleRemoteSearch(searchQuery.value);
   });
 
+  if (options.category) {
+    watch(options.category, () => {
+      resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
+    });
+  }
+
+  function loadMoreResults(): void {
+    resultPageLimit.value += QUICK_OPEN_MAX_RESULTS;
+  }
+
+  const typeOrder: Record<QuickSearchResultType, number> = {
+    connection: 0,
+    plugin_workbench: 1,
+    database: 2,
+    schema: 3,
+    table: 4,
+    column: 5,
+    view: 6,
+    materialized_view: 7,
+    procedure: 8,
+    function: 9,
+    sequence: 10,
+    package: 11,
+    "package-body": 12,
+    sql_library_file: 13,
+    sql_file: 14,
+    content_match: 15,
+    plugin_command: 16,
+  };
+
+  const resultCategoryOrder = (item: QuickOpenItem): number => {
+    if (item.type === "sql_file" || item.type === "sql_library_file" || item.type === "content_match") return 1;
+    if (item.type === "plugin_command" || item.type === "plugin_workbench") return 2;
+    return 0;
+  };
+
+  function compareMatchedItems(a: MatchedItem, b: MatchedItem): number {
+    const categoryDifference = resultCategoryOrder(a) - resultCategoryOrder(b);
+    if (categoryDifference !== 0) return categoryDifference;
+    if (a.matchScore !== b.matchScore) return a.matchScore - b.matchScore;
+    const typeDifference = typeOrder[a.type] - typeOrder[b.type];
+    if (typeDifference !== 0) return typeDifference;
+    const lengthDifference = a.label.length - b.label.length;
+    if (lengthDifference !== 0) return lengthDifference;
+    return a.label.localeCompare(b.label);
+  }
+
+  function compareMatchedItemsFast(a: MatchedItem, b: MatchedItem): number {
+    const categoryDifference = resultCategoryOrder(a) - resultCategoryOrder(b);
+    if (categoryDifference !== 0) return categoryDifference;
+    if (a.matchScore !== b.matchScore) return a.matchScore - b.matchScore;
+    const typeDifference = typeOrder[a.type] - typeOrder[b.type];
+    if (typeDifference !== 0) return typeDifference;
+    const lengthDifference = a.label.length - b.label.length;
+    if (lengthDifference !== 0) return lengthDifference;
+    return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+  }
+
+  /** Maintain a fixed-size binary max-heap (bucket[0] = worst item) for O(log K) top-K retention. */
+  function addTopMatchedItem(bucket: MatchedItem[], item: MatchedItem, limit: number): void {
+    if (bucket.length < limit) {
+      bucket.push(item);
+      let index = bucket.length - 1;
+      while (index > 0) {
+        const parent = (index - 1) >> 1;
+        if (compareMatchedItemsFast(bucket[parent]!, bucket[index]!) >= 0) break;
+        const temp = bucket[parent]!;
+        bucket[parent] = bucket[index]!;
+        bucket[index] = temp;
+        index = parent;
+      }
+      return;
+    }
+    if (compareMatchedItemsFast(item, bucket[0]!) >= 0) return;
+    bucket[0] = item;
+    let index = 0;
+    const size = bucket.length;
+    while (true) {
+      const left = (index << 1) + 1;
+      const right = left + 1;
+      let largest = index;
+      if (left < size && compareMatchedItemsFast(bucket[left]!, bucket[largest]!) > 0) largest = left;
+      if (right < size && compareMatchedItemsFast(bucket[right]!, bucket[largest]!) > 0) largest = right;
+      if (largest === index) break;
+      const temp = bucket[index]!;
+      bucket[index] = bucket[largest]!;
+      bucket[largest] = temp;
+      index = largest;
+    }
+  }
+
+  function toEmptyMatchedItem(item: QuickOpenItem): MatchedItem {
+    return {
+      ...item,
+      matchScore: Infinity,
+      matchIndices: EMPTY_MATCH_INDICES,
+    };
+  }
+
   const matchingItems = computed((): MatchedItem[] => {
+    const enabledItemTypes = enabledSearchItemTypes.value;
     if (!searchQuery.value.trim()) {
-      // Show live tree items, last-known offline metadata, and a limited set of recent files.
-      return [...searchableMetadataItems.value, ...sqlLibraryRecentItems.value, ...sqlFileRecentItems.value, ...(extraItems?.value ?? [])].map((item) => ({
-        ...item,
-        matchScore: Infinity,
-        matchIndices: [],
-      }));
+      // Keep empty-query snapshots lightweight: avoid cloning tens of thousands of
+      // indexed objects up front; paginated slices attach MatchedItem fields on demand.
+      const result: QuickOpenItem[] = [];
+      const appendEnabled = (source: readonly QuickOpenItem[]) => {
+        for (let index = 0; index < source.length; index++) {
+          const item = source[index]!;
+          if (enabledItemTypes[globalSearchItemType(item)]) result.push(item);
+        }
+      };
+      appendEnabled(searchableMetadataItems.value);
+      appendEnabled(sqlLibraryRecentItems.value);
+      appendEnabled(sqlFileRecentItems.value);
+      if (extraItems?.value) appendEnabled(extraItems.value);
+      return result as MatchedItem[];
     }
 
-    const matched: MatchedItem[] = [];
     const parsedQuery = parseQuickSearchQuery(searchQuery.value);
     const queryText = parsedQuery.text;
-
+    const normalizedQuery = queryText.trim().toLowerCase();
+    const localCandidates = quickSearchCandidateEntries(localQuickSearchIndex.value, parsedQuery);
+    const buckets = new Map<string, MatchedItem[]>();
+    const remoteBuckets = new Map<string, MatchedItem[]>();
     const seen = new Set<string>();
-    // When searching, include ALL SQL library files and external SQL files.
-    // Explicit filters are evaluated before ranking, so a structured query cannot
-    // accidentally match a similarly named object from another database.
-    for (const entry of quickSearchIndex.value.entries) {
-      const item = entry.result;
-      const key = quickOpenItemKey(item);
-      if (seen.has(key)) continue;
-      if (!matchesQuickSearchQuery(item, parsedQuery)) continue;
+    const matchMode = options.matchMode?.value ?? "enhanced";
 
-      const labelMatch = matchQuickOpenText(queryText, item.label);
-      const fields = entry.fields;
-      const metadataMatches = [fields.comment, fields.context, fields.path, item.searchText]
-        .filter(Boolean)
-        .map((value) => matchQuickSearchField(queryText, value))
-        .filter((value): value is NonNullable<typeof value> => value !== null);
-      const metadataMatch = metadataMatches.sort((left, right) => left.score - right.score)[0] || null;
-      const result = labelMatch ?? metadataMatch;
-      if (result) {
-        seen.add(key);
-        matched.push({
-          ...item,
-          matchScore: result.score + (labelMatch ? 0 : 1000),
-          matchIndices: labelMatch?.indices ?? [],
-        });
+    const evaluateEntry = (entry: QuickSearchIndexEntry<QuickOpenItem>) => {
+      const item = entry.result;
+      if (!enabledItemTypes[globalSearchItemType(item)]) return;
+      const key = entry.dedupeKey ?? quickOpenItemKey(item);
+      if (seen.has(key) || !matchesIndexedQuickSearchQuery(entry, parsedQuery)) return;
+
+      const labelMatch = matchQuickOpenTextNormalized(normalizedQuery, entry.normalized.name, item.label, matchMode, entry.normalized.pinyinName);
+      let metadataMatch: { score: number } | null = null;
+      if (!labelMatch) {
+        const { comment, context, path, searchText } = entry.normalized;
+        if (comment) {
+          const m = matchQuickSearchFieldNormalized(normalizedQuery, comment);
+          if (m) metadataMatch = m;
+        }
+        if (context) {
+          const m = matchQuickSearchFieldNormalized(normalizedQuery, context);
+          if (m && (!metadataMatch || m.score < metadataMatch.score)) metadataMatch = m;
+        }
+        if (path) {
+          const m = matchQuickSearchFieldNormalized(normalizedQuery, path);
+          if (m && (!metadataMatch || m.score < metadataMatch.score)) metadataMatch = m;
+        }
+        if (searchText) {
+          const m = matchQuickSearchFieldNormalized(normalizedQuery, searchText);
+          if (m && (!metadataMatch || m.score < metadataMatch.score)) metadataMatch = m;
+        }
       }
+      const result = labelMatch ?? metadataMatch;
+      if (!result) return;
+
+      seen.add(key);
+      const matchScore = result.score + (labelMatch ? 0 : 1000);
+      const category = quickSearchCategory(item);
+      const bucketMap = item.source === "remote" ? remoteBuckets : buckets;
+      let bucket = bucketMap.get(category);
+      const limit = item.source === "remote" ? REMOTE_SEARCH_MAX_RESULTS_PER_CATEGORY : QUICK_OPEN_MAX_RESULTS;
+      // Fast O(1) rejection before allocating a MatchedItem copy when the heap is full.
+      if (bucket && bucket.length >= limit && matchScore > bucket[0]!.matchScore) return;
+      if (!bucket) {
+        bucket = [];
+        bucketMap.set(category, bucket);
+      }
+      addTopMatchedItem(
+        bucket,
+        {
+          ...item,
+          matchScore,
+          matchIndices: labelMatch?.indices ?? EMPTY_MATCH_INDICES,
+        },
+        limit,
+      );
+    };
+
+    // Candidate narrowing happens before the expensive identifier, pinyin and fuzzy matching.
+    for (let index = 0; index < localCandidates.length; index++) {
+      evaluateEntry(localCandidates[index]!);
+    }
+    const remote = remoteItems.value;
+    for (let index = 0; index < remote.length; index++) {
+      const remoteItem = remote[index]!;
+      evaluateEntry(createQuickSearchEntry(remoteItem, quickOpenItemKey(remoteItem)));
     }
 
-    // Keep the DataGrip-style result sections stable, then rank within each
-    // section. This prevents one exact file match from splitting the object list.
-    const categoryOrder = (item: QuickOpenItem): number => {
-      if (item.type === "sql_file" || item.type === "sql_library_file" || item.type === "content_match") return 1;
-      if (item.type === "plugin_command" || item.type === "plugin_workbench") return 2;
-      return 0;
-    };
-    // Sort by category, score, and type (connections > databases > tables > other objects for equal scores)
-    matched.sort((a, b) => {
-      const categoryDifference = categoryOrder(a) - categoryOrder(b);
-      if (categoryDifference !== 0) return categoryDifference;
-      if (a.matchScore !== b.matchScore) {
-        return a.matchScore - b.matchScore; // Lower scores (better matches) come first
-      }
+    const matchedByCategory = new Map<string, MatchedItem[]>();
+    for (const [category, items] of buckets) {
+      const combined = matchedByCategory.get(category) ?? [];
+      for (const item of items) addTopMatchedItem(combined, item, QUICK_OPEN_MAX_RESULTS);
+      matchedByCategory.set(category, combined);
+    }
+    for (const [category, items] of remoteBuckets) {
+      const combined = matchedByCategory.get(category) ?? [];
+      for (const item of items) addTopMatchedItem(combined, item, QUICK_OPEN_MAX_RESULTS);
+      matchedByCategory.set(category, combined);
+    }
 
-      const typeOrder = {
-        connection: 0,
-        plugin_workbench: 1,
-        database: 2,
-        schema: 3,
-        table: 4,
-        column: 5,
-        view: 6,
-        materialized_view: 7,
-        procedure: 8,
-        function: 9,
-        sequence: 10,
-        package: 11,
-        "package-body": 12,
-        sql_library_file: 13,
-        sql_file: 14,
-        content_match: 15,
-        plugin_command: 16,
-      };
-      const typeDifference = typeOrder[a.type] - typeOrder[b.type];
-      if (typeDifference !== 0) return typeDifference;
-      const lengthDifference = a.label.length - b.label.length;
-      if (lengthDifference !== 0) return lengthDifference;
-      return a.label.localeCompare(b.label);
-    });
-
-    // Limit ranked remote matches per category, after filters and deduplication.
-    // Category switching reads this same snapshot and never needs another query.
-    const remoteCounts = new Map<QuickSearchCategory, number>();
-    return matched.filter((item) => {
-      if (item.source !== "remote") return true;
-      const category = quickSearchCategory(item);
-      const count = remoteCounts.get(category) ?? 0;
-      if (count >= REMOTE_SEARCH_MAX_RESULTS_PER_CATEGORY) return false;
-      remoteCounts.set(category, count + 1);
-      return true;
-    });
+    const matched = [...matchedByCategory.values()].flat();
+    matched.sort(compareMatchedItems);
+    return matched;
   });
+
+  function takePagedCategoryItems(items: readonly MatchedItem[], category: QuickSearchCategory, limit: number, isEmptyQuery: boolean): MatchedItem[] {
+    if (category === "all") {
+      const end = Math.min(items.length, limit);
+      if (!isEmptyQuery) return items.slice(0, end);
+      const result: MatchedItem[] = [];
+      for (let index = 0; index < end; index++) result.push(toEmptyMatchedItem(items[index]!));
+      return result;
+    }
+    const result: MatchedItem[] = [];
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      if (quickSearchCategory(item) !== category) continue;
+      result.push(isEmptyQuery ? toEmptyMatchedItem(item) : item);
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
 
   const filteredItems = computed((): MatchedItem[] => {
     const category = options.category?.value ?? "all";
-    const items = category === "all" ? matchingItems.value : matchingItems.value.filter((item) => quickSearchCategory(item) === category);
-    return searchQuery.value.trim() ? items.slice(0, QUICK_OPEN_MAX_RESULTS) : items;
+    const isEmpty = !searchQuery.value.trim();
+    return takePagedCategoryItems(matchingItems.value, category, resultPageLimit.value, isEmpty);
   });
+  const displayedMatchingItems = shallowRef<MatchedItem[]>(options.enabled?.value === false ? [] : matchingItems.value);
+  const displayedCategoryCounts = computed<Record<QuickSearchCategory, number>>(() => {
+    const counts: Record<QuickSearchCategory, number> = {
+      all: displayedMatchingItems.value.length,
+      connections: 0,
+      databases: 0,
+      objects: 0,
+      fields: 0,
+      files: 0,
+      content: 0,
+      commands: 0,
+    };
+    const items = displayedMatchingItems.value;
+    for (let index = 0; index < items.length; index++) {
+      counts[quickSearchCategory(items[index]!)] += 1;
+    }
+    return counts;
+  });
+  const displayedCategoryTotal = computed(() => {
+    const category = options.category?.value ?? "all";
+    return displayedCategoryCounts.value[category] ?? 0;
+  });
+  const displayedFilteredItems = computed((): MatchedItem[] => {
+    const category = options.category?.value ?? "all";
+    const isEmpty = !displayedSearchQuery.value.trim();
+    return takePagedCategoryItems(displayedMatchingItems.value, category, resultPageLimit.value, isEmpty);
+  });
+  const hasMoreResults = computed(() => displayedCategoryTotal.value > displayedFilteredItems.value.length);
+  const displayedSelectedItem = computed((): MatchedItem | null => {
+    if (selectedIndex.value < 0 || selectedIndex.value >= displayedFilteredItems.value.length) return null;
+    return displayedFilteredItems.value[selectedIndex.value];
+  });
+
+  watch([searchableMetadataItems, sqlLibraryAllItems, sqlFileItems, remoteItems, () => extraItems?.value], () => {
+    scheduleResultDisplay();
+  });
+  if (options.matchMode) {
+    watch(options.matchMode, () => {
+      if (searchQuery.value.trim()) scheduleResultDisplay();
+    });
+  }
 
   const homeItems = computed<QuickOpenItem[]>(() => {
     const activeConnectionId = connectionStore.activeConnectionId;
-    // Resolve history against the complete current file index, not its top-20
-    // presentation slice. Library files may have been renamed, rebound or deleted.
-    const allHomeCandidates = [...searchableMetadataItems.value, ...sqlLibraryAllItems.value, ...sqlFileItems.value, ...(extraItems?.value ?? [])];
-    const candidateById = new Map(allHomeCandidates.map((item) => [item.id, item]));
+    const enabledItemTypes = enabledSearchItemTypes.value;
+    // Resolve history against the complete current sources without building a
+    // full Map across tens of thousands of indexed metadata entries.
+    const recentIds = new Set(recentQuickOpenEntries.value.map((entry) => entry.id));
+    const candidateById = new Map<string, QuickOpenItem>();
+    if (recentIds.size > 0) {
+      const scanForRecents = (source: readonly QuickOpenItem[]) => {
+        if (candidateById.size >= recentIds.size) return;
+        for (let index = 0; index < source.length; index++) {
+          const item = source[index]!;
+          if (recentIds.has(item.id) && !candidateById.has(item.id)) {
+            candidateById.set(item.id, item);
+            if (candidateById.size >= recentIds.size) return;
+          }
+        }
+      };
+      scanForRecents(sqlLibraryAllItems.value);
+      scanForRecents(sqlFileItems.value);
+      if (extraItems?.value) scanForRecents(extraItems.value);
+      scanForRecents(searchableMetadataItems.value);
+    }
     const recentItems = recentQuickOpenEntries.value
       .filter((entry) => {
         const currentItem = candidateById.get(entry.id);
@@ -1863,18 +2853,33 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         return !entry.item.connectionId || connectionStore.connections.some((connection) => connection.id === entry.item.connectionId);
       })
       .map((entry) => candidateById.get(entry.id) || entry.item);
-    const activeObjects = activeConnectionId ? searchableMetadataItems.value.filter((item) => item.connectionId === activeConnectionId && item.type !== "connection").slice(0, 8) : [];
-    const connectedConnections = allItems.value.filter((item) => item.type === "connection" && item.connectionId && connectionStore.connectedIds.has(item.connectionId));
-    const candidates = [...recentItems, ...activeObjects, ...sqlLibraryRecentItems.value, ...sqlFileRecentItems.value, ...connectedConnections, ...allItems.value.filter((item) => item.type === "connection")];
+    const activeObjects: QuickOpenItem[] = [];
+    if (activeConnectionId) {
+      const metadata = searchableMetadataItems.value;
+      for (let index = 0; index < metadata.length && activeObjects.length < 8; index++) {
+        const item = metadata[index]!;
+        if (item.connectionId === activeConnectionId && item.type !== "connection") activeObjects.push(item);
+      }
+    }
+    const connectedConnections: QuickOpenItem[] = [];
+    const allConnectionItems: QuickOpenItem[] = [];
+    for (const item of allItems.value) {
+      if (item.type !== "connection") continue;
+      allConnectionItems.push(item);
+      if (item.connectionId && connectionStore.connectedIds.has(item.connectionId)) connectedConnections.push(item);
+    }
+    const candidates = [...recentItems, ...activeObjects, ...sqlLibraryRecentItems.value, ...sqlFileRecentItems.value, ...connectedConnections, ...allConnectionItems];
     const seen = new Set<string>();
-    return candidates
-      .filter((item) => {
-        const key = quickOpenItemKey(item);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, RECENT_QUICK_OPEN_LIMIT);
+    const result: QuickOpenItem[] = [];
+    for (const item of candidates) {
+      if (!enabledItemTypes[globalSearchItemType(item)]) continue;
+      const key = quickOpenItemKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+      if (result.length >= RECENT_QUICK_OPEN_LIMIT) break;
+    }
+    return result;
   });
 
   const selectedItem = computed((): MatchedItem | null => {
@@ -1909,7 +2914,11 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   function setQuery(query: string): void {
     searchQuery.value = query;
+    resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
     resetSelection();
+    // Dialog reopen resets the query to the same empty string after cancelSearch
+    // cleared the displayed snapshot, so refresh it explicitly here.
+    scheduleResultDisplay();
   }
 
   // Content search: debounced full-text search fired from the shared query.
@@ -1930,7 +2939,11 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         clearContentResults();
         return;
       }
+      // Do not leave results from the previous query selectable while the new
+      // backend search is waiting for its debounce timer or response.
+      contentItems.value = [];
       contentSearchError.value = null;
+      contentSearching.value = true;
       contentSearchTimer = setTimeout(() => {
         contentSearchTimer = undefined;
         void runContentSearch(normalizedQuery, generation);
@@ -1943,6 +2956,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   watch(globalSearchSettingsVersion, () => {
     if (contentMode.value && searchQuery.value.trim()) {
       const generation = ++contentSearchGeneration;
+      contentItems.value = [];
+      contentSearching.value = true;
       void runContentSearch(searchQuery.value.trim(), generation);
     }
   });
@@ -1968,10 +2983,19 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     homeItems,
     selectedIndex,
     selectedItem,
+    displayedSelectedItem,
     contentMode,
     contentSearching,
     contentSearchError,
     contentGroups,
+    displayedSearchQuery,
+    displayedMatchingItems,
+    displayedFilteredItems,
+    displayedCategoryCounts,
+    displayedCategoryTotal,
+    hasMoreResults,
+    resultPageSize: QUICK_OPEN_MAX_RESULTS,
+    loadMoreResults,
     contentSelectedItem,
     setContentMode,
     retryContentSearch,
@@ -1987,5 +3011,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     scopeConnectionIds: quickOpenScopeIds,
     scopeActive: computed(() => isQuickOpenScopeActive()),
     setScopeConnectionIds: setQuickOpenScopeIds,
+    refreshDisplayedResults,
+    metadataIndexStatuses,
+    refreshMetadataIndexStatuses,
+    rebuildMetadataIndex,
+    rebuildAllMetadataIndexes,
+    cancelMetadataIndexBuilds,
+    clearMetadataIndex,
   };
 }

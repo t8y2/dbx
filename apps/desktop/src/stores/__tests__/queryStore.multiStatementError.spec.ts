@@ -471,6 +471,8 @@ describe("queryStore multi-statement errors", () => {
     const execution = store.executeTabSql(tabId, "SELECT 1;\nSELECT 2;\nSELECT bad");
     await vi.waitFor(() => expect(store.tabs.find((item) => item.id === tabId)?.batchSqlExecution?.items[0]?.status).toBe("running"));
     const executionId = store.tabs.find((item) => item.id === tabId)!.executionId!;
+    // Only the statement that is running carries its own start.
+    expect(store.tabs.find((item) => item.id === tabId)!.batchSqlExecution!.items.map((item) => item.startedAt !== undefined)).toEqual([true, false, false]);
 
     reportProgress({
       executionId,
@@ -485,7 +487,7 @@ describe("queryStore multi-statement errors", () => {
     expect(store.tabs.find((item) => item.id === tabId)?.batchSqlExecution).toMatchObject({
       completed: 1,
       total: 3,
-      items: [{ status: "success", executionTimeMs: 4, affectedRows: 1 }, { status: "running" }, { status: "pending" }],
+      items: [{ status: "success", executionTimeMs: 4, affectedRows: 1 }, { status: "running", startedAt: expect.any(Number) }, { status: "pending" }],
     });
 
     pendingExecution.resolve([

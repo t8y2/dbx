@@ -472,6 +472,14 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let client = ().serve(client_transport).await.expect("initialize MCP client");
 
     let tools = client.peer().list_tools(None).await.expect("list tools");
+    let add_connection = tools
+        .tools
+        .iter()
+        .find(|tool| tool.name == "dbx_add_connection")
+        .expect("add connection tool should be advertised");
+    assert_eq!(add_connection.input_schema["properties"]["external_config"]["type"], "object");
+    assert!(!add_connection.input_schema["required"].as_array().unwrap().contains(&json!("external_config")));
+
     let nacos_registration = tools
         .tools
         .iter()
@@ -484,9 +492,9 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 48);
+    assert_eq!(names.len(), 50);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), 48);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
@@ -501,6 +509,7 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_execute_and_show"));
     assert!(names.contains(&"dbx_execute_batch"));
     assert!(names.contains(&"dbx_query"));
+    assert!(names.contains(&"dbx_explain_query"));
     assert!(names.contains(&"dbx_list_routines"));
     assert!(names.contains(&"dbx_get_routine_source"));
     assert!(names.contains(&"dbx_open_session"));
@@ -697,6 +706,153 @@ async fn kafka_peek_round_trips_over_mcp_in_local_and_web_modes() {
             )
             .await;
         assert!(invalid.is_err() || invalid.unwrap().is_error == Some(true));
+        assert_eq!(backend.calls.lock().unwrap().len(), 1);
+        client.cancel().await.unwrap();
+        server_task.abort();
+    }
+}
+
+#[cfg(feature = "mq-admin")]
+#[tokio::test]
+async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
+    struct RabbitPeekBackend {
+        connection: ConnectionConfig,
+        calls: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait]
+    impl DbxBackend for RabbitPeekBackend {
+        async fn peek_messages(
+            &self,
+            connection: &ConnectionConfig,
+            topic: dbx_core::mq::TopicRef,
+            count: u32,
+            options: dbx_core::mq::PeekMessagesOptions,
+        ) -> Result<dbx_core::mq::PeekMessagesResult, String> {
+            self.calls.lock().unwrap().push(json!({
+                "connection": connection.id,
+                "tenant": topic.tenant,
+                "namespace": topic.namespace,
+                "topic": topic.topic,
+                "count": count,
+                "options": options,
+            }));
+            Ok(dbx_core::mq::PeekMessagesResult::complete(vec![dbx_core::mq::PeekedMessage {
+                position: 1,
+                message_id: Some("42".into()),
+                key: Some("orders.created".into()),
+                exchange: Some("orders".into()),
+                redelivered: Some(true),
+                payload_base64: "eyJvcmRlciI6IjEyMzQ1Njc4OTAifQ==".into(),
+                payload_text: Some(r#"{"order":"1234567890"}"#.into()),
+                ..Default::default()
+            }]))
+        }
+
+        async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
+            Ok(McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() })
+        }
+
+        async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+            Ok(vec![self.connection.clone()])
+        }
+
+        async fn execute_agent_tool(
+            &self,
+            _connection: &ConnectionConfig,
+            _database: &str,
+            tool_name: &str,
+            _arguments: Value,
+            _permissions: AgentSqlPermissions,
+        ) -> ToolResult {
+            ToolResult {
+                tool_call_id: "rabbit-peek-test".to_string(),
+                tool_name: tool_name.to_string(),
+                content: "ok".to_string(),
+                is_error: false,
+                explain_data: None,
+            }
+        }
+
+        async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
+            Ok(config)
+        }
+
+        async fn duplicate_connection_for_mcp(
+            &self,
+            _source_id: &str,
+            _copy_id: &str,
+            _copy_name: &str,
+        ) -> Result<ConnectionConfig, String> {
+            Err("not exercised".to_string())
+        }
+
+        async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    let mut connection = test_connection("rabbit", "RabbitMQ");
+    connection.db_type = dbx_core::models::connection::DatabaseType::MessageQueue;
+    connection.external_config = Some(json!({
+        "systemKind": "rabbitmq",
+        "adminUrl": "",
+        "auth": {"kind": "basic", "username": "guest", "password": "guest"},
+        "extra": {"addresses": "localhost:5672", "virtualHost": "/"}
+    }));
+    for web_mode in [false, true] {
+        let backend = Arc::new(RabbitPeekBackend { connection: connection.clone(), calls: Mutex::new(vec![]) });
+        let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), web_mode);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+        let client = ().serve(client_transport).await.unwrap();
+        let result = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                    json!({
+                        "connection_name": "RabbitMQ",
+                        "topic": "orders.dlq",
+                        "namespace": "/prod",
+                        "count": 10,
+                        "payload_char_limit": 10
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let body: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(body["incomplete"], false);
+        assert_eq!(body["outputTruncated"], false);
+        assert_eq!(body["messages"][0]["exchange"], "orders");
+        assert_eq!(body["messages"][0]["redelivered"], true);
+        assert_eq!(body["messages"][0]["key"], "orders.created");
+        assert_eq!(body["messages"][0]["payloadText"], r#"{"order":""#);
+        assert_eq!(body["messages"][0]["payloadTruncated"], true);
+        assert!(body["messages"][0].get("payloadBase64").is_none());
+        assert_eq!(
+            backend.calls.lock().unwrap()[0],
+            json!({
+                "connection": "rabbit",
+                "tenant": "_rabbitmq",
+                "namespace": "/prod",
+                "topic": "orders.dlq",
+                "count": 10,
+                "options": {}
+            })
+        );
+        let invalid = client
+            .peer()
+            .call_tool(CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                json!({"connection_id": "rabbit", "topic": "orders.dlq", "partition": 0}).as_object().unwrap().clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.is_error, Some(true));
         assert_eq!(backend.calls.lock().unwrap().len(), 1);
         client.cancel().await.unwrap();
         server_task.abort();
@@ -1076,6 +1232,53 @@ async fn runtime_connection_scope_preserves_group_paths() {
         panic!("connections resource should be text");
     };
     assert_eq!(text, &listed_text);
+
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_per_call_timeout_secs_overrides_policy_over_protocol() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy { query_timeout_secs: Some(300), ..Default::default() },
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let captured =
+        captured_query_arguments(backend, json!({ "connection_id": "scoped", "sql": "SELECT 1", "timeout_secs": 15 }))
+            .await;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["timeout_secs"], json!(15), "per-call timeout_secs must override policy timeout");
+}
+
+#[tokio::test]
+async fn explain_query_advertises_read_only_annotation_and_timeout_schema() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![test_connection("scoped", "shared-db")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+    let tools = client.peer().list_tools(Default::default()).await.expect("list tools");
+    let explain = tools.tools.iter().find(|tool| tool.name == "dbx_explain_query").expect("dbx_explain_query tool");
+    let annotations = explain.annotations.as_ref().expect("annotations");
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+
+    for tool_name in ["dbx_execute_query", "dbx_query", "dbx_execute_batch", "dbx_explain_query"] {
+        let tool = tools.tools.iter().find(|tool| tool.name == tool_name).expect("tool registered");
+        let timeout_schema = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .and_then(|props| props.get("timeout_secs"))
+            .unwrap_or_else(|| panic!("{tool_name} must expose timeout_secs"));
+        assert_eq!(timeout_schema.get("type"), Some(&json!("integer")), "{tool_name}.timeout_secs");
+    }
 
     client.cancel().await.expect("close MCP client");
     server_task.abort();

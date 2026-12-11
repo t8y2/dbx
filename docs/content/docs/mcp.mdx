@@ -160,9 +160,10 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_list_routines` | List stored procedures and functions in a schema, with an optional `routine_type` filter (PROCEDURE or FUNCTION) |
 | `dbx_get_routine_source` | Return the source of a stored procedure or function by name, with an optional `signature` for overloaded names |
 | `dbx_get_schema_context` | Return compact schema context for an AI model |
-| `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with the `max_rows` parameter) |
-| `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
-| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script) |
+| `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with `max_rows`), with optional per-call `timeout_secs` (1–3600) |
+| `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH), with optional per-call `timeout_secs` (1–3600); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
+| `dbx_explain_query` | Return the dialect-aware estimated execution plan (structured summary and raw plan) for one read-only SQL query without executing it (no EXPLAIN ANALYZE), with optional `timeout_secs` (1–60) |
+| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600) |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_begin_transaction` | Begin a transaction on a transaction-enabled native MySQL session |
 | `dbx_commit_transaction` | Commit the active session transaction after MySQL acknowledges `COMMIT` |
@@ -172,7 +173,7 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_salesforce_current_user` | Show the Salesforce user and org behind a connection, including whether the profile holds "Modify All Data" |
 | `dbx_salesforce_prepare_write` | Prepare one Salesforce record write and return a summary plus a single-use confirm token |
 | `dbx_salesforce_apply_write` | Apply a prepared Salesforce write using its confirm token |
-| `dbx_peek_messages` | Read Kafka messages without committing consumer offsets |
+| `dbx_peek_messages` | Read Kafka topic or RabbitMQ queue messages |
 | `dbx_send_message` | Send a message to a supported message queue topic or queue |
 | `dbx_open_table` | Open a table in the running DBX desktop app |
 | `dbx_execute_and_show` | Execute a query and display the result in DBX |
@@ -248,9 +249,11 @@ Clients that support MCP Resources can read the connection catalog and expand te
 
 Resource discovery and reads reuse the corresponding Tool allowlist plus connection, group, database, and runtime scopes. Query parameter values must be URI encoded. SQL execution and all write-capable operations remain Tools.
 
-## Read Kafka Messages
+## Read Kafka and RabbitMQ Messages
 
-`dbx_peek_messages` is available in builds with `mq-admin`, in both local and Web modes. Select a saved Kafka connection by `connection_id` or `connection_name` and provide `topic`. It respects MCP connection scopes and tool allowlists and works with read-only and production connections without committing consumer offsets.
+`dbx_peek_messages` is available in builds with `mq-admin`, in both local and Web modes. Select a saved Kafka or RabbitMQ connection by `connection_id` or `connection_name` and provide `topic` (Kafka topic name or RabbitMQ queue name). It respects MCP connection scopes, tool allowlists, and `mq` toolset ceilings.
+
+Kafka peek needs **Read** access and leaves consumer offsets alone. RabbitMQ peek needs **Full** access and is blocked by connection read-only protection or production protection on the target. With **High-risk confirmation** enabled, DBX requests desktop approval before peeking. Calls that require approval fail when the desktop confirmation service is unavailable. The shared MCP tool advertises the possible RabbitMQ side effects to clients.
 
 ```json
 {
@@ -263,10 +266,22 @@ Resource discovery and reads reuse the corresponding Tool allowlist plus connect
 }
 ```
 
+```json
+{
+  "connection_name": "RabbitMQ",
+  "topic": "orders.dlq",
+  "namespace": "/",
+  "count": 20,
+  "payload_char_limit": 4000
+}
+```
+
 - `count`: 1–100, defaults to 20.
-- `start_position`: `latest` (default), `earliest`, or `offset`. Supply a non-negative `offset` only with `offset` mode.
-- `partition`: optional non-negative partition number. If omitted, reads across topic partitions; in offset mode, the offset applies to every partition.
-- The JSON response contains `messages` with base64 payloads, lossless UTF-8 previews when available, message IDs and metadata. `incomplete` means the broker read reached a deadline or scan limit. `outputTruncated` means whole messages were omitted to fit the 256 KiB message output budget. A single oversized message may therefore yield no messages with `outputTruncated: true`; payloads are never silently clipped.
+- Kafka-only options: `start_position` (`latest` by default, `earliest`, or `offset`), optional non-negative `partition`, and non-negative `offset` (required only with `offset` mode). These options are rejected for RabbitMQ connections.
+- RabbitMQ-only option: `namespace` selects a virtual host and defaults to the connection's configured virtual host. The reserved values `*`, `_rabbitmq`, and `_flat_mq` are rejected.
+- `payload_char_limit` sets an optional per-message preview limit of 1–65536 characters. Previews also fit the remaining 256 KiB JSON budget, including metadata and string escaping. Shortened payloads include `payloadTruncated: true` and the original size in bytes as `payloadBytes`. Binary previews preserve complete Base64 groups and may be empty if fewer than four characters fit. With the limit omitted, payloads are returned in full or the message is omitted with `outputTruncated: true`.
+- The JSON response contains `messages` with base64 payloads, lossless UTF-8 previews when available, message IDs, and metadata (including RabbitMQ `exchange`, `redelivered`, and routing key in `key`). `incomplete` means the broker read reached a deadline or scan limit.
+- **RabbitMQ caveats**. The tool uses AMQP `basic.get` + `nack(requeue=true)` on a dedicated channel. Empty queues return immediately with `messages: []`. While out of the queue, messages are briefly unavailable to other consumers. Requeued messages can arrive with `redelivered: true` on subsequent delivery. Depending on the broker version and quorum queue settings, requeueing can count toward the delivery limit and cause dead-lettering or dropping. RabbitMQ stream queues do not support `basic.get` and return an explicit error.
 
 This is a bounded snapshot, not a continuous consumer or a topic-wide text search. Other message queue types are rejected.
 

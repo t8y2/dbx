@@ -3,6 +3,7 @@ use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -17,6 +18,25 @@ const TCP_READ_BUFFER_SIZE: usize = 16 * 1024;
 const HTTP_READ_WAIT_MS: u64 = 1_000;
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ERROR_BODY_BYTES: usize = 1024;
+const MAX_SUCCESS_BODY_BYTES: usize = 16 * 1024;
+const LOCAL_CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
+
+type ErrorObservers = Arc<std::sync::Mutex<Vec<(u64, mpsc::Sender<String>)>>>;
+
+struct ObserverGuard {
+    id: u64,
+    observers: ErrorObservers,
+}
+
+impl Drop for ObserverGuard {
+    fn drop(&mut self) {
+        if let Ok(mut observers) = self.observers.lock() {
+            observers.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct HttpTunnelManager {
@@ -27,6 +47,7 @@ struct HttpTunnel {
     handle: JoinHandle<()>,
     local_port: u16,
     script_endpoint: Option<Arc<HttpTunnelEndpoint>>,
+    error_observers: Option<ErrorObservers>,
 }
 
 impl HttpTunnelManager {
@@ -64,7 +85,9 @@ impl HttpTunnelManager {
         );
         let endpoint =
             Arc::new(HttpTunnelEndpoint::new(tunnel_url, token, connect_timeout_secs, remote_host, remote_port)?);
-        let handle = tokio::spawn(http_tunnel_forward_loop(listener, endpoint.clone(), None));
+        let error_observers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handle =
+            tokio::spawn(http_tunnel_forward_loop(listener, endpoint.clone(), None, Some(error_observers.clone())));
 
         let mut tunnels = self.tunnels.lock().await;
         if let Some(existing) = tunnels.get(connection_id) {
@@ -72,7 +95,10 @@ impl HttpTunnelManager {
             return Ok(existing.local_port);
         }
 
-        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: Some(endpoint) });
+        tunnels.insert(
+            connection_id.to_string(),
+            HttpTunnel { handle, local_port, script_endpoint: Some(endpoint), error_observers: Some(error_observers) },
+        );
         Ok(local_port)
     }
 
@@ -118,7 +144,10 @@ impl HttpTunnelManager {
             handle.abort();
             return Ok(existing.local_port);
         }
-        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
+        tunnels.insert(
+            connection_id.to_string(),
+            HttpTunnel { handle, local_port, script_endpoint: None, error_observers: None },
+        );
         Ok(local_port)
     }
 
@@ -164,7 +193,10 @@ impl HttpTunnelManager {
             handle.abort();
             return Ok(existing.local_port);
         }
-        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
+        tunnels.insert(
+            connection_id.to_string(),
+            HttpTunnel { handle, local_port, script_endpoint: None, error_observers: None },
+        );
         Ok(local_port)
     }
 
@@ -207,9 +239,49 @@ impl HttpTunnelManager {
             .port();
         let (errors, mut first_error) = mpsc::channel(1);
         let _listener =
-            AbortOnDropHandle::new(tokio::spawn(http_tunnel_forward_loop(listener, endpoint, Some(errors))));
+            AbortOnDropHandle::new(tokio::spawn(http_tunnel_forward_loop(listener, endpoint, Some(errors), None)));
 
         connect(attempt_port).await.map_err(|driver_error| match first_error.try_recv() {
+            Ok(tunnel_error) => format!("{tunnel_error}\n{driver_error}"),
+            Err(_) => driver_error,
+        })
+    }
+
+    /// Report the first HTTP script failure observed on an existing persistent tunnel port.
+    ///
+    /// Use this instead of [`Self::with_connection_errors`] when the client caches the dialed port
+    /// for later automatic reconnects and therefore must stay on the persistent listener.
+    pub async fn with_observed_connection_errors<T, F>(
+        &self,
+        host: &str,
+        port: u16,
+        connect: impl FnOnce() -> F,
+    ) -> Result<T, String>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
+        if host != "127.0.0.1" {
+            return connect().await;
+        }
+        let observers = self
+            .tunnels
+            .lock()
+            .await
+            .values()
+            .find(|tunnel| tunnel.local_port == port)
+            .and_then(|tunnel| tunnel.error_observers.clone());
+        let Some(observers) = observers else {
+            return connect().await;
+        };
+
+        let (errors, mut first_error) = mpsc::channel(1);
+        let observer_id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut list) = observers.lock() {
+            list.push((observer_id, errors));
+        }
+        let _guard = ObserverGuard { id: observer_id, observers };
+
+        connect().await.map_err(|driver_error| match first_error.try_recv() {
             Ok(tunnel_error) => format!("{tunnel_error}\n{driver_error}"),
             Err(_) => driver_error,
         })
@@ -269,28 +341,42 @@ impl HttpTunnelEndpoint {
         remote_port: u16,
     ) -> Result<Self, String> {
         validate_script_url(tunnel_url)?;
+        let client = Client::builder()
+            .tcp_nodelay(true)
+            .build()
+            .map_err(|error| format!("Failed to create HTTP tunnel client: {error}"))?;
         Ok(Self {
             url: tunnel_url.trim().to_string(),
             token: token.trim().to_string(),
             connect_timeout: effective_connect_timeout(connect_timeout_secs),
             target_host: remote_host.to_string(),
             target_port: remote_port,
-            client: Client::new(),
+            client,
         })
     }
+}
+
+enum BridgeExit {
+    TcpReadEof,
+    TcpReadEnded,
+    TcpWriteEnded,
+    HttpReadClosed,
+    ScriptError(String),
 }
 
 async fn http_tunnel_forward_loop(
     listener: TcpListener,
     endpoint: Arc<HttpTunnelEndpoint>,
     errors: Option<mpsc::Sender<String>>,
+    observers: Option<ErrorObservers>,
 ) {
     loop {
         let (inbound, _) = match listener.accept().await {
             Ok(pair) => pair,
             Err(_) => break,
         };
-        tokio::spawn(bridge_tcp_to_http_script(inbound, endpoint.clone(), errors.clone()));
+        let _ = inbound.set_nodelay(true);
+        tokio::spawn(bridge_tcp_to_http_script(inbound, endpoint.clone(), errors.clone(), observers.clone()));
     }
 }
 
@@ -298,53 +384,105 @@ async fn bridge_tcp_to_http_script(
     mut inbound: TcpStream,
     endpoint: Arc<HttpTunnelEndpoint>,
     errors: Option<mpsc::Sender<String>>,
+    observers: Option<ErrorObservers>,
 ) {
     let session = Uuid::new_v4().simple().to_string();
     if let Err(error) = open_session(&endpoint, &session).await {
-        report_script_error(&endpoint, &session, errors.as_ref(), error);
+        report_script_error(&endpoint, &session, errors.as_ref(), observers.as_ref(), error);
         return;
     }
 
     let (mut tcp_reader, mut tcp_writer) = inbound.split();
-    let tcp_to_http = async {
-        let mut buf = vec![0_u8; TCP_READ_BUFFER_SIZE];
-        let mut session_accepts_writes = true;
-        loop {
-            let n = match tcp_reader.read(&mut buf).await {
-                Ok(0) => return Ok(()),
-                Ok(n) => n,
-                Err(error) => {
-                    log::debug!("[http-tunnel] dbx_tcp session={session} local TCP read ended: {error}");
-                    return Ok(());
+    let awaiting_response = AtomicBool::new(false);
+    let tcp_read_eof = AtomicBool::new(false);
+
+    let exit = {
+        let tcp_to_http = async {
+            let mut buf = vec![0_u8; TCP_READ_BUFFER_SIZE];
+            let mut session_accepts_writes = true;
+            loop {
+                let n = match tcp_reader.read(&mut buf).await {
+                    Ok(0) => {
+                        tcp_read_eof.store(true, Ordering::Release);
+                        return BridgeExit::TcpReadEof;
+                    }
+                    Ok(n) => n,
+                    Err(error) => {
+                        log::debug!("[http-tunnel] dbx_tcp session={session} local TCP read ended: {error}");
+                        return BridgeExit::TcpReadEnded;
+                    }
+                };
+                // A closed target can still have a response queued for the read direction.
+                if session_accepts_writes {
+                    awaiting_response.store(true, Ordering::Release);
+                    match write_session(&endpoint, &session, Bytes::copy_from_slice(&buf[..n])).await {
+                        Ok(accepts_writes) => session_accepts_writes = accepts_writes,
+                        Err(error) => return BridgeExit::ScriptError(error),
+                    }
                 }
-            };
-            // A closed target can still have a response queued for the read direction.
-            if session_accepts_writes {
-                session_accepts_writes = write_session(&endpoint, &session, Bytes::copy_from_slice(&buf[..n])).await?;
             }
+        };
+
+        let http_to_tcp = async {
+            let mut idle_reads_after_eof = 0_u8;
+            loop {
+                match read_session(&endpoint, &session).await {
+                    Ok(Some(bytes)) if bytes.is_empty() => {
+                        if tcp_read_eof.load(Ordering::Acquire) {
+                            if !awaiting_response.load(Ordering::Acquire) || idle_reads_after_eof >= 1 {
+                                return BridgeExit::HttpReadClosed;
+                            }
+                            idle_reads_after_eof += 1;
+                        }
+                    }
+                    Ok(Some(bytes)) => {
+                        awaiting_response.store(false, Ordering::Release);
+                        idle_reads_after_eof = 0;
+                        if let Err(error) = tcp_writer.write_all(&bytes).await {
+                            log::debug!("[http-tunnel] dbx_tcp session={session} local TCP write ended: {error}");
+                            return BridgeExit::TcpWriteEnded;
+                        }
+                    }
+                    Ok(None) => return BridgeExit::HttpReadClosed,
+                    Err(error) => return BridgeExit::ScriptError(error),
+                }
+            }
+        };
+
+        tokio::pin!(tcp_to_http);
+        tokio::pin!(http_to_tcp);
+
+        tokio::select! {
+            exit = &mut tcp_to_http => match exit {
+                // Keep draining the in-flight HTTP read branch when the local client half-closed
+                // right after sending a request so the server's reply is not cut off.
+                BridgeExit::TcpReadEof if awaiting_response.load(Ordering::Acquire) => http_to_tcp.await,
+                other => other,
+            },
+            exit = &mut http_to_tcp => exit,
         }
     };
 
-    let http_to_tcp = async {
-        while let Some(bytes) = read_session(&endpoint, &session).await? {
-            if bytes.is_empty() {
-                continue;
-            }
-            if let Err(error) = tcp_writer.write_all(&bytes).await {
-                log::debug!("[http-tunnel] dbx_tcp session={session} local TCP write ended: {error}");
-                break;
+    match exit {
+        BridgeExit::HttpReadClosed => {
+            // Send a clean TCP FIN and briefly drain unread local bytes so dropping the socket
+            // does not trigger a kernel TCP RST (Windows 10054) that discards buffered server
+            // response bytes still unread by the local driver.
+            let _ = tcp_writer.shutdown().await;
+            if !tcp_read_eof.load(Ordering::Acquire) {
+                let mut drain = [0_u8; 4096];
+                let _ = timeout(LOCAL_CLOSE_DRAIN_TIMEOUT, async {
+                    while matches!(tcp_reader.read(&mut drain).await, Ok(n) if n > 0) {}
+                })
+                .await;
             }
         }
-        Ok(())
-    };
-
-    let result = tokio::select! {
-        result = tcp_to_http => result,
-        result = http_to_tcp => result,
-    };
-    if let Err(error) = result {
-        report_script_error(&endpoint, &session, errors.as_ref(), error);
+        BridgeExit::ScriptError(error) => {
+            report_script_error(&endpoint, &session, errors.as_ref(), observers.as_ref(), error);
+        }
+        BridgeExit::TcpReadEof | BridgeExit::TcpReadEnded | BridgeExit::TcpWriteEnded => {}
     }
+
     drop(inbound);
     let _ = close_session(&endpoint, &session).await;
 }
@@ -353,11 +491,20 @@ fn report_script_error(
     endpoint: &HttpTunnelEndpoint,
     session: &str,
     errors: Option<&mpsc::Sender<String>>,
+    observers: Option<&ErrorObservers>,
     error: String,
 ) {
     log::warn!("[http-tunnel] dbx_tcp session={} url={} {error}", session, redacted_tunnel_url(&endpoint.url));
     if let Some(errors) = errors {
-        let _ = errors.try_send(error);
+        let _ = errors.try_send(error.clone());
+    }
+    if let Some(observers) = observers {
+        if let Ok(mut list) = observers.lock() {
+            list.retain(|(_, sender)| !sender.is_closed());
+            for (_, sender) in list.iter() {
+                let _ = sender.try_send(error.clone());
+            }
+        }
     }
 }
 
@@ -445,10 +592,22 @@ fn authorized_request(endpoint: &HttpTunnelEndpoint, builder: reqwest::RequestBu
 
 async fn ensure_success(
     endpoint: &HttpTunnelEndpoint,
-    response: reqwest::Response,
+    mut response: reqwest::Response,
     action: &str,
 ) -> Result<(), String> {
     if response.status().is_success() {
+        // Drain small acknowledgement bodies (`{"ok":true}`) so HTTP/1.1 keep-alive connections
+        // return to the pool cleanly instead of aborting with TCP RST on drop.
+        let _ = timeout(HTTP_REQUEST_TIMEOUT, async {
+            let mut drained = 0_usize;
+            while let Ok(Some(chunk)) = response.chunk().await {
+                drained += chunk.len();
+                if drained >= MAX_SUCCESS_BODY_BYTES {
+                    break;
+                }
+            }
+        })
+        .await;
         Ok(())
     } else {
         Err(error_response_message(endpoint, response, action).await)
@@ -747,6 +906,357 @@ mod tests {
         assert_eq!(error, "driver ended the connection attempt");
         manager.stop_tunnel("test").await;
         script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn half_close_after_write_drains_server_response_before_closing() {
+        const REPLY: &str = "TDS-PRELOGIN-ACK";
+        let wrote = AtomicBool::new(false);
+        let reads_after_write = AtomicUsize::new(0);
+        let script = MockScript::start_with_responses(move |request| {
+            if request.contains("dbx_action=write&") {
+                wrote.store(true, Ordering::Release);
+                return Some(("200 OK", r#"{"ok":true}"#));
+            }
+            if request.contains("dbx_action=read&") {
+                if !wrote.load(Ordering::Acquire) {
+                    return Some(("204 No Content", ""));
+                }
+                return Some(match reads_after_write.fetch_add(1, Ordering::AcqRel) {
+                    // Simulate a poll that finished empty right before the PHP worker queued the reply.
+                    0 => ("204 No Content", ""),
+                    1 => ("200 OK", REPLY),
+                    _ => ("410 Gone", "Tunnel session closed"),
+                });
+            }
+            None
+        })
+        .await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("test", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let close_notification = script.closed.notified();
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client.write_all(b"TDS-PRELOGIN").await.unwrap();
+        client.shutdown().await.unwrap();
+
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), client.read_to_end(&mut response)).await.unwrap().unwrap();
+        assert_eq!(response, REPLY.as_bytes());
+
+        drop(client);
+        timeout(Duration::from_secs(2), close_notification).await.expect("script session was not closed");
+        manager.stop_tunnel("test").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_close_with_unread_client_bytes_delivers_response_without_reset() {
+        const SERVER_ERROR: &str = "TDS-LOGIN-REJECTED";
+        let wrote = AtomicBool::new(false);
+        let reads_after_write = AtomicUsize::new(0);
+        let script = MockScript::start_with_responses(move |request| {
+            if request.contains("dbx_action=write&") {
+                wrote.store(true, Ordering::Release);
+                return Some(("410 Gone", "Tunnel session closed"));
+            }
+            if request.contains("dbx_action=read&") {
+                if !wrote.load(Ordering::Acquire) {
+                    return Some(("204 No Content", ""));
+                }
+                return Some(if reads_after_write.fetch_add(1, Ordering::AcqRel) == 0 {
+                    ("200 OK", SERVER_ERROR)
+                } else {
+                    ("410 Gone", "Tunnel session closed")
+                });
+            }
+            None
+        })
+        .await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("test", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client.write_all(b"TDS-LOGIN7-FIRST").await.unwrap();
+        client.write_all(b"TDS-PIPELINED-EXTRA").await.unwrap();
+
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), client.read_to_end(&mut response)).await.unwrap().unwrap();
+        assert_eq!(response, SERVER_ERROR.as_bytes());
+
+        manager.stop_tunnel("test").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn keep_alive_open_and_write_reuse_http_connections_cleanly() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let buffered = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let reused_requests = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(Notify::new());
+        let server = {
+            let buffered = buffered.clone();
+            let reused_requests = reused_requests.clone();
+            let closed = closed.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let buffered = buffered.clone();
+                    let reused_requests = reused_requests.clone();
+                    let closed = closed.clone();
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(stream);
+                        let mut handled_on_conn = 0_usize;
+                        loop {
+                            let mut request_line = String::new();
+                            let Ok(n) = reader.read_line(&mut request_line).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            if handled_on_conn > 0 {
+                                reused_requests.fetch_add(1, Ordering::Relaxed);
+                            }
+                            handled_on_conn += 1;
+                            let mut content_length = 0_usize;
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                let trimmed = line.trim_end();
+                                if trimmed.is_empty() {
+                                    break;
+                                }
+                                if let Some(value) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
+                                    content_length = value.trim().parse().unwrap();
+                                }
+                            }
+                            let mut body = vec![0_u8; content_length];
+                            if reader.read_exact(&mut body).await.is_err() {
+                                break;
+                            }
+                            let stream = reader.get_mut();
+                            let (status, content_type, reply): (&str, &str, Vec<u8>) =
+                                if request_line.contains("dbx_action=write") {
+                                    buffered.lock().await.extend_from_slice(&body);
+                                    ("200 OK", "application/json", br#"{"ok":true}"#.to_vec())
+                                } else if request_line.contains("dbx_action=read") {
+                                    let bytes = std::mem::take(&mut *buffered.lock().await);
+                                    if bytes.is_empty() {
+                                        ("204 No Content", "text/plain", Vec::new())
+                                    } else {
+                                        ("200 OK", "application/octet-stream", bytes)
+                                    }
+                                } else if request_line.contains("dbx_action=close") {
+                                    closed.notify_one();
+                                    ("200 OK", "application/json", br#"{"ok":true}"#.to_vec())
+                                } else {
+                                    ("200 OK", "application/json", br#"{"ok":true}"#.to_vec())
+                                };
+                            let header = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                reply.len()
+                            );
+                            if stream.write_all(header.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            if !reply.is_empty() && stream.write_all(&reply).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            })
+        };
+
+        let manager = HttpTunnelManager::new();
+        let url = format!("http://{addr}/dbx_tunnel.php");
+        let port = manager.start_tunnel("keepalive", &url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let close_notification = closed.notified();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
+        for idx in 0..5_u32 {
+            let payload = format!("frame-{idx}");
+            client.write_all(payload.as_bytes()).await.unwrap();
+            let mut reply = vec![0_u8; payload.len()];
+            timeout(Duration::from_secs(2), client.read_exact(&mut reply)).await.unwrap().unwrap();
+            assert_eq!(reply, payload.as_bytes());
+        }
+        drop(client);
+        timeout(Duration::from_secs(2), close_notification).await.expect("session did not close");
+        assert!(
+            reused_requests.load(Ordering::Relaxed) >= 2,
+            "expected HTTP/1.1 keep-alive connection reuse after draining ack bodies, got {}",
+            reused_requests.load(Ordering::Relaxed)
+        );
+
+        manager.stop_tunnel("keepalive").await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn observed_connection_errors_surface_persistent_port_failure_and_unregister() {
+        let script = MockScript::start_with_responses(|request| {
+            request
+                .contains("dbx_action=open&")
+                .then_some(("502 Bad Gateway", "Failed to connect target database: Connection refused"))
+        })
+        .await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("legacy", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+
+        let error = manager
+            .with_observed_connection_errors("127.0.0.1", port, || async move {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let _ = stream.write_all(b"prelogin").await;
+                assert!(timeout(Duration::from_secs(2), stream.read_exact(&mut [0])).await.unwrap().is_err());
+                Err::<(), _>("Connection reset".to_owned())
+            })
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("Failed to open HTTP tunnel script session: HTTP 502 Bad Gateway"), "{error}");
+        assert!(error.contains("Failed to connect target database: Connection refused"), "{error}");
+        assert!(error.contains("Connection reset"), "{error}");
+
+        let unrelated = manager
+            .with_observed_connection_errors("127.0.0.1", port, || async {
+                Err::<(), _>("Login failed for user 'sa'".to_owned())
+            })
+            .await;
+        assert_eq!(unrelated, Err("Login failed for user 'sa'".to_owned()));
+
+        manager.stop_tunnel("legacy").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn tds_like_handshake_completes_through_http_tunnel_to_tcp_target() {
+        // Real TCP target simulating a multi-step SQL Server handshake:
+        // PRELOGIN -> TLS_NEGOTIATE -> LOGIN7 -> SQL_BATCH.
+        let target_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_task = tokio::spawn(async move {
+            let (mut socket, _) = target_listener.accept().await.unwrap();
+            let stages: [(&[u8], &[u8]); 4] = [
+                (b"\x12\x01\x00\x10PRELOGIN_REQ", b"\x04\x01\x00\x10PRELOGIN_RSP"),
+                (b"\x12\x01\x00\x10TLS_CLNT_HLO", b"\x12\x01\x00\x10TLS_SRVR_HLO"),
+                (b"\x10\x01\x00\x10LOGIN7_FRAME", b"\x04\x01\x00\x10LOGINACK_OK!"),
+                (b"\x01\x01\x00\x10SELECT_1_REQ", b"\x04\x01\x00\x10SELECT_1_ROW"),
+            ];
+            for (expected_req, resp) in stages {
+                let mut buf = vec![0_u8; expected_req.len()];
+                socket.read_exact(&mut buf).await.unwrap();
+                assert_eq!(buf, expected_req);
+                socket.write_all(resp).await.unwrap();
+            }
+        });
+
+        // Mock HTTP tunnel script relaying open/write/read/close to the real TCP target.
+        let http_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let target_stream: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
+        let http_task = {
+            let target_stream = target_stream.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = http_listener.accept().await else {
+                        break;
+                    };
+                    let target_stream = target_stream.clone();
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(stream);
+                        let mut request_line = String::new();
+                        reader.read_line(&mut request_line).await.unwrap();
+                        let mut content_length = 0_usize;
+                        loop {
+                            let mut line = String::new();
+                            reader.read_line(&mut line).await.unwrap();
+                            let trimmed = line.trim_end();
+                            if trimmed.is_empty() {
+                                break;
+                            }
+                            if let Some(value) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
+                                content_length = value.trim().parse().unwrap();
+                            }
+                        }
+                        let mut body = vec![0_u8; content_length];
+                        reader.read_exact(&mut body).await.unwrap();
+                        let mut stream = reader.into_inner();
+                        if request_line.contains("dbx_action=open") {
+                            let target = TcpStream::connect(target_addr).await.unwrap();
+                            *target_stream.lock().await = Some(target);
+                            write_http_response(&mut stream, "200 OK", br#"{"ok":true}"#).await;
+                        } else if request_line.contains("dbx_action=write") {
+                            let mut guard = target_stream.lock().await;
+                            if let Some(target) = guard.as_mut() {
+                                target.write_all(&body).await.unwrap();
+                                write_http_response(&mut stream, "200 OK", br#"{"ok":true}"#).await;
+                            } else {
+                                write_http_response(&mut stream, "410 Gone", b"Tunnel session closed").await;
+                            }
+                        } else if request_line.contains("dbx_action=read") {
+                            let mut buf = [0_u8; 4096];
+                            let mut guard = target_stream.lock().await;
+                            match guard.as_mut() {
+                                Some(target) => match timeout(Duration::from_millis(50), target.read(&mut buf)).await {
+                                    Ok(Ok(0)) => {
+                                        *guard = None;
+                                        write_http_response(&mut stream, "410 Gone", b"Tunnel session closed").await;
+                                    }
+                                    Ok(Ok(n)) => write_http_response(&mut stream, "200 OK", &buf[..n]).await,
+                                    Ok(Err(_)) => {
+                                        *guard = None;
+                                        write_http_response(&mut stream, "502 Bad Gateway", b"Target read failed")
+                                            .await;
+                                    }
+                                    Err(_) => write_http_response(&mut stream, "204 No Content", b"").await,
+                                },
+                                None => write_http_response(&mut stream, "410 Gone", b"Tunnel session closed").await,
+                            }
+                        } else {
+                            *target_stream.lock().await = None;
+                            write_http_response(&mut stream, "200 OK", br#"{"ok":true}"#).await;
+                        }
+                    });
+                }
+            })
+        };
+
+        let manager = HttpTunnelManager::new();
+        let url = format!("http://{http_addr}/dbx_tunnel.php");
+        let port = manager
+            .start_tunnel("tds", &url, "secret", 5, &target_addr.ip().to_string(), target_addr.port())
+            .await
+            .unwrap();
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let stages: [(&[u8], &[u8]); 4] = [
+            (b"\x12\x01\x00\x10PRELOGIN_REQ", b"\x04\x01\x00\x10PRELOGIN_RSP"),
+            (b"\x12\x01\x00\x10TLS_CLNT_HLO", b"\x12\x01\x00\x10TLS_SRVR_HLO"),
+            (b"\x10\x01\x00\x10LOGIN7_FRAME", b"\x04\x01\x00\x10LOGINACK_OK!"),
+            (b"\x01\x01\x00\x10SELECT_1_REQ", b"\x04\x01\x00\x10SELECT_1_ROW"),
+        ];
+        timeout(Duration::from_secs(5), async {
+            for (req, expected_resp) in stages {
+                client.write_all(req).await.unwrap();
+                let mut resp = vec![0_u8; expected_resp.len()];
+                client.read_exact(&mut resp).await.unwrap();
+                assert_eq!(resp, expected_resp);
+            }
+        })
+        .await
+        .expect("TDS-like handshake timed out");
+
+        drop(client);
+        timeout(Duration::from_secs(2), target_task).await.unwrap().unwrap();
+        manager.stop_tunnel("tds").await;
+        http_task.abort();
     }
 
     type MockResponse = (&'static str, &'static str);

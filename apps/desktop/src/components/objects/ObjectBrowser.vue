@@ -5896,10 +5896,11 @@ function markSourceValidity(row: ObjectBrowserRow, owner: string, valid: boolean
 
 /**
  * Reads the diagnostics Oracle kept from the last failed compile, so opening an
- * object broken earlier explains itself instead of looking healthy.
+ * object broken earlier explains itself instead of looking healthy. Only an object
+ * the list already flags INVALID can have them, so a healthy open stays query-free.
  */
 async function readStoredSourceCompileErrors(row: ObjectBrowserRow, owner: string) {
-  if (!supportsOracleCompileErrors(effectiveDatabaseType.value) || !showsStoredOracleCompileErrors(row.type as ObjectSourceKind)) {
+  if (row.valid !== false || !supportsOracleCompileErrors(effectiveDatabaseType.value) || !showsStoredOracleCompileErrors(row.type as ObjectSourceKind)) {
     sourceCompileErrors.value = null;
     return;
   }

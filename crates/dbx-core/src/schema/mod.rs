@@ -266,7 +266,13 @@ async fn list_database_storage_once(
         return Ok(Vec::new());
     }
 
-    match tokio::time::timeout(DATABASE_STORAGE_TIMEOUT, db::postgres::list_database_storage(&pool, &requested)).await {
+    let alias_mode = postgres_database_alias_mode(config.as_ref());
+    match tokio::time::timeout(
+        DATABASE_STORAGE_TIMEOUT,
+        db::postgres::list_database_storage_with_alias_mode(&pool, &requested, alias_mode),
+    )
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
             log::warn!(
@@ -767,7 +773,9 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss) => {
             db::postgres::list_opengauss_databases(p).await
         }
-        PoolKind::Postgres(p) => db::postgres::list_databases(p).await,
+        PoolKind::Postgres(p) => {
+            db::postgres::list_databases_with_alias_mode(p, postgres_database_alias_mode(db_config.as_ref())).await
+        }
         PoolKind::Sqlite(p) => db::sqlite::list_databases(p).await,
         PoolKind::Rqlite(client) => db::rqlite_driver::list_databases(client).await,
         PoolKind::Turso(client) => db::turso_driver::list_databases(client).await,
@@ -786,6 +794,19 @@ fn uses_shared_database_comments(config: &ConnectionConfig) -> bool {
         }
         DatabaseType::OpenGauss | DatabaseType::Gaussdb => true,
         _ => false,
+    }
+}
+
+fn postgres_database_alias_mode(config: Option<&ConnectionConfig>) -> db::postgres::PostgresDatabaseAliasMode {
+    let Some(config) = config else {
+        return db::postgres::PostgresDatabaseAliasMode::Exact;
+    };
+    if is_questdb_config(config) {
+        db::postgres::PostgresDatabaseAliasMode::Disabled
+    } else if config.db_type == DatabaseType::Redshift || config.driver_profile.as_deref() == Some("redshift") {
+        db::postgres::PostgresDatabaseAliasMode::AsciiCaseInsensitive
+    } else {
+        db::postgres::PostgresDatabaseAliasMode::Exact
     }
 }
 
@@ -814,7 +835,8 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
     }
     if let Some(pool) = extract_pool!(pool_handle.as_ref(), Postgres) {
         let shared_comments = config.as_ref().is_some_and(uses_shared_database_comments);
-        return db::postgres::list_database_metadata(&pool, shared_comments).await;
+        let alias_mode = postgres_database_alias_mode(config.as_ref());
+        return db::postgres::list_database_metadata_with_alias_mode(&pool, shared_comments, alias_mode).await;
     }
     list_databases_once(state, connection_id).await
 }

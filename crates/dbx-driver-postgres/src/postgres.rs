@@ -9150,10 +9150,37 @@ fn list_data_types_sql() -> &'static str {
      ORDER BY n.nspname, t.typname"
 }
 
+/// Resolves a `(schema = $1, relation = $2)` pair to its `pg_class.oid`
+/// without `||`, `concat()`, or `textcat()`.
+///
+/// - openGauss B mode / KingbaseES with `pipes_as_concat` off read `||` as
+///   logical OR (#13873);
+/// - CockroachDB has no `pg_catalog.textcat()`;
+/// - GaussDB A mode folds `''` to NULL (#12198) and exposes only two-argument
+///   Oracle `CONCAT` (#14875);
+/// - PostgreSQL 9.0 predates `concat()` (introduced in 9.1, #16819).
+///
+/// Querying `pg_catalog.pg_class` + `pg_catalog.pg_namespace` directly avoids
+/// string concatenation altogether while preserving `search_path` lookup via
+/// `pg_catalog.pg_table_is_visible` when `$1` is empty or NULL.
+macro_rules! postgres_relation_oid_lookup_sql {
+    () => {
+        "(SELECT r.oid \
+          FROM pg_catalog.pg_class r \
+          JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace \
+          WHERE r.relname = $2 \
+            AND (CASE WHEN coalesce(length($1::text), 0) = 0 \
+                      THEN pg_catalog.pg_table_is_visible(r.oid) \
+                      ELSE rn.nspname = $1 END) \
+          LIMIT 1)"
+    };
+}
+
 // Sibling of `postgres_columns_for_relations_sql`/`_compat_sql` above (~line
 // 3086), for a single (schema, table) instead of a batch of oids — see the
 // note there about why these aren't merged into a shared fragment.
-const POSTGRES_COLUMNS_SQL: &str = "SELECT a.attname AS column_name, \
+const POSTGRES_COLUMNS_SQL: &str = concat!(
+    "SELECT a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              CASE WHEN a.attgenerated <> '' THEN NULL ELSE pg_get_expr(ad.adbin, ad.adrelid) END AS column_default, \
@@ -9215,13 +9242,16 @@ const POSTGRES_COLUMNS_SQL: &str = "SELECT a.attname AS column_name, \
                LIMIT 1 \
              ) dep ON TRUE \
              LEFT JOIN pg_sequence pseq ON pseq.seqrelid = dep.objid \
-             WHERE a.attrelid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
-             AND a.attnum > 0 AND NOT a.attisdropped \
-             ORDER BY a.attnum";
+             WHERE a.attrelid = ",
+    postgres_relation_oid_lookup_sql!(),
+    " AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum"
+);
 
 // Compat-tier sibling of `postgres_columns_for_relations_compat_sql` (~line
 // 3148) — see the note on `POSTGRES_COLUMNS_SQL` above.
-const POSTGRES_COLUMNS_COMPAT_SQL: &str = "SELECT a.attname AS column_name, \
+const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
+    "SELECT a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              pg_get_expr(ad.adbin, ad.adrelid) AS column_default, \
@@ -9269,9 +9299,11 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = "SELECT a.attname AS column_name, \
                ORDER BY sequence_dep.objid \
                LIMIT 1 \
              ) AND serial_seq.relkind = 'S' \
-             WHERE a.attrelid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
-             AND a.attnum > 0 AND NOT a.attisdropped \
-             ORDER BY a.attnum";
+             WHERE a.attrelid = ",
+    postgres_relation_oid_lookup_sql!(),
+    " AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum"
+);
 
 // Both information_schema queries must match column_info_from_row_offset.
 // Cast precision, scale and length with `::text` rather than `::int`:
@@ -10970,15 +11002,13 @@ pub async fn execute_query_on_client_unnamed(
 // relation: a FOREIGN KEY stores the referenced table's unique index in
 // `conindid`, so matching on `conindid` alone marked that standalone index as
 // constraint-backed and dropped it from generated DDL (#10484).
-// The qualified name is built with `concat()` rather than `||`: openGauss B
-// mode without `pipes_as_concat` reads `||` as logical OR, and indexes have no
-// information_schema fallback to recover from it (#13873). `concat` is also the
-// spelling every target kernel shares: CockroachDB's `pg_catalog` has no
-// `textcat`, so the earlier `pg_catalog.textcat(...)` form failed every index
-// listing there with `unknown function: pg_catalog.textcat()` (42883).
-// The calls stay nested two-argument instead of variadic `concat(a, b, c)`:
-// an Oracle-compatible GaussDB A mode can expose the two-argument Oracle
-// CONCAT, so the flat form would break exactly there.
+// The relation OID is resolved via `postgres_relation_oid_lookup_sql!()`
+// instead of `||`, `textcat()`, or `concat()`: openGauss B mode without
+// `pipes_as_concat` reads `||` as logical OR (#13873), CockroachDB lacks
+// `pg_catalog.textcat()`, GaussDB A mode only exposes two-argument Oracle
+// `CONCAT` (#14875), and PostgreSQL 9.0 predates `concat()` (added in 9.1,
+// #16819), while indexes have no `information_schema` fallback to recover from
+// it.
 //
 // `AND k.attnum >= 0` skips system attributes (negative `indkey` entries such as
 // `tableoid`) that openGauss / GaussDB can carry in `pg_index.indkey`: because the
@@ -10986,7 +11016,8 @@ pub async fn execute_query_on_client_unnamed(
 // otherwise render the raw system-column name as a key part and the UI would show
 // a bogus `tableoid` column. Only non-negative attnums (0 = expression, positive =
 // user column) are real, displayable index key parts.
-const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
+const POSTGRES_INDEXES_SQL: &str = concat!(
+    "SELECT i.relname AS index_name, \
              array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)::text) ORDER BY k.n) AS columns, \
              array_agg(CASE WHEN oc.opcdefault THEN NULL ELSE quote_ident(opcns.nspname) || '.' || quote_ident(oc.opcname) END ORDER BY k.n) AS column_opclasses, \
              (ix.indisunique AND ix.indisvalid) AS is_unique, \
@@ -11008,10 +11039,12 @@ const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
              LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 \
              LEFT JOIN pg_opclass oc ON oc.oid = k.class_oid \
              LEFT JOIN pg_namespace opcns ON opcns.oid = oc.opcnamespace \
-             WHERE t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
-             AND k.attnum >= 0 \
+             WHERE t.oid = ",
+    postgres_relation_oid_lookup_sql!(),
+    " AND k.attnum >= 0 \
              GROUP BY i.relname, i.oid, ix.indisunique, ix.indisvalid, ix.indisprimary, ix.indpred, ix.indrelid, am.amname, ix.indnkeyatts, ix.indkey \
-             ORDER BY i.relname";
+             ORDER BY i.relname"
+);
 
 // Compat-tier sibling of `postgres_indexes_for_relations_compat_sql` (~line
 // 3312) — see the note on `POSTGRES_INDEXES_SQL` above.
@@ -11024,7 +11057,8 @@ const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
 // `oc.opcname::text` keeps the opclass array text-typed: GaussDB's
 // B-compatibility mode exposes `pg_opclass.opcname` as `longtext`, which has no
 // array type (`could not find array type for data type longtext`, #15845).
-const POSTGRES_INDEXES_COMPAT_SQL: &str = "SELECT i.relname AS index_name, \
+const POSTGRES_INDEXES_COMPAT_SQL: &str = concat!(
+    "SELECT i.relname AS index_name, \
              ARRAY( \
                SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)::text) \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
@@ -11073,8 +11107,10 @@ const POSTGRES_INDEXES_COMPAT_SQL: &str = "SELECT i.relname AS index_name, \
              JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              JOIN pg_am am ON am.oid = i.relam \
-             WHERE t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
-             ORDER BY i.relname";
+             WHERE t.oid = ",
+    postgres_relation_oid_lookup_sql!(),
+    " ORDER BY i.relname"
+);
 
 const POSTGRES_OWNERS_SQL: &str =
     "SELECT n.nspname, c.relname, c.relkind::text AS relkind, pg_get_userbyid(c.relowner) \
@@ -16419,11 +16455,17 @@ mod tests {
         // unqualified branch was skipped (issue #12198). `coalesce(length($1::text), 0) = 0`
         // matches both NULL and the empty string on every PostgreSQL-compatible kernel.
         for sql in [POSTGRES_COLUMNS_SQL, POSTGRES_COLUMNS_COMPAT_SQL] {
-            assert!(sql.contains("CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2)"), "{sql}");
+            assert!(sql.contains("a.attrelid = (SELECT r.oid"), "{sql}");
+            assert!(sql.contains("CASE WHEN coalesce(length($1::text), 0) = 0"), "{sql}");
+            assert!(sql.contains("THEN pg_catalog.pg_table_is_visible(r.oid)"), "{sql}");
+            assert!(sql.contains("ELSE rn.nspname = $1 END"), "{sql}");
             assert!(!sql.contains("information_schema.columns"));
         }
         for sql in [POSTGRES_INDEXES_SQL, POSTGRES_INDEXES_COMPAT_SQL] {
-            assert!(sql.contains("t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2)"), "{sql}");
+            assert!(sql.contains("t.oid = (SELECT r.oid"), "{sql}");
+            assert!(sql.contains("CASE WHEN coalesce(length($1::text), 0) = 0"), "{sql}");
+            assert!(sql.contains("THEN pg_catalog.pg_table_is_visible(r.oid)"), "{sql}");
+            assert!(sql.contains("ELSE rn.nspname = $1 END"), "{sql}");
         }
         assert!(
             POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL
@@ -16434,17 +16476,16 @@ mod tests {
 
     #[test]
     fn postgres_single_relation_metadata_does_not_build_the_name_with_pipes() {
-        // openGauss B (MySQL) mode without `pipes_as_concat` reads `||` as logical OR, so
-        // `quote_ident($1) || '.' || quote_ident($2)` became a boolean and the regclass
-        // lookup failed with `relation "0" does not exist` (#13873).
-        // `concat()` is the spelling every target kernel has: CockroachDB's `pg_catalog`
-        // carries no `textcat`, which broke index listings with
-        // `unknown function: pg_catalog.textcat()` (42883).
+        // openGauss B (MySQL) mode without `pipes_as_concat` reads `||` as logical OR (#13873),
+        // CockroachDB lacks `pg_catalog.textcat()`, and PostgreSQL 9.0 predates `concat()` (#16819).
+        // Resolving `pg_class.oid` directly avoids string concatenation altogether.
         for sql in
             [POSTGRES_COLUMNS_SQL, POSTGRES_COLUMNS_COMPAT_SQL, POSTGRES_INDEXES_SQL, POSTGRES_INDEXES_COMPAT_SQL]
         {
-            assert!(sql.contains("concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass"), "{sql}");
+            assert!(sql.contains("FROM pg_catalog.pg_class r"), "{sql}");
+            assert!(sql.contains("JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace"), "{sql}");
             assert!(!sql.contains("quote_ident($1) || '.' || quote_ident($2)"), "{sql}");
+            assert!(!sql.contains("concat("), "{sql}");
             assert!(!sql.contains("textcat"), "{sql}");
         }
     }

@@ -10904,6 +10904,7 @@ export default withEnglishFallback({
     totalLag: "Ümumi gecikmə",
     partialData: "Bəzi göstəricilər əlçatan deyil",
     partitionDetail: "Bölmə gecikməsinin təfərrüatları",
+    consumerHost: "İstehlakçı ünvanı",
     leaderHost: "Lider brokerin ünvanı",
     noCommittedOffsets: "Təsdiqlənmiş sürüşmə və ya təyin edilmiş bölmə yoxdur",
     topic: "Mövzu",

@@ -12653,6 +12653,7 @@ export default withEnglishFallback({
     totalLag: "총 지연",
     partialData: "일부 지표를 사용할 수 없습니다",
     partitionDetail: "파티션 지연 상세",
+    consumerHost: "컨슈머 호스트",
     leaderHost: "리더 호스트",
     noCommittedOffsets: "커밋된 오프셋 또는 할당된 파티션이 없습니다",
     topic: "토픽",

@@ -14167,6 +14167,7 @@ export default withEnglishFallback({
     totalLag: "Общее отставание",
     partialData: "Некоторые метрики недоступны",
     partitionDetail: "Детали отставания разделов",
+    consumerHost: "Хост потребителя",
     leaderHost: "Хост лидера",
     noCommittedOffsets: "Нет зафиксированных смещений или назначенных разделов",
     topic: "Тема",

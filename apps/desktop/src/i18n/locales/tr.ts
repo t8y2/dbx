@@ -10809,6 +10809,7 @@ export default withEnglishFallback({
     totalLag: "Toplam gecikme",
     partialData: "Bazı metrikler kullanılamıyor",
     partitionDetail: "Bölüm gecikmesi ayrıntıları",
+    consumerHost: "Tüketici sunucusu",
     leaderHost: "Lider sunucu",
     noCommittedOffsets: "İşlenmiş konum ya da atanmış bölüm yok",
     topic: "Konu",

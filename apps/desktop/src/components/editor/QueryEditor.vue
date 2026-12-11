@@ -58,7 +58,7 @@ import type { TableStructurePeekInsertKind } from "./TableStructurePeekDialog.vu
 import type { ColumnInfo } from "@/types/database";
 import { createColumnReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { cutQueryEditorLine } from "@/lib/editor/queryEditorCutLine";
-import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
+import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, rememberedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
@@ -533,9 +533,11 @@ function openSnippetQuickAddDialog() {
 
 function insertStructurePeekValue(panel: StructurePeekPanelState, value: string, kind: TableStructurePeekInsertKind) {
   if (!value) return;
-  // Insert into the focused query editor, or the last one if focus is inside peek chrome.
-  // Focus elsewhere (sidebar, etc.) → no-op.
-  const targetView = focusedQueryEditorView();
+  // Insert into the focused query editor, or — when the click landed on peek
+  // chrome — the editor that held the caret last. Selecting peek cell text moves
+  // focus to the document body, so the remembered view is the caret to insert at.
+  // With no editor ever focused the insert stays a no-op.
+  const targetView = focusedQueryEditorView() ?? rememberedQueryEditorView();
   if (!targetView || targetView.state.readOnly) return;
 
   const targetCtx = queryEditorInsertContext(targetView);

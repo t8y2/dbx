@@ -2542,8 +2542,8 @@ export default withEnglishFallback({
     },
     structurePeek: {
       title: "Structure : {name}",
-      hint: "Double-cliquez sur une cellule pour insérer sa valeur dans l'éditeur",
-      doubleClickInsert: "Double-cliquez pour insérer",
+      hint: "Le double-clic sélectionne le texte pour le copier ; ⌘/Ctrl + double-clic l'insère dans l'éditeur",
+      doubleClickInsert: "⌘/Ctrl + double-clic pour insérer",
       drag: "Faites glisser pour déplacer",
       empty: "Aucune colonne",
     },

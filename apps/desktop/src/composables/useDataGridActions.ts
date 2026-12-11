@@ -798,7 +798,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const orderBy = effectiveOrderBy === undefined ? headerOrderBy : effectiveOrderBy.trim() || undefined;
       const limit = tableDataPageLimit(tab);
       const pagination = { limit, offset: 0 };
-      tab.orderByInput = headerOrderBy;
+      // DataGrid 已在 emit("sort") 之前通过 update:orderByInput/update:structuredOrderByInput
+      // 把排序写回 tab；这里再写 headerOrderBy 会让同一排序同时存在于两个字段，
+      // 刷新/页签恢复合并时重复（#16782/#16758）。只有未携带排序状态的旧调用才回退。
+      if (effectiveOrderBy === undefined) tab.orderByInput = headerOrderBy;
       const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
       queryStore.updateSql(tab.id, sql);
       const sortOptions = {

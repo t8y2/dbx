@@ -9,6 +9,7 @@ import type { QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { clearDataGridStructuredFilterStates } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache } from "@/composables/useDataGridSortBuilder";
+import { restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 
 const backendMocks = vi.hoisted(() => ({
   buildTableSelectSql: vi.fn(async ({ tableName, whereInput, orderBy }: { tableName: string; whereInput?: string; orderBy?: string }) => `SELECT * FROM ${tableName}${whereInput ? ` WHERE ${whereInput}` : ""}${orderBy ? ` ORDER BY ${orderBy}` : ""}`),
@@ -799,5 +800,35 @@ describe("DataGrid sort synchronization (#13355)", () => {
     await vi.waitFor(() => expect(backendMocks.buildTableSelectSql).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: "`id` DESC" })));
     expect(text.value).toBe("`id` DESC");
     expect(host.querySelector('button[aria-label="Sort: id DESC"]')).not.toBeNull();
+  });
+
+  it("emits one ORDER BY term from a column-header sort with the ORDER BY editor visible (#16782/#16758)", async () => {
+    const mirrored = reactive<{ orderByInput?: string; structuredOrderByInput?: string }>({});
+    const { host, onSort } = mountGrid("conditions", false, {
+      overrides: {
+        "onUpdate:orderByInput": (value: string) => {
+          mirrored.orderByInput = value;
+        },
+        "onUpdate:structuredOrderByInput": (value: string) => {
+          mirrored.structuredOrderByInput = value;
+        },
+      },
+    });
+    await settle();
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id"]');
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    await settle();
+    const ascItem = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Sort Database Ascending"));
+    expect(ascItem).toBeDefined();
+    ascItem!.click();
+    await settle();
+
+    // The column arrow mirrors the imported structured sort; it must not be appended twice.
+    expect(onSort).toHaveBeenCalledWith("id", 0, "asc", undefined, "database", "`id` ASC");
+    // The tab fields the grid mirrors must not both hold the same clause either,
+    // otherwise refresh/restore merges them into a duplicate.
+    expect(restoredDataTabReloadFilters({ whereInput: undefined, orderByInput: mirrored.orderByInput, structuredOrderByInput: mirrored.structuredOrderByInput }).orderBy).toBe("`id` ASC");
   });
 });

@@ -4638,8 +4638,9 @@ function effectiveOrderBy(): string | undefined {
   if (!dataGridOrderByVisible.value) {
     return columnOrderBy;
   }
-  const manualOrderBy = orderByInput.value.trim() || columnOrderBy;
-  return combineDataGridOrderByInputs(manualOrderBy, appliedStructuredOrderByInput.value);
+  // 列头排序会被导入结构化排序（orderByInput 随之清空），此时列头状态只是显式
+  // 排序的镜像。把它当兜底而不是第三个来源，否则同一列会拼接两次（#16782/#16758）。
+  return combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value) ?? columnOrderBy;
 }
 
 function executeServerPageJump(targetPage: number, updateCurrentPage = false) {

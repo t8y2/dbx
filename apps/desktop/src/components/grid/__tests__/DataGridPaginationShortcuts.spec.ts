@@ -243,6 +243,37 @@ describe("DataGrid pagination shortcuts", () => {
     expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([offset, 100]);
   });
 
+  it("keeps the header sort clause single when fetching the next page (#16782/#16758)", async () => {
+    const { host, paginate, gridState } = mountGrid();
+    gridState.value = {
+      tableMeta: {
+        tableName: "items",
+        columns: [{ name: "id", data_type: "int" }],
+        primaryKeys: ["id"],
+      },
+    };
+    await settle();
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id"]');
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    await settle();
+    const ascItem = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Sort Database Ascending"));
+    expect(ascItem).toBeDefined();
+    ascItem!.click();
+    await settle();
+
+    const root = gridRoot(host);
+    root.focus();
+    dispatchShortcut(root, "F3");
+    await settle();
+
+    expect(paginate).toHaveBeenCalledOnce();
+    // The column arrow mirrors the imported structured sort; appending it again would
+    // produce "`id` ASC, `id` ASC" and fail on SQL Server (code 169).
+    expect(paginate.mock.calls[0]?.[3]).toBe("`id` ASC");
+  });
+
   it.each([
     ["goToFirstPage", "F1"],
     ["goToPreviousPage", "F2"],

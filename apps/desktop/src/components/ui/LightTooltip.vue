@@ -165,12 +165,14 @@ function fitPositionToViewport() {
   if (!tooltip) return;
   const rect = tooltip.getBoundingClientRect();
   const shift = floatingViewportShift(rect, { width: window.innerWidth, height: window.innerHeight });
-  // A tooltip that overflows the top edge is clamped back down; at the very top
-  // of a fullscreen result pane that lands it on top of its own trigger, where
-  // the click aimed at the trigger hits the tooltip instead (#15331). Prefer the
-  // opposite edge over covering the trigger.
-  const el = shift.x || shift.y ? triggerElement() : null;
-  if (el && !flippedToOppositeSide && floatingSurfaceOverlapsTrigger({ left: rect.left + shift.x, right: rect.right + shift.x, top: rect.top + shift.y, bottom: rect.bottom + shift.y }, visibleTriggerRect(el))) {
+  // A tooltip that overflows a viewport edge is clamped back toward its own
+  // trigger; at the top of a fullscreen result pane (including beneath a
+  // production warning strip) that lands the tooltip or its arrow on top of
+  // the trigger (#15331, #15645). Prefer the opposite edge over covering it.
+  const pushedTowardTrigger = (resolvedSide.value === "top" && shift.y > 0) || (resolvedSide.value === "bottom" && shift.y < 0) || (resolvedSide.value === "left" && shift.x > 0) || (resolvedSide.value === "right" && shift.x < 0);
+  const arrowClearance = pushedTowardTrigger ? Math.min(Math.max(props.sideOffset, 0), 6) : 0;
+  const el = !flippedToOppositeSide ? triggerElement() : null;
+  if (el && floatingSurfaceOverlapsTrigger({ left: rect.left + shift.x, right: rect.right + shift.x, top: rect.top + shift.y, bottom: rect.bottom + shift.y }, visibleTriggerRect(el), resolvedSide.value, arrowClearance)) {
     flippedToOppositeSide = true;
     resolvedSide.value = flipFloatingSide(resolvedSide.value);
     updatePosition();
@@ -343,7 +345,7 @@ watch(
       v-if="show"
       ref="tooltipRef"
       class="fixed z-(--dbx-floating-layer-z-index) rounded-md text-xs"
-      :class="cn([tooltipSurfaceClass, slots.content ? '' : ['inline-flex w-fit max-w-xs items-center gap-1.5 px-3 py-1.5', nowrap && !wrapNowrapContent ? 'whitespace-nowrap' : 'break-words'], tooltipTransformClass], contentClass)"
+      :class="cn([tooltipSurfaceClass, slots.content ? '' : ['pointer-events-none inline-flex w-fit max-w-xs items-center gap-1.5 px-3 py-1.5', nowrap && !wrapNowrapContent ? 'whitespace-nowrap' : 'break-words'], tooltipTransformClass], contentClass)"
       :style="{ left: `${x}px`, top: `${y}px` }"
       role="tooltip"
       @mouseenter="clearCloseTimer"

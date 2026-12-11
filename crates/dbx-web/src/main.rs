@@ -459,6 +459,7 @@ fn add_mq_routes(router: Router<Arc<WebState>>) -> Router<Arc<WebState>> {
         .route("/mq/topics/delete", post(routes::mq::delete_topic))
         .route("/mq/topics/update-partitions", post(routes::mq::update_partitions))
         .route("/mq/topics/stats", post(routes::mq::get_topic_stats))
+        .route("/mq/topics/message-counts", post(routes::mq::get_topic_message_counts))
         .route("/mq/topics/internal-stats", post(routes::mq::get_topic_internal_stats))
         .route("/mq/topics/route", post(routes::mq::get_topic_route))
         .route("/mq/topics/alter-config", post(routes::mq::alter_topic_config))
@@ -703,6 +704,7 @@ async fn serve() -> Result<(), String> {
         // Connection
         .route("/connection/test", post(routes::connection::test_connection))
         .route("/connection/test-info", post(routes::connection::test_connection_with_info))
+        .route("/connection/change-expired-password", post(routes::connection::change_expired_password))
         .route("/connection/parameters", post(routes::connection::connection_parameters))
         .route("/connection/test-ssh-tunnel", post(routes::connection::test_ssh_tunnel))
         .route("/connection/connect", post(routes::connection::connect_db))
@@ -730,6 +732,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/save", post(routes::connection::save_connections))
         .route("/connection/list", get(routes::connection::load_connections))
         .route("/connection/mcp/add", post(routes::connection::mcp_add_connection))
+        .route("/connection/mcp/update", post(routes::connection::mcp_update_connection))
         .route("/connection/mcp/duplicate", post(routes::connection::mcp_duplicate_connection))
         .route("/connection/mcp/remove", post(routes::connection::mcp_remove_connection))
         .route(

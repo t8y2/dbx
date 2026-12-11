@@ -2,7 +2,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { isSchemaAware as isSchemaAwareType, isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
-import { loadingSchemaOptionsByKey, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
+import { invalidateSchemaOptionsCache, loadingSchemaOptionsByKey, schemaOptionRequestGenerations, schemaOptionRequests, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
 import type { ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 
@@ -24,7 +24,6 @@ export function useSchemaOptions() {
 
   const schemaOptions = schemaOptionsByKey;
   const loadingSchemaOptions = loadingSchemaOptionsByKey;
-  const schemaRequests = new Map<string, Promise<void>>();
 
   function cacheKey(connectionId: string, database: string) {
     return schemaOptionsCacheKey(connectionId, database, connectionStore.getConfig(connectionId)?.show_system_schemas === true);
@@ -34,30 +33,42 @@ export function useSchemaOptions() {
     return isSchemaAwareType(connectionStore.getConfig(connectionId)?.db_type);
   }
 
-  async function loadSchemaOptions(connectionId: string, database: string) {
+  async function loadSchemaOptions(connectionId: string, database: string, force = false) {
     if (!isSchemaAware(connectionId)) return;
     const connection = connectionStore.getConfig(connectionId);
     const dbType = connection?.db_type;
     if (!database && !isSingleDatabase(dbType) && !usesTreeSchemaMode(dbType)) return;
+
+    // A forced read is a metadata freshness boundary: the picker may be holding
+    // a list loaded before the schema set changed, or before the AI chat was
+    // retargeted to this database (#16609). Drop both in-flight and cached
+    // answers for the scope before starting the replacement request.
+    if (force) invalidateSchemaOptionsCache(connectionId, database);
     const key = cacheKey(connectionId, database);
-    if (hasSchemaOptionsCacheEntry(schemaOptions.value, key)) return;
-    const pending = schemaRequests.get(key);
-    if (pending) return pending;
+    if (!force && hasSchemaOptionsCacheEntry(schemaOptions.value, key)) return;
+    const pending = schemaOptionRequests.get(key);
+    if (pending && !force) return pending;
+
+    const generation = (schemaOptionRequestGenerations.get(key) ?? 0) + 1;
+    schemaOptionRequestGenerations.set(key, generation);
 
     const request = (async () => {
       loadingSchemaOptions.value[key] = true;
       try {
         await connectionStore.ensureConnected(connectionId, { activate: false });
-        schemaOptions.value[key] = schemaOptionsForConnection(await api.listSchemas(connectionId, database), connection, database);
+        const names = schemaOptionsForConnection(await api.listSchemas(connectionId, database), connection, database);
+        if (schemaOptionRequestGenerations.get(key) === generation) schemaOptions.value[key] = names;
       } catch (e) {
-        schemaOptions.value[key] = [];
+        if (schemaOptionRequestGenerations.get(key) === generation) schemaOptions.value[key] = [];
         throw e;
       } finally {
-        loadingSchemaOptions.value[key] = false;
-        schemaRequests.delete(key);
+        if (schemaOptionRequestGenerations.get(key) === generation) {
+          loadingSchemaOptions.value[key] = false;
+          schemaOptionRequests.delete(key);
+        }
       }
     })();
-    schemaRequests.set(key, request);
+    schemaOptionRequests.set(key, request);
     return request;
   }
 

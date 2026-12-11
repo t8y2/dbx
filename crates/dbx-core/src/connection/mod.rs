@@ -1639,6 +1639,9 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
+                if db::mysql::is_mysql_password_expired_error(&err) {
+                    return Err(err);
+                }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
                     log::info!(
@@ -1690,6 +1693,9 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
+            if db::mysql::is_mysql_password_expired_error(&err) {
+                return Err(err);
+            }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
                 log::info!(
@@ -4826,6 +4832,59 @@ impl AppState {
         )
         .await;
         result.map(|_| "SSH tunnel connection successful".to_string())
+    }
+
+    /// Resets an expired MySQL account password using a single non-pooled sandbox
+    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
+    /// connection's configured transport layers, then cleans up any temporary
+    /// tunnel immediately.
+    pub async fn change_expired_mysql_password(
+        &self,
+        config: &ConnectionConfig,
+        new_password: &str,
+        credential_owner: Option<&str>,
+    ) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mysql {
+            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        }
+        if new_password.is_empty() {
+            return Err("New password cannot be empty".to_string());
+        }
+
+        let mut effective_config = config.clone();
+        if effective_config.password.is_empty() && !effective_config.save_password {
+            if let Some(session_password) =
+                self.session_credentials.get(credential_owner.unwrap_or(""), &effective_config.id)
+            {
+                effective_config.password = session_password;
+            }
+        }
+
+        let has_transport_layers = effective_config.has_effective_transport_layers();
+        let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
+        let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
+        let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let result = async {
+            let endpoint = prepared.endpoint?;
+            let (host, port) = (endpoint.host, endpoint.port);
+            let url = connection_url_for_endpoint(&effective_config, &host, port);
+            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+            let old_password = Some(effective_config.password.as_str());
+            db::mysql::change_expired_password(
+                &url,
+                Some(&effective_config.ca_cert_path),
+                old_password,
+                new_password,
+                connect_timeout,
+            )
+            .await
+        }
+        .await;
+
+        if has_transport_layers {
+            self.reset_connection_transport_for_config(connection_id, &effective_config).await;
+        }
+        result
     }
 
     pub async fn connection_host_port(
@@ -8802,6 +8861,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8829,6 +8892,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -17739,6 +17811,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

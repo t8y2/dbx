@@ -36,6 +36,7 @@ const CTE_ENRICHMENT_STATEMENT_TOKEN_LIMIT = 20_000;
 const CTE_ENRICHMENT_BODY_TOKEN_LIMIT = 5_000;
 
 interface ParseState {
+  databaseType?: SqlSemanticBuildOptions["databaseType"];
   dialect: SqlSemanticDialectAdapter;
   tokens: SqlSemanticToken[];
   statement: SqlSemanticStatement;
@@ -522,6 +523,28 @@ function applyDerivedTableColumnAliases(outputs: SqlSemanticCteOutputColumn[], s
   return outputs.map((output, index) => ({ ...output, name: aliases[index] ?? output.name }));
 }
 
+function oracleTableClauseArgumentsEnd(tokens: readonly SqlSemanticToken[], openIndex: number): number | undefined {
+  if (tokens[openIndex]?.text !== "(") return undefined;
+  const close = findMatchingParenToken(tokens, openIndex);
+  return close < 0 ? tokens.length : close + 1;
+}
+
+export function skipOracleTableClauses(tokens: readonly SqlSemanticToken[], start: number): number {
+  let index = start;
+  const keyword = tokens[index]?.normalized;
+  if (keyword === "partition" || keyword === "subpartition") {
+    const open = tokens[index + 1]?.normalized === "for" ? index + 2 : index + 1;
+    const end = oracleTableClauseArgumentsEnd(tokens, open);
+    if (end === undefined) return index;
+    index = end;
+  }
+  if (tokens[index]?.normalized !== "sample") return index;
+  const open = tokens[index + 1]?.normalized === "block" ? index + 2 : index + 1;
+  const end = oracleTableClauseArgumentsEnd(tokens, open);
+  if (end === undefined) return index;
+  return tokens[end]?.normalized === "seed" ? (oracleTableClauseArgumentsEnd(tokens, end + 1) ?? end) : end;
+}
+
 function consumeSqlServerTableHint(tokens: readonly SqlSemanticToken[], index: number, dialect: SqlSemanticDialectAdapter): number {
   if (dialect.id !== "sqlserver") return index;
   const openIndex = tokens[index]?.normalized === "with" && tokens[index + 1]?.text === "(" ? index + 1 : index;
@@ -605,7 +628,8 @@ function parseTableSource(state: ParseState, nameIndex: number, introducer: stri
   const qualified = readQualifiedName(state.tokens, nameIndex, state.dialect);
   if (!qualified) return null;
   const { name, qualifierParts } = sourceNameFromQualifiedName(qualified.name);
-  const alias = aliasAfter(state.tokens, qualified.nextIndex, state.dialect, { allowCorrelationColumns: state.dialect.id !== "sqlserver" });
+  const aliasIndex = state.databaseType === "oracle" ? skipOracleTableClauses(state.tokens, qualified.nextIndex) : qualified.nextIndex;
+  const alias = aliasAfter(state.tokens, aliasIndex, state.dialect, { allowCorrelationColumns: state.dialect.id !== "sqlserver" });
   const nextIndex = consumeSqlServerTableHint(state.tokens, alias.nextIndex, state.dialect);
   const cte = state.cteSources.find((source) => source.name.toLowerCase() === name.toLowerCase());
   const kind = cte ? "cte" : introducer === "update" || introducer === "into" || (state.statement.kind === "delete" && introducer === "from") ? "mutation_target" : "table";
@@ -762,7 +786,7 @@ export function sqlSemanticQueryBlockSources(tokens: SqlSemanticToken[], options
     span: { start: tokens[0].span.start, end: tokens[tokens.length - 1].span.end },
     text: "",
   };
-  return parseRowSourcesAtDepth({ dialect: sqlSemanticDialectFor(options), tokens, statement, cteSources: [], expandGroupedSources: true, groupedSourceScopes }, tokens[0].depth);
+  return parseRowSourcesAtDepth({ databaseType: options.databaseType, dialect: sqlSemanticDialectFor(options), tokens, statement, cteSources: [], expandGroupedSources: true, groupedSourceScopes }, tokens[0].depth);
 }
 
 function querySourceRanges(tokens: readonly SqlSemanticToken[], cursor: number): QuerySourceRange[] {
@@ -1111,7 +1135,7 @@ export function buildSqlSemanticModel(sql: string, cursor: number, options: SqlS
     text: sql.slice(statementSpan.start, statementSpan.end),
   };
   const suppressed = isSuppressedSqlSemanticContext(allTokens, safeCursor);
-  const parseState: ParseState = { dialect, tokens, statement, cteSources: [] };
+  const parseState: ParseState = { databaseType: options.databaseType, dialect, tokens, statement, cteSources: [] };
   parseState.cteSources = parseCteSources(parseState);
   const rowSources = parseRowSources(parseState, safeCursor);
   const projections = parseSelectProjections(tokens, dialect);

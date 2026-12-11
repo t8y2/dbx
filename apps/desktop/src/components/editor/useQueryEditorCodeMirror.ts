@@ -1,9 +1,9 @@
 import type { Ref, ShallowRef } from "vue";
 import type { EditorState } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import type { EditorView, EditorViewConfig } from "@codemirror/view";
 import type { QueryEditorCodeMirrorModules, QueryEditorCodeMirrorRuntime } from "./queryEditorCodeMirrorRuntime";
 
-interface QueryEditorCodeMirrorConfiguration {
+interface QueryEditorCodeMirrorConfiguration extends Pick<EditorViewConfig, "dispatchTransactions"> {
   state: EditorState;
   parent: HTMLElement;
   onReady: () => void;
@@ -27,8 +27,9 @@ export function useQueryEditorCodeMirror(options: QueryEditorCodeMirrorOptions) 
     if (disposed) return;
     const configuration = await options.prepare(modules);
     if (disposed || !configuration) return;
-    options.view.value = new modules.EditorView({ state: configuration.state, parent: configuration.parent });
-    configuration.onReady();
+    const { onReady, ...config } = configuration;
+    options.view.value = new modules.EditorView(config);
+    onReady();
   }
 
   function dispose() {

@@ -903,36 +903,14 @@ watch(selectedIndex, async () => {
           <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[190px_minmax(0,1fr)] lg:grid-cols-[190px_minmax(0,1fr)_290px] lg:overflow-hidden">
             <GlobalSearchScopeRail
               :content-mode="contentMode"
-              :content-mode="contentMode"
-              :content-searching="contentSearching"
-              :remote-searching="remoteSearching"
-              :content-search-error="contentSearchError"
-              :content-groups="contentGroups"
-              :selected-index="selectedIndex"
-              :search-query="displayedSearchQuery"
-              :items="displayItems"
-              :selected-id="selectedDisplayItem?.id"
-              :has-more="hasMoreResults"
-              :total-count="displayedCategoryTotal"
-              :page-size="resultPageSize"
-              :get-highlighted-line-parts="getHighlightedLineParts"
-              :get-highlighted-label="getHighlightedLabel"
-              :get-item-icon="getItemIcon"
-              :get-result-category="getResultCategory"
-              :get-result-category-label="getResultCategoryLabel"
-              :get-result-category-count="getResultCategoryCount"
-              :get-source-label="getSourceLabel"
-              :get-type-badge="getTypeBadge"
-              :get-result-context="getResultContext"
-              @open="handleSelect"
-              @hover="
-                (item, index) => {
-                  selectedIndex = typeof index === 'number' ? index : visibleItems.findIndex((candidate) => candidate.id === item.id);
-                }
-              "
-              @content-hover="(index) => !previewEditing && (selectedIndex = index)"
-              @retry-content-search="retryContentSearch"
-              @load-more="loadMoreResults"
+              :show-quick-filters="showQuickFilters"
+              :preview-editing="previewEditing"
+              :scope-selection="scopeSelection"
+              :scope-all-value="SCOPE_ALL_VALUE"
+              :connections="scopeConnections"
+              :connected-ids="connectionStore.connectedIds"
+              @update:scope-selection="scopeSelection = $event"
+              @token="appendSearchToken"
             />
             <div ref="listRef" class="min-h-0">
               <GlobalSearchHome
@@ -954,6 +932,7 @@ watch(selectedIndex, async () => {
                 v-else
                 :content-mode="contentMode"
                 :content-searching="contentSearching"
+                :remote-searching="remoteSearching"
                 :content-search-error="contentSearchError"
                 :content-groups="contentGroups"
                 :selected-index="selectedIndex"

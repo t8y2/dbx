@@ -1105,13 +1105,9 @@ impl LocalBackend {
         // Validate the saved provider before starting its transport. Keep the
         // logical endpoint intact for SSH host-key checks and let the shared
         // host transport resolve profiles, proxy chains and tunnel reuse.
-        let mut lifecycle = self.state.plugin_host.connection_params_standalone(config)?;
+        self.state.plugin_host.validate_connection_provider(config)?;
         let endpoint = self.state.plugin_connection_endpoint(&config.id, config).await?;
-        lifecycle["runtime"] = json!({ "host": endpoint.host, "port": endpoint.port });
-        if let Some(proxy) = endpoint.proxy {
-            lifecycle["runtime"]["proxy"] = serde_json::to_value(proxy).map_err(|error| error.to_string())?;
-        }
-        Ok(lifecycle)
+        self.state.plugin_host.connection_params(config, &endpoint.host, endpoint.port, endpoint.proxy.as_ref())
     }
 
     /// Opt-in, parallel `mcp/tools` discovery for the external surface:

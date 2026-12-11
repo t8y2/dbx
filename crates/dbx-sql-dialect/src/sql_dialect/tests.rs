@@ -2310,3 +2310,52 @@ fn postgres_family_table_data_quoting_resolves_folded_identifiers() {
         "\"term\".\"mss_check_sales_item\""
     );
 }
+
+#[test]
+fn transwarp_table_select_uses_backtick_quoting_and_limit_offset_sorting() {
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Transwarp), "user`name"), "`user``name`");
+    assert_eq!(
+        qualified_table_name(Some(DatabaseType::Transwarp), Some("analytics"), "orders"),
+        "`analytics`.`orders`"
+    );
+
+    assert_eq!(
+        build_table_select_sql(TableSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics"),
+            table_name: "orders",
+            columns: &["id".to_string(), "amount".to_string()],
+            order_columns: &["amount".to_string()],
+            limit: 100,
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` ASC LIMIT 100;"
+    );
+
+    assert_eq!(
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics".to_string()),
+            table_name: "orders".to_string(),
+            columns: vec!["id".to_string(), "amount".to_string()],
+            order_by: Some("`amount` DESC".to_string()),
+            limit: Some(100),
+            offset: Some(0),
+            ..Default::default()
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` DESC LIMIT 100;"
+    );
+
+    assert_eq!(
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::Transwarp),
+            schema: Some("analytics".to_string()),
+            table_name: "orders".to_string(),
+            columns: vec!["id".to_string(), "amount".to_string()],
+            order_by: Some("`amount` DESC".to_string()),
+            limit: Some(100),
+            offset: Some(100),
+            ..Default::default()
+        }),
+        "SELECT `id`, `amount` FROM `analytics`.`orders` ORDER BY `amount` DESC LIMIT 100 OFFSET 100;"
+    );
+}

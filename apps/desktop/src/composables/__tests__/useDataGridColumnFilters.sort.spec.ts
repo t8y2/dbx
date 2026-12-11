@@ -4,13 +4,28 @@ import { createApp, defineComponent, h, ref, computed } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useDataGridColumnFilters, type DataGridColumnFilterState, type DataGridLocalFilterDraft } from "@/composables/useDataGridColumnFilters";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
-import type { QueryResult } from "@/types/database";
+import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
 
-vi.mock("@/lib/backend/api", () => ({ executeQuery: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({
+  executeQuery: vi.fn(),
+  buildDataGridColumnValueFilterCondition: vi.fn(),
+  buildDataGridColumnValuesFilterCondition: vi.fn(),
+}));
+
+vi.mock("@/lib/backend/api", () => apiMocks);
 
 const disposers: Array<() => void> = [];
 
-function mountColumnFilters(rows: CellValue[][]) {
+function mountColumnFilters(
+  rows: CellValue[][],
+  overrides: {
+    columns?: string[];
+    columnTypes?: string[];
+    tableColumns?: ColumnInfo[];
+    databaseType?: DatabaseType;
+    canUseWhereSearch?: boolean;
+  } = {},
+) {
   const state: DataGridColumnFilterState = {
     localColumnFilters: ref({}),
     localFilterOpenColumn: ref<number | null>(null),
@@ -18,7 +33,12 @@ function mountColumnFilters(rows: CellValue[][]) {
     localFilterDraft: ref<DataGridLocalFilterDraft | null>(null),
     serverColumnFilters: ref({}),
   };
-  const result: QueryResult = { columns: ["status"], rows };
+  const result: QueryResult = {
+    columns: overrides.columns ?? ["status"],
+    ...(overrides.columnTypes ? { column_types: overrides.columnTypes } : {}),
+    rows,
+  };
+  const whereFilterInput = ref("");
   let filters: ReturnType<typeof useDataGridColumnFilters> | undefined;
   const app = createApp(
     defineComponent({
@@ -26,17 +46,23 @@ function mountColumnFilters(rows: CellValue[][]) {
         filters = useDataGridColumnFilters({
           state,
           getResult: () => result,
-          getTableMeta: () => undefined,
+          getTableMeta: () =>
+            overrides.tableColumns
+              ? {
+                  tableName: "metrics",
+                  columns: overrides.tableColumns,
+                }
+              : undefined,
           getConnectionId: () => undefined,
           getSchema: () => undefined,
           getExecutionDatabase: () => "",
           scopeIdentity: computed(() => "test"),
-          resolvedDatabaseType: computed(() => undefined),
-          canUseWhereSearch: computed(() => false),
+          resolvedDatabaseType: computed(() => overrides.databaseType),
+          canUseWhereSearch: computed(() => overrides.canUseWhereSearch ?? false),
           canUseServerColumnFilter: computed(() => false),
           structuredFilterCount: computed(() => 0),
           hasStructuredFilters: computed(() => false),
-          whereFilterInput: ref(""),
+          whereFilterInput,
           getConnectionConfig: () => undefined,
           getIdentifierQuote: () => undefined,
           getGlobalQueryTimeoutSecs: () => undefined,
@@ -55,7 +81,7 @@ function mountColumnFilters(rows: CellValue[][]) {
   app.mount(document.createElement("div"));
   disposers.push(() => app.unmount());
   if (!filters) throw new Error("useDataGridColumnFilters was not mounted");
-  return Object.assign(filters, { state });
+  return Object.assign(filters, { state, whereFilterInput });
 }
 
 afterEach(() => {
@@ -151,5 +177,34 @@ describe("useDataGridColumnFilters local filter sort", () => {
 
     filters.state.localFilterSearch.value = "count>1";
     expect(filters.canApplyTypedLocalFilterValue.value).toBe(false);
+  });
+
+  it("falls back to result.column_types when table metadata is absent on typed ClickHouse Float32 filters (#16744)", async () => {
+    apiMocks.buildDataGridColumnValueFilterCondition.mockReset();
+    apiMocks.buildDataGridColumnValueFilterCondition.mockResolvedValue("`code` = toFloat32(0.000001)");
+
+    const filters = mountColumnFilters([[0.5]], {
+      columns: ["code"],
+      columnTypes: ["Float32"],
+      databaseType: "clickhouse",
+      canUseWhereSearch: true,
+    });
+
+    filters.openLocalFilter(0);
+    filters.state.localFilterSearch.value = "0.000001";
+    await filters.applyTypedLocalFilterValue();
+
+    expect(apiMocks.buildDataGridColumnValueFilterCondition).toHaveBeenCalledWith({
+      databaseType: "clickhouse",
+      identifierQuote: undefined,
+      columnName: "code",
+      columnInfo: {
+        name: "code",
+        data_type: "Float32",
+        is_nullable: true,
+      },
+      rawValue: "0.000001",
+    });
+    expect(filters.whereFilterInput.value).toBe("`code` = toFloat32(0.000001)");
   });
 });

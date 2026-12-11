@@ -294,4 +294,36 @@ describe("parseDataGridWhereCondition (#15320)", () => {
   it("accepts a trailing semicolon-stripped condition", () => {
     expect(parse("task_id = 100234;")?.[0]?.rawValue).toBe("100234");
   });
+
+  it("round-trips ClickHouse toFloat32 and toBFloat16 predicates only on matching columns (#16744)", () => {
+    for (const columnType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "SimpleAggregateFunction(anyLast, Float32)"]) {
+      const rules = parseDataGridWhereCondition("`code` = toFloat32(0.000001) AND `code` <> toFloat32(-1e-6)", ["code"], {
+        databaseType: "clickhouse",
+        columnTypes: [columnType],
+      });
+      expect(rules, columnType).toHaveLength(2);
+      expect(rules?.[0], columnType).toMatchObject({ columnName: "code", mode: "equals", rawValue: "0.000001" });
+      expect(rules?.[1], columnType).toMatchObject({ columnName: "code", mode: "not-equals", rawValue: "-1e-6" });
+    }
+
+    const inRules = parseDataGridWhereCondition("`code` IN (toFloat32(0.000001), toFloat32(0.2))", ["code"], {
+      databaseType: "clickhouse",
+      columnTypes: ["Nullable(Float32)"],
+    });
+    expect(inRules?.[0]).toMatchObject({ columnName: "code", mode: "in", rawValue: "0.000001, 0.2" });
+
+    const bfloatRules = parseDataGridWhereCondition("`weight` >= toBFloat16(0.1)", ["weight"], {
+      databaseType: "clickhouse",
+      columnTypes: ["Nullable(BFloat16)"],
+    });
+    expect(bfloatRules?.[0]).toMatchObject({ columnName: "weight", mode: "greater-than-or-equal", rawValue: "0.1" });
+
+    // Reject non-numeric operands, mismatched cast types, containers, and other dialects.
+    expect(parseDataGridWhereCondition("`code` = toFloat32('0.000001')", ["code"], { databaseType: "clickhouse", columnTypes: ["Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(other)", ["code", "other"], { databaseType: "clickhouse", columnTypes: ["Float32", "Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toBFloat16(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Float64"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Array(Float32)"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "mysql", columnTypes: ["float"] })).toBeNull();
+  });
 });

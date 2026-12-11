@@ -613,4 +613,28 @@ mod tests {
             assert_eq!(reopen_where(database_type, key), expected, "{database_type:?} {key}");
         }
     }
+
+    #[test]
+    fn clickhouse_float32_and_bfloat16_search_wrap_predicate_literals() {
+        let columns = vec![
+            col("code", "Float32", true),
+            col("weight", "Nullable(BFloat16)", false),
+            col("ratio", "Float64", false),
+        ];
+        let conditions =
+            build_table_search_conditions(Some(DatabaseType::ClickHouse), None, &columns, "0.000001").unwrap();
+        assert_eq!(
+            conditions.where_clause,
+            "`code` = toFloat32(0.000001) OR `weight` = toBFloat16(0.000001) OR `ratio` = 0.000001"
+        );
+
+        let reopen = build_search_result_where(SearchResultWhereOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            columns,
+            result_columns: vec!["code".to_string(), "weight".to_string(), "ratio".to_string()],
+            row: vec![Value::String("0.000001".to_string()), Value::String("0.1".to_string()), Value::from(0.5)],
+            matched_columns: vec!["code".to_string()],
+        });
+        assert_eq!(reopen, "`code` = toFloat32(0.000001)");
+    }
 }

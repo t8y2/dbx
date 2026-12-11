@@ -643,7 +643,17 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
       const name = readParameterName(sql, i + 1);
       while (sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].to) sqlServerModuleIndex += 1;
       const insideSqlServerModule = sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].from;
-      if (name && next !== "@" && sql[i - 1] !== "@" && !insideSqlServerModule && !databaseLinkStarts.has(i) && !isInformixServerQualifier(sql, i, i + 1 + name.length, options?.databaseType) && !isJdbcxMcpScopedPackage(sql, i, i + 1 + name.length) && !nativeSqlServerParameters.declared.has(name.toLowerCase()) && !nativeSqlServerParameters.ignoredStarts.has(i)) {
+      if (
+        name &&
+        next !== "@" &&
+        sql[i - 1] !== "@" &&
+        !insideSqlServerModule &&
+        !databaseLinkStarts.has(i) &&
+        !isInformixServerQualifier(sql, i, i + 1 + name.length, options?.databaseType) &&
+        !isJdbcxMcpScopedPackage(sql, i, i + 1 + name.length) &&
+        !nativeSqlServerParameters.declared.has(name.toLowerCase()) &&
+        !nativeSqlServerParameters.ignoredStarts.has(i)
+      ) {
         occurrences.push({
           key: name,
           name,

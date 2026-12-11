@@ -3192,8 +3192,27 @@ fn extract_informix_server_param(source: &str) -> Option<String> {
     }
     let param_block = if let Some(scheme_end) = trimmed.find("://") {
         let after_scheme = &trimmed[scheme_end + 3..];
-        let after_host = after_scheme.find('/').map(|idx| &after_scheme[idx + 1..]).unwrap_or(after_scheme);
-        after_host.split_once(':').map(|(_, params)| params).unwrap_or("")
+        let tail = if let Some(slash) = after_scheme.find('/') {
+            after_scheme[slash + 1..].split_once(':').map(|(_, params)| params).unwrap_or("")
+        } else {
+            // Skip `host[:port]` authority (including bracketed IPv6) before reading `:param=value`
+            // so the port colon is not mistaken for the start of Informix/GBase 8s properties.
+            let mut authority_end = if after_scheme.starts_with('[') {
+                after_scheme.find(']').map(|idx| idx + 1).unwrap_or(after_scheme.len())
+            } else {
+                after_scheme.find([':', ';', '?', '#']).unwrap_or(after_scheme.len())
+            };
+            if let Some(after_host) = after_scheme[authority_end..].strip_prefix(':') {
+                let port_digits = after_host.bytes().take_while(u8::is_ascii_digit).count();
+                if port_digits > 0
+                    && after_host.as_bytes().get(port_digits).is_none_or(|b| matches!(b, b':' | b';' | b'?' | b'#'))
+                {
+                    authority_end += 1 + port_digits;
+                }
+            }
+            after_scheme[authority_end..].strip_prefix(':').unwrap_or("")
+        };
+        tail.split('#').next().unwrap_or(tail)
     } else {
         trimmed.trim_start_matches([':', ';'])
     };
@@ -5957,5 +5976,24 @@ mod tests {
         let url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=db2)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=orcl)))";
         let err = super::rewrite_jdbc_url_host(url, "127.0.0.1", 11521).unwrap_err();
         assert!(err.contains("single ADDRESS entry"), "{err}");
+    }
+
+    #[test]
+    fn informix_family_server_name_extracts_server_with_or_without_database_path() {
+        for (url, expected) in [
+            (
+                "jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.utf8",
+                Some("ol_srv"),
+            ),
+            ("jdbc:informix-sqli://127.0.0.1:9088:INFORMIXSERVER=ol_srv", Some("ol_srv")),
+            ("jdbc:gbasedbt-sqli://[::1]:9088:GBASEDBTSERVER=ol_srv;DB_LOCALE=zh_CN.utf8", Some("ol_srv")),
+            ("jdbc:informix-sqli://db.internal:INFORMIXSERVER=ol_srv", Some("ol_srv")),
+            ("jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT", None),
+        ] {
+            let mut config = mysql_config("informix", "secret", None);
+            config.db_type = DatabaseType::Jdbc;
+            config.connection_string = Some(url.to_string());
+            assert_eq!(config.informix_family_server_name().as_deref(), expected, "url={url}");
+        }
     }
 }

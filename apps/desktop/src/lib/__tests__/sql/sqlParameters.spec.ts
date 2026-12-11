@@ -1846,21 +1846,10 @@ describe("sqlParameterLiteral", () => {
 });
 
 describe("Informix and GBase 8s cross-database colon syntax", () => {
-  it.each(["informix", "gbase8s"] as const)(
-    "ignores %s db:owner.table and db:table colon separators while keeping named parameters",
-    (databaseType) => {
-      expect(
-        extractSqlParameters("SELECT * FROM DB_A:OWNER_A.TBL_X WHERE id = :user_id", { databaseType }),
-      ).toEqual(["user_id"]);
-      expect(
-        extractSqlParameters('SELECT * FROM db_a:"owner_a".tbl_x JOIN "db_b":tbl_y ON 1 = 1', { databaseType }),
-      ).toEqual([]);
-      expect(
-        extractSqlParameters("SELECT * FROM db_a:tbl_x WHERE col::varchar(20) = :val", { databaseType }),
-      ).toEqual(["val"]);
-      expect(
-        extractSqlParameters("SELECT * FROM db_a@ol_srv:owner_a.tbl_x WHERE id = :id", { databaseType }),
-      ).toEqual(["id"]);
-    },
-  );
+  it.each(["informix", "gbase8s"] as const)("ignores %s db:owner.table and db:table colon separators while keeping named parameters", (databaseType) => {
+    expect(extractSqlParameters("SELECT * FROM DB_A:OWNER_A.TBL_X WHERE id = :user_id", { databaseType })).toEqual(["user_id"]);
+    expect(extractSqlParameters('SELECT * FROM db_a:"owner_a".tbl_x JOIN "db_b":tbl_y ON 1 = 1', { databaseType })).toEqual([]);
+    expect(extractSqlParameters("SELECT * FROM db_a:tbl_x WHERE col::varchar(20) = :val", { databaseType })).toEqual(["val"]);
+    expect(extractSqlParameters("SELECT * FROM db_a@ol_srv:owner_a.tbl_x WHERE id = :id", { databaseType })).toEqual(["id"]);
+  });
 });

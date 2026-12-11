@@ -3695,7 +3695,8 @@ async function compileOracleObjectFromTree(node: TreeNode) {
     case "success":
       toast(t("contextMenu.compileObjectSuccess", { name: node.label }), 3000);
       clearTreeObjectCompileErrors(node, owner);
-      break;
+      markCompiledObjectValidity(node, owner, true);
+      return;
     case "invalid":
       // Not the view-compile wording: this dialog reports whatever kind was recompiled.
       compileErrorTitle.value = t("contextMenu.recompileObjectFailedTitle");
@@ -3703,9 +3704,35 @@ async function compileOracleObjectFromTree(node: TreeNode) {
       claimTreeItemDialogOwnership();
       routeTreeItemDialogController();
       showCompileErrorDialog.value = true;
-      break;
+      markCompiledObjectValidity(node, owner, false);
+      return;
   }
-  await connectionStore.refreshObjectListTreeNode(node.connectionId, node.database, owner);
+}
+
+/**
+ * Updates only the compiled object's own badge. The compile already reported its
+ * validity, so re-listing the schema would cost a query and drop the user's
+ * scroll position for information we have in hand.
+ */
+function markCompiledObjectValidity(node: TreeNode, owner: string, valid: boolean) {
+  if (!node.connectionId || !node.database) return;
+  // The menu was built from the rendered node, so this is the row the user is
+  // looking at; the store call also covers other copies of the same object.
+  node.valid = valid;
+  connectionStore.setObjectNodeValidity({
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: owner,
+    objectType: node.type,
+    name: node.objectName || node.label,
+    valid,
+  });
+  // The object panel is a list of its own; refresh it without touching the tree.
+  window.dispatchEvent(
+    new CustomEvent("dbx-refresh-object-browser", {
+      detail: { connectionId: node.connectionId, database: node.database, schema: owner, catalog: node.catalog },
+    }),
+  );
 }
 
 /** Drops diagnostics an open source tab still shows for a just-recompiled object. */

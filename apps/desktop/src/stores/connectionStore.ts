@@ -10159,6 +10159,19 @@ export const useConnectionStore = defineStore("connection", () => {
     await loadDatabases(connectionId, { force: true });
   }
 
+  /**
+   * Reflects a compile result on the matching object node without reloading its
+   * schema: `ALTER … COMPILE` already told us whether the object is VALID, so a
+   * full re-list would only cost a round trip and lose the caller's scroll/focus.
+   */
+  function setObjectNodeValidity(target: { connectionId: string; database: string; schema?: string; objectType: string; name: string; valid: boolean }) {
+    // Oracle objects hang straight off the database node and carry no `schema`, so
+    // compare the schema the node actually resolves to rather than the raw field.
+    const schema = target.schema || target.database;
+    const matches = findTreeNodes(treeNodes.value, (node) => node.connectionId === target.connectionId && node.database === target.database && node.type === target.objectType && (node.schema || node.database) === schema && (node.objectName ?? node.label) === target.name);
+    for (const node of matches) node.valid = target.valid;
+  }
+
   async function refreshObjectListTreeNode(connectionId: string, database: string, schema?: string, catalog?: string, schemaOnly = false) {
     const match = { connectionId, database, schema };
     invalidateMetadataCaches(match);
@@ -13180,6 +13193,7 @@ export const useConnectionStore = defineStore("connection", () => {
     refreshConnectionTreeNode,
     refreshDatabaseTreeNode,
     refreshObjectListTreeNode,
+    setObjectNodeValidity,
     refreshTableColumnsTree,
     connectedIds,
     connectingIds,

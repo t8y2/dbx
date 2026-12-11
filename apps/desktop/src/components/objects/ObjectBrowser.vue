@@ -5551,16 +5551,33 @@ async function compileOracleObject(row: ObjectBrowserRow) {
     case "success":
       toast(t("contextMenu.compileObjectSuccess", { name: row.name }));
       clearCompileErrorsForObject(row.name, owner);
+      markCompiledObjectValidity(row, owner, true);
       break;
     case "invalid":
       // Not the view-compile wording: this dialog reports whatever kind was recompiled.
       compileErrorTitle.value = t("contextMenu.recompileObjectFailedTitle");
       compileErrorMessage.value = t("contextMenu.recompileObjectFailedMessage", { name: row.name, message: outcome.message });
       showCompileErrorDialog.value = true;
+      markCompiledObjectValidity(row, owner, false);
       break;
   }
   await reload();
-  await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, owner);
+}
+
+/**
+ * 只更新侧栏里该对象的 VALID/INVALID 标记。编译结果已经拿到了，重列整个 schema
+ * 既多一次查询，也会把用户在左树里的滚动位置和展开状态推掉。
+ */
+function markCompiledObjectValidity(row: ObjectBrowserRow, owner: string, valid: boolean) {
+  connectionStore.setObjectNodeValidity({
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: owner,
+    // 左树的节点类型是 package-body 这种写法，对象面板里是 PACKAGE_BODY。
+    objectType: row.type.toLowerCase().replaceAll("_", "-"),
+    name: row.name,
+    valid,
+  });
 }
 
 /** Drops the diagnostics an open source tab still shows for a just-recompiled object. */

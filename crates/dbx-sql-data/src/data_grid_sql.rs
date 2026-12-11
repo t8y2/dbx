@@ -568,8 +568,8 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
     }
     if options.rows.iter().any(|row| {
         writable_indexes.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, *info)
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, *info)
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return Vec::new();
@@ -745,8 +745,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     }
     if options.rows.iter().any(|row| {
         insert_columns.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, info.as_ref())
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, info.as_ref())
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return None;
@@ -862,7 +862,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .iter()
             .map(|values| {
                 let sql = format!("{insert_keyword} INTO {table} ({columns}){overriding} VALUES {values}");
-                if options.database_type == Some(DatabaseType::OceanbaseOracle) {
+                if is_oracle_temporal_literal_database(options.database_type) {
                     data_grid_statement(options.database_type, sql)
                 } else {
                     format!("{sql};")
@@ -1511,7 +1511,7 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
 }
 
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if let Some(error) = validate_oceanbase_blob_save(options) {
+    if let Some(error) = validate_oracle_blob_save(options) {
         return Some(error);
     }
     if let Some(error) = validate_opaque_aggregate_state_write(options) {
@@ -2316,6 +2316,16 @@ fn build_data_grid_rollback_statements(
                 !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
+        if options.database_type == Some(DatabaseType::Oracle)
+            && insert_pairs.iter().any(|(column, value)| {
+                let info = column_info_for(column_info, column);
+                is_oracle_blob_column(options.database_type, info)
+                    && !value.is_null()
+                    && oracle_blob_hex(value).is_none()
+            })
+        {
+            return Vec::new();
+        }
         let overriding = if supports_overriding_system_value(options.database_type)
             && insert_pairs
                 .iter()
@@ -2394,6 +2404,17 @@ fn build_data_grid_rollback_statements(
                 Some((change, column))
             })
             .collect();
+        if options.database_type == Some(DatabaseType::Oracle)
+            && writable_changes.iter().any(|((column_index, _), column)| {
+                let info = column_info_for(column_info, column);
+                let old_value = row.get(*column_index).unwrap_or(&Value::Null);
+                is_oracle_blob_column(options.database_type, info)
+                    && !old_value.is_null()
+                    && oracle_blob_hex(old_value).is_none()
+            })
+        {
+            return Vec::new();
+        }
         let sets = writable_changes
             .iter()
             .map(|((column_index, _), column)| {
@@ -2936,11 +2957,11 @@ fn format_grid_assignment_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return "NULL".to_string();
         }
-        if let Some(hex) = oceanbase_blob_hex(value) {
+        if let Some(hex) = oracle_blob_hex(value) {
             return if hex.is_empty() { "EMPTY_BLOB()".to_string() } else { format!("TO_BLOB(HEXTORAW('{hex}'))") };
         }
         // Invalid input must fail in SQL rather than storing the display text as bytes.
@@ -3725,7 +3746,8 @@ fn is_oracle_raw_column_type(data_type: &str) -> bool {
 }
 
 fn format_oracle_raw_literal_text(text: &str) -> Option<String> {
-    let hex = text.strip_prefix("0x")?;
+    let trimmed = text.trim();
+    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
     if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         Some(format!("HEXTORAW('{hex}')"))
     } else {
@@ -4227,7 +4249,7 @@ fn build_column_predicate_with_plain(
     if value.is_null() {
         return (format!("{ident} IS NULL"), None);
     }
-    if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         return (predicate, None);
     }
     if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
@@ -4260,7 +4282,7 @@ fn build_save_column_predicate(
     let ident = predicate_ident(database_type, column, identifier_quote);
     if value.is_null() || empty_string_saves_as_null(value, column_info) {
         format!("{ident} IS NULL")
-    } else if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    } else if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         predicate
     } else if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
         format!(
@@ -4278,22 +4300,22 @@ fn build_save_column_predicate(
     }
 }
 
-fn oceanbase_lob_predicate(
+fn oracle_lob_predicate(
     database_type: Option<DatabaseType>,
     ident: &str,
     value: &Value,
     column_info: Option<&DataGridColumnInfo>,
 ) -> Option<String> {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return Some(format!("{ident} IS NULL"));
         }
-        let Some(hex) = oceanbase_blob_hex(value) else {
+        let Some(hex) = oracle_blob_hex(value) else {
             return Some("1 = 0".to_string());
         };
         if hex.len() > 4000 {
-            // Reuse the temporary BLOB bind in oceanbase_blob_statement instead of
-            // compiling one RAW predicate per 1000 bytes of the original value.
+            // Reuse the temporary BLOB variable/bind in oracle_blob_statement / oceanbase_blob_statement
+            // instead of compiling one RAW predicate per 1000 bytes of the original value.
             return Some(format!(
                 "(DBMS_LOB.GETLENGTH({ident}) = {} AND DBMS_LOB.COMPARE({ident}, TO_BLOB(HEXTORAW('{hex}'))) = 0)",
                 hex.len() / 2
@@ -4350,6 +4372,9 @@ fn append_oceanbase_lob_save_guards(
     indexes: impl Iterator<Item = usize>,
     where_clause: &mut String,
 ) -> bool {
+    if options.database_type != Some(DatabaseType::OceanbaseOracle) {
+        return false;
+    }
     let mut guarded = false;
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
     for index in indexes {
@@ -4357,7 +4382,7 @@ fn append_oceanbase_lob_save_guards(
             continue;
         };
         let ident = predicate_ident(options.database_type, column, options.identifier_quote.as_deref());
-        if let Some(predicate) = oceanbase_lob_predicate(
+        if let Some(predicate) = oracle_lob_predicate(
             options.database_type,
             &ident,
             row.get(index).unwrap_or(&Value::Null),
@@ -4385,7 +4410,7 @@ fn data_grid_save_statement(
         data_grid_statement(database_type, sql.clone())
     };
     if database_type == Some(DatabaseType::OceanbaseOracle) {
-        let (rewritten, blobs) = oceanbase_blob_literals(&sql, true);
+        let (rewritten, blobs) = oracle_blob_literals(&sql, BlobPlaceholderStyle::PositionalBind);
         let execution_sql = if blobs.is_empty() {
             preview.clone()
         } else if guard_row_count {
@@ -4446,6 +4471,10 @@ pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: Stri
         if let Some(statement) = oceanbase_blob_statement(&sql, false) {
             return statement;
         }
+    } else if database_type == Some(DatabaseType::Oracle) {
+        if let Some(statement) = oracle_blob_statement(&sql) {
+            return statement;
+        }
     }
     if database_type == Some(DatabaseType::ManticoreSearch) {
         sql
@@ -4454,14 +4483,32 @@ pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: Stri
     }
 }
 
-fn is_oceanbase_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    database_type == Some(DatabaseType::OceanbaseOracle)
-        && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("BLOB"))
+fn is_oracle_blob_column_type(data_type: &str) -> bool {
+    let lower = data_type.trim().trim_matches('"').to_ascii_lowercase();
+    let base = lower.split(['(', ':', ' ']).next().unwrap_or("");
+    base == "blob" || lower.starts_with("binary large object")
 }
 
-fn oceanbase_blob_hex(value: &Value) -> Option<&str> {
-    let hex = value.as_str()?.strip_prefix("0x")?;
-    (hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
+fn is_oracle_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
+    is_oracle_temporal_literal_database(database_type)
+        && column_info.is_some_and(|column| is_oracle_blob_column_type(&column.data_type))
+}
+
+fn oracle_blob_hex(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    let trimmed = value.as_str()?.trim();
+    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
+    if hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return hex.len().is_multiple_of(2).then_some(std::borrow::Cow::Borrowed(hex));
+    }
+    if hex.bytes().all(|byte| byte.is_ascii_hexdigit() || byte.is_ascii_whitespace()) {
+        let compact: String = hex.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+        return compact.len().is_multiple_of(2).then_some(std::borrow::Cow::Owned(compact));
+    }
+    None
+}
+
+fn is_valid_oracle_blob_save_value(value: &Value, column_info: Option<&DataGridColumnInfo>) -> bool {
+    value.is_null() || empty_string_saves_as_null(value, column_info) || oracle_blob_hex(value).is_some()
 }
 
 /// Reuse grid LOB constructors without applying save-time transaction or row guards.
@@ -4474,17 +4521,16 @@ pub fn format_oracle_lob_export_literal(
         return Ok(None);
     }
     let Some(data_type) = data_type else { return Ok(None) };
-    let blob = database_type == Some(DatabaseType::OceanbaseOracle) && data_type.trim().eq_ignore_ascii_case("BLOB");
+    let blob = is_oracle_blob_column_type(data_type);
     if !blob && oracle_character_lob_constructor(data_type).is_none() {
         return Ok(None);
     }
     if !blob && value.as_str() == Some("") {
         return Ok(Some("EMPTY_CLOB()".to_string()));
     }
-    if blob && !value.is_null() && oceanbase_blob_hex(value).is_none() {
-        return Err(
-            "OceanBase BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs.".to_string()
-        );
+    if blob && !value.is_null() && oracle_blob_hex(value).is_none() {
+        let engine = if database_type == Some(DatabaseType::OceanbaseOracle) { "OceanBase" } else { "Oracle" };
+        return Err(format!("{engine} BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs."));
     }
     let column = DataGridColumnInfo {
         name: String::new(),
@@ -4498,52 +4544,97 @@ pub fn format_oracle_lob_export_literal(
     Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), None)))
 }
 
-fn validate_oceanbase_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if options.database_type != Some(DatabaseType::OceanbaseOracle) {
+fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
+    if !is_oracle_temporal_literal_database(options.database_type) {
         return None;
     }
+    let is_oceanbase = options.database_type == Some(DatabaseType::OceanbaseOracle);
+    let error_message = || {
+        let engine = if is_oceanbase { "OceanBase" } else { "Oracle" };
+        format!(
+            "{engine} BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving."
+        )
+    };
     let columns = effective_columns(options);
     let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
-    let valid = |index: usize, value: &Value| {
-        !is_oceanbase_blob_column(
-            options.database_type,
-            columns.get(index).and_then(|column| column.as_deref()).and_then(|column| column_info_for(info, column)),
-        ) || value.is_null()
-            || oceanbase_blob_hex(value).is_some()
+    let col_info_at = |index: usize| {
+        columns.get(index).and_then(|column| column.as_deref()).and_then(|column| column_info_for(info, column))
+    };
+    let valid_oceanbase = |index: usize, value: &Value| {
+        !is_oracle_blob_column(options.database_type, col_info_at(index))
+            || value.is_null()
+            || oracle_blob_hex(value).is_some()
+    };
+    let valid_oracle_write = |index: usize, value: &Value| {
+        let col_info = col_info_at(index);
+        !is_oracle_blob_column(options.database_type, col_info) || is_valid_oracle_blob_save_value(value, col_info)
     };
     for (row_index, changes) in &options.dirty_rows {
         for (index, value) in changes {
-            if !valid(*index, value)
-                || options
-                    .rows
-                    .get(*row_index)
-                    .is_some_and(|row| !valid(*index, row.get(*index).unwrap_or(&Value::Null)))
-            {
-                return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+            if is_oceanbase {
+                if !valid_oceanbase(*index, value)
+                    || options
+                        .rows
+                        .get(*row_index)
+                        .is_some_and(|row| !valid_oceanbase(*index, row.get(*index).unwrap_or(&Value::Null)))
+                {
+                    return Some(error_message());
+                }
+            } else if !valid_oracle_write(*index, value) {
+                return Some(error_message());
             }
         }
     }
-    for row in options.deleted_rows.iter().filter_map(|index| options.rows.get(*index)).chain(options.new_rows.iter()) {
-        if row.iter().enumerate().any(|(index, value)| !valid(index, value)) {
-            return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+    if is_oceanbase {
+        for row in
+            options.deleted_rows.iter().filter_map(|index| options.rows.get(*index)).chain(options.new_rows.iter())
+        {
+            if row.iter().enumerate().any(|(index, value)| !valid_oceanbase(index, value)) {
+                return Some(error_message());
+            }
+        }
+    } else {
+        for row in &options.new_rows {
+            if row.iter().enumerate().any(|(index, value)| !valid_oracle_write(index, value)) {
+                return Some(error_message());
+            }
         }
     }
     None
 }
 
+#[derive(Clone, Copy)]
+enum BlobPlaceholderStyle {
+    NamedBind,
+    PositionalBind,
+    BlockScopedVar,
+}
+
 // Only rewrite our generated BLOB literal outside quoted strings/identifiers. The SQL text
 // uses binds so temporary PL variables cannot resolve to an identically named table column.
 pub fn oceanbase_blob_statement(sql: &str, guard_row_count: bool) -> Option<String> {
-    let (rewritten, blobs) = oceanbase_blob_literals(sql, false);
+    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::NamedBind);
     if blobs.is_empty() {
         return None;
     }
     oceanbase_temporary_blob_statement(&rewritten, &blobs, guard_row_count)
 }
 
-fn oceanbase_blob_literals(sql: &str, positional: bool) -> (String, Vec<&str>) {
+/// Rewrite oversized Oracle BLOB literals into an Oracle 10g-compatible PL/SQL
+/// block using temporary LOBs and a labeled nested scope so local variables
+/// cannot shadow table columns, without Oracle 11g-only `EXECUTE IMMEDIATE <CLOB>`
+/// or colon placeholders inside SQL text.
+pub fn oracle_blob_statement(sql: &str) -> Option<String> {
+    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::BlockScopedVar);
+    if blobs.is_empty() {
+        return None;
+    }
+    oracle_temporary_blob_statement(&rewritten, &blobs)
+}
+
+fn oracle_blob_literals(sql: &str, placeholder: BlobPlaceholderStyle) -> (String, Vec<&str>) {
     const PREFIX: &str = "TO_BLOB(HEXTORAW('";
-    let sql = sql.trim_end_matches(';');
+    let sql = sql.trim_end().trim_end_matches(';');
     let mut rewritten = String::new();
     let mut blobs = Vec::new();
     let mut index = 0;
@@ -4553,7 +4644,14 @@ fn oceanbase_blob_literals(sql: &str, positional: bool) -> (String, Vec<&str>) {
             if let Some(end) = hex_start.find("'))") {
                 let hex = &hex_start[..end];
                 if hex.len() > 4000 && hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    rewritten.push_str(&if positional { "?".to_string() } else { format!(":dbx_lob_{}", blobs.len()) });
+                    let slot = blobs.len();
+                    match placeholder {
+                        BlobPlaceholderStyle::NamedBind => rewritten.push_str(&format!(":dbx_lob_{slot}")),
+                        BlobPlaceholderStyle::PositionalBind => rewritten.push('?'),
+                        BlobPlaceholderStyle::BlockScopedVar => {
+                            rewritten.push_str(&format!("dbx_blob_blk.dbx_lob_{slot}"))
+                        }
+                    }
                     blobs.push(hex);
                     index += PREFIX.len() + end + 3;
                     continue;
@@ -4582,6 +4680,39 @@ fn oceanbase_blob_literals(sql: &str, positional: bool) -> (String, Vec<&str>) {
     (rewritten, blobs)
 }
 
+fn append_temporary_blob_chunks(statement: &mut String, blobs: &[&str]) {
+    for (index, hex) in blobs.iter().enumerate() {
+        statement.push_str(&format!("DBMS_LOB.CREATETEMPORARY(dbx_lob_{index}, TRUE, DBMS_LOB.CALL);\n"));
+        for chunk in hex.as_bytes().chunks(2000) {
+            let chunk = std::str::from_utf8(chunk).expect("validated ASCII hex");
+            statement.push_str(&format!(
+                "DBMS_LOB.WRITEAPPEND(dbx_lob_{index}, {}, HEXTORAW('{chunk}'));\n",
+                chunk.len() / 2
+            ));
+        }
+    }
+}
+
+fn oracle_temporary_blob_statement(rewritten: &str, blobs: &[&str]) -> Option<String> {
+    let mut statement = "BEGIN\n<<dbx_blob_blk>>\nDECLARE\n".to_string();
+    let mut cleanup = String::new();
+    for index in 0..blobs.len() {
+        statement.push_str(&format!("dbx_lob_{index} BLOB;\n"));
+        cleanup.push_str(&format!(
+            "IF DBMS_LOB.ISTEMPORARY(dbx_lob_{index}) = 1 THEN DBMS_LOB.FREETEMPORARY(dbx_lob_{index}); END IF;\n"
+        ));
+    }
+    statement.push_str("BEGIN\n");
+    append_temporary_blob_chunks(&mut statement, blobs);
+    statement.push_str(rewritten);
+    statement.push_str(";\n");
+    statement.push_str(&cleanup);
+    statement.push_str("EXCEPTION WHEN OTHERS THEN\n");
+    statement.push_str(&cleanup);
+    statement.push_str("RAISE;\nEND;\nEND;");
+    Some(statement)
+}
+
 fn oceanbase_temporary_blob_statement(rewritten: &str, blobs: &[&str], guard_row_count: bool) -> Option<String> {
     let mut statement = "DECLARE\ndbx_sql CLOB;\n".to_string();
     let mut cleanup = String::new();
@@ -4594,16 +4725,7 @@ fn oceanbase_temporary_blob_statement(rewritten: &str, blobs: &[&str], guard_row
     statement.push_str("BEGIN\ndbx_sql := ");
     statement.push_str(&format_oracle_lob_assignment_literal(rewritten, "TO_CLOB"));
     statement.push_str(";\n");
-    for (index, hex) in blobs.iter().enumerate() {
-        statement.push_str(&format!("DBMS_LOB.CREATETEMPORARY(dbx_lob_{index}, TRUE, DBMS_LOB.CALL);\n"));
-        for chunk in hex.as_bytes().chunks(2000) {
-            let chunk = std::str::from_utf8(chunk).expect("validated ASCII hex");
-            statement.push_str(&format!(
-                "DBMS_LOB.WRITEAPPEND(dbx_lob_{index}, {}, HEXTORAW('{chunk}'));\n",
-                chunk.len() / 2
-            ));
-        }
-    }
+    append_temporary_blob_chunks(&mut statement, blobs);
     statement.push_str(&format!(
         "EXECUTE IMMEDIATE dbx_sql USING {};\n",
         (0..blobs.len()).map(|index| format!("dbx_lob_{index}")).collect::<Vec<_>>().join(", ")

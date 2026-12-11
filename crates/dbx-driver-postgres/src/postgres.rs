@@ -20320,3 +20320,7 @@ mod text_encoding_tests;
 #[cfg(test)]
 #[path = "opengauss_sequence_relkind_tests.rs"]
 mod opengauss_sequence_relkind_tests;
+
+#[cfg(test)]
+#[path = "postgres_virtual_database_tests.rs"]
+mod virtual_database_tests;

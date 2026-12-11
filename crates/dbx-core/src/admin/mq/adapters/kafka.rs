@@ -2199,4 +2199,57 @@ for line in sys.stdin:
         let recorded_calls = std::fs::read_to_string(&calls).expect("read legacy agent calls");
         assert_eq!(recorded_calls.lines().collect::<Vec<_>>(), vec!["handshake"]);
     }
+
+    #[tokio::test]
+    async fn consumer_group_snapshot_propagates_consumer_host_and_tolerates_legacy_rows() {
+        let script_path = tempfile::NamedTempFile::new().expect("create test agent script").into_temp_path();
+        std::fs::write(
+            &script_path,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "mq_get_consumer_group_snapshot":
+        result = {"groups": [{
+            "groupId": "orders-service",
+            "state": "STABLE",
+            "simpleGroup": False,
+            "memberCount": 1,
+            "topics": ["orders"],
+            "totalLag": 7,
+            "lagAvailable": True,
+            "partitions": [
+                {"topic": "orders", "partition": 0, "leaderHost": "192.0.2.10", "consumerHost": "/10.0.0.5", "currentOffset": 5, "endOffset": 10, "lag": 5},
+                {"topic": "orders", "partition": 1, "leaderHost": "192.0.2.11", "currentOffset": 8, "endOffset": 10, "lag": 2},
+                {"topic": "orders", "partition": 2, "leaderHost": "192.0.2.12", "consumerHost": None, "currentOffset": 10, "endOffset": 10, "lag": 0}
+            ]
+        }]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write test agent script");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python).with_args([script_path.to_string_lossy().to_string()]);
+        let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
+        let config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let admin = KafkaAdmin {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config,
+            launch,
+        };
+
+        let snapshot = admin.get_kafka_consumer_group_snapshot().await.expect("decode consumer group snapshot");
+        let partitions = &snapshot.groups[0].partitions;
+        assert_eq!(partitions[0].leader_host.as_deref(), Some("192.0.2.10"));
+        assert_eq!(partitions[0].consumer_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(partitions[1].leader_host.as_deref(), Some("192.0.2.11"));
+        assert_eq!(partitions[1].consumer_host, None);
+        // The agent serializes nulls on the wire, so an unassigned partition arrives as
+        // an explicit null rather than a missing key.
+        assert_eq!(partitions[2].leader_host.as_deref(), Some("192.0.2.12"));
+        assert_eq!(partitions[2].consumer_host, None);
+    }
 }

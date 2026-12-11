@@ -14527,6 +14527,7 @@ export default withEnglishFallback({
     totalLag: "Lag ทั้งหมด",
     partialData: "เมทริกบางรายการไม่พร้อมใช้งาน",
     partitionDetail: "รายละเอียด Lag ของพาร์ติชัน",
+    consumerHost: "โฮสต์ของคอนซูเมอร์",
     leaderHost: "โฮสต์ของลีดเดอร์",
     noCommittedOffsets: "ไม่มี Offset ที่ Commit หรือพาร์ติชันที่ Assign",
     topic: "Topic",

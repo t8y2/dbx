@@ -14049,6 +14049,7 @@ export default {
     totalLag: "Total lag",
     partialData: "Some metrics are unavailable",
     partitionDetail: "Partition lag details",
+    consumerHost: "Consumer host",
     leaderHost: "Leader host",
     noCommittedOffsets: "No committed offsets or assigned partitions",
     topic: "Topic",

@@ -11512,6 +11512,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Leer mensajes de Kafka / RabbitMQ",
     mcpToolSendMessage: "Enviar mensaje de cola de mensajes",
     mcpToolAddConnection: "Añadir conexión",
+    mcpToolUpdateConnection: "Actualizar credenciales de conexión",
     mcpToolDuplicateConnection: "Duplicar conexión",
     mcpToolRemoveConnection: "Eliminar conexión",
     mcpToolOpenTable: "Abrir tabla en DBX",

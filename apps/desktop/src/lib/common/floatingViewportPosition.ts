@@ -32,10 +32,16 @@ export function flipFloatingSide(side: FloatingSide): FloatingSide {
  * Whether a floating surface covers its own trigger. Clamping a surface that
  * overflows a viewport edge can push it back on top of the trigger, where it
  * swallows the click the user aimed at the trigger (#15331: a tooltip above a
- * result-set tab in the fullscreen result pane covered the tab).
+ * result-set tab in the fullscreen result pane covered the tab). When `side`
+ * and `clearance` are supplied, the edge facing the trigger is expanded by
+ * `clearance` so a clamped tooltip's arrow cannot protrude onto the trigger.
  */
-export function floatingSurfaceOverlapsTrigger(surface: FloatingRect, trigger: FloatingRect): boolean {
-  return surface.left < trigger.right && surface.right > trigger.left && surface.top < trigger.bottom && surface.bottom > trigger.top;
+export function floatingSurfaceOverlapsTrigger(surface: FloatingRect, trigger: FloatingRect, side?: FloatingSide, clearance = 0): boolean {
+  const left = surface.left - (side === "right" ? clearance : 0);
+  const right = surface.right + (side === "left" ? clearance : 0);
+  const top = surface.top - (side === "bottom" ? clearance : 0);
+  const bottom = surface.bottom + (side === "top" ? clearance : 0);
+  return left < trigger.right && right > trigger.left && top < trigger.bottom && bottom > trigger.top;
 }
 
 /** Place a cursor-following surface, flipping each axis before clamping to the viewport. */

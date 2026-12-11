@@ -4071,6 +4071,7 @@ export default withEnglishFallback({
     unknown: "發生未預期的後端錯誤。",
   },
   common: {
+    x11ClipboardTextTooLarge: "文字超過 X11 剪貼簿大小上限，請將資料匯出至檔案。",
     fileNotFound: "檔案不存在：{path}",
     loading: "載入中……",
     stopping: "正在停止……",
@@ -10336,6 +10337,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "讀取 Kafka / RabbitMQ 訊息",
     mcpToolSendMessage: "傳送訊息佇列訊息",
     mcpToolAddConnection: "新增連線",
+    mcpToolUpdateConnection: "更新連線憑證",
     mcpToolDuplicateConnection: "複製連線",
     mcpToolRemoveConnection: "刪除連線",
     mcpToolOpenTable: "在 DBX 中開啟資料表",

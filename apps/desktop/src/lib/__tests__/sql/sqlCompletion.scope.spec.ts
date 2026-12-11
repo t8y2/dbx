@@ -25,6 +25,25 @@ function complete(markedSql: string, semantic: boolean, editorAnalysis = false, 
   return { context, columns: items.filter((item) => item.type === "column").map((item) => item.apply ?? item.label) };
 }
 
+describe.each([false, true])("Oracle partition table completion (semantic=%s)", (semantic) => {
+  it.each([
+    "SELECT T.| FROM probe_a PARTITION(P30) T",
+    "SELECT * FROM probe_a PARTITION /* comment */ (P30) T WHERE T.|",
+    "SELECT T.| FROM probe_b B, probe_a SUBPARTITION (SP30) T",
+    "SELECT T.| FROM probe_b B JOIN probe_a PARTITION FOR (DATE '2026-12-01', 30) T ON T.ID = B.ID",
+    "SELECT T.| FROM probe_a SAMPLE BLOCK(10) SEED (42) T",
+    "SELECT T.| FROM probe_a PARTITION(P30) SAMPLE(10) T",
+    "SELECT T.| FROM probe_a PARTITION FOR (q'[July (fiscal)]') T",
+    'SELECT "PartAlias".| FROM probe_a PARTITION ("P)30") "PartAlias"',
+    "SELECT probe_a.| FROM probe_a PARTITION(P30), probe_b B",
+  ])("completes only the selected table's columns in %s", (sql) => {
+    const { columns } = complete(sql, semantic, true, { databaseType: "oracle" });
+    expect(columns).toContain('"a_only"');
+    expect(columns).not.toContain('"b_only"');
+    expect(columns).not.toContain("P30");
+  });
+});
+
 describe.each([false, true])("SQL completion query scopes (semantic=%s)", (semantic) => {
   it("only offers derived-table output in the outer query (#14475)", () => {
     const { context, columns } = complete("SELECT id| FROM (SELECT t1.id FROM probe_a t1 JOIN probe_b t2 ON t1.id = t2.id) sq", semantic);

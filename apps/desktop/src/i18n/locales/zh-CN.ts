@@ -4465,6 +4465,7 @@ export default withEnglishFallback({
     loadFailed: "无法加载 DBX，请重试。",
   },
   common: {
+    x11ClipboardTextTooLarge: "文本超过 X11 剪贴板大小上限，请将数据导出到文件。",
     fileNotFound: "文件不存在：{path}",
     loading: "加载中...",
     stopping: "正在停止...",
@@ -12755,6 +12756,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "读取 Kafka / RabbitMQ 消息",
     mcpToolSendMessage: "发送消息队列消息",
     mcpToolAddConnection: "新增连接",
+    mcpToolUpdateConnection: "更新连接凭据",
     mcpToolDuplicateConnection: "复制连接",
     mcpToolRemoveConnection: "删除连接",
     mcpToolOpenTable: "在 DBX 中打开表",

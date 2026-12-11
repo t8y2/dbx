@@ -900,7 +900,7 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
       ...(typeof prepared === "string" ? { filePath: prepared } : { preview: prepared }),
     };
   } catch (error) {
-    toast(String(error), 5000);
+    toast(translateBackendError(t, error), 5000);
   }
 }
 </script>

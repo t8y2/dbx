@@ -410,6 +410,42 @@ describe("ScheduledDatabaseBackupSettings schedule dialog", () => {
     else expect(mocks.prepareDatabaseBackupRestore).toHaveBeenCalledWith("restore-run", 0);
   });
 
+  it("restores a discovered local backup on the web and formats backend restore errors", async () => {
+    mocks.desktop = false;
+    const preview = {
+      fileName: "prod-385mb.sql.gz",
+      filePath: "/server/tmp/sql_file/restore-token/prod-385mb.sql.gz",
+      preview: "SELECT 1;",
+      sizeBytes: 404_317_046,
+      canExecuteWithoutSelectedDatabase: true,
+      cleanupToken: "restore-token",
+    };
+    mocks.prepareDatabaseBackupRestore.mockResolvedValueOnce(preview);
+    mocks.runs.push({
+      id: "local-0123456789abcdef01234567",
+      scheduleName: "prod-385mb.sql.gz",
+      connectionId: "",
+      connectionName: "",
+      trigger: "manual",
+      source: "imported",
+      status: "success",
+      startedAt: "2026-12-10T00:00:00.000Z",
+      files: [{ displayName: "prod-385mb.sql.gz", filePath: "/app/backups/prod-385mb.sql.gz", database: "" }],
+    });
+    await mountSettings();
+    buttonWithTitle(String(i18n.global.t("databaseBackup.showFiles"))).click();
+    await flush();
+    buttonWithText(String(i18n.global.t("databaseBackup.restore"))).click();
+    await flush();
+    expect(mocks.prepareDatabaseBackupRestore).toHaveBeenCalledWith("local-0123456789abcdef01234567", 0);
+    expect(mocks.sqlFileSource).toEqual({ connectionId: "", database: "", preview });
+
+    mocks.prepareDatabaseBackupRestore.mockRejectedValueOnce(new Error("Backup file is unavailable"));
+    buttonWithText(String(i18n.global.t("databaseBackup.restore"))).click();
+    await flush();
+    expect(mocks.toast).toHaveBeenCalledWith("Backup file is unavailable", 5000);
+  });
+
   it("imports outside backup files into the history and restores any file without importing it", async () => {
     mocks.openDirectory.mockResolvedValueOnce(["/downloads/shop.nb3", "/downloads/old.sql.gz"]);
     mocks.importBackupFiles.mockResolvedValue([{ id: "imported-1" }, { id: "imported-2" }]);

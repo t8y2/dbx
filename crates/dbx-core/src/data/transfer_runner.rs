@@ -987,10 +987,8 @@ mod tests {
             cancelled_table_counts(&DatabaseType::Postgres, &DatabaseType::Xugu, Some(413), Some(10_000)),
             (413, Some(10_000))
         );
-        for (source, target) in [
-            (DatabaseType::Xugu, DatabaseType::Xugu),
-            (DatabaseType::Kingbase, DatabaseType::Xugu),
-        ] {
+        for (source, target) in [(DatabaseType::Xugu, DatabaseType::Xugu), (DatabaseType::Kingbase, DatabaseType::Xugu)]
+        {
             assert_eq!(cancelled_table_counts(&source, &target, Some(413), Some(10_000)), (0, None));
         }
     }

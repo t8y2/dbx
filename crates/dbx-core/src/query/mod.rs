@@ -1059,13 +1059,18 @@ async fn connection_database_type_for_pool_key(state: &AppState, pool_key: &str)
         .map(|(_, config)| config.db_type)
 }
 
+fn normalize_execution_schema(schema: Option<&str>) -> Option<&str> {
+    schema.filter(|schema| !schema.trim().is_empty())
+}
+
 fn schema_for_execution_context(db_type: Option<DatabaseType>, schema: Option<&str>) -> Option<&str> {
+    let schema = normalize_execution_schema(schema)?;
     // SQL Server has no session-level schema switch. Data-grid DML already uses
     // qualified names, while legacy jTDS can mis-handle schema as catalog.
     if matches!(db_type, Some(DatabaseType::Iris | DatabaseType::SqlServer)) {
         None
     } else {
-        schema
+        Some(schema)
     }
 }
 
@@ -2218,6 +2223,7 @@ async fn do_execute_typed(
     transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
 ) -> Result<db::QueryResult, QueryExecutionError> {
     crate::sql_diagnostics::debug_sql("do_execute", sql);
+    let schema = normalize_execution_schema(schema);
     if let Some(execution_id) = options.execution_id.as_deref() {
         state.running_queries.set_pool_key(execution_id, pool_key.to_string());
     }
@@ -3061,6 +3067,7 @@ async fn execute_postgres_pool_statement(
     budget: DbOperationBudget,
     cancel_context: Option<db::postgres::PostgresCancelContext>,
 ) -> Result<db::QueryResult, String> {
+    let schema = db::postgres::normalize_postgres_schema_context(schema);
     if execution_mode == QueryExecutionMode::PostgresReadOnlyTransaction {
         db::postgres::execute_query_in_read_only_transaction_with_rollback(
             pool,
@@ -6981,6 +6988,7 @@ async fn exec_tx_pg_inner(
     let mut client = db::postgres::checkout_postgres_client(&pool, None, budget.checkout_timeout)
         .await
         .map_err(|e| format!("Failed to acquire connection: {}", e))?;
+    let schema = db::postgres::normalize_postgres_schema_context(schema);
     let had_schema = schema.is_some();
     if let Some(s) = schema {
         db::postgres::set_postgres_search_path(
@@ -7666,6 +7674,7 @@ async fn begin_transaction_session(
     catalog: Option<&str>,
     consistent_snapshot: bool,
 ) -> Result<String, String> {
+    let schema = normalize_execution_schema(schema);
     if !consistent_snapshot && connection_database_type(state, connection_id).await == Some(DatabaseType::SqlServer) {
         return sqlserver_manual_transaction::begin(state, connection_id, database, schema, catalog).await;
     }
@@ -8606,7 +8615,7 @@ async fn rotate_clean_read_only_snapshot(conn: &mut TxnConnection, schema: Optio
         TxnConnection::Postgres(conn) => {
             conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
             conn.execute_typed("BEGIN", &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
-            if let Some(schema) = schema {
+            if let Some(schema) = db::postgres::normalize_postgres_schema_context(schema) {
                 db::postgres::set_postgres_search_path(
                     conn,
                     schema,
@@ -14429,6 +14438,224 @@ done
         assert_eq!(schema_for_execution_context(Some(DatabaseType::SqlServer), Some("dbo")), None);
         assert_eq!(schema_for_execution_context(Some(DatabaseType::Oracle), Some("APP")), Some("APP"));
         assert_eq!(schema_for_execution_context(None, Some("APP")), Some("APP"));
+    }
+
+    #[test]
+    fn execution_schema_context_drops_empty_and_whitespace_only_values() {
+        assert_eq!(normalize_execution_schema(None), None);
+        assert_eq!(normalize_execution_schema(Some("")), None);
+        assert_eq!(normalize_execution_schema(Some("  \t\r\n ")), None);
+        assert_eq!(normalize_execution_schema(Some("public")), Some("public"));
+        assert_eq!(normalize_execution_schema(Some("\u{2003}app\u{2003}")), Some("\u{2003}app\u{2003}"));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("   ")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Oracle), Some("")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("app")), Some("app"));
+    }
+
+    #[tokio::test]
+    async fn postgres_pool_statement_and_tx_skip_search_path_for_empty_schema() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn pg_error_response(message: &str) -> Vec<u8> {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"SERROR\0C42601\0M");
+            payload.extend_from_slice(message.as_bytes());
+            payload.extend_from_slice(b"\0\0");
+            let mut out = vec![b'E'];
+            out.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+            out.extend_from_slice(&payload);
+            out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+            out
+        }
+
+        async fn serve_conn(mut socket: tokio::net::TcpStream, recorded: Arc<std::sync::Mutex<Vec<String>>>) {
+            let Ok(startup_len) = socket.read_u32().await else { return };
+            let mut startup = vec![0_u8; startup_len.saturating_sub(4) as usize];
+            if socket.read_exact(&mut startup).await.is_err() {
+                return;
+            }
+            if socket
+                .write_all(&[
+                    b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'K', 0, 0, 0, 12, 0, 0, 0, 1, 0, 0, 0, 2, b'Z', 0, 0, 0, 5, b'I',
+                ])
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut pending = Vec::new();
+            let mut batch_error: Option<String> = None;
+            loop {
+                let mut tag = [0_u8; 1];
+                if socket.read_exact(&mut tag).await.is_err() {
+                    break;
+                }
+                let Ok(len) = socket.read_u32().await else { break };
+                let mut body = vec![0_u8; len.saturating_sub(4) as usize];
+                if socket.read_exact(&mut body).await.is_err() {
+                    break;
+                }
+                match tag[0] {
+                    b'X' => break,
+                    b'Q' => {
+                        let sql = body
+                            .split(|byte| *byte == 0)
+                            .next()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        if !sql.trim().is_empty() {
+                            recorded.lock().unwrap().push(sql.clone());
+                        }
+                        let reply = if sql.contains(r#""""#) {
+                            pg_error_response(r#"zero-length delimited identifier at or near """""#)
+                        } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                            pg_error_response("probe unavailable")
+                        } else if sql.trim().is_empty() {
+                            vec![b'I', 0, 0, 0, 4, b'Z', 0, 0, 0, 5, b'I']
+                        } else {
+                            let tag_bytes = b"OK\0";
+                            let mut out = vec![b'C'];
+                            out.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                            out.extend_from_slice(tag_bytes);
+                            out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                            out
+                        };
+                        if socket.write_all(&reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    b'P' => {
+                        let mut parts = body.split(|byte| *byte == 0);
+                        let _stmt_name = parts.next();
+                        let sql =
+                            parts.next().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+                        recorded.lock().unwrap().push(sql.clone());
+                        if sql.contains(r#""""#) {
+                            batch_error = Some(r#"zero-length delimited identifier at or near """""#.to_string());
+                        } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                            batch_error = Some("probe unavailable".to_string());
+                        } else {
+                            pending.extend_from_slice(&[b'1', 0, 0, 0, 4]);
+                        }
+                    }
+                    b'B' if batch_error.is_none() => pending.extend_from_slice(&[b'2', 0, 0, 0, 4]),
+                    b'D' if batch_error.is_none() => {
+                        if body.first() == Some(&b'S') {
+                            pending.extend_from_slice(&[b't', 0, 0, 0, 6, 0, 0]);
+                        }
+                        pending.extend_from_slice(&[b'n', 0, 0, 0, 4]);
+                    }
+                    b'E' if batch_error.is_none() => {
+                        let tag_bytes = b"OK\0";
+                        pending.push(b'C');
+                        pending.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                        pending.extend_from_slice(tag_bytes);
+                    }
+                    b'C' if batch_error.is_none() => pending.extend_from_slice(&[b'3', 0, 0, 0, 4]),
+                    b'S' => {
+                        let reply = match batch_error.take() {
+                            Some(message) => pg_error_response(&message),
+                            None => {
+                                let mut out = std::mem::take(&mut pending);
+                                out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                                out
+                            }
+                        };
+                        pending.clear();
+                        if socket.write_all(&reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let stop = CancellationToken::new();
+        let server_stop = stop.clone();
+        let server_recorded = recorded.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = server_stop.cancelled() => break,
+                    accepted = listener.accept() => match accepted {
+                        Ok((socket, _)) => {
+                            tokio::spawn(serve_conn(socket, server_recorded.clone()));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+
+        let url = format!("postgres://postgres@127.0.0.1:{port}/postgres?sslmode=disable");
+        let pool = db::postgres::connect_with_max_connections(&url, Duration::from_secs(2), 1)
+            .await
+            .expect("connect mock postgres");
+        let rename_sql = r#"ALTER SCHEMA "old_schema" RENAME TO "new_schema";"#;
+
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(""),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes via pool statement without SET search_path");
+
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some("   "),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("whitespace schema executes via pool statement without SET search_path");
+
+        exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &[rename_sql.to_string()],
+            Some(""),
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes via PG transaction without SET/RESET search_path");
+
+        let statements: Vec<String> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|sql| !sql.starts_with("SELECT pg_backend_pid()"))
+            .cloned()
+            .collect();
+        assert!(
+            statements.iter().all(|sql| !sql.to_ascii_lowercase().contains("search_path")),
+            "empty/blank schema must never emit SET or RESET search_path: {statements:?}"
+        );
+        assert_eq!(statements.iter().filter(|sql| sql.as_str() == rename_sql).count(), 3);
+
+        drop(pool);
+        stop.cancel();
+        server.await.unwrap();
     }
 
     #[test]

@@ -257,6 +257,27 @@ export function normalizeLocateCandidate(candidate: QueryCursorTableCandidate, n
   return resolvedSchema ? { ...candidate, database: resolvedSchema, schema: resolvedSchema } : candidate;
 }
 
+/**
+ * Aligns an editor right-click candidate with the locally cached database/schema spelling
+ * on both sides of the connection-root-schema normalization.
+ *
+ * Oracle caches are keyed by the dictionary schema ("APP"), but normalizeLocateCandidate
+ * copies the schema from the SQL qualifier or query tab verbatim. A qualifier typed as
+ * "app" would therefore survive as database="app", miss both the completion index and
+ * the tree lookup (their database keys are case-sensitive), and the context menu would
+ * fall back to table actions for a view (#16504).
+ */
+export function resolveEditorContextCandidate(
+  candidate: QueryCursorTableCandidate,
+  nodes: readonly TreeNode[],
+  connection: (JdbcDialectConnection & { username?: string }) | undefined,
+  lookupDatabases: (filter: string) => readonly string[],
+): QueryCursorTableCandidate {
+  const aligned = resolveQueryContextCandidateDatabase(candidate, lookupDatabases(candidate.database));
+  const normalized = normalizeLocateCandidate(aligned, nodes, connection);
+  return resolveQueryContextCandidateDatabase(normalized, lookupDatabases(normalized.database));
+}
+
 export function resolveLoadedLocateTarget(nodes: readonly TreeNode[], target: ActiveTabSidebarTarget, candidate: QueryCursorTableCandidate | null, connection?: JdbcDialectConnection): ActiveTabSidebarTarget | null {
   if (!candidate) return target;
   return findLoadedTableTargetForCandidate(nodes, candidate) ?? (!candidate.schema && connectionUsesConnectionRootSchemaMode(connection) ? findLoadedTableTargetForCandidate(nodes, candidate, { matchAnyDatabase: true }) : null);

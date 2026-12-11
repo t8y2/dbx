@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLocateCandidate, queryContextObjectActions, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextObjectActions, resolveEditorContextCandidate, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { TreeNode } from "@/types/database";
@@ -92,5 +92,60 @@ describe("normalizeLocateCandidate for editor context lookup", () => {
     const mysqlCandidate = { connectionId: "conn-1", database: "shop", tableName: "orders" };
 
     expect(normalizeLocateCandidate(mysqlCandidate, [viewNode], { db_type: "mysql", username: "root" })).toEqual(mysqlCandidate);
+  });
+});
+
+describe("resolveEditorContextCandidate for editor right-click", () => {
+  const oracleConnection = { db_type: "oracle", username: "APP" } as const;
+  const viewNode: TreeNode = { id: "conn-1:APP:__views:APP:MY_VIEW", label: "MY_VIEW", type: "view", connectionId: "conn-1", database: "APP", schema: "APP" };
+  // Oracle caches hold the dictionary spelling of the schema, not the SQL qualifier casing.
+  const cachedDatabases = (filter: string) => (filter.trim() && "app".includes(filter.trim().toLowerCase()) ? ["APP"] : []);
+
+  it("re-aligns a lowercase Oracle schema after root-schema normalization (#16504)", () => {
+    // The service-name tab database (ORCL) and a lowercase qualifier (app) both lose the
+    // case fight: normalizeLocateCandidate copies schema verbatim into database, and the
+    // completion/tree caches compare database case-sensitively. The view then resolves as
+    // an unknown object and the menu offers table-structure actions.
+    const candidate = resolveEditorContextCandidate(
+      { connectionId: "conn-1", database: "ORCL", schema: "app", tableName: "MY_VIEW" },
+      [viewNode],
+      oracleConnection,
+      cachedDatabases,
+    );
+
+    expect(candidate).toMatchObject({ database: "APP", schema: "app" });
+    const target = resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]);
+    expect(target.type).toBe("view");
+    expect(queryContextObjectActions(target.type)).toContain("edit-view");
+    expect(queryContextObjectActions(target.type)).not.toContain("edit-table-structure");
+  });
+
+  it("keeps the dictionary owner spelling for a mixed-case qualifier", () => {
+    const candidate = resolveEditorContextCandidate(
+      { connectionId: "conn-1", database: "ORCL", schema: "App", tableName: "MY_VIEW" },
+      [viewNode],
+      oracleConnection,
+      cachedDatabases,
+    );
+
+    expect(candidate).toMatchObject({ database: "APP", schema: "App" });
+    expect(resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]).type).toBe("view");
+  });
+
+  it("resolves an unqualified view through the login schema", () => {
+    const candidate = resolveEditorContextCandidate(
+      { connectionId: "conn-1", database: "ORCL", tableName: "MY_VIEW" },
+      [viewNode],
+      oracleConnection,
+      cachedDatabases,
+    );
+
+    expect(candidate).toMatchObject({ database: "APP", schema: "APP" });
+    expect(resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]).type).toBe("view");
+  });
+
+  it("does not touch non-root-schema candidates", () => {
+    const mysqlCandidate = { connectionId: "conn-1", database: "shop", tableName: "orders" };
+    expect(resolveEditorContextCandidate(mysqlCandidate, [], { db_type: "mysql" }, cachedDatabases)).toEqual(mysqlCandidate);
   });
 });

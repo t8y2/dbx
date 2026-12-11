@@ -577,6 +577,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             Map<String, IndexBuilder> byName = new LinkedHashMap<>();
             String sql = "SELECT i.relname AS index_name, am.amname AS index_type, " +
                 "(ix.indisunique AND ix.indisvalid) AS is_unique, ix.indisprimary AS is_primary, " +
+                profile.catalogPrefixedFunction("get_expr") + "(ix.indpred, ix.indrelid) AS filter_expr, " +
                 "COALESCE(a.attname::text, " + profile.catalogPrefixedFunction("get_indexdef") + "(ix.indexrelid, k.n, true)) AS column_text, " +
                 "(a.attname IS NULL) AS is_expression, " +
                 "array_length(ix.indoption, 1) AS nkeyatts, k.n AS key_position, " +
@@ -599,10 +600,14 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                         String indexType = rs.getString("index_type");
                         boolean isUnique = rs.getBoolean("is_unique");
                         boolean isPrimary = rs.getBoolean("is_primary");
+                        String filter = normalizeNullableText(rs.getString("filter_expr"));
                         IndexBuilder builder = byName.computeIfAbsent(
                             indexName,
-                            name -> new IndexBuilder(name, indexType, isUnique, isPrimary)
+                            name -> new IndexBuilder(name, indexType, isUnique, isPrimary, filter)
                         );
+                        if (builder.filter == null && filter != null) {
+                            builder.filter = filter;
+                        }
                         String columnText = rs.getString("column_text");
                         if (rs.getObject("nkeyatts") != null && rs.getObject("key_position") != null
                             && rs.getInt("key_position") > rs.getInt("nkeyatts")) {
@@ -625,7 +630,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                     builder.columns,
                     builder.isUnique,
                     builder.isPrimary,
-                    null,
+                    builder.filter,
                     builder.indexType,
                     builder.includedColumns.isEmpty() ? null : builder.includedColumns,
                     null,
@@ -643,15 +648,17 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         private final String indexType;
         private final boolean isUnique;
         private final boolean isPrimary;
+        private String filter;
         private final List<String> columns = new ArrayList<>();
         private final List<String> includedColumns = new ArrayList<>();
         private final List<Boolean> keyIsExpression = new ArrayList<>();
         private final List<Integer> keyOptions = new ArrayList<>();
-        private IndexBuilder(String name, String indexType, boolean isUnique, boolean isPrimary) {
+        private IndexBuilder(String name, String indexType, boolean isUnique, boolean isPrimary, String filter) {
             this.name = name;
             this.indexType = indexType;
             this.isUnique = isUnique;
             this.isPrimary = isPrimary;
+            this.filter = filter;
         }
     }
 
@@ -670,6 +677,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             List<CatalogIndex> catalogIndexes = new ArrayList<>();
             String sql = "SELECT i.relname AS index_name, am.amname AS index_type, " +
                 "(ix.indisunique AND ix.indisvalid) AS is_unique, ix.indisprimary AS is_primary, " +
+                profile.catalogPrefixedFunction("get_expr") + "(ix.indpred, ix.indrelid) AS filter_expr, " +
                 "ix.indkey AS column_numbers " +
                 "FROM " + profile.catalogRelation("index") + " ix " +
                 "JOIN " + profile.catalogRelation("class") + " t ON t.oid = ix.indrelid " +
@@ -688,6 +696,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                             rs.getString("index_type"),
                             rs.getBoolean("is_unique"),
                             rs.getBoolean("is_primary"),
+                            normalizeNullableText(rs.getString("filter_expr")),
                             readAttributeNumbers(rs, "column_numbers")
                         ));
                     }
@@ -709,7 +718,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                     columns,
                     index.unique,
                     index.primary,
-                    null,
+                    index.filter,
                     index.type,
                     null,
                     null
@@ -1035,6 +1044,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         private final String type;
         private final boolean unique;
         private final boolean primary;
+        private final String filter;
         private final List<Integer> attributeNumbers;
 
         private CatalogIndex(
@@ -1042,12 +1052,14 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             String type,
             boolean unique,
             boolean primary,
+            String filter,
             List<Integer> attributeNumbers
         ) {
             this.name = name;
             this.type = type;
             this.unique = unique;
             this.primary = primary;
+            this.filter = filter;
             this.attributeNumbers = attributeNumbers;
         }
     }
@@ -1130,6 +1142,14 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
 
     private static String coalesce(String value) {
         return value == null ? "" : value;
+    }
+
+    private static String normalizeNullableText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String quoteQualifiedIdentifier(String schema, String name) {

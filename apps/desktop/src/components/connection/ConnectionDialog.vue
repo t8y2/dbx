@@ -4142,6 +4142,14 @@ function toggleFavoriteDb(value: string) {
   if (fallback) onDbTypeChange(fallback.value);
 }
 
+// Clearing behaves like removing the last favorite: the selection stays, but the
+// now-invisible option disables "Next" and the empty state explains how to re-add.
+function clearFavoriteDbs() {
+  if (favoriteDbValues.value.length === 0) return;
+  favoriteDbValues.value = [];
+  saveConnectionPickerFavorites([]);
+}
+
 // Prefer "favorites" on open when it has visible entries. Plugin favorites only
 // become visible after the installed plugin list loads, hence the second call.
 function applyFavoritesCategoryDefault() {
@@ -8100,24 +8108,31 @@ function openExternalUrl(url: string) {
             </nav>
 
             <div class="connection-db-picker-results min-w-0 flex-1 space-y-5 overflow-y-auto p-0.5 pr-2">
+              <div v-if="isFavoritesCategorySelected && favoriteDbOptions.length > 0" class="flex items-center justify-between gap-3">
+                <p class="min-w-0 text-xs text-muted-foreground">{{ t("connection.favoriteDatabasesHint") }}</p>
+                <Button type="button" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="favoriteDbValues.length === 0" @click="clearFavoriteDbs">
+                  {{ t("connection.clearFavorites") }}
+                </Button>
+              </div>
+
               <div v-if="isDbSearchActive" class="text-sm font-medium">{{ t("connection.searchResults") }}</div>
 
               <section v-for="category in visibleDbCategories" :key="category.key" class="space-y-2">
                 <h3 v-if="isDbSearchActive" class="text-sm font-medium">{{ category.title }}</h3>
 
                 <div v-if="dbPickerView === 'icon'" class="connection-db-picker-grid grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-                  <div v-for="opt in category.options" :key="opt.value" class="relative">
+                  <div v-for="opt in category.options" :key="opt.value" class="group relative">
                     <button
                       type="button"
                       :title="opt.label"
-                      class="connection-db-picker-option group flex h-full min-h-24 w-full flex-col items-center justify-center gap-2 rounded-[4px] border bg-background/70 p-3 text-center transition hover:border-primary/40 hover:bg-muted/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      class="connection-db-picker-option group/card flex h-full min-h-24 w-full flex-col items-center justify-center gap-2 rounded-[4px] border bg-background/70 p-3 text-center transition hover:border-primary/40 hover:bg-muted/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       :data-db-option="opt.value"
                       :class="isPickerOptionSelected(opt.value) ? 'dbx-tile-selected shadow-sm' : 'border-border'"
                       :aria-pressed="isPickerOptionSelected(opt.value)"
                       @click="selectDbTypeFromPicker(opt.value)"
                       @dblclick="goToConnectionStep(opt.value)"
                     >
-                      <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-muted/60 transition group-hover:bg-background">
+                      <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-muted/60 transition group-hover/card:bg-background">
                         <PluginIcon v-if="opt.plugin" :plugin-id="opt.pluginId || ''" :icon="opt.pluginIcon" class="h-6 w-6" />
                         <DatabaseIcon v-else :db-type="iconTypeMap[opt.value] || opt.value" class="h-6 w-6" />
                       </span>
@@ -8128,6 +8143,7 @@ function openExternalUrl(url: string) {
                     <button
                       type="button"
                       class="connection-db-favorite-toggle absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground/70 transition hover:bg-muted hover:text-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :class="isFavoriteDb(opt.value) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100'"
                       :data-favorite-db="opt.value"
                       :aria-pressed="isFavoriteDb(opt.value)"
                       :aria-label="favoriteDbActionLabel(opt)"
@@ -8141,7 +8157,7 @@ function openExternalUrl(url: string) {
                 </div>
 
                 <div v-else class="grid gap-2">
-                  <div v-for="opt in category.options" :key="opt.value" class="relative">
+                  <div v-for="opt in category.options" :key="opt.value" class="group relative">
                     <button
                       type="button"
                       class="connection-db-picker-option flex w-full items-center gap-3 rounded-[4px] border bg-background px-3 py-2 pr-12 text-left transition hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -8159,6 +8175,7 @@ function openExternalUrl(url: string) {
                     <button
                       type="button"
                       class="connection-db-favorite-toggle absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground/70 transition hover:bg-muted hover:text-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :class="isFavoriteDb(opt.value) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100'"
                       :data-favorite-db="opt.value"
                       :aria-pressed="isFavoriteDb(opt.value)"
                       :aria-label="favoriteDbActionLabel(opt)"

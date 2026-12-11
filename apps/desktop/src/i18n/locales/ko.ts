@@ -1848,6 +1848,7 @@ export default withEnglishFallback({
     removeFromFavorites: "{database}을(를) 즐겨찾기에서 제거",
     noFavoriteDatabases: "즐겨찾기한 데이터베이스가 없습니다",
     favoriteDatabasesHint: "데이터베이스 옆의 별표를 클릭해 즐겨찾기에 추가하세요",
+    clearFavorites: "즐겨찾기 비우기",
     jdbcConnection: "JDBC 연결",
     iconView: "아이콘 보기",
     listView: "목록 보기",

@@ -1722,6 +1722,7 @@ export default withEnglishFallback({
     removeFromFavorites: "將 {database} 從常用移除",
     noFavoriteDatabases: "尚無常用資料庫",
     favoriteDatabasesHint: "點擊資料庫旁的星標將其加入常用",
+    clearFavorites: "清空常用",
     databaseCategoryPlugins: "外掛",
     pluginProviderUnavailable: "此外掛連線提供者不可用，請重新安裝或啟用外掛後再試。",
     pluginRequiredField: "請填寫{field}",

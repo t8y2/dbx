@@ -2297,6 +2297,7 @@ export default {
     removeFromFavorites: "Remove {database} from favorites",
     noFavoriteDatabases: "No favorite databases",
     favoriteDatabasesHint: "Click the star next to a database to add it to favorites",
+    clearFavorites: "Clear favorites",
     databaseCategoryPlugins: "Plugins",
     pluginProviderUnavailable: "This plugin connection provider is unavailable. Reinstall or enable the plugin, then try again.",
     pluginRequiredField: "{field} is required",

@@ -1476,6 +1476,7 @@ export default withEnglishFallback({
     removeFromFavorites: "Hapus {database} dari favorit",
     noFavoriteDatabases: "Belum ada database favorit",
     favoriteDatabasesHint: "Klik bintang di samping database untuk menambahkannya ke favorit",
+    clearFavorites: "Kosongkan favorit",
     databaseCategoryPlugins: "Plugin",
     pluginProviderUnavailable: "Penyedia koneksi plugin ini tidak tersedia. Pasang ulang atau aktifkan plugin, lalu coba lagi.",
     pluginRequiredField: "{field} wajib diisi",

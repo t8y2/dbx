@@ -210,6 +210,26 @@ function nextButton(): HTMLButtonElement {
   return button as HTMLButtonElement;
 }
 
+function clearButton(): HTMLButtonElement {
+  const button = [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === i18n.global.t("connection.clearFavorites"));
+  expect(button).toBeTruthy();
+  return button as HTMLButtonElement;
+}
+
+function navButtonByLabel(label: string): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>("[data-connection-category-nav] button")].find((candidate) => candidate.textContent?.trim() === label);
+  expect(button).toBeTruthy();
+  return button!;
+}
+
+function favoritesNavButton(): HTMLButtonElement {
+  return navButtonByLabel(i18n.global.t("connection.databaseCategoryFavorites"));
+}
+
+function hasClearButton(): boolean {
+  return [...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === i18n.global.t("connection.clearFavorites"));
+}
+
 function selectedRow(label: string) {
   return expect(document.body.textContent).toContain(`${i18n.global.t("connection.selectedDatabase")}: ${label}`);
 }
@@ -367,6 +387,57 @@ describe("ConnectionDialog favorites category", () => {
     expect(currentNavLabel()).toBe(i18n.global.t("connection.databaseCategoryFavorites"));
     expect(cardLabels()).toEqual(["SSH server"]);
     expect(favoriteToggle(PLUGIN_OPTION).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps unstarred toggles hidden until hover or focus and always shows starred ones", async () => {
+    await mountDialog();
+
+    expect(favoriteToggle("postgres").className).toContain("opacity-0");
+    expect(favoriteToggle("postgres").className).toContain("group-hover:opacity-100");
+    expect(favoriteToggle("postgres").className).toContain("group-focus-within:opacity-100");
+    // Touch and other hover-less devices have no hover: keep the toggle reachable there.
+    expect(favoriteToggle("postgres").className).toContain("pointer-coarse:opacity-100");
+    expect(favoriteToggle("postgres").className).toContain("[@media(hover:none)]:opacity-100");
+
+    favoriteToggle("postgres").click();
+    await settle();
+
+    expect(favoriteToggle("postgres").className).toContain("opacity-100");
+    expect(favoriteToggle("postgres").className).not.toContain("opacity-0");
+  });
+
+  it("clears every favorite from the manage row in the favorites category", async () => {
+    storeFavorites(["mysql", "redis"]);
+    await mountDialog();
+
+    expect(clearButton().disabled).toBe(false);
+    clearButton().click();
+    await settle();
+
+    expect(savedFavorites()).toEqual([]);
+    expect(document.body.textContent).toContain(i18n.global.t("connection.noFavoriteDatabases"));
+    expect(nextButton().disabled).toBe(true);
+    expect(hasClearButton()).toBe(false);
+  });
+
+  it("shows the manage row only once the favorites list has entries", async () => {
+    await mountDialog();
+    expect(hasClearButton()).toBe(false);
+
+    favoritesNavButton().click();
+    await settle();
+    expect(hasClearButton()).toBe(false);
+    expect(document.body.textContent).toContain(i18n.global.t("connection.favoriteDatabasesHint"));
+
+    navButtonByLabel(i18n.global.t("connection.databaseCategorySql")).click();
+    await settle();
+    favoriteToggle("mysql").click();
+    await settle();
+    favoritesNavButton().click();
+    await settle();
+
+    expect(hasClearButton()).toBe(true);
+    expect(clearButton().disabled).toBe(false);
   });
 
   it("keeps a selection made before the plugin list finishes loading", async () => {

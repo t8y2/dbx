@@ -1737,6 +1737,7 @@ export default withEnglishFallback({
     removeFromFavorites: "Rimuovi {database} dai preferiti",
     noFavoriteDatabases: "Nessun database preferito",
     favoriteDatabasesHint: "Fai clic sulla stella accanto a un database per aggiungerlo ai preferiti",
+    clearFavorites: "Svuota preferiti",
     databaseCategoryPlugins: "Plugin",
     pluginProviderUnavailable: "Questo provider di connessione del plugin non è disponibile. Reinstalla o abilita il plugin e riprova.",
     pluginRequiredField: "{field} è obbligatorio",

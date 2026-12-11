@@ -1888,6 +1888,7 @@ export default withEnglishFallback({
     removeFromFavorites: "{database} をお気に入りから削除",
     noFavoriteDatabases: "お気に入りのデータベースはありません",
     favoriteDatabasesHint: "データベース横の星をクリックするとお気に入りに追加できます",
+    clearFavorites: "お気に入りをクリア",
     databaseCategoryPlugins: "プラグイン",
     pluginProviderUnavailable: "このプラグイン接続プロバイダーは利用できません。プラグインを再インストールまたは有効化してください。",
     pluginRequiredField: "{field} は必須です",

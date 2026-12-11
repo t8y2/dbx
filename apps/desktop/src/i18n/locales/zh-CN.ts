@@ -2229,6 +2229,7 @@ export default withEnglishFallback({
     removeFromFavorites: "将 {database} 从常用移除",
     noFavoriteDatabases: "暂无常用数据库",
     favoriteDatabasesHint: "点击数据库旁的星标将其添加到常用",
+    clearFavorites: "清空常用",
     databaseCategoryPlugins: "插件",
     pluginProviderUnavailable: "此插件连接提供者不可用，请重新安装或启用插件后再试。",
     pluginRequiredField: "请填写{field}",

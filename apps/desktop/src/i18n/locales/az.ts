@@ -1225,6 +1225,7 @@ export default withEnglishFallback({
     removeFromFavorites: "{database} verilənlər bazasını seçilmişlərdən çıxar",
     noFavoriteDatabases: "Seçilmiş verilənlər bazası yoxdur",
     favoriteDatabasesHint: "Verilənlər bazasının yanındakı ulduza klikləyərək seçilmişlərə əlavə edin",
+    clearFavorites: "Seçilmişləri təmizlə",
     jdbcConnection: "JDBC əlaqəsi",
     iconView: "İkon görünüşü",
     listView: "Siyahı görünüşü",

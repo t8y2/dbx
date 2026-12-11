@@ -1813,6 +1813,7 @@ export default withEnglishFallback({
     removeFromFavorites: "Quitar {database} de favoritas",
     noFavoriteDatabases: "No hay bases de datos favoritas",
     favoriteDatabasesHint: "Haz clic en la estrella junto a una base de datos para añadirla a favoritas",
+    clearFavorites: "Vaciar favoritas",
     databaseCategoryPlugins: "Plugins",
     pluginProviderUnavailable: "Este proveedor de conexión del plugin no está disponible. Reinstala o habilita el plugin e inténtalo de nuevo.",
     pluginRequiredField: "{field} es obligatorio",

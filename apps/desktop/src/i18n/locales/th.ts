@@ -2073,6 +2073,7 @@ export default withEnglishFallback({
     removeFromFavorites: "นำ {database} ออกจากรายการโปรด",
     noFavoriteDatabases: "ยังไม่มีฐานข้อมูลในรายการโปรด",
     favoriteDatabasesHint: "คลิกดาวข้างฐานข้อมูลเพื่อเพิ่มในรายการโปรด",
+    clearFavorites: "ล้างรายการโปรด",
     databaseCategoryPlugins: "Plugin",
     pluginProviderUnavailable: "ผู้ให้บริการการเชื่อมต่อของ Plugin นี้ไม่พร้อมใช้งาน ติดตั้งใหม่หรือเปิดใช้ Plugin แล้วลองอีกครั้ง",
     pluginRequiredField: "ต้องระบุ {field}",

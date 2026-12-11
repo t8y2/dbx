@@ -1926,6 +1926,7 @@ export default withEnglishFallback({
     removeFromFavorites: "Удалить {database} из избранного",
     noFavoriteDatabases: "Нет избранных баз данных",
     favoriteDatabasesHint: "Нажмите на звезду рядом с базой данных, чтобы добавить её в избранное",
+    clearFavorites: "Очистить избранное",
     databaseCategoryPlugins: "Плагины",
     pluginProviderUnavailable: "Провайдер подключения этого плагина недоступен. Переустановите или включите плагин и повторите попытку.",
     pluginRequiredField: "Укажите {field}",

@@ -1518,6 +1518,7 @@ export default withEnglishFallback({
     removeFromFavorites: "Usuń {database} z ulubionych",
     noFavoriteDatabases: "Brak ulubionych baz danych",
     favoriteDatabasesHint: "Kliknij gwiazdkę obok bazy danych, aby dodać ją do ulubionych",
+    clearFavorites: "Wyczyść ulubione",
     databaseCategoryPlugins: "Wtyczki",
     pluginProviderUnavailable: "Dostawca połączeń tej wtyczki jest niedostępny. Zainstaluj ponownie lub włącz wtyczkę i spróbuj ponownie.",
     pluginRequiredField: "Pole {field} jest wymagane",

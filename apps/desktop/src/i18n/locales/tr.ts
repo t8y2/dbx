@@ -1225,6 +1225,7 @@ export default withEnglishFallback({
     removeFromFavorites: "{database} veritabanını favorilerden çıkar",
     noFavoriteDatabases: "Favori veritabanı yok",
     favoriteDatabasesHint: "Bir veritabanının yanındaki yıldıza tıklayarak favorilere ekleyin",
+    clearFavorites: "Favorileri temizle",
     jdbcConnection: "JDBC bağlantısı",
     iconView: "Simge görünümü",
     listView: "Liste görünümü",

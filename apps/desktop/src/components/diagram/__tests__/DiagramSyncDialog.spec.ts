@@ -115,4 +115,70 @@ describe("DiagramSyncDialog", () => {
     expect(host.textContent).toContain('DROP TABLE "public"."orders";');
     expect(host.textContent).not.toContain("CASCADE");
   });
+
+  it("forwards identifierQuote to create, alter, and drop table SQL builders for Kingbase MySQL mode", async () => {
+    const api = await import("@/lib/backend/api");
+    vi.mocked(api.buildCreateTableSql).mockResolvedValue({
+      statements: ["CREATE TABLE `public`.`tbNew` (`id` bigint);"],
+      warnings: [],
+    });
+    vi.mocked(api.buildTableStructureChangeSql).mockResolvedValue({
+      statements: ["ALTER TABLE `public`.`tbExisting` ADD `note` varchar(50);"],
+      warnings: [],
+    });
+
+    const draftTable: DiagramTable = {
+      name: "tbNew",
+      columns: [{ name: "id", data_type: "bigint", is_nullable: false, is_primary_key: true }],
+      foreignKeys: [],
+      origin: "draft",
+    };
+    const liveAlterTable: DiagramTable = {
+      name: "tbExisting",
+      columns: [
+        { name: "id", data_type: "bigint", is_nullable: false, is_primary_key: true },
+        { name: "note", data_type: "varchar(50)", is_nullable: true, is_primary_key: false },
+      ],
+      foreignKeys: [],
+      origin: "live",
+      pendingColumnNames: ["note"],
+    };
+    const liveDropTable: DiagramTable = {
+      name: "tbOld",
+      columns: [],
+      foreignKeys: [],
+      origin: "live",
+      pendingDrop: true,
+    };
+
+    const open = ref(false);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const app = createApp(
+      defineComponent({
+        setup() {
+          return () =>
+            h(DiagramSyncDialog, {
+              open: open.value,
+              tables: [draftTable, liveAlterTable, liveDropTable],
+              connectionId: "kb-mysql-1",
+              database: "mysql_app",
+              schema: "public",
+              databaseType: "kingbase",
+              identifierQuote: "`",
+              "onUpdate:open": (value: boolean) => (open.value = value),
+            });
+        },
+      }),
+    );
+    app.mount(host);
+    mountedApps.push({ app, host });
+
+    open.value = true;
+    await flushAsyncUpdates();
+
+    expect(api.buildCreateTableSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "kingbase", tableName: "tbNew", identifierQuote: "`" }));
+    expect(api.buildTableStructureChangeSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "kingbase", tableName: "tbExisting", identifierQuote: "`" }));
+    expect(mocks.buildDropTableSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "kingbase", tableName: "tbOld", identifierQuote: "`" }));
+  });
 });

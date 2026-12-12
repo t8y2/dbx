@@ -1,6 +1,6 @@
 use super::dialect::{database_label, StructureDialect};
 use super::types::{EditableStructureForeignKey, ForeignKeyInfo, TableStructureSqlOptions};
-use super::util::{clean, qualified_new_table, qualified_table, quote_ident, quote_new_ident};
+use super::util::{clean, qualified_new_table_with, qualified_table_with, quote_ident_with, quote_new_ident_with};
 
 pub(super) fn build_foreign_key_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
     build_foreign_key_sql_with_mode(options, warnings, false)
@@ -32,17 +32,24 @@ fn build_foreign_key_sql_with_mode(
         return Vec::new();
     }
 
+    let identifier_quote = options.identifier_quote.as_deref();
     let table = if for_new_table {
-        qualified_new_table(options.database_type, dialect, options.schema.as_deref(), &options.table_name)
+        qualified_new_table_with(
+            options.database_type,
+            dialect,
+            options.schema.as_deref(),
+            &options.table_name,
+            identifier_quote,
+        )
     } else {
-        qualified_table(dialect, options.schema.as_deref(), &options.table_name)
+        qualified_table_with(dialect, options.schema.as_deref(), &options.table_name, identifier_quote)
     };
     let mut statements = Vec::new();
 
     for foreign_key in &options.foreign_keys {
         if foreign_key.marked_for_drop {
             if let Some(original) = &foreign_key.original {
-                statements.push(drop_foreign_key_sql(dialect, &table, &original.name));
+                statements.push(drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote));
             }
             continue;
         }
@@ -51,12 +58,18 @@ fn build_foreign_key_sql_with_mode(
             if !has_foreign_key_change(foreign_key, original) {
                 continue;
             }
-            statements.push(drop_foreign_key_sql(dialect, &table, &original.name));
+            statements.push(drop_foreign_key_sql(dialect, &table, &original.name, identifier_quote));
         }
 
-        if let Some(sql) =
-            create_foreign_key_sql(options.database_type, dialect, &table, foreign_key, warnings, for_new_table)
-        {
+        if let Some(sql) = create_foreign_key_sql(
+            options.database_type,
+            dialect,
+            &table,
+            foreign_key,
+            warnings,
+            for_new_table,
+            identifier_quote,
+        ) {
             statements.push(sql);
         }
     }
@@ -97,11 +110,13 @@ fn has_foreign_key_change(foreign_key: &EditableStructureForeignKey, original: &
         || normalize_action(&foreign_key.on_delete) != normalize_action(original.on_delete.as_deref().unwrap_or(""))
 }
 
-fn drop_foreign_key_sql(dialect: StructureDialect, table: &str, name: &str) -> String {
+fn drop_foreign_key_sql(dialect: StructureDialect, table: &str, name: &str, identifier_quote: Option<&str>) -> String {
     match dialect {
-        StructureDialect::Mysql => format!("ALTER TABLE {table} DROP FOREIGN KEY {};", quote_ident(dialect, name)),
+        StructureDialect::Mysql => {
+            format!("ALTER TABLE {table} DROP FOREIGN KEY {};", quote_ident_with(dialect, name, identifier_quote))
+        }
         StructureDialect::Postgres | StructureDialect::Oracle | StructureDialect::SqlServer => {
-            format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, name))
+            format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident_with(dialect, name, identifier_quote))
         }
         _ => unreachable!("foreign key SQL requested for unsupported dialect"),
     }
@@ -114,6 +129,7 @@ fn create_foreign_key_sql(
     foreign_key: &EditableStructureForeignKey,
     warnings: &mut Vec<String>,
     for_new_table: bool,
+    identifier_quote: Option<&str>,
 ) -> Option<String> {
     let name = clean(&foreign_key.name);
     let columns = identifier_list(&foreign_key.column);
@@ -129,27 +145,36 @@ fn create_foreign_key_sql(
     }
 
     let ref_target = if clean(&foreign_key.ref_schema).is_empty() {
-        quote_ident(dialect, &ref_table)
+        quote_ident_with(dialect, &ref_table, identifier_quote)
     } else {
-        format!("{}.{}", quote_ident(dialect, &foreign_key.ref_schema), quote_ident(dialect, &ref_table))
+        format!(
+            "{}.{}",
+            quote_ident_with(dialect, &foreign_key.ref_schema, identifier_quote),
+            quote_ident_with(dialect, &ref_table, identifier_quote)
+        )
     };
 
-    let constraint_name =
-        if for_new_table { quote_new_ident(database_type, dialect, &name) } else { quote_ident(dialect, &name) };
-    let local_columns =
-        columns
-            .iter()
-            .map(|column| {
-                if for_new_table {
-                    quote_new_ident(database_type, dialect, column)
-                } else {
-                    quote_ident(dialect, column)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-    let referenced_columns =
-        ref_columns.iter().map(|column| quote_ident(dialect, column)).collect::<Vec<_>>().join(", ");
+    let constraint_name = if for_new_table {
+        quote_new_ident_with(database_type, dialect, &name, identifier_quote)
+    } else {
+        quote_ident_with(dialect, &name, identifier_quote)
+    };
+    let local_columns = columns
+        .iter()
+        .map(|column| {
+            if for_new_table {
+                quote_new_ident_with(database_type, dialect, column, identifier_quote)
+            } else {
+                quote_ident_with(dialect, column, identifier_quote)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let referenced_columns = ref_columns
+        .iter()
+        .map(|column| quote_ident_with(dialect, column, identifier_quote))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut sql = format!(
         "ALTER TABLE {table} ADD CONSTRAINT {constraint_name} FOREIGN KEY ({local_columns}) REFERENCES {ref_target} ({referenced_columns})"
     );

@@ -9772,8 +9772,6 @@ pub enum PostgresSearchPathContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PostgresSearchPathBaseline {
     configured: String,
-    first_resolved_schema: Option<String>,
-    has_explicit_pg_catalog: bool,
     /// Schemas the server actually resolved for this session
     /// (`current_schemas(false)`). A configured element that is absent here does
     /// not exist, and naming it in `SET search_path` makes strict servers reject
@@ -9787,14 +9785,19 @@ type PostgresSearchPathBaselineCache = Mutex<HashMap<usize, PostgresSearchPathBa
 
 pub fn postgres_set_search_path_sql(schema: &str, context: PostgresSearchPathContext) -> String {
     let (scope, suffix) = match context {
-        // Ordinary queries and exports historically fall back to public for
-        // extensions and helper functions after checking the selected schema.
-        PostgresSearchPathContext::Query => ("", ", pg_catalog, public"),
-        PostgresSearchPathContext::Transaction => ("", ", pg_catalog"),
-        PostgresSearchPathContext::LocalTransaction => (" LOCAL", ", pg_catalog"),
-        PostgresSearchPathContext::LocalQueryTransaction => (" LOCAL", ", pg_catalog, public"),
+        // Ordinary queries and exports also fall back to public for extensions
+        // and helper functions after the selected schema.
+        PostgresSearchPathContext::Query => ("", ", public"),
+        PostgresSearchPathContext::Transaction => ("", ""),
+        PostgresSearchPathContext::LocalTransaction => (" LOCAL", ""),
+        PostgresSearchPathContext::LocalQueryTransaction => (" LOCAL", ", public"),
     };
-    // PostgreSQL otherwise searches pg_catalog before every explicit path item.
+    // pg_catalog is left out on purpose. PostgreSQL searches it before every
+    // explicit path item only while it is absent; naming it (at either end)
+    // instead lets a schema that defines `date` or any other builtin name
+    // shadow the builtin, turning `::DATE` into a cast to that composite type
+    // (#16810). Omitting it also keeps `current_schema()` on the selected
+    // schema, which the rest of the crate relies on.
     format!("SET{scope} search_path TO {}{suffix}", pg_quote_ident(schema))
 }
 
@@ -9884,8 +9887,12 @@ fn postgres_set_preserved_search_path_sql(
     // placeholder is pointless while switching schemas anyway because the
     // selected schema is already prepended first.
     let configured_elements = postgres_quoted_search_path_elements(&baseline.configured);
-    let drops_user_placeholder = configured_elements.iter().any(|element| is_postgres_user_placeholder(element));
-    let configured = configured_elements
+    let selected_schema = pg_quote_ident(schema);
+    // pg_catalog is never appended here, so it keeps PostgreSQL's implicit
+    // first-place lookup and a schema defining `date` cannot shadow the builtin
+    // (#16810). An explicit pg_catalog the user configured is left where they put
+    // it: that is how a connection opts back into #830's table-first ordering.
+    let mut items = configured_elements
         .iter()
         .filter(|element| !is_postgres_user_placeholder(element))
         .filter(|element| match &baseline.existing_schemas {
@@ -9896,32 +9903,12 @@ fn postgres_set_preserved_search_path_sql(
             Some(existing) => existing.iter().any(|name| *name == postgres_search_path_element_name(element)),
             None => true,
         })
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let selected_schema = pg_quote_ident(schema);
-    // The first resolved schema can come from "$user". Once that placeholder is
-    // removed for compatible servers, the selected schema must replace it unless
-    // the configured path also contains that schema explicitly.
-    let selected_schema_is_explicit =
-        configured_elements.iter().any(|element| !is_postgres_user_placeholder(element) && *element == selected_schema);
-    let selected_schema_was_removed = drops_user_placeholder
-        && baseline.first_resolved_schema.as_deref() == Some(schema)
-        && !selected_schema_is_explicit;
-    let mut path = if baseline.first_resolved_schema.as_deref() == Some(schema) && !selected_schema_was_removed {
-        configured
-    } else if configured.is_empty() {
-        selected_schema.clone()
-    } else {
-        format!("{selected_schema}, {configured}")
-    };
-    if path.is_empty() {
-        path = selected_schema;
-    }
-    if !baseline.has_explicit_pg_catalog {
-        path.push_str(", pg_catalog");
-    }
-    format!("SET{scope} search_path TO {path}")
+        .filter(|element| element.as_str() != selected_schema)
+        .cloned()
+        .collect::<Vec<String>>();
+    let mut path = vec![selected_schema];
+    path.append(&mut items);
+    format!("SET{scope} search_path TO {}", path.join(", "))
 }
 
 fn postgres_requires_single_schema_search_path(error: &str) -> bool {
@@ -10000,20 +9987,14 @@ async fn postgres_search_path_baseline(
     }
     let row = tokio::time::timeout(
         timeout_duration,
-        client.query_one(
-            "SELECT current_setting('search_path'), (current_schemas(false))[1], \
-                    'pg_catalog' = ANY(current_schemas(false)), current_schemas(false)",
-            &[],
-        ),
+        client.query_one("SELECT current_setting('search_path'), current_schemas(false)", &[]),
     )
     .await
     .map_err(|_| format!("PostgreSQL schema.get timed out after {} seconds", timeout_duration.as_secs()))?
     .map_err(pg_error_to_string)?;
     let baseline = PostgresSearchPathBaseline {
         configured: row.try_get(0).map_err(|error| error.to_string())?,
-        first_resolved_schema: row.try_get(1).map_err(|error| error.to_string())?,
-        has_explicit_pg_catalog: row.try_get(2).map_err(|error| error.to_string())?,
-        existing_schemas: Some(row.try_get(3).map_err(|error| error.to_string())?),
+        existing_schemas: Some(row.try_get(1).map_err(|error| error.to_string())?),
     };
     cache_postgres_search_path_baseline(client, baseline.clone());
     Ok(baseline)
@@ -13508,26 +13489,55 @@ mod tests {
     }
 
     #[test]
-    fn postgres_query_search_path_preserves_public_after_catalog() {
+    fn postgres_query_search_path_keeps_the_public_fallback() {
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::Query),
-            "SET search_path TO \"application\", pg_catalog, public"
+            "SET search_path TO \"application\", public"
         );
+    }
+
+    #[test]
+    fn postgres_search_path_leaves_pg_catalog_out_so_the_builtins_stay_ahead() {
+        // A schema may define a composite type named `date`. Naming pg_catalog in
+        // the path (at either end) demoted the builtins and made `::DATE` resolve
+        // to that type (#16810); leaving it out keeps PostgreSQL's implicit
+        // pg_catalog-first order and `current_schema()` on the selected schema.
+        for (context, expected) in [
+            (PostgresSearchPathContext::Query, "SET search_path TO \"dev\", public"),
+            (PostgresSearchPathContext::Transaction, "SET search_path TO \"dev\""),
+            (PostgresSearchPathContext::LocalTransaction, "SET LOCAL search_path TO \"dev\""),
+            (PostgresSearchPathContext::LocalQueryTransaction, "SET LOCAL search_path TO \"dev\", public"),
+        ] {
+            let sql = postgres_set_search_path_sql("dev", context);
+            assert_eq!(sql, expected);
+            assert!(!sql.contains("pg_catalog"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_preserved_search_path_keeps_an_explicit_pg_catalog_in_place() {
+        // Only the automatic append is gone; an explicit pg_catalog the user
+        // configured stays where they put it, which is how a connection opts
+        // back into #830's table-first ordering instead of builtin-first.
+        let baseline =
+            PostgresSearchPathBaseline { configured: "pg_catalog, public".to_string(), existing_schemas: None };
+        let sql = postgres_set_preserved_search_path_sql("dev", PostgresSearchPathContext::Query, &baseline);
+        assert_eq!(sql, "SET search_path TO \"dev\", \"pg_catalog\", \"public\"");
     }
 
     #[test]
     fn postgres_transaction_search_paths_prioritize_selected_schema() {
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::Transaction),
-            "SET search_path TO \"application\", pg_catalog"
+            "SET search_path TO \"application\""
         );
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::LocalTransaction),
-            "SET LOCAL search_path TO \"application\", pg_catalog"
+            "SET LOCAL search_path TO \"application\""
         );
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::LocalQueryTransaction),
-            "SET LOCAL search_path TO \"application\", pg_catalog, public"
+            "SET LOCAL search_path TO \"application\", public"
         );
     }
 
@@ -13535,7 +13545,7 @@ mod tests {
     fn postgres_search_path_safely_quotes_selected_schema() {
         assert_eq!(
             postgres_set_search_path_sql("tenant\"; RESET search_path; --", PostgresSearchPathContext::Query,),
-            "SET search_path TO \"tenant\"\"; RESET search_path; --\", pg_catalog, public"
+            "SET search_path TO \"tenant\"\"; RESET search_path; --\", public"
         );
     }
 
@@ -13574,60 +13584,43 @@ mod tests {
     fn postgres_search_path_keeps_the_configured_path_when_selected_schema_is_first() {
         let baseline = PostgresSearchPathBaseline {
             configured: "application, extensions, public".to_string(),
-            first_resolved_schema: Some("application".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"application\", \"extensions\", \"public\", pg_catalog"
+            "SET search_path TO \"application\", \"extensions\", \"public\""
         );
     }
 
     #[test]
     fn postgres_search_path_quotes_preserved_identifiers() {
-        for (configured, first_schema, selected_schema, expected_path) in [
+        for (configured, _first_schema, selected_schema, expected_path) in [
             (
                 "certification-lvpeng3, public",
                 "certification-lvpeng3",
                 "certification-lvpeng3",
-                r#""certification-lvpeng3", "public", pg_catalog"#,
+                r#""certification-lvpeng3", "public""#,
             ),
             (
                 "certification-lvpeng3, public",
                 "certification-lvpeng3",
                 "other-schema",
-                r#""other-schema", "certification-lvpeng3", "public", pg_catalog"#,
+                r#""other-schema", "certification-lvpeng3", "public""#,
             ),
-            (
-                r#""tenant,alpha", "$user", public"#,
-                "tenant,alpha",
-                "tenant,alpha",
-                r#""tenant,alpha", "public", pg_catalog"#,
-            ),
-            (r#""a""b", public"#, "a\"b", "a\"b", r#""a""b", "public", pg_catalog"#),
-            (r#"foo"bar, public"#, "foo\"bar", "foo\"bar", r#""foo""bar", "public", pg_catalog"#),
-            ("MiXeD-Name, public", "mixed-name", "mixed-name", r#""mixed-name", "public", pg_catalog"#),
-            (r#""MiXeD Name", public"#, "MiXeD Name", "MiXeD Name", r#""MiXeD Name", "public", pg_catalog"#),
-            ("select, public", "select", "select", r#""select", "public", pg_catalog"#),
-            ("APPLICATION, $user, public", "application", "application", r#""application", "public", pg_catalog"#),
-            ("$USER, public", "public", "application", r#""application", "public", pg_catalog"#),
-            (r#""$USER", public"#, "$USER", "$USER", r#""$USER", "public", pg_catalog"#),
-            ("\u{2003}tenant,public", "\u{2003}tenant", "\u{2003}tenant", "\"\u{2003}tenant\", \"public\", pg_catalog"),
-            ("tenant\u{2003},public", "tenant\u{2003}", "tenant\u{2003}", "\"tenant\u{2003}\", \"public\", pg_catalog"),
-            (
-                "\u{b}application\u{b},\u{c}public\u{c}",
-                "application",
-                "application",
-                r#""application", "public", pg_catalog"#,
-            ),
+            (r#""tenant,alpha", "$user", public"#, "tenant,alpha", "tenant,alpha", r#""tenant,alpha", "public""#),
+            (r#""a""b", public"#, "a\"b", "a\"b", r#""a""b", "public""#),
+            (r#"foo"bar, public"#, "foo\"bar", "foo\"bar", r#""foo""bar", "public""#),
+            ("MiXeD-Name, public", "mixed-name", "mixed-name", r#""mixed-name", "public""#),
+            (r#""MiXeD Name", public"#, "MiXeD Name", "MiXeD Name", r#""MiXeD Name", "public""#),
+            ("select, public", "select", "select", r#""select", "public""#),
+            ("APPLICATION, $user, public", "application", "application", r#""application", "public""#),
+            ("$USER, public", "public", "application", r#""application", "public""#),
+            (r#""$USER", public"#, "$USER", "$USER", r#""$USER", "public""#),
+            ("\u{2003}tenant,public", "\u{2003}tenant", "\u{2003}tenant", "\"\u{2003}tenant\", \"public\""),
+            ("tenant\u{2003},public", "tenant\u{2003}", "tenant\u{2003}", "\"tenant\u{2003}\", \"public\""),
+            ("\u{b}application\u{b},\u{c}public\u{c}", "application", "application", r#""application", "public""#),
         ] {
-            let baseline = PostgresSearchPathBaseline {
-                configured: configured.to_string(),
-                first_resolved_schema: Some(first_schema.to_string()),
-                has_explicit_pg_catalog: false,
-                existing_schemas: None,
-            };
+            let baseline = PostgresSearchPathBaseline { configured: configured.to_string(), existing_schemas: None };
             for (context, scope) in [
                 (PostgresSearchPathContext::Query, ""),
                 (PostgresSearchPathContext::Transaction, ""),
@@ -13649,17 +13642,15 @@ mod tests {
         // current_setting('search_path'), but not in current_schemas(false).
         let baseline = PostgresSearchPathBaseline {
             configured: "dbi, public".to_string(),
-            first_resolved_schema: Some("dbi".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: Some(vec!["dbi".to_string()]),
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbi", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"dbi\", pg_catalog"
+            "SET search_path TO \"dbi\""
         );
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbi", PostgresSearchPathContext::LocalQueryTransaction, &baseline,),
-            "SET LOCAL search_path TO \"dbi\", pg_catalog"
+            "SET LOCAL search_path TO \"dbi\""
         );
     }
 
@@ -13667,13 +13658,11 @@ mod tests {
     fn postgres_search_path_keeps_every_existing_configured_schema() {
         let baseline = PostgresSearchPathBaseline {
             configured: "application, extensions, public".to_string(),
-            first_resolved_schema: Some("application".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: Some(vec!["application".to_string(), "extensions".to_string(), "public".to_string()]),
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"application\", \"extensions\", \"public\", pg_catalog"
+            "SET search_path TO \"application\", \"extensions\", \"public\""
         );
     }
 
@@ -13681,13 +13670,11 @@ mod tests {
     fn postgres_search_path_compares_quoted_elements_with_existing_names() {
         let baseline = PostgresSearchPathBaseline {
             configured: "\"MiXeD Name\", missing, public".to_string(),
-            first_resolved_schema: Some("MiXeD Name".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: Some(vec!["MiXeD Name".to_string(), "public".to_string()]),
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("MiXeD Name", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"MiXeD Name\", \"public\", pg_catalog"
+            "SET search_path TO \"MiXeD Name\", \"public\""
         );
     }
 
@@ -13700,15 +13687,11 @@ mod tests {
 
     #[test]
     fn postgres_search_path_prepends_selected_schema_without_dropping_configured_items() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "extensions, public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: false,
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "extensions, public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"application\", \"extensions\", \"public\", pg_catalog"
+            "SET search_path TO \"application\", \"extensions\", \"public\""
         );
         assert_eq!(
             postgres_set_preserved_search_path_sql(
@@ -13716,58 +13699,44 @@ mod tests {
                 PostgresSearchPathContext::LocalQueryTransaction,
                 &baseline,
             ),
-            "SET LOCAL search_path TO \"application\", \"extensions\", \"public\", pg_catalog"
+            "SET LOCAL search_path TO \"application\", \"extensions\", \"public\""
         );
     }
 
     #[test]
     fn postgres_search_path_drops_redshift_user_placeholder_elements() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\", public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: false,
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "\"$user\", public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"dwd_views\", \"public\", pg_catalog"
+            "SET search_path TO \"dwd_views\", \"public\""
         );
 
-        let bare_baseline = PostgresSearchPathBaseline {
-            configured: "$user, public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: false,
-            existing_schemas: None,
-        };
+        let bare_baseline =
+            PostgresSearchPathBaseline { configured: "$user, public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &bare_baseline),
-            "SET search_path TO \"dwd_views\", \"public\", pg_catalog"
+            "SET search_path TO \"dwd_views\", \"public\""
         );
     }
 
     #[test]
     fn postgres_search_path_replaces_matching_user_placeholder_with_selected_schema() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\", public".to_string(),
-            first_resolved_schema: Some("dbx_test".to_string()),
-            has_explicit_pg_catalog: false,
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "\"$user\", public".to_string(), existing_schemas: None };
 
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbx_test", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"dbx_test\", \"public\", pg_catalog"
+            "SET search_path TO \"dbx_test\", \"public\""
         );
 
         let explicit_baseline = PostgresSearchPathBaseline {
             configured: "dbx_test, \"$user\", public".to_string(),
-            first_resolved_schema: Some("dbx_test".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbx_test", PostgresSearchPathContext::Query, &explicit_baseline),
-            "SET search_path TO \"dbx_test\", \"public\", pg_catalog"
+            "SET search_path TO \"dbx_test\", \"public\""
         );
     }
 
@@ -13790,23 +13759,14 @@ mod tests {
 
     #[test]
     fn postgres_search_path_user_placeholder_only_baseline_falls_back_to_selected_schema() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\"".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: false,
-            existing_schemas: None,
-        };
+        let baseline = PostgresSearchPathBaseline { configured: "\"$user\"".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"dwd_views\", pg_catalog"
+            "SET search_path TO \"dwd_views\""
         );
 
-        let explicit_catalog_baseline = PostgresSearchPathBaseline {
-            configured: "$user".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: true,
-            existing_schemas: None,
-        };
+        let explicit_catalog_baseline =
+            PostgresSearchPathBaseline { configured: "$user".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql(
                 "dwd_views",
@@ -13821,22 +13781,18 @@ mod tests {
     fn postgres_search_path_keeps_identifiers_containing_user_placeholder_substrings() {
         let baseline = PostgresSearchPathBaseline {
             configured: "my$user_schema, \"$user_backup\", public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            has_explicit_pg_catalog: false,
             existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
-            "SET search_path TO \"dwd_views\", \"my$user_schema\", \"$user_backup\", \"public\", pg_catalog"
+            "SET search_path TO \"dwd_views\", \"my$user_schema\", \"$user_backup\", \"public\""
         );
     }
 
     #[test]
-    fn postgres_search_path_keeps_explicit_pg_catalog_position() {
+    fn postgres_search_path_keeps_an_explicit_pg_catalog_in_its_configured_position() {
         let baseline = PostgresSearchPathBaseline {
             configured: "extensions, pg_catalog, public".to_string(),
-            first_resolved_schema: Some("extensions".to_string()),
-            has_explicit_pg_catalog: true,
             existing_schemas: None,
         };
         assert_eq!(
@@ -17599,8 +17555,8 @@ mod tests {
         client
             .batch_execute(&format!(
                 "CREATE SCHEMA {schema_ident}; \
-                 CREATE TABLE {schema_ident}.pg_settings(marker text); \
-                 INSERT INTO {schema_ident}.pg_settings VALUES ('selected-schema'); \
+                 CREATE TABLE {schema_ident}.dbx_priority_probe(marker text); \
+                 INSERT INTO {schema_ident}.dbx_priority_probe VALUES ('selected-schema'); \
                  CREATE FUNCTION public.{helper_ident}() RETURNS text \
                  LANGUAGE SQL IMMUTABLE AS $$ SELECT 'public-fallback'::text $$"
             ))
@@ -17608,7 +17564,7 @@ mod tests {
             .expect("create search_path fixtures");
         drop(client);
 
-        let query_sql = format!("SELECT marker, {helper_ident}() AS helper FROM pg_settings");
+        let query_sql = format!("SELECT marker, {helper_ident}() AS helper FROM dbx_priority_probe");
         let stale_session_recovery = async {
             let client = pool.get().await.map_err(|error| error.to_string())?;
             set_postgres_search_path(&client, &schema, PostgresSearchPathContext::Query, Duration::from_secs(5))
@@ -17617,7 +17573,7 @@ mod tests {
             set_postgres_search_path(&client, &schema, PostgresSearchPathContext::Query, Duration::from_secs(5))
                 .await?;
             let selected: String = client
-                .query_one("SELECT marker FROM pg_settings", &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)
@@ -17668,7 +17624,7 @@ mod tests {
                 .await
                 .map_err(pg_error_to_string)?;
             let selected: String = client
-                .query_one("SELECT marker FROM pg_settings", &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)
@@ -17687,7 +17643,7 @@ mod tests {
                 .await
                 .map_err(pg_error_to_string)?;
             let local_selected: String = client
-                .query_one("SELECT marker FROM pg_settings", &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)

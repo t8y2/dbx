@@ -182,7 +182,7 @@ vi.mock("@/components/ui/searchable-select", async () => {
       props: { modelValue: { type: String, default: "" }, options: { type: Array, default: () => [] } },
       emits: ["update:modelValue"],
       setup:
-        (props, { attrs, emit }) =>
+        (props, { attrs }) =>
         () =>
           h("button", { ...attrs, "data-searchable-select": "true", "data-model-value": props.modelValue }, String(props.modelValue)),
     }),
@@ -327,6 +327,24 @@ async function click(element: Element) {
   await nextTick();
 }
 
+async function clickWithOptions(element: Element, init: MouseEventInit) {
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+  await nextTick();
+  await Promise.resolve();
+  await nextTick();
+}
+
+function columnRowByName(root: HTMLElement, name: string): HTMLElement {
+  const index = columnNamesInDom(root).indexOf(name);
+  const row = Array.from(root.querySelectorAll<HTMLElement>("tr[data-column-id]"))[index];
+  if (!row) throw new Error(`Missing column row for ${name}`);
+  return row;
+}
+
+function selectedColumnIdsInDom(root: HTMLElement): string[] {
+  return Array.from(root.querySelectorAll<HTMLElement>("tr[data-column-id].structure-column-search-current")).map((row) => row.dataset.columnId ?? "");
+}
+
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
@@ -455,6 +473,42 @@ describe("TableStructureEditor column view sort", () => {
     await click(root.querySelector<HTMLButtonElement>("[data-column-sort-clear]")!);
     expect(columnNamesInDom(root)).toEqual(["col_zebra", "col_alpha", "col_mike"]);
     expect(ordinalsInDom(root)).toEqual(["0", "1", "2"]);
+  });
+
+  it("Shift-selects the visible range after sorting, not the table order", async () => {
+    const root = await mountEditor();
+    await click(sortButton(root, "name"));
+    // Display: alpha, mike, zebra. Table: zebra, alpha, mike.
+    expect(columnNamesInDom(root)).toEqual(["col_alpha", "col_mike", "col_zebra"]);
+
+    await click(columnRowByName(root, "col_mike"));
+    expect(selectedColumnIdsInDom(root)).toEqual(["existing:col_mike"]);
+
+    await clickWithOptions(columnRowByName(root, "col_zebra"), { shiftKey: true });
+    // Table order would have selected zebra+alpha+mike; the visible range is mike+zebra.
+    expect(selectedColumnIdsInDom(root)).toEqual(["existing:col_mike", "existing:col_zebra"]);
+  });
+
+  it("applies batch copy to exactly the columns in a sorted Shift selection", async () => {
+    const root = await mountEditor();
+    await click(sortButton(root, "name"));
+    await click(columnRowByName(root, "col_mike"));
+    await clickWithOptions(columnRowByName(root, "col_zebra"), { shiftKey: true });
+    expect(selectedColumnIdsInDom(root)).toEqual(["existing:col_mike", "existing:col_zebra"]);
+
+    columnRowByName(root, "col_zebra").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+
+    const menuButton = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("structureEditor.copySelectedColumns"));
+    expect(menuButton).toBeTruthy();
+    await click(menuButton!);
+
+    // Batch copy clears the sort and inserts one copy after each selected source.
+    expect(th_ariaSort(root, "name")).toBeNull();
+    const newRowNames = Array.from(root.querySelectorAll<HTMLElement>("tr[data-new-column-row='true'] [data-column-name-input]")).map((input) => (input as HTMLInputElement).value);
+    expect(newRowNames.sort()).toEqual(["col_mike", "col_zebra"]);
   });
 });
 

@@ -5144,9 +5144,11 @@ function toggleColumnSelection(column: EditableStructureColumn) {
 
 /** Shift-click: select the visible range between the anchor and this row; the anchor stays put. */
 function selectColumnRangeFromAnchor(column: EditableStructureColumn) {
-  const available = visibleColumns.value;
-  const anchorId = columnSelectionAnchorId.value && available.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
-  setColumnSelection(structureColumnSelectionRange(available, anchorId, column.id), column.id, anchorId);
+  // Sorting only changes display order; the range must follow the rows the user sees,
+  // otherwise batch copy/drop/index would operate on columns they never selected.
+  const displayColumns = displayedColumnRows.value.map((row) => row.column);
+  const anchorId = columnSelectionAnchorId.value && displayColumns.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
+  setColumnSelection(structureColumnSelectionRange(displayColumns, anchorId, column.id), column.id, anchorId);
 }
 
 // A mouse-driven click first triggers focusin (focus moves into the row's

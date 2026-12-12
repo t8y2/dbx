@@ -98,6 +98,7 @@ def acquisition_failure(output, timed_out=False):
                          r"Temporary failure|Name or service not known|Remote host terminated|"
                          r"Received status code (?:403|429|500|502|503|504)\b", re.I)
     context = re.compile(r"^(?:A problem occurred configuring |Could not resolve |"
+                         r"Repository Gradle Central Plugin Repository is disabled due to earlier error below:$|"
                          r"Could not get resource |Could not (?:GET|HEAD) '|"
                          r"There (?:is|are) \d+ more failure)")
     details = re.findall(r"^\s*>\s*(.+)$", section, re.M)
@@ -174,17 +175,18 @@ def acquire_and_run(project, scope, command, runner=run_process, sleep=time.slee
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", choices=["agents", "jdbc"])
+    parser.add_argument("scope", choices=["agents", "jdbc", "jdbc-test"])
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("an original command is required after --")
-    project = ROOT / ("agents" if args.project == "agents" else "plugins/jdbc")
+    # The init script restricts "jdbc" to packaging dependencies. "jdbc-test" also needs the test classpaths.
+    project = ROOT / ("agents" if args.scope == "agents" else "plugins/jdbc")
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
     try:
-        return acquire_and_run(project, args.project, command)
+        return acquire_and_run(project, args.scope, command)
     except Cancelled as error:
         print("Gradle cancelled; no acquisition retry", file=sys.stderr)
         return 128 + error.signum

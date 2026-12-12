@@ -1,0 +1,139 @@
+name: Phoenix compatibility runtime
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/phoenix-compat-release.yml'
+      - 'agents/scripts/phoenix-compat/**'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a reviewed Linux build from upstream main
+        type: boolean
+        default: false
+      build_run_id:
+        description: Workflow run ID of the reviewed upstream main build
+        type: string
+      approved_sha256:
+        description: Reviewed SHA-256 of the compatibility ZIP
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phoenix-compat-5.0.0-dbx.1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || (startsWith(github.ref, 'refs/heads/') && !inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '8.0.512+9'
+      - name: Verify build and archive guards
+        run: python3 -m unittest discover -s agents/scripts/phoenix-compat -p 'test_*.py'
+      - name: Build from verified source using a locked private repository
+        run: python3 agents/scripts/phoenix-compat/build.py build --work "$RUNNER_TEMP/phoenix-compat"
+      - name: Verify candidate archive and metadata
+        run: |
+          dist="$RUNNER_TEMP/phoenix-compat/dist"
+          checksum="$(cut -d ' ' -f 1 "$dist/SHA256SUMS")"
+          python3 agents/scripts/phoenix-compat/build.py verify-release --dist "$dist" --sha256 "$checksum"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-compatibility-runtime
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/phoenix-compat/dist/phoenix-5.0.0-hbase-2.0-dbx.1.zip
+            ${{ runner.temp }}/phoenix-compat/dist/SHA256SUMS
+            ${{ runner.temp }}/phoenix-compat/dist/catalog-candidate.json
+            ${{ runner.temp }}/phoenix-compat/dist/normalization.json
+            ${{ runner.temp }}/phoenix-compat/dist/build-provenance.json
+            ${{ runner.temp }}/phoenix-compat/dist/apache-phoenix-5.0.0-HBase-2.0-src.tar.gz
+            ${{ runner.temp }}/phoenix-compat/dist/shade-3.0.0.patch
+            ${{ runner.temp }}/phoenix-compat/dist/build.py
+            ${{ runner.temp }}/phoenix-compat/dist/repository-lock.json
+            ${{ runner.temp }}/phoenix-compat/dist/README.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phoenix-compatibility-build-log
+          path: ${{ runner.temp }}/phoenix-compat/build.log
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.repository == 't8y2/dbx' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the source run
+        id: source-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          APPROVED_SHA256: ${{ inputs.approved_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ || ! "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'Provide the reviewed build run ID and ZIP SHA-256.' >&2
+            exit 1
+          fi
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" | jq -er '
+            select(
+              .path == ".github/workflows/phoenix-compat-release.yml"
+              and .event == "workflow_dispatch"
+              and .head_branch == "main"
+              and .head_repository.full_name == "t8y2/dbx"
+              and .status == "completed"
+              and .conclusion == "success"
+            ) | .head_sha | select(test("^[0-9a-f]{40}$"))
+          ')" || {
+            echo 'Select a successful manual Phoenix workflow build on upstream main.' >&2
+            exit 1
+          }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.source-run.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phoenix-compatibility-runtime
+          path: artifact
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.build_run_id }}
+      - name: Verify the approved ZIP and metadata
+        env:
+          APPROVED_SHA256: ${{ inputs.approved_sha256 }}
+        run: python3 agents/scripts/phoenix-compat/build.py verify-release --dist artifact --sha256 "$APPROVED_SHA256"
+      - name: Publish a new immutable-identity compatibility release
+        working-directory: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ steps.source-run.outputs.commit }}
+        run: |
+          set -euo pipefail
+          tag=jdbc-compat-phoenix-5.0.0-dbx.1
+          existing_tag="$(git ls-remote --refs --tags "https://github.com/$GH_REPO.git" "refs/tags/$tag")"
+          if [[ -n "$existing_tag" ]] || gh release view "$tag" >/dev/null 2>&1; then
+            echo 'Compatibility tag or release already exists.' >&2
+            exit 1
+          fi
+          gh release create "$tag" --target "$RELEASE_COMMIT" --latest=false \
+            --title 'DBX compatibility build: Phoenix 5.0.0 / HBase 2.0' \
+            --notes 'DBX compatibility rebuild, not an Apache release. See the source, locked dependency inventory, build manifest and bundled LICENSE/NOTICE. Requires the DBX JDBC isolation fix. Support is limited to documented validation.' \
+            phoenix-5.0.0-hbase-2.0-dbx.1.zip SHA256SUMS catalog-candidate.json normalization.json \
+            build-provenance.json apache-phoenix-5.0.0-HBase-2.0-src.tar.gz shade-3.0.0.patch \
+            build.py repository-lock.json README.md

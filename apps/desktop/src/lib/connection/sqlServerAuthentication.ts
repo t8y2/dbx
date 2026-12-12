@@ -1,7 +1,7 @@
 import type { ConnectionConfig } from "@/types/database";
 import { parseSqlServerJdbcParams, splitSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
 
-export type SqlServerAuthentication = "sql" | "windows";
+export type SqlServerAuthentication = "sql" | "windows" | "windows-credentials";
 export type SqlServerTrustServerCertificateState = "verify" | "trust" | "invalid";
 
 function unbraceSqlServerValue(raw: string): string {
@@ -82,7 +82,7 @@ export function sqlServerAuthentication(params: string | undefined): SqlServerAu
   for (const part of parsed.parts) {
     const value = authenticationValue(part.value);
     if (value === undefined) continue;
-    if ((value !== "sql" && value !== "windows") || (mode !== undefined && mode !== value)) return "invalid";
+    if ((value !== "sql" && value !== "windows" && value !== "windows-credentials") || (mode !== undefined && mode !== value)) return "invalid";
     mode = value;
   }
   return mode ?? "sql";
@@ -96,7 +96,7 @@ export function setSqlServerAuthentication(params: string | undefined, mode: Sql
   const result = retained.map((part, index) => `${index === 0 ? "" : part.separator}${part.value}`).join("");
   if (mode === "sql") return result ? `${prefix}${result}` : "";
   const separator = parts.find((part) => part.separator)?.separator ?? "&";
-  return `${prefix}${result}${result ? separator : ""}sqlserverAuth=windows`;
+  return `${prefix}${result}${result ? separator : ""}sqlserverAuth=${mode}`;
 }
 
 export function sqlServerUsesWindowsAuthentication(config: Pick<ConnectionConfig, "db_type" | "url_params">): boolean {

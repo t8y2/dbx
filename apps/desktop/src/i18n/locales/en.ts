@@ -2323,6 +2323,8 @@ export default {
     sqlServerAuthentication: "Authentication",
     sqlServerAuthSql: "SQL Server",
     sqlServerAuthWindows: "Windows (current account, NTLM)",
+    sqlServerAuthWindowsCredentials: "Windows (explicit account)",
+    sqlServerWindowsCredentialsHint: "Enter the Windows account as DOMAIN\\user; user{'@'}domain UPN format is not supported. Only NTLM is supported; Kerberos is not supported. TLS encryption and server certificate verification are required by default.",
     sqlServerWindowsAuthHint:
       "Uses the Windows account running DBX. Only NTLM is supported; Kerberos is not supported. This option cannot be used if your environment requires Kerberos or disables NTLM. The account must have permission to log in to SQL Server. TLS encryption and server certificate verification are required by default.",
     sqlServerWindowsAuthUnsupported: "Windows authentication is available only in the Windows desktop app.",

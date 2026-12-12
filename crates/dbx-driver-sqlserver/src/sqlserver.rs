@@ -438,9 +438,9 @@ pub async fn connect(
 /// username/password authentication, skip the `EncryptionLevel::Required` attempt so
 /// non-TLS servers are not blocked for a full connect timeout before the Off/NotSupported
 /// fallbacks run.
-/// `sqlserverAuth=windows` always requires TLS (`EncryptionLevel::Required`) and server
+/// Both Windows authentication modes always require TLS (`EncryptionLevel::Required`) and server
 /// certificate verification by default (unless `trustServerCertificate=true` is explicitly
-/// set to accept a self-signed certificate over TLS), and never falls back to `Off` or
+/// set to accept a self-signed certificate over TLS), and never fall back to `Off` or
 /// `NotSupported`.
 async fn connect_with_port_explicit_raw(
     host: &str,
@@ -459,8 +459,8 @@ async fn connect_with_port_explicit_raw(
     let host = host.as_ref();
     match tls_policy {
         SqlServerTlsPolicy::RequiredVerified(verification) => {
-            // Verified TLS connections (including Windows authentication by default) must never
-            // fall back to an unverified or unencrypted transport.
+            // Verified TLS connections (including both Windows modes by default) must never fall
+            // back to an unverified or unencrypted transport.
             let encryption = tiberius::EncryptionLevel::Required;
             return try_connect(
                 host,
@@ -650,12 +650,12 @@ async fn try_connect_legacy_sqlserver_encryption(
 enum SqlServerAuthenticationMode {
     SqlServer,
     Windows,
+    WindowsCredentials,
     /// Microsoft Entra ID, chosen by the JDBC-style `authentication` parameter.
     Entra(crate::entra::EntraAuth),
 }
 
-const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
-    "SQL Server Windows authentication requires DBX to run on Windows and uses the current Windows account.";
+const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str = "SQL Server Windows authentication requires DBX to run on Windows.";
 
 impl SqlServerAuthenticationMode {
     /// Resolved after the TLS policy, so an invalid configuration never opens a browser sign-in.
@@ -673,6 +673,16 @@ impl SqlServerAuthenticationMode {
                 #[cfg(windows)]
                 {
                     Ok(AuthMethod::Integrated)
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string())
+                }
+            }
+            Self::WindowsCredentials => {
+                #[cfg(windows)]
+                {
+                    Ok(AuthMethod::windows(user, pass))
                 }
                 #[cfg(not(windows))]
                 {
@@ -728,8 +738,10 @@ fn sqlserver_authentication_mode(url_params: Option<&str>) -> Result<SqlServerAu
             SqlServerAuthenticationMode::SqlServer
         } else if value.eq_ignore_ascii_case("windows") {
             SqlServerAuthenticationMode::Windows
+        } else if value.eq_ignore_ascii_case("windows-credentials") {
+            SqlServerAuthenticationMode::WindowsCredentials
         } else {
-            return Err("Unsupported SQL Server authentication mode. Use sqlserverAuth=sql or sqlserverAuth=windows."
+            return Err("Unsupported SQL Server authentication mode. Use sqlserverAuth=sql, sqlserverAuth=windows, or sqlserverAuth=windows-credentials."
                 .to_string());
         };
         if mode.is_some_and(|mode| mode != next) {
@@ -760,7 +772,7 @@ pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profil
         }
         sqlserver_tls_policy(mode, url_params)?;
     }
-    if mode == SqlServerAuthenticationMode::Windows {
+    if matches!(mode, SqlServerAuthenticationMode::Windows | SqlServerAuthenticationMode::WindowsCredentials) {
         if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
             return Err(
                 "SQL Server Windows authentication requires the native SQL Server driver; disable legacy compatibility mode."
@@ -872,12 +884,15 @@ fn sqlserver_tls_policy(
             None => Ok(SqlServerTlsPolicy::LegacyCompatible),
         },
         // Windows and Entra sign-ins send credentials or a bearer token, so they verify the server by default.
-        SqlServerAuthenticationMode::Windows | SqlServerAuthenticationMode::Entra(_) => {
+        SqlServerAuthenticationMode::Windows
+        | SqlServerAuthenticationMode::WindowsCredentials
+        | SqlServerAuthenticationMode::Entra(_) => {
             if sqlserver_native_encryption_disabled(url_params) {
-                let method = if auth_mode == SqlServerAuthenticationMode::Windows {
-                    "SQL Server Windows authentication"
-                } else {
-                    "Microsoft Entra authentication"
+                let method = match auth_mode {
+                    SqlServerAuthenticationMode::Windows | SqlServerAuthenticationMode::WindowsCredentials => {
+                        "SQL Server Windows authentication"
+                    }
+                    _ => "Microsoft Entra authentication",
                 };
                 return Err(format!(
                     "{method} requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
@@ -5986,6 +6001,36 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_explicit_windows_credentials_require_tls_and_select_supplied_identity() {
+        use super::{
+            sqlserver_tls_policy, SqlServerAuthenticationMode as Mode, SqlServerCertificateVerification,
+            SqlServerTlsPolicy as Policy,
+        };
+
+        let mode = super::sqlserver_authentication_mode(Some("sqlserverAuth=windows-credentials")).unwrap();
+        assert_eq!(mode, Mode::WindowsCredentials);
+        #[cfg(windows)]
+        assert_eq!(
+            futures::executor::block_on(mode.auth_method("DOMAIN\\alice", "secret", Duration::ZERO)).unwrap(),
+            AuthMethod::windows("DOMAIN\\alice", "secret")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            futures::executor::block_on(mode.auth_method("DOMAIN\\alice", "secret", Duration::ZERO)).unwrap_err(),
+            super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
+        );
+        assert_eq!(
+            sqlserver_tls_policy(mode, Some("sqlserverAuth=windows-credentials")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+        assert_eq!(
+            sqlserver_tls_policy(mode, Some("sqlserverAuth=windows-credentials;trustServerCertificate=true")),
+            Ok(Policy::RequiredTrustServerCertificate)
+        );
+        assert!(sqlserver_tls_policy(mode, Some("sqlserverAuth=windows-credentials;encrypt=false")).is_err());
+    }
+
+    #[test]
     fn sqlserver_authentication_accepts_query_and_jdbc_options() {
         use super::SqlServerAuthenticationMode as Mode;
         for params in [
@@ -5993,10 +6038,19 @@ mod tests {
             "?SQLSERVERAUTH = WiNdOwS &applicationName=dbx",
             "applicationName=dbx; sqlserverAuth = { windows }",
             "sqlserverAuth=windows;SQLSERVERAUTH=WINDOWS",
+            "sqlserverAuth=windows-credentials",
+            "sqlserverAuth=WINDOWS-CREDENTIALS",
         ] {
-            assert_eq!(super::sqlserver_authentication_mode(Some(params)).unwrap(), Mode::Windows, "{params}");
+            let expected = if params.to_ascii_lowercase().contains("credentials") {
+                Mode::WindowsCredentials
+            } else {
+                Mode::Windows
+            };
+            assert_eq!(super::sqlserver_authentication_mode(Some(params)).unwrap(), expected, "{params}");
         }
         assert_eq!(super::sqlserver_authentication_mode(Some("sqlserverAuth=SQL")).unwrap(), Mode::SqlServer);
+        assert!(super::sqlserver_uses_windows_authentication(Some("sqlserverAuth=windows")).unwrap());
+        assert!(!super::sqlserver_uses_windows_authentication(Some("sqlserverAuth=windows-credentials")).unwrap());
     }
 
     #[test]
@@ -6384,7 +6438,12 @@ mod tests {
         use std::sync::Arc;
         use tokio::io::AsyncWriteExt;
 
-        for params in ["sqlserverAuth=windows", "sqlserverAuth=windows;trustServerCertificate=true"] {
+        for params in [
+            "sqlserverAuth=windows",
+            "sqlserverAuth=windows;trustServerCertificate=true",
+            "sqlserverAuth=windows-credentials",
+            "sqlserverAuth=windows-credentials;trustServerCertificate=true",
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let attempts = Arc::new(AtomicUsize::new(0));

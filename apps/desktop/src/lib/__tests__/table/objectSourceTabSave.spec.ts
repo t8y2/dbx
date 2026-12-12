@@ -43,7 +43,7 @@ function openDraft(name: string, kind: "FUNCTION" | "PACKAGE" | "PACKAGE_BODY" =
   const tab = queryStore.tabs.find((tab) => tab.id === id)!;
   const toast = vi.fn();
   const t = (key: string, values?: Record<string, unknown>) => `${key}${values ? `:${values.message}` : ""}`;
-  return { connection, queryStore, tab, sql, original, toast, save: () => saveObjectSourceTab(tab, { connection, queryStore, t, toast }) };
+  return { connection, queryStore, tab, sql, original, toast, t, save: () => saveObjectSourceTab(tab, { connection, queryStore, t, toast }) };
 }
 
 beforeEach(() => {
@@ -56,6 +56,17 @@ beforeEach(() => {
 });
 
 describe("App object source tab Save handler", () => {
+  it("aborts the save when the operator declines the change confirmation", async () => {
+    const draft = openDraft("Declined");
+    const confirmSave = vi.fn(async () => false);
+    const result = await saveObjectSourceTab(draft.tab, { connection: draft.connection, queryStore: draft.queryStore, t: draft.t, toast: draft.toast, confirmSave });
+    expect(result).toBe(false);
+    expect(confirmSave).toHaveBeenCalledOnce();
+    expect(api.prepareOracleRoutineSave).not.toHaveBeenCalled();
+    expect(api.executeOracleRoutineOperation).not.toHaveBeenCalled();
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+  });
+
   it.each(["PACKAGE", "PACKAGE_BODY"] as const)("prepares %s before confirmation and saves only its approved draft", async (kind) => {
     const draft = openDraft(`Confirmed${kind}`, kind);
     const pending = draft.save();

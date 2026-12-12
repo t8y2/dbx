@@ -125,6 +125,7 @@ import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShor
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { createCapsLockShiftShortcutHandler, needsCapsLockShiftGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
@@ -1578,7 +1579,20 @@ let lastEditLocations: QueryEditorLastEditLocations | null = null;
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   const Prec = codeMirrorRuntime.codeMirrorPrec;
-  const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }] : []);
+  // Shift+字母绑定在 Caps Lock 下会被 CodeMirror 的 keymap 解析成无 Shift 的同名键（#16559），
+  // 这里留一份副本交给下面的 DOM 处理器按键位语义先分派。
+  const capsLockShiftBindings: CapsLockShiftShortcutBinding[] = [];
+  const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => {
+    if (!shortcut) return [];
+    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
+    return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }];
+  };
+  // 大小写类快捷键用 `KeyBinding.any` 按物理键位匹配，而 `any` 只在 keymap 名字探测全部失败后才运行：
+  // Caps Lock 开启时 Alt+Shift+U 会先被 Alt-u 抢走，所以它们也要进 Caps Lock 处理器。
+  const selectionCaseBindings = (shortcut: string, run: (view: EditorViewType) => boolean) => {
+    if (shortcut && needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault: true });
+    return createQueryEditorSelectionCaseShortcutBindings(shortcut, run);
+  };
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
   // but bypass the picker so the keyboard shortcut always executes directly instead of popping a dialog.
   const executeBindings = props.hideExecutionControls
@@ -1650,7 +1664,9 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
     (action, currentView, event) => runSqlShortcutAction(action, currentView, event),
     () => props.databaseType,
   );
+  const capsLockShiftShortcutHandler = createCapsLockShiftShortcutHandler(capsLockShiftBindings);
   const combinedDomKeydownHandler = (event: KeyboardEvent, view: EditorViewType) => {
+    if (capsLockShiftShortcutHandler(event, view)) return true;
     if (executionShortcutHandler(event)) return true;
     if (replaceShortcutHandler(event)) return true;
     return sqlShortcutDomHandler(event, view);
@@ -1744,10 +1760,10 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         ...binding(shortcuts.addNextSelectionOccurrence, addNextQueryEditorSelectionOccurrence),
         ...binding(shortcuts.selectAllSelectionOccurrences, selectAllQueryEditorSelectionOccurrences),
         ...binding(shortcuts.selectLineEnds, selectLineEnds),
-        ...createQueryEditorSelectionCaseShortcutBindings(shortcuts.uppercaseSelection, () => convertSelectedSqlCase("upper")),
-        ...createQueryEditorSelectionCaseShortcutBindings(shortcuts.lowercaseSelection, () => convertSelectedSqlCase("lower")),
-        ...createQueryEditorSelectionCaseShortcutBindings(shortcuts.toggleCaseSelection, () => convertSelectedSqlCase("toggle")),
-        ...createQueryEditorSelectionCaseShortcutBindings(shortcuts.convertNamingStyle, () => convertSelectedNamingStyle()),
+        ...selectionCaseBindings(shortcuts.uppercaseSelection, () => convertSelectedSqlCase("upper")),
+        ...selectionCaseBindings(shortcuts.lowercaseSelection, () => convertSelectedSqlCase("lower")),
+        ...selectionCaseBindings(shortcuts.toggleCaseSelection, () => convertSelectedSqlCase("toggle")),
+        ...selectionCaseBindings(shortcuts.convertNamingStyle, () => convertSelectedNamingStyle()),
         ...createQueryEditorLineCommentShortcutBindings(shortcuts.toggleLineComment, (view) => codeMirrorRuntime.codeMirrorToggleLineComment?.(view) ?? false),
         ...createQueryEditorLineCommentShortcutBindings(shortcuts.toggleLineCommentAndAdvance, toggleLineCommentAndAdvance),
         ...binding(shortcuts.toggleBlockComment, (view) => {

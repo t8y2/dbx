@@ -111,6 +111,7 @@ import {
   type ConnectionDeepLinkDraft,
   type ConnectionDeepLinkUpdate,
 } from "@/lib/connection/connectionDeepLink";
+import { credentialTag, deepLinkLog } from "@/lib/connection/deepLinkDiagnostics";
 import { connectionUrlPlaceholder as getUrlPlaceholder } from "@/lib/connection/connectionPresentation";
 import { MYSQL_DATA_CHARSETS, mysqlDataCharset, setMysqlDataCharset, mysqlDataCharsetValidation, supportsMysqlDataCharset } from "@/lib/connection/mysqlDataCharset";
 import { parseGaussdbHosts, serializeGaussdbHosts, type GaussdbHostEntry } from "@/lib/connection/gaussdbHosts";
@@ -6606,14 +6607,29 @@ function submitPrefillIfAutoConfirmed(draft: ConnectionDeepLinkDraft) {
   void nextTick(() => save());
 }
 
-/** 带 `id` 的更新链接：预填完成后按设置决定是否直接保存。 */
+/**
+ * 带 `id` 的更新链接：预填完成后按设置决定是否直接保存并连接。
+ *
+ * 堡垒机下发的令牌放在 user 字段里且有时效，保存后必须立刻用新凭据建连。
+ * 旧行为只保存不连接，用户再手动点连接时令牌往往已过期，报
+ * `ERROR 1043 (08S01): bad handshake`。这里对自动确认的更新链接直接
+ * `connectAfterSave: true`，与 11-08 的 auto-connect 方案一致。
+ */
 function submitUpdateIfAutoConfirmed(update: ConnectionDeepLinkUpdate) {
   if (!shouldAutoConfirmConnectionDeepLink("update", settingsStore.editorSettings.deepLinkConnectionConfirmMode)) return;
   const key = `update:${update.connectionId}:${JSON.stringify(update.patch)}`;
   if (submittedAutoCreatePrefillKey.value === key) return;
   submittedAutoCreatePrefillKey.value = key;
-  // 让表单 watcher 先跑完一轮派生字段归一化，再按当前表单内容保存。
-  void nextTick(() => save());
+  deepLinkLog("update-auto-submit", {
+    connectionId: update.connectionId,
+    userTag: credentialTag(update.patch.username),
+    database: update.patch.database ?? "<preserved>",
+    host: update.patch.host ?? "<preserved>",
+  });
+  // 让表单 watcher 先跑完一轮派生字段归一化，再按当前表单内容保存并立即连接。
+  void nextTick(() => {
+    void save({ connectAfterSave: true });
+  });
 }
 
 function applyConnectionDraftToConfig(config: Omit<ConnectionConfig, "id">, draft: ConnectionDeepLinkDraft): Omit<ConnectionConfig, "id"> {
@@ -7101,14 +7117,23 @@ async function persistConnectionNoteVisibilityDraft() {
 }
 
 function startSavedConnection(config: ConnectionConfig) {
+  deepLinkLog("connect-start", {
+    connectionId: config.id,
+    name: config.name,
+    userTag: credentialTag(config.username),
+    database: config.database ?? "<empty>",
+    host: config.host,
+    port: config.port,
+  });
   emit("connectStarted", config.name);
-  void store
-    .connect(config)
+  void Promise.resolve(store.connect(config))
     .then(() => {
+      deepLinkLog("connect-success", { connectionId: config.id, name: config.name });
       emit("connectSucceeded", config.name);
     })
     .catch((e: any) => {
       const message = String(e?.message || e);
+      deepLinkLog("connect-failed", { connectionId: config.id, name: config.name, message });
       if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
       // Keep failed one-time connections available for retry and error inspection.
       // They are still removed by connectionStore.disconnect after a successful session.

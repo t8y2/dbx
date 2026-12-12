@@ -8,7 +8,8 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use dbx_core::connection::{
-    connection_configs_pool_equivalent, connection_configs_session_credentials_compatible, AppState, PoolKind,
+    connection_configs_pool_difference_fields, connection_configs_pool_equivalent,
+    connection_configs_session_credentials_compatible, AppState, PoolKind,
 };
 use dbx_core::models::connection::{
     ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult,
@@ -560,8 +561,13 @@ pub async fn connect_db(
             // Plugin connection/connect refreshes the sidecar's registration in place.
             // Closing the old pool after this request would send a late
             // connection/disconnect and remove the refreshed registration.
+            // MySQL waits for the old pool to close before logging in: bastion/SSO proxies
+            // accept one login generation per asset, and a login that overlaps the still-open
+            // previous session comes back as `ERROR 1043 (08S01): bad handshake`.
             if config.db_type == DatabaseType::Plugin {
                 app.drop_connection_pools_without_close_checked(&connection_id).await.map_err(AppError::from)?;
+            } else if config.db_type == DatabaseType::Mysql {
+                app.remove_connection_pools_detached_and_wait(&connection_id).await.map_err(AppError::from)?;
             } else {
                 app.remove_connection_pools_detached_checked(&connection_id).await.map_err(AppError::from)?;
             }
@@ -1292,6 +1298,12 @@ fn plan_connection_config_sync(
                 credential_ids_to_clear.insert(config.id.clone());
             }
             if !connection_configs_pool_equivalent(previous, config) {
+                let diff = connection_configs_pool_difference_fields(previous, config);
+                log::info!(
+                    "[config-sync] pool for connection {} marked for drop after config save; differing fields={:?}",
+                    config.id,
+                    diff
+                );
                 connection_pool_ids_to_drop.insert(config.id.clone());
             }
         } else {
@@ -1355,7 +1367,10 @@ async fn drop_mq_adapters_for_connection_ids(_state: &WebState, _connection_ids:
 
 async fn remove_connection_pools_for_connection_ids(state: &WebState, connection_ids: &[String]) -> Result<(), String> {
     for connection_id in connection_ids {
-        state.app.remove_connection_pools_detached_checked(connection_id).await?;
+        // Bastion/SSO logins are single-use: wait for the old session's COM_QUIT to
+        // finish before a config-sync-triggered reconnect logs in again, otherwise the
+        // proxy answers `ERROR 1043 bad handshake` and burns the fresh token.
+        state.app.remove_connection_pools_detached_and_wait(connection_id).await?;
     }
     Ok(())
 }

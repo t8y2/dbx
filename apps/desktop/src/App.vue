@@ -130,6 +130,7 @@ import { parsePluginInstallDeepLink } from "@/lib/plugins/pluginInstallDeepLink"
 import { createFrontendPluginRegistry, pluginConnectionProviderDefaultPort } from "@/lib/plugins/frontendPlugin";
 import { parseConnectionDeepLink, parseConnectionDeepLinkUpdate, type ConnectionDeepLinkDraft, type ConnectionDeepLinkPluginProvider, type ConnectionDeepLinkUpdate } from "@/lib/connection/connectionDeepLink";
 import { resolveConnectionDeepLinkUpdate } from "@/lib/connection/connectionDeepLinkUpdate";
+import { credentialTag, deepLinkLog } from "@/lib/connection/deepLinkDiagnostics";
 import { parseAiConfigDeepLink, type AiConfigDeepLinkDraft } from "@/lib/ai/aiConfigDeepLink";
 import { activeDesktopAiRuns, blockingDesktopAiRunsForQuit } from "@/lib/ai/desktopAiRunRegistry";
 import type { GlobalNavigationEntry, GlobalNavigationKind, GlobalNavigationSurface } from "@/lib/navigation/navigationEntry";
@@ -3213,6 +3214,16 @@ async function openConnectionDeepLink(url: string) {
     const update = parseConnectionDeepLinkUpdate(url);
     if (update) {
       const config = resolveConnectionDeepLinkUpdate(update, connectionStore.connections, showConnectionDialog.value || !!connectionStore.editingConnectionId);
+      deepLinkLog("update-open", {
+        connectionId: update.connectionId,
+        resolvedName: config.name,
+        host: update.patch.host ?? config.host,
+        userTag: credentialTag(update.patch.username ?? config.username),
+        patchUserTag: credentialTag(update.patch.username),
+        patchDatabase: update.patch.database ?? "<preserved>",
+        savedUserTag: credentialTag(config.username),
+        savedDatabase: config.database ?? "<empty>",
+      });
       connectionDialogPrefill.value = null;
       connectionDialogUpdate.value = update;
       connectionPluginProvider.value = null;

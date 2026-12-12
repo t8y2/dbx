@@ -1022,12 +1022,34 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
   it("applies an id update link without waiting for confirmation when the mode allows updates", async () => {
     // 「仅带 id 的更新链接」/「所有连接链接」两种模式下，带 id 的深链不再停在编辑弹窗。
     settings.editorSettings.deepLinkConnectionConfirmMode = "update";
+    store.connect.mockResolvedValue(undefined);
 
     await mountDialog(savedConnection(), "dbx://connection/new?id=saved-production&host=new.example.test");
     await settle();
 
     expect(store.updateConnection).toHaveBeenCalledTimes(1);
     expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", host: "new.example.test" }));
+  });
+
+  it("reconnects immediately after an auto-confirmed id update so short-lived bastion tokens do not expire", async () => {
+    // 堡垒机把一次性令牌放在 user 里且有时效：自动确认的更新链接必须保存后立刻连接，
+    // 否则用户手动点连接时令牌已过期，MySQL 报 ERROR 1043 bad handshake。
+    settings.editorSettings.deepLinkConnectionConfirmMode = "update";
+    store.connect.mockResolvedValue(undefined);
+
+    await mountDialog(savedConnection(), "dbx://connection/new?id=saved-production&host=new.example.test&user=fresh-bastion-token&database=prd_db");
+    await settle();
+
+    expect(store.updateConnection).toHaveBeenCalledTimes(1);
+    expect(store.connect).toHaveBeenCalledTimes(1);
+    expect(store.connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "saved-production",
+        host: "new.example.test",
+        username: "fresh-bastion-token",
+        database: "prd_db",
+      }),
+    );
   });
 
   it("keeps an id update link open for confirmation in the default mode", async () => {

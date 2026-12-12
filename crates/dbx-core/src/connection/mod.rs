@@ -1488,6 +1488,23 @@ pub fn sqlserver_legacy_driver_error(agent_error: &str) -> String {
     }
 }
 
+/// Log-friendly fingerprint of a sensitive/derived string (bastion token, url params, ...).
+/// The raw value stays out of the log; the tag still tells two values apart.
+fn value_tag(value: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:08x}", (hash ^ (hash >> 32)) as u32)
+}
+
+/// Log-friendly fingerprint of the MySQL login name. Bastion/SSO tokens travel in the username,
+/// so the raw value must stay out of the log; the tag still tells two logins apart.
+fn mysql_login_tag(config: &ConnectionConfig) -> String {
+    value_tag(&config.username)
+}
+
 pub async fn connect_mysql_metadata_pool(
     config: &ConnectionConfig,
     db_config: &ConnectionConfig,
@@ -1496,6 +1513,15 @@ pub async fn connect_mysql_metadata_pool(
     connect_timeout: std::time::Duration,
     max_connections: usize,
 ) -> Result<(db::mysql::MySqlPool, MysqlMode), String> {
+    log::info!(
+        "[mysql.connect] connection_id={} user_tag={} database={} url_params_tag={} target={}:{}",
+        config.id,
+        mysql_login_tag(db_config),
+        db_config.database.as_deref().unwrap_or(""),
+        db_config.url_params.as_deref().map(value_tag).unwrap_or_else(|| "-".to_string()),
+        host,
+        port
+    );
     let url = connection_url_for_endpoint(db_config, host, port);
     let idle_timeout_secs = Some(db_config.idle_timeout_secs);
     let extra_setup_queries = mysql_pool_setup_queries(db_config, &url);
@@ -7468,6 +7494,26 @@ impl AppState {
     }
 
     pub async fn remove_connection_pools_detached_checked(&self, connection_id: &str) -> Result<(), String> {
+        self.remove_connection_pools_detached_impl(connection_id, false).await
+    }
+
+    /// Same as [`Self::remove_connection_pools_detached_checked`], but waits until the old pools
+    /// are really closed before returning.
+    ///
+    /// The MySQL connect path needs this: bastion/SSO proxies hand out one login per asset and
+    /// token generation, so a login that overlaps the still-open previous session is answered
+    /// with `ERROR 1043 (08S01): bad handshake`, and that failed attempt burns the fresh token.
+    /// Closing in the background leaves exactly that overlap: the login starts while
+    /// `pool.disconnect()` is still sending `COM_QUIT` to the old sessions.
+    pub async fn remove_connection_pools_detached_and_wait(&self, connection_id: &str) -> Result<(), String> {
+        self.remove_connection_pools_detached_impl(connection_id, true).await
+    }
+
+    async fn remove_connection_pools_detached_impl(
+        &self,
+        connection_id: &str,
+        wait_for_close: bool,
+    ) -> Result<(), String> {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
         self.rollback_manual_transaction_sessions(connection_id).await;
@@ -7475,7 +7521,15 @@ impl AppState {
         self.clear_metadata_gates_for_connection(connection_id).await;
         #[cfg(feature = "mq-admin")]
         self.persist_removed_mqtt_history(&mut removed).await;
-        self.pool_routing_control().close_removed_in_background(removed);
+        if wait_for_close {
+            log::info!(
+                "[pools] closing {} previous pool(s) for connection {connection_id} before reconnecting",
+                removed.len()
+            );
+            self.pool_routing_control().close_removed(removed).await;
+        } else {
+            self.pool_routing_control().close_removed_in_background(removed);
+        }
         debug_fence.complete();
         Ok(())
     }
@@ -8446,11 +8500,109 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     // A default browser filter does not change the established Redis session.
     a.redis_key_filter = None;
     b.redis_key_filter = None;
+    // `database_info` is server-derived metadata refreshed in the background after a
+    // successful connect; it is not a connection parameter. Letting a later
+    // `saveConnections` (which persists *every* config, including an untouched live
+    // connection) change it marks that connection "changed" and tears down its healthy
+    // pool. For bastion/SSO connections the stored username is a single-use token, so
+    // the forced reconnect replays the consumed token -> `ERROR 1043 bad handshake`.
+    a.database_info = None;
+    b.database_info = None;
+    // `url_params` can drift between the persisted
+    // snapshot written by a later `saveConnections` and the runtime config captured
+    // at connect time: the dialog's form normalizes TLS/charset parameters, and the
+    // connect path applies metadata fallbacks. A live pool's physical session already
+    // has these applied, so a drift on an *untouched* connection must not tear it down
+    // (that would force a reconnect with a consumed single-use SSO token -> 1043).
+    // Real charset changes are handled explicitly by `mysqlDataCharsetChanged` which
+    // disconnects first; other url param changes take effect on the next explicit
+    // reconnect.
+    a.url_params = None;
+    b.url_params = None;
     if !a.save_password && !b.save_password {
         a.password.clear();
         b.password.clear();
     }
     a == b
+}
+
+/// Human-readable field names that make two configs pool-inequivalent, for diagnostics.
+/// Mirrors the normalization in [`connection_configs_pool_equivalent`].
+pub fn connection_configs_pool_difference_fields(a: &ConnectionConfig, b: &ConnectionConfig) -> Vec<&'static str> {
+    let a_val = serde_json::to_value(a).ok();
+    let b_val = serde_json::to_value(b).ok();
+    let mut a = a.clone();
+    let mut b = b.clone();
+    normalize_rocketmq_runtime_credentials(&mut a);
+    normalize_rocketmq_runtime_credentials(&mut b);
+    a.sidebar_auto_load_all_tables = false;
+    b.sidebar_auto_load_all_tables = false;
+    a.show_database_links = None;
+    b.show_database_links = None;
+    a.show_native_jobs = None;
+    b.show_native_jobs = None;
+    a.show_user_admin = None;
+    b.show_user_admin = None;
+    a.redis_key_filter = None;
+    b.redis_key_filter = None;
+    a.database_info = None;
+    b.database_info = None;
+    a.url_params = None;
+    b.url_params = None;
+    if !a.save_password && !b.save_password {
+        a.password.clear();
+        b.password.clear();
+    }
+    let a_val2 = serde_json::to_value(&a).ok();
+    let b_val2 = serde_json::to_value(&b).ok();
+    let mut fields: Vec<&'static str> = Vec::new();
+    for field in [
+        "id",
+        "name",
+        "note",
+        "db_type",
+        "driver_profile",
+        "driver_label",
+        "host",
+        "port",
+        "username",
+        "password",
+        "database",
+        "default_schema",
+        "visible_databases",
+        "visible_database_patterns",
+        "url_params",
+        "ssl",
+        "connection_string",
+        "external_config",
+        "transport_layers",
+        "save_password",
+        "one_time",
+        "ca_cert_path",
+        "client_cert_path",
+        "client_key_path",
+        "attached_databases",
+        "connection_secrets",
+        "redis_key_separator",
+        "redis_cluster_nodes",
+        "redis_sentinel_nodes",
+        "init_script",
+    ] {
+        let (av, bv) = match (a_val2.as_ref(), b_val2.as_ref()) {
+            (Some(av), Some(bv)) => (
+                av.get(field).cloned().unwrap_or(serde_json::Value::Null),
+                bv.get(field).cloned().unwrap_or(serde_json::Value::Null),
+            ),
+            _ => (
+                a_val.as_ref().and_then(|v| v.get(field)).cloned().unwrap_or(serde_json::Value::Null),
+                b_val.as_ref().and_then(|v| v.get(field)).cloned().unwrap_or(serde_json::Value::Null),
+            ),
+        };
+        if av != bv {
+            fields.push(field);
+        }
+    }
+    fields
 }
 
 /// Whether transient credentials can safely survive a persisted config update.
@@ -9076,21 +9228,21 @@ async fn detect_ob_oracle_mode(config: &ConnectionConfig, pool: &db::mysql::MySq
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_connect_timeout, clickhouse_http_proxy, connection_configs_pool_equivalent,
-        connection_configs_session_credentials_compatible, connection_probe_endpoints, connection_remote_endpoint,
-        connection_url_for_endpoint, consul_config_for_endpoint, database_connection_config,
-        database_connection_config_with_catalog, gaussdb_identifier_quote_from_query_result,
-        gaussdb_m_jdbc_config_for_endpoint, gaussdb_uses_m_jdbc_driver, kafka_loopback_local_port_error,
-        kafka_single_loopback_bootstrap_endpoint, keepalive_failure_proves_pool_dead, metadata_connection_config,
-        metadata_pool_database, mysql_metadata_fallback_url, mysql_pool_setup_queries, oceanbase_mysql_setup_queries,
-        postgres_family_product_name, prestosql_jdbc_config_for_endpoint, primary_tunnel_fixed_local_port,
-        redact_transport_url, redacted_connection_url_for_endpoint, redis_sentinel_transport_id,
-        redis_sentinel_transport_prefix, report_connection_liveness_lost, sqlserver_legacy_agent_config,
-        sqlserver_legacy_driver_error, sqlserver_uses_legacy_driver, ssh_local_port_config_error,
-        task_client_session_id, transport_layers_through_last_ssh, upsert_connection_url_param, uses_bare_mysql_pool,
-        uses_tcp_probe, validate_connection_url_params, validate_h2_database_path, AppState, MysqlMode, PoolKind,
-        TxnConnection, CLOUDFLARE_D1_LOCAL_PORT_ERROR, GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE,
-        PRESTOSQL_JDBC_DRIVER_CLASS,
+        agent_connect_timeout, clickhouse_http_proxy, connection_configs_pool_difference_fields,
+        connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
+        connection_probe_endpoints, connection_remote_endpoint, connection_url_for_endpoint,
+        consul_config_for_endpoint, database_connection_config, database_connection_config_with_catalog,
+        gaussdb_identifier_quote_from_query_result, gaussdb_m_jdbc_config_for_endpoint, gaussdb_uses_m_jdbc_driver,
+        kafka_loopback_local_port_error, kafka_single_loopback_bootstrap_endpoint, keepalive_failure_proves_pool_dead,
+        metadata_connection_config, metadata_pool_database, mysql_metadata_fallback_url, mysql_pool_setup_queries,
+        oceanbase_mysql_setup_queries, postgres_family_product_name, prestosql_jdbc_config_for_endpoint,
+        primary_tunnel_fixed_local_port, redact_transport_url, redacted_connection_url_for_endpoint,
+        redis_sentinel_transport_id, redis_sentinel_transport_prefix, report_connection_liveness_lost,
+        sqlserver_legacy_agent_config, sqlserver_legacy_driver_error, sqlserver_uses_legacy_driver,
+        ssh_local_port_config_error, task_client_session_id, transport_layers_through_last_ssh,
+        upsert_connection_url_param, uses_bare_mysql_pool, uses_tcp_probe, validate_connection_url_params,
+        validate_h2_database_path, AppState, MysqlMode, PoolKind, TxnConnection, CLOUDFLARE_D1_LOCAL_PORT_ERROR,
+        GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE, PRESTOSQL_JDBC_DRIVER_CLASS,
     };
     use crate::agent_connection::{
         agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver,
@@ -9101,8 +9253,8 @@ mod tests {
     use crate::db;
     use crate::models::connection::{
         default_connect_timeout_secs, default_redis_key_separator, AttachedDatabaseConfig, ConnectionConfig,
-        ConnectionLivenessFailureKind, ConnectionLivenessMessage, DatabaseType, HttpTunnelConfig, ProxyTunnelConfig,
-        ProxyType, SshTunnelConfig, TransportLayerConfig,
+        ConnectionLivenessFailureKind, ConnectionLivenessMessage, DatabaseConnectionInfo, DatabaseType,
+        HttpTunnelConfig, ProxyTunnelConfig, ProxyType, SshTunnelConfig, TransportLayerConfig,
     };
     use crate::plugins::PluginRuntimeProxy;
     use crate::query;
@@ -9362,6 +9514,62 @@ mod tests {
         let mut c = a.clone();
         c.password = "changed-secret".to_string();
         assert!(connection_configs_pool_equivalent(&a, &c));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_ignores_background_database_info_refresh() {
+        // Connection 1 is connected with a single-use bastion token. Its metadata refresh
+        // writes a server-derived `database_info` into the runtime config. Saving an
+        // unrelated connection 2 persists every config (including an untouched conn 1),
+        // and a racing refresh can leave database_info different between the persisted
+        // blob and the runtime config. That must NOT mark conn 1 as changed, otherwise
+        // its live pool is torn down and the forced reconnect replays the consumed token
+        // -> `ERROR 1043 bad handshake`.
+        let a = mysql_config(None);
+        let mut b = a.clone();
+        b.database_info = Some(DatabaseConnectionInfo {
+            product_name: Some("MySQL".to_string()),
+            product_version: Some("8.0".to_string()),
+            ..Default::default()
+        });
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_pool_difference_fields(&a, &b).is_empty());
+
+        // A real connection parameter change is still detected and reported.
+        let mut c = a.clone();
+        c.username = "another-bastion-token".to_string();
+        assert!(!connection_configs_pool_equivalent(&a, &c));
+        assert!(connection_configs_pool_difference_fields(&a, &c).contains(&"username"));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_ignores_url_params_drift_on_live_connection() {
+        // DBX.log real case: saving connection 2 re-persists every config, and an
+        // untouched live connection 1 drifted only in `url_params` (form normalization
+        // vs runtime canonicalization). That must NOT drop conn 1's pool, otherwise a
+        // forced reconnect replays the consumed single-use SSO token -> bad handshake.
+        let a = mysql_config(None);
+        let mut b = a.clone();
+        b.url_params = Some("?ssl-mode=disabled&charset=utf8mb4".to_string());
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_pool_difference_fields(&a, &b).is_empty());
+
+        // Host / database / username / ssl / password changes still invalidate the pool.
+        for changed in ["host", "database", "username", "ssl", "port"] {
+            let mut c = a.clone();
+            match changed {
+                "host" => c.host = "other-host".to_string(),
+                "database" => c.database = Some("other_db".to_string()),
+                "username" => c.username = "other-token".to_string(),
+                "ssl" => c.ssl = true,
+                "port" => c.port = 63307,
+                _ => unreachable!(),
+            }
+            assert!(!connection_configs_pool_equivalent(&a, &c), "{changed} change must invalidate pool");
+            assert!(connection_configs_pool_difference_fields(&a, &c).contains(&changed), "{changed} must be reported");
+        }
     }
 
     #[test]
@@ -10338,6 +10546,10 @@ mod tests {
         let detached = state.connection_lifecycle_snapshot("detached");
         state.remove_connection_pools_detached("detached").await;
         assert!(detached.cancellation().is_cancelled());
+
+        let waited = state.connection_lifecycle_snapshot("waited");
+        state.remove_connection_pools_detached_and_wait("waited").await.unwrap();
+        assert!(waited.cancellation().is_cancelled());
 
         let shutdown = state.connection_lifecycle_snapshot("shutdown");
         state.shutdown(Duration::from_millis(100)).await;

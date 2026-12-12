@@ -38,7 +38,7 @@ async function run() {
 
 <template>
   <div class="flex h-full flex-col gap-1 p-2">
-    <p class="text-px-11 text-muted-foreground">{{ t("plDebug.sql.hint") }}</p>
+    <p class="text-[11px] text-muted-foreground">{{ t("plDebug.sql.hint") }}</p>
     <div class="flex items-center gap-1">
       <Input v-model="statement" class="h-6 flex-1 font-mono text-xs" :placeholder="t('plDebug.sql.placeholder')" :disabled="!store.hasSession || store.terminated" @keyup.enter="run" />
       <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" :disabled="!canRun" :title="t('plDebug.sql.run')" @click="run">

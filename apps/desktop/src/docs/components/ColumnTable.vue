@@ -90,14 +90,14 @@ function shadowedTitle(column: ColumnInfo): string | undefined {
           <td class="px-2 py-1.5 font-mono text-muted-foreground">{{ typeLabel(column) }}</td>
           <td class="px-2 py-1.5">
             <div class="flex flex-wrap gap-1">
-              <span v-for="setting in settings(column)" :key="setting" class="rounded bg-muted/50 px-1.5 py-0.5 text-px-10 text-muted-foreground">
+              <span v-for="setting in settings(column)" :key="setting" class="rounded bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {{ setting }}
               </span>
             </div>
           </td>
           <td class="px-2 py-1.5 text-muted-foreground">
             <div class="flex items-start gap-1">
-              <span v-if="noteOf(column)?.source === 'LOCAL'" class="mt-0.5 shrink-0 text-px-10 font-medium" :title="shadowedTitle(column)">⬤ {{ translate("docs.localNote") }}</span>
+              <span v-if="noteOf(column)?.source === 'LOCAL'" class="mt-0.5 shrink-0 text-[10px] font-medium" :title="shadowedTitle(column)">⬤ {{ translate("docs.localNote") }}</span>
               <!-- Merged note, for the same reason as TablePage: NoteEditor
                    renders and edits one value, and the local layer alone would
                    hide notes that came from the database. -->

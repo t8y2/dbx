@@ -7,6 +7,7 @@ import type { QuickOpenItem } from "@/composables/useQuickOpen";
 const props = defineProps<{
   items: QuickOpenItem[];
   selectedId?: string;
+  showContentSearch?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -52,7 +53,7 @@ function iconFor(item: QuickOpenItem): typeof Table2 {
         <div class="flex items-center gap-2 text-sm font-medium"><Table2 class="h-4 w-4 text-muted-foreground" />{{ t("quickOpen.homeSearchObjects") }}</div>
         <div class="mt-1 text-xs text-muted-foreground">{{ t("quickOpen.homeSearchObjectsHint") }}</div>
       </button>
-      <button class="rounded-lg border bg-background p-3 text-left hover:border-foreground/30 hover:bg-muted/40" @click="emit('content')">
+      <button v-if="props.showContentSearch !== false" class="rounded-lg border bg-background p-3 text-left hover:border-foreground/30 hover:bg-muted/40" @click="emit('content')">
         <div class="flex items-center gap-2 text-sm font-medium"><FileCode class="h-4 w-4 text-muted-foreground" />{{ t("quickOpen.homeSearchContent") }}</div>
         <div class="mt-1 text-xs text-muted-foreground">{{ t("quickOpen.homeSearchContentHint") }}</div>
       </button>
@@ -63,9 +64,9 @@ function iconFor(item: QuickOpenItem): typeof Table2 {
     </div>
 
     <div v-if="groups.length > 0" class="space-y-4">
-      <div class="text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.homeRecentWork") }}</div>
+      <div class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.homeRecentWork") }}</div>
       <section v-for="group in groups" :key="group.id">
-        <div class="mb-1.5 flex items-center justify-between px-1 text-px-11 font-medium text-muted-foreground">
+        <div class="mb-1.5 flex items-center justify-between px-1 text-[11px] font-medium text-muted-foreground">
           <span>{{ group.label }}</span
           ><span>{{ group.items.length }}</span>
         </div>
@@ -81,7 +82,7 @@ function iconFor(item: QuickOpenItem): typeof Table2 {
           >
             <component :is="iconFor(item)" class="h-4 w-4 shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ item.label }}</span>
-            <span class="max-w-[45%] truncate text-px-10 text-muted-foreground">{{ item.connectionName || item.description }}</span>
+            <span class="max-w-[45%] truncate text-[10px] text-muted-foreground">{{ item.connectionName || item.description }}</span>
           </button>
         </div>
       </section>

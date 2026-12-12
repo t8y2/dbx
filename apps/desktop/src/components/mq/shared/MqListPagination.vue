@@ -52,7 +52,7 @@ function changePageSize(event: Event) {
   gap: 8px;
   min-height: 30px;
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .mq-list-range,
@@ -84,7 +84,7 @@ function changePageSize(event: Event) {
   min-width: 30px;
   padding: 0 8px;
   cursor: pointer;
-  font-size: calc(18px * var(--dbx-text-scale, 1));
+  font-size: 18px;
   line-height: 1;
 }
 

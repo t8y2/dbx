@@ -7,21 +7,6 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 
 describe("injected MCP history retention endpoints", () => {
-  it.each([
-    [5000, 200, true],
-    [0, 1000, true],
-    [5000, 0, false],
-    [5000, 10000, false],
-    [5000, 5000, false],
-  ])("reports a destructive reduction from %i to %i as %s", async (saved, draft, expected) => {
-    const setting = useHistoryRetentionSetting(vi.fn().mockResolvedValue(saved), vi.fn());
-    expect(setting.reducing.value).toBe(false);
-    await setting.load();
-    setting.draft.value = draft;
-    expect(setting.reducing.value).toBe(expected);
-    setting.discard();
-    expect(setting.reducing.value).toBe(false);
-  });
   it("loads, saves unlimited, and resets through the independent endpoints", async () => {
     const loadMcp = vi.fn().mockResolvedValue(5000);
     const saveMcp = vi.fn().mockResolvedValue(undefined);
@@ -58,11 +43,9 @@ describe("injected MCP history retention endpoints", () => {
     await setting.load();
     setting.draft.value = 200;
     await expect(setting.save()).rejects.toThrow("write failed");
-    expect(setting.reducing.value).toBe(true);
     expect(setting.saving.value).toBe(false);
     expect(setting.changed.value).toBe(true);
     await setting.save();
     expect(setting.changed.value).toBe(false);
-    expect(setting.reducing.value).toBe(false);
   });
 });

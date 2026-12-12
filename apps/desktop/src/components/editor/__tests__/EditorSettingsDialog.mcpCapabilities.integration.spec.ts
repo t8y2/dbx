@@ -256,7 +256,6 @@ function createHarness(initial: Partial<McpGlobalPolicy> = {}) {
     mcpPolicyControlsDisabled: ref(false),
     mcpPolicyLoadError: ref(""),
     hasApplyBlocker: ref(false),
-    editUiAnimations: ref<boolean>(),
     historyRetention: { save: vi.fn(async () => {}) },
     mcpHistoryRetention: { save: vi.fn(async () => {}) },
     editSidebarHoverDelay: ref(SIDEBAR_HOVER_DELAY_DEFAULT),

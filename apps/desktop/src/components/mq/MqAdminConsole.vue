@@ -720,7 +720,7 @@ onUnmounted(() => {
 .mq-breadcrumb {
   display: flex;
   align-items: center;
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   color: var(--color-text-secondary);
 }
 
@@ -758,7 +758,7 @@ onUnmounted(() => {
 
 .toolbar-error {
   color: var(--color-error);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .toolbar-status {
@@ -772,7 +772,7 @@ onUnmounted(() => {
   border: 1px solid var(--color-warning);
   border-radius: var(--dbx-radius-fixed-4);
   color: var(--color-warning);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -781,7 +781,7 @@ onUnmounted(() => {
   border: 1px solid rgb(220 38 38 / 0.55);
   border-radius: var(--dbx-radius-fixed-4);
   color: rgb(185 28 28);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -806,7 +806,7 @@ onUnmounted(() => {
   cursor: pointer;
   color: var(--color-text-secondary);
   border-bottom: 2px solid transparent;
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   font-weight: 500;
   transition: all 0.2s;
 }
@@ -882,7 +882,7 @@ onUnmounted(() => {
 
 .dialog-header h3 {
   margin: 0;
-  font-size: calc(18px * var(--dbx-text-scale, 1));
+  font-size: 18px;
 }
 
 .dialog-body {
@@ -905,7 +905,7 @@ onUnmounted(() => {
   display: block;
   margin-bottom: 6px;
   font-weight: 500;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .form-group input[type="text"] {
@@ -913,7 +913,7 @@ onUnmounted(() => {
   padding: 8px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   box-sizing: border-box;
   background: var(--color-background);
   color: var(--color-text);
@@ -921,7 +921,7 @@ onUnmounted(() => {
 
 .form-error {
   color: var(--color-error);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 button:disabled {

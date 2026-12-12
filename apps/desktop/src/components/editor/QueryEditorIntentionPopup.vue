@@ -64,7 +64,7 @@ function getIntentionActionLabel(kind: string): string {
   padding: 6px 12px;
   cursor: pointer;
   color: var(--foreground);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   line-height: 1.5;
   transition: background 0.1s;
 }
@@ -76,7 +76,7 @@ function getIntentionActionLabel(kind: string): string {
 }
 
 .intention-popup-item__icon {
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   flex-shrink: 0;
 }
 

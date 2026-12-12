@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settingsStore";
 import EditorSettingsDialog from "../EditorSettingsDialog.vue";
-import { TooltipProvider } from "@/components/ui/tooltip";
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
@@ -69,15 +68,13 @@ async function mountUpdateSettings(props: AppUpdateProps = {}) {
   app = createApp(
     defineComponent({
       setup: () => () =>
-        h(TooltipProvider, () =>
-          h(EditorSettingsDialog, {
-            variant: "page",
-            open: true,
-            initialTab: "updates",
-            "onUpdate:open": () => undefined,
-            ...props,
-          }),
-        ),
+        h(EditorSettingsDialog, {
+          variant: "page",
+          open: true,
+          initialTab: "updates",
+          "onUpdate:open": () => undefined,
+          ...props,
+        }),
     }),
   );
   app.use(pinia);
@@ -88,14 +85,11 @@ async function mountUpdateSettings(props: AppUpdateProps = {}) {
 }
 
 /** The DBX tile in the update-status grid (its first row is the client label). */
-async function dbxTileText(): Promise<string> {
+function dbxTileText(): string {
   const label = i18n.global.t("settings.updateClient");
   const tile = Array.from(host.querySelectorAll<HTMLElement>("button")).find((button) => button.querySelector(".font-medium")?.textContent?.trim() === label);
   expect(tile, label).toBeTruthy();
-  tile!.focus();
-  await settle();
-  const hint = document.getElementById(tile!.getAttribute("aria-describedby") ?? "");
-  return [tile!.textContent, hint?.textContent].join(" ").replace(/\s+/g, " ").trim();
+  return tile!.textContent?.replace(/\s+/g, " ").trim() ?? "";
 }
 
 describe("DBX update status tile (#16630)", () => {
@@ -104,19 +98,19 @@ describe("DBX update status tile (#16630)", () => {
     // 旧实现把“没有结果”直接渲染成“已是最新”。
     await mountUpdateSettings();
 
-    expect(await dbxTileText()).not.toContain(i18n.global.t("settings.upToDate"));
+    expect(dbxTileText()).not.toContain(i18n.global.t("settings.upToDate"));
   });
 
   it("shows the offered version when a check found a newer release", async () => {
     await mountUpdateSettings({ appUpdateAvailable: true, appUpdateVersion: "0.6.78" });
 
-    expect(await dbxTileText()).toContain("0.6.78");
+    expect(dbxTileText()).toContain("0.6.78");
   });
 
   it("keeps saying up to date once a finished check found nothing newer", async () => {
     await mountUpdateSettings({ appUpdateAvailable: false, appUpdateVersion: "0.6.77" });
 
-    expect(await dbxTileText()).toContain(i18n.global.t("settings.upToDate"));
+    expect(dbxTileText()).toContain(i18n.global.t("settings.upToDate"));
   });
 
   it("names the ignored version instead of claiming up to date", async () => {
@@ -124,7 +118,7 @@ describe("DBX update status tile (#16630)", () => {
     store.editorSettings.ignoredUpdateVersion = "0.6.78";
     await settle();
 
-    expect(await dbxTileText()).toContain(i18n.global.t("updates.versionIgnored", { version: "0.6.78" }));
-    expect(await dbxTileText()).not.toContain(i18n.global.t("settings.upToDate"));
+    expect(dbxTileText()).toContain(i18n.global.t("updates.versionIgnored", { version: "0.6.78" }));
+    expect(dbxTileText()).not.toContain(i18n.global.t("settings.upToDate"));
   });
 });

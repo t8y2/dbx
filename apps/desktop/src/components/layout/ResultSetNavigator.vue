@@ -8,6 +8,7 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { useTabScroll } from "@/composables/useTabScroll";
 import ResultSetNavigatorPopoverContent from "@/components/layout/ResultSetNavigatorPopoverContent.vue";
 import { filterResultItems, type ResultItem } from "@/components/layout/resultSetNavigator";
+import type { FloatingSide } from "@/lib/common/floatingViewportPosition";
 
 const props = withDefaults(
   defineProps<{
@@ -19,10 +20,12 @@ const props = withDefaults(
     displayMode?: "tabs" | "list";
     hasSiblingRunTabs?: boolean;
     connectionColor?: string;
+    tooltipSide?: FloatingSide;
   }>(),
   {
     displayMode: "tabs",
     hasSiblingRunTabs: false,
+    tooltipSide: "top",
   },
 );
 const emit = defineEmits<{
@@ -158,7 +161,7 @@ watch(
     <template v-else>
       <div class="relative h-full min-w-0 flex-1">
         <div ref="scroller" class="result-set-scroll flex h-full items-center gap-1 overflow-x-auto overflow-y-hidden px-1" @scroll="updateScrollButtons" @wheel="onTabsWheel">
-          <LightTooltip v-for="item in items" :key="item.index" :text="item.label || item.title || t('tabs.resultN', { n: item.n })" :delay="150" :close-delay="0" nowrap>
+          <LightTooltip v-for="item in items" :key="item.index" :text="item.label || item.title || t('tabs.resultN', { n: item.n })" :side="tooltipSide" :delay="150" :close-delay="0" nowrap>
             <Button size="sm" :variant="active && activeIndex === item.index ? 'default' : 'ghost'" class="h-6 max-w-48 shrink-0 px-2 text-xs" :data-active="active && activeIndex === item.index ? 'true' : undefined" :aria-pressed="active && activeIndex === item.index" @click="select(item)">
               <span v-if="connectionColor" data-result-connection-color class="mr-1 h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor }" aria-hidden="true" />
               <span class="truncate">{{ item.displayLabel || item.label || t("tabs.resultN", { n: item.n }) }}</span>
@@ -190,19 +193,19 @@ watch(
         <div class="flex items-center justify-between gap-2 border-b pb-2">
           <span class="shrink-0 text-xs font-semibold">{{ t("tabs.batchResultActions") }}</span>
           <input ref="batchSearchInput" v-model="batchSearch" type="search" class="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" :placeholder="t('tabs.searchResults')" :aria-label="t('tabs.searchResults')" />
-          <span class="shrink-0 text-px-11 text-muted-foreground">{{ t("tabs.batchSelectedCount", { count: selectedBatchItems.length, total: items.length }) }}</span>
+          <span class="shrink-0 text-[11px] text-muted-foreground">{{ t("tabs.batchSelectedCount", { count: selectedBatchItems.length, total: items.length }) }}</span>
         </div>
         <div class="flex min-h-0 max-h-56 flex-col gap-1 overflow-y-auto py-1">
           <label v-for="item in filteredBatchItems" :key="item.index" class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-accent">
             <input type="checkbox" :checked="selectedIndexes.has(item.index)" @change="toggleBatchItem(item)" />
             <span class="min-w-0 flex-1 truncate">{{ item.displayLabel || item.label || t("tabs.resultN", { n: item.n }) }}</span>
-            <span class="shrink-0 text-px-10 text-muted-foreground tabular-nums"
+            <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums"
               >{{ item.result.rows.length }}<template v-if="item.result.has_more || item.result.truncated"> · {{ t("tabs.batchIncompleteResult") }}</template></span
             >
           </label>
           <p v-if="!filteredBatchItems.length" role="status" class="p-4 text-center text-xs text-muted-foreground">{{ t("tabs.noMatchingResults") }}</p>
         </div>
-        <p class="text-px-11 text-muted-foreground">{{ t("tabs.batchLoadedRowsOnly") }}</p>
+        <p class="text-[11px] text-muted-foreground">{{ t("tabs.batchLoadedRowsOnly") }}</p>
         <div class="flex flex-wrap items-center gap-1 border-t pt-2">
           <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(true)">{{ t("tabs.selectAllResults") }}</Button>
           <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(false)">{{ t("tabs.clearResultSelection") }}</Button>

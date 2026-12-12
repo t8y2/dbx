@@ -136,18 +136,18 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
 
     await vi.waitFor(() => {
       expect(mocks.listSchemaInfos).toHaveBeenCalledWith(oracleJdbcConnection.id, "");
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(testSchemas.length);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(testSchemas.length);
     });
 
     // Does not call listDatabases for connection-root schema connections
     expect(mocks.listDatabases).not.toHaveBeenCalled();
 
     // Verify row names
-    const renderedNames = Array.from(host.querySelectorAll(".dbx-object-list-name")).map((el) => el.textContent?.trim());
+    const renderedNames = Array.from(host.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).map((el) => el.textContent?.trim());
     expect(renderedNames).toEqual(["APP", "HR", "SALES"]);
 
     // Double-clicking a row opens object browser with both database and schema
-    const firstRow = host.querySelector<HTMLElement>(".dbx-object-list-row")!;
+    const firstRow = host.querySelector<HTMLElement>(".grid.h-\\[34px\\]")!;
     firstRow.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(mocks.openObjectBrowser).toHaveBeenCalledWith(oracleJdbcConnection.id, "APP", "APP");
   });
@@ -166,7 +166,7 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
 
     await vi.waitFor(() => {
       expect(mocks.listSchemaInfos).toHaveBeenCalledWith(nativeOracleConnection.id, "");
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(testSchemas.length);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(testSchemas.length);
     });
   });
 
@@ -189,7 +189,7 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
     await vi.waitFor(() => {
       expect(mocks.listSchemaInfos).toHaveBeenCalledWith(oracleJdbcConnection.id, "");
       expect(mocks.listSchemas).toHaveBeenCalledWith(oracleJdbcConnection.id, "", true);
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(2);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(2);
     });
   });
 
@@ -208,10 +208,10 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
     await vi.waitFor(() => {
       expect(mocks.listDatabases).toHaveBeenCalledWith(mysqlConnection.id);
       expect(mocks.listSchemaInfos).not.toHaveBeenCalled();
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(testDatabases.length);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(testDatabases.length);
     });
 
-    const firstRow = host.querySelector<HTMLElement>(".dbx-object-list-row")!;
+    const firstRow = host.querySelector<HTMLElement>(".grid.h-\\[34px\\]")!;
     firstRow.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(mocks.openObjectBrowser).toHaveBeenCalledWith(mysqlConnection.id, "db_mysql", undefined);
   });
@@ -235,9 +235,9 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(2);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(2);
     });
-    const renderedNames = Array.from(host.querySelectorAll(".dbx-object-list-name")).map((el) => el.textContent?.trim());
+    const renderedNames = Array.from(host.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).map((el) => el.textContent?.trim());
     expect(renderedNames).toEqual(["APP", "SYSTEM"]);
   });
 
@@ -256,7 +256,7 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
 
     await vi.waitFor(() => {
       expect(mocks.listSchemaInfos).toHaveBeenCalledWith(damengJdbcConnection.id, "");
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(testSchemas.length);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(testSchemas.length);
     });
   });
 
@@ -279,7 +279,7 @@ describe("DatabaseBrowser connection-root schema mode (#13646)", () => {
     await vi.waitFor(() => {
       expect(mocks.listSchemaInfos).toHaveBeenCalledWith(oracleJdbcConnection.id, "");
       expect(mocks.listDatabases).toHaveBeenCalledWith(oracleJdbcConnection.id);
-      expect(host!.querySelectorAll(".dbx-object-list-name")).toHaveLength(1);
+      expect(host!.querySelectorAll(".contents > .flex.items-center.text-\\[13px\\]")).toHaveLength(1);
     });
   });
 });

@@ -17,8 +17,8 @@ test("structure editor sticky headers stay opaque over a wallpaper (#14065)", ()
   assert.match(columnHeaderSlot, /position: sticky;/);
   assert.match(columnHeaderSlot, /background: var\(--background-solid, var\(--background\)\);/);
 
-  const columnHeaderCell = editor.match(/<thead class="bg-background-solid">\s*<tr>\s*<th\s+v-for="\(columnLabel, i\) in colLabels"([^>]*)>/)?.[1] ?? "";
-  assert.match(columnHeaderCell, /:class="[^"]*(?:\s|')bg-background-solid(?:\s|')/);
+  assert.match(editor, /<thead class="bg-background-solid">\s*<tr>\s*<th\s+v-for="\(columnLabel, i\) in colLabels"/);
+  assert.match(editor, /\[structureHeaderCellClass, 'bg-background-solid select-none'/);
   assert.match(editor, /<thead class="sticky top-0 z-10 bg-background-solid">/);
   assert.doesNotMatch(editor, /<thead class="[^"]*\bbg-background\b(?!-)/);
 });

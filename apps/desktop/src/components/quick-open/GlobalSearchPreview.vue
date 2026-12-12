@@ -22,7 +22,7 @@ const emit = defineEmits<{ open: []; secondary: [] }>();
 <template>
   <div v-if="props.item" class="space-y-4">
     <div>
-      <div class="mb-2 flex items-center gap-2 text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">
+      <div class="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
         <Table2 class="h-3.5 w-3.5" />
         {{ props.typeBadge(props.item) }}
       </div>
@@ -31,7 +31,7 @@ const emit = defineEmits<{ open: []; secondary: [] }>();
     </div>
     <div class="space-y-2 rounded-lg border bg-background/70 p-3 text-xs">
       <div v-if="props.item.columnName || props.item.columnComment">
-        <div class="mb-1 text-px-10 uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.fieldInfo") }}</div>
+        <div class="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.fieldInfo") }}</div>
         <div v-if="props.item.columnName" class="font-medium">{{ props.item.columnName }}</div>
         <div v-if="props.item.columnComment" class="mt-1 text-muted-foreground">{{ props.item.columnComment }}</div>
       </div>
@@ -61,9 +61,9 @@ const emit = defineEmits<{ open: []; secondary: [] }>();
       </button>
       <button v-if="props.item.type === 'column' || props.item.type === 'table' || props.item.type === 'view'" class="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs text-muted-foreground hover:bg-muted" @click="emit('secondary')">
         {{ props.secondaryAction(props.item) }}
-        <span class="text-px-10 opacity-70">{{ props.secondaryShortcut }}</span>
+        <span class="text-[10px] opacity-70">{{ props.secondaryShortcut }}</span>
       </button>
-      <div class="text-center text-px-10 text-muted-foreground">{{ props.primaryActionHint(props.item) }}</div>
+      <div class="text-center text-[10px] text-muted-foreground">{{ props.primaryActionHint(props.item) }}</div>
     </div>
   </div>
   <div v-else class="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-xs text-muted-foreground">

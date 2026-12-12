@@ -32,7 +32,7 @@ export type McpCapabilityViewMode = "manage" | "overview";
 export type McpCapabilityNavigationTarget = { kind: "tool"; toolName: string } | { kind: "advanced" };
 
 export interface McpCapabilityNavigator {
-  revealSearchTarget(target?: McpCapabilityNavigationTarget): Promise<HTMLElement | null>;
+  revealSearchTarget(target?: McpCapabilityNavigationTarget): void;
 }
 
 export function initialMcpCapabilityBrowserState(): McpCapabilityBrowserState {

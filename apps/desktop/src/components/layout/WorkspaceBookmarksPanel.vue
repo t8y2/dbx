@@ -63,13 +63,13 @@ function onSearchKey(event: KeyboardEvent) {
           v-for="entry in group.entries"
           :key="entry.line"
           type="button"
-          class="dbx-code-text w-full flex items-start gap-2 px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+          class="w-full flex items-start gap-2 px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
           :data-bookmark-line="entry.line"
           :title="`${group.title} · ${t('editor.bookmarks.line', { line: entry.line })}\n${entry.text}`"
           @click="queryStore.revealBookmark(group.id, entry.line)"
         >
           <span class="min-w-7 shrink-0 text-right text-muted-foreground tabular-nums">{{ entry.line }}</span>
-          <span class="truncate">{{ entry.text || t("editor.bookmarks.emptyLine") }}</span>
+          <span class="truncate font-mono">{{ entry.text || t("editor.bookmarks.emptyLine") }}</span>
         </button>
       </div>
       <p v-if="!total" class="px-4 py-8 text-center text-xs text-muted-foreground leading-6" role="status">{{ search.trim() ? t("editor.bookmarks.noMatches") : t("editor.bookmarks.workspaceEmpty") }}</p>

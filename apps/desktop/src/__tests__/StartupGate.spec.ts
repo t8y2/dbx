@@ -162,7 +162,6 @@ describe("startup boundary", () => {
 
   it("fails closed on malformed auth and allows retry", async () => {
     mocks.desktop.mockReturnValue(false);
-    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, json: async () => null })
@@ -175,24 +174,18 @@ describe("startup boundary", () => {
     expect(mocks.appImported).not.toHaveBeenCalled();
     root.querySelector("button")!.click();
     await vi.waitFor(() => expect(root.querySelector("main")).not.toBeNull());
-    expect(reload).not.toHaveBeenCalled();
   });
 
-  it("reloads the startup document only after the user retries a failed locale load", async () => {
-    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
+  it("retries a failed locale load without rerunning successful security checks", async () => {
     const locale = deferred<void>();
     businessReady.resolve();
     await mountGate(locale.promise);
-    await vi.waitFor(() => expect(mocks.migrationStatus).toHaveBeenCalledTimes(1));
     locale.reject(new Error("locale download failed"));
     await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull());
     expect(mocks.appImported).not.toHaveBeenCalled();
-    expect(reload).not.toHaveBeenCalled();
     root.querySelector("button")!.click();
-    expect(reload).toHaveBeenCalledTimes(1);
-    await nextTick();
-    expect(mocks.reloadLocale).not.toHaveBeenCalled();
-    expect(mocks.appImported).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(root.querySelector("main")).not.toBeNull());
+    expect(mocks.reloadLocale).toHaveBeenCalledTimes(1);
     expect(mocks.migrationStatus).toHaveBeenCalledTimes(1);
   });
 

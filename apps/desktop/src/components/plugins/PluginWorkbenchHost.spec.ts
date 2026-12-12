@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   isTauriRuntime: vi.fn(),
   // Made reactive by the settingsStore mock so a test can flip the per-plugin
   // unsafe-eval grant after mount.
-  editorSettings: { uiFontFamily: "", fontFamily: "", fontSize: 14, tableFontSize: 13, pluginGraphicsEngineIds: [] as string[] },
+  editorSettings: { uiFontFamily: "", fontFamily: "", fontSize: 14, pluginGraphicsEngineIds: [] as string[] },
 }));
 
 vi.mock("@/lib/backend/tauri", () => ({
@@ -101,8 +101,6 @@ describe("PluginWorkbenchHost initialization", () => {
     clearPluginUiHtmlCache();
     vi.clearAllMocks();
     mocks.editorSettings.pluginGraphicsEngineIds = [];
-    mocks.editorSettings.fontSize = 14;
-    mocks.editorSettings.tableFontSize = 13;
     mocks.isTauriRuntime.mockReturnValue(false);
     const settings = (window as unknown as { happyDOM: { settings: Record<string, boolean> } }).happyDOM.settings;
     settings.disableJavaScriptFileLoading = true;
@@ -144,16 +142,6 @@ describe("PluginWorkbenchHost initialization", () => {
     postMessage.mockClear();
     return { frame: frame!, postMessage, ready };
   }
-
-  it("shares typography at bootstrap and sends later setting changes without requiring app-shell style tokens", async () => {
-    mocks.editorSettings.fontSize = 18;
-    const { frame, postMessage } = await mountHost();
-    expect(frame.getAttribute("srcdoc")).toContain('"--dbx-code-font-size":"18px"');
-    mocks.editorSettings.tableFontSize = 20;
-    await vi.waitFor(() => {
-      expect(postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({ type: "env", theme: expect.objectContaining({ tokens: expect.objectContaining({ "--dbx-code-font-size": "18px", "--dbx-data-font-size": "20px" }) }) }));
-    });
-  });
 
   it("registers observation interest only for plugins that declare host.observe", async () => {
     mocks.isTauriRuntime.mockReturnValue(true);

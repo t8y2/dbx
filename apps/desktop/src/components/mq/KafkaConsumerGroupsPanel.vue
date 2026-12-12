@@ -207,6 +207,7 @@ onBeforeUnmount(() => {
               <tr>
                 <th>{{ t("mqKafkaConsumerGroups.topic") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.partition") }}</th>
+                <th>{{ t("mqKafkaConsumerGroups.consumerHost") }}</th>
                 <th>{{ t("mqKafkaConsumerGroups.leaderHost") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.committedOffset") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.logEndOffset") }}</th>
@@ -228,7 +229,8 @@ onBeforeUnmount(() => {
                   </button>
                 </td>
                 <td class="number-cell">{{ partition.partition }}</td>
-                <td :title="partition.leaderHost || undefined">{{ partition.leaderHost || "-" }}</td>
+                <td class="host-cell" :title="partition.consumerHost || undefined">{{ partition.consumerHost || "-" }}</td>
+                <td class="host-cell" :title="partition.leaderHost || undefined">{{ partition.leaderHost || "-" }}</td>
                 <td class="number-cell">{{ formatNumber(partition.currentOffset) }}</td>
                 <td class="number-cell">{{ formatNumber(partition.endOffset) }}</td>
                 <td class="number-cell" :class="{ 'lag-positive': (partition.lag ?? 0) > 0 }">{{ formatNumber(partition.lag) }}</td>
@@ -310,7 +312,7 @@ td {
   padding: 9px 12px;
   border-bottom: 1px solid var(--color-border-light, var(--color-border));
   text-align: left;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 th {
@@ -339,7 +341,8 @@ th {
 }
 
 .group-id-cell > span:first-child,
-.topics-cell {
+.topics-cell,
+.host-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -351,7 +354,7 @@ th {
   border-radius: var(--dbx-radius-fixed-4);
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
-  font-size: calc(11px * var(--dbx-text-scale, 1));
+  font-size: 11px;
 }
 
 .partial-warning {
@@ -364,7 +367,7 @@ th {
   border-radius: 50%;
   background: var(--color-warning);
   color: #fff;
-  font-size: calc(11px * var(--dbx-text-scale, 1));
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -399,18 +402,18 @@ th {
 }
 
 .detail-header h4 {
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
 }
 
 .detail-header p {
   margin-top: 2px;
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .detail-warning {
   color: var(--color-warning);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .detail-empty {

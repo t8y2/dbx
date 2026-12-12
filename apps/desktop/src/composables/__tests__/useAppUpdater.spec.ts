@@ -541,19 +541,6 @@ describe("silent update lifecycle", () => {
     expect(updater.updateDownloaded.value).toBe(true);
     expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
   });
-  it("reports failed manual checks and a successful retry even with the toolbar entry hidden", async () => {
-    settings.toolbarItems.checkUpdates = false;
-    settings.autoUpdateApp = false;
-    const updater = mount();
-    expect(updater.appUpdateCheckOutcome.value).toBeUndefined();
-    mocks.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
-    await updater.checkUpdates({ silent: true, force: true });
-    expect(updater.appUpdateCheckOutcome.value).toBe("failed");
-
-    mocks.checkForUpdates.mockResolvedValueOnce({ ...info, update_available: false });
-    await updater.checkUpdates({ silent: true, force: true });
-    expect(updater.appUpdateCheckOutcome.value).toBe("checked");
-  });
   it("surfaces a newer release instead of a stale package with automatic downloads disabled", async () => {
     settings.autoUpdateApp = false;
     mocks.getDownloadedUpdate.mockResolvedValue(cache);

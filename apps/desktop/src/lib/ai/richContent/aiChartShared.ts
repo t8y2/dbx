@@ -209,8 +209,6 @@ export type AiChartSpecResult = { ok: true; spec: AiChartSpec } | { ok: false; r
 /** Theme input shared by the option adapters. */
 export interface AiChartTheme {
   isDark: boolean;
-  fontFamily?: string;
-  fontSize?: number;
 }
 
 /** Numeric columns: number or coercible numeric string; NaN/Infinity/non-numeric → null. */

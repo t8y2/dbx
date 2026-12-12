@@ -19,7 +19,6 @@ export function useHistoryRetentionSetting(loadLimit: () => Promise<number> = lo
   let generation = 0;
   const changed = computed(() => loaded.value && draft.value !== persisted.value);
   const invalid = computed(() => loaded.value && !isHistoryRetentionLimit(draft.value));
-  const reducing = computed(() => loaded.value && !invalid.value && draft.value > 0 && (persisted.value === 0 || draft.value < persisted.value));
 
   async function load() {
     const request = ++generation;
@@ -62,5 +61,5 @@ export function useHistoryRetentionSetting(loadLimit: () => Promise<number> = lo
     if (loaded.value) draft.value = DEFAULT_HISTORY_RETENTION_LIMIT;
   }
 
-  return { draft, loaded, loading, saving, loadError, changed, invalid, reducing, load, save, discard, reset };
+  return { draft, loaded, loading, saving, loadError, changed, invalid, load, save, discard, reset };
 }

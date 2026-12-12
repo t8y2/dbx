@@ -27,8 +27,6 @@ import { isPluginGraphicsEngineEnabled } from "@/lib/plugins/pluginGraphicsEngin
 import { beginFloatingWindowDrag, closeFloatingWindows, endFloatingWindowDrag, openFloatingWindow, setFloatingWindowSize } from "@/lib/plugins/pluginFloatingWindow";
 import { isFloatingPluginWindow } from "@/lib/app/windowContext";
 import { buildPluginEditorAppearance } from "@/lib/plugins/pluginAppearance";
-import { typographyTokens } from "@/lib/app/appFonts";
-import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { executePluginCommand } from "@/lib/plugins/pluginCommandRegistry";
 import { downloadPluginFile, cancelPluginDownload } from "@/lib/plugins/pluginFileDownload";
@@ -65,8 +63,6 @@ const emit = defineEmits<{
 const { t, locale: appLocale } = useI18n();
 const { isDark, themeRevision } = useTheme();
 const settingsStore = useSettingsStore();
-const { uiFontFamilyPreview } = useUiFontFamilyPreview();
-const typography = computed(() => typographyTokens(settingsStore.editorSettings, uiFontFamilyPreview.value || undefined));
 const urlDialog = ref<InstanceType<typeof PluginOpenUrlDialog>>();
 const openAiConversation = inject(OPEN_PLUGIN_AI_CONVERSATION, undefined);
 const connectionEditor = inject(PLUGIN_CONNECTION_EDITOR, undefined);
@@ -534,10 +530,11 @@ const isFloatingSurface = isFloatingPluginWindow();
 
 /** Collect resolved DBX design tokens so the sandbox can theme itself with the same values. */
 function currentBridgeTheme(): PluginBridgeTheme {
-  const tokens = { ...typography.value };
+  const tokens: Record<string, string> = {};
   if (typeof document !== "undefined") {
     const style = getComputedStyle(document.documentElement);
     for (const name of style) {
+      if (!name.startsWith("--") || name.startsWith("--dbx-")) continue;
       if (/^--(color|radius|font)/.test(name)) {
         const value = style.getPropertyValue(name).trim();
         if (value) tokens[name] = value;
@@ -949,8 +946,14 @@ watch(appLocale, (locale) => bridge?.updateLocale(locale));
 // Keyed on the theme revision (bumped by applyTheme) so every theme change
 // path — dark/light, palette switch, custom colors — re-pushes the resolved
 // tokens; watching isDark/custom colors alone misses palette-only switches.
-// A floating host also needs updates when it has no app shell to write DOM tokens.
-watch([themeRevision, typography, () => settingsStore.editorSettings.theme], () => bridge?.updateTheme(currentBridgeTheme()));
+watch(themeRevision, () => bridge?.updateTheme(currentBridgeTheme()));
+// Font families are mirrored onto root tokens by App.vue (writeRootToken) and
+// reach live bridges through the themeRevision bump above. fontSize and the
+// SQL editor syntax theme have no CSS-token carrier — watch them explicitly.
+watch(
+  () => [settingsStore.editorSettings.fontSize, settingsStore.editorSettings.theme],
+  () => bridge?.updateTheme(currentBridgeTheme()),
+);
 
 /** §8.3/§7.4 two-phase close: parents await this before removing the entry so
  * the plugin can release its workbench scope (PTY sessions, subscriptions);

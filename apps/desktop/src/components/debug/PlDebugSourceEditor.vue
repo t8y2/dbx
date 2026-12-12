@@ -8,6 +8,7 @@ import * as langSql from "@codemirror/lang-sql";
 import { Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { createPlDebugEditorExtension, refreshPlDebugEditorEffect } from "@/lib/editor/codemirrorPlDebugEditor";
 import { createPlDebugStepKeyBindings, type PlDebugStepCommand } from "@/lib/editor/plDebugStepShortcut";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
@@ -213,6 +214,7 @@ async function mountEditor() {
   editorView = null;
   const settings = settingsStore.editorSettings;
   const databaseType = sessionDatabaseType();
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   const theme = await loadEditorTheme(settings.theme, isDark.value ? "dark" : "light", currentCustomThemeColors(), themePalette.value);
   if (generation !== mountGeneration || host.value !== element) return;
   const state = EditorState.create({
@@ -222,6 +224,7 @@ async function mountEditor() {
       basicSetup,
       EditorState.readOnly.of(true),
       langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType) }),
+      sqlFunctionHighlight,
       theme,
       editorFontTheme(EditorView, settings.fontSize, settings.fontFamily, { fixedHeight: true, scrollable: true }),
       // 断点/当前行装饰放在主题之后，确保断点圆点与整行高亮不被编辑器主题覆盖。

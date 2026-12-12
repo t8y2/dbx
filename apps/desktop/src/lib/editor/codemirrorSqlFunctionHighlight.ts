@@ -27,6 +27,7 @@ const FUNCTION_TOKEN_NODES = new Set(["Identifier", "Keyword"]);
  * conditional keywords plus window/pivot/table modifiers.
  */
 const NON_FUNCTION_PAREN_WORDS = new Set([
+  "add",
   "all",
   "and",
   "any",
@@ -34,12 +35,14 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "as",
   "asc",
   "begin",
+  "bernoulli",
   "between",
   "body",
   "by",
   "case",
   "check",
   "cluster",
+  "conflict",
   "constraint",
   "cross",
   "declare",
@@ -48,13 +51,18 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "desc",
   "distinct",
   "distribute",
+  "drop",
   "else",
   "elseif",
   "elsif",
+  "enum",
   "except",
   "excluding",
+  "exec",
+  "execute",
   "exists",
   "filter",
+  "for",
   "foreign",
   "from",
   "full",
@@ -67,6 +75,7 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "in",
   "including",
   "index",
+  "inherits",
   "inner",
   "insert",
   "intersect",
@@ -74,12 +83,15 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "is",
   "join",
   "keep",
+  "key",
   "lateral",
   "like",
   "limit",
   "loop",
   "matching",
   "merge",
+  "minus",
+  "modify",
   "natural",
   "next",
   "not",
@@ -88,6 +100,7 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "offset",
   "on",
   "only",
+  "option",
   "or",
   "order",
   "outer",
@@ -107,13 +120,19 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
   "returning",
   "row",
   "rows",
+  "sample",
   "select",
   "sequence",
   "set",
+  "sets",
   "some",
   "sort",
+  "straight_join",
+  "subpartition",
   "synonym",
   "table",
+  "tablesample",
+  "than",
   "then",
   "ties",
   "top",
@@ -139,8 +158,31 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
 /**
  * A name in table/object position may be followed by a column list, e.g.
  * `INSERT INTO t (a, b)` or `CREATE TABLE t (a int)`. That name is not a call.
+ * The word must directly introduce the name: `type, count(` is still a call.
  */
-const TABLE_POSITION_PRECEDING_WORDS = new Set(["alter", "apply", "create", "from", "function", "index", "insert", "into", "join", "merge", "package", "procedure", "references", "sequence", "synonym", "table", "trigger", "truncate", "type", "update", "view"]);
+const TABLE_POSITION_PRECEDING_WORDS = new Set(["alter", "apply", "create", "exists", "from", "function", "index", "insert", "into", "join", "key", "merge", "package", "procedure", "recursive", "references", "sequence", "synonym", "table", "trigger", "truncate", "type", "update", "view", "with"]);
+
+/** What may sit between a name and the word that introduces it. */
+const ADJACENT_NAME_SEPARATION = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/;
+
+/** What may sit between two segments of a dotted name. */
+const DOTTED_NAME_SEPARATION = /^\s*\.\s*$/;
+
+type SqlNameToken = { text: string; from: number; to: number };
+
+/**
+ * The word that introduces a name: `INTO t (` → `into`, `INTO hr.t (` → `into`.
+ * `undefined` when no adjacent word introduces it — `type, count(`,
+ * `SET type = f(`.
+ */
+function introducingWord(doc: Text, tokens: SqlNameToken[], index: number): string | undefined {
+  let head = index;
+  // `schema.func(`: the candidate is the last segment; its position is that of the whole dotted name.
+  while (head > 0 && DOTTED_NAME_SEPARATION.test(doc.sliceString(tokens[head - 1].to, tokens[head].from))) head -= 1;
+  if (head === 0) return undefined;
+  const before = tokens[head - 1];
+  return ADJACENT_NAME_SEPARATION.test(doc.sliceString(before.to, tokens[head].from)) ? before.text : undefined;
+}
 
 /** How far past a name to look for the opening parenthesis. */
 const MAX_PAREN_LOOKAHEAD = 64;
@@ -162,11 +204,12 @@ function followedByOpenParen(doc: Text, pos: number): boolean {
 
 /**
  * Ranges of SQL function-call names within `[from, to)`, in document order.
- * `prev` is the nearest preceding name token; punctuation, operators, numbers
- * and strings are skipped so `a.count(x)` and `x = count(y)` still resolve.
+ * Only `Identifier` and `Keyword` tokens are collected; punctuation, operators,
+ * numbers and strings are skipped so `a.count(x)` and `x = count(y)` still
+ * resolve.
  */
 export function sqlFunctionNameRanges(tree: Tree, doc: Text, from = 0, to: number = doc.length): SqlFunctionNameRange[] {
-  const tokens: Array<{ text: string; from: number; to: number }> = [];
+  const tokens: SqlNameToken[] = [];
   tree.iterate({
     from,
     to,
@@ -181,9 +224,9 @@ export function sqlFunctionNameRanges(tree: Tree, doc: Text, from = 0, to: numbe
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (NON_FUNCTION_PAREN_WORDS.has(token.text)) continue;
-    const previous = index > 0 ? tokens[index - 1] : undefined;
-    if (previous && TABLE_POSITION_PRECEDING_WORDS.has(previous.text)) continue;
     if (!followedByOpenParen(doc, token.to)) continue;
+    const introducer = introducingWord(doc, tokens, index);
+    if (introducer !== undefined && TABLE_POSITION_PRECEDING_WORDS.has(introducer)) continue;
     ranges.push({ from: token.from, to: token.to });
   }
   return ranges;
@@ -231,4 +274,14 @@ export function createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree 
     },
     { decorations: (plugin) => plugin.decorations },
   );
+}
+
+/**
+ * For editors that load CodeMirror lazily: the DDL viewers and the PL/SQL
+ * debug source view. This module only has type imports, so importing it does
+ * not pull CodeMirror into the startup graph.
+ */
+export async function loadSqlFunctionHighlight(): Promise<import("@codemirror/state").Extension> {
+  const [{ ViewPlugin, Decoration }, { syntaxTree }] = await Promise.all([import("@codemirror/view"), import("@codemirror/language")]);
+  return createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
 }

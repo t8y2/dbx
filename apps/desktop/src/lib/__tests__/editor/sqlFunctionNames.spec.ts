@@ -33,6 +33,33 @@ describe("sqlFunctionNameRanges", () => {
     expect(functionNames("INSERT INTO t(a, b) VALUES (1, 2)")).toEqual([]);
   });
 
+  it("keeps dotted object names before a column list out of function calls", () => {
+    expect(functionNames("INSERT INTO hr.employees (employee_id, last_name) VALUES (207, 'Gregory')")).toEqual([]);
+    expect(functionNames("CREATE TABLE IF NOT EXISTS db.t (a int)", "mysql")).toEqual([]);
+    expect(functionNames("CREATE OR REPLACE PROCEDURE p_owner.p_name (p_in IN NUMBER)")).toEqual([]);
+    expect(functionNames("CREATE TABLE t (id INT, KEY idx_id (id), UNIQUE KEY uk (id))", "mysql")).toEqual([]);
+  });
+
+  it("still colours calls that follow a keyword-shaped column name", () => {
+    expect(functionNames("SELECT type, count(*) FROM t GROUP BY type")).toEqual(["count"]);
+    expect(functionNames("UPDATE t SET type = upper(type) WHERE id = 1")).toEqual(["upper"]);
+    expect(functionNames("SELECT t.count(x), a.type, max(y) FROM t")).toEqual(["count", "max"]);
+  });
+
+  it("does not treat constraint, sampling and locking clauses followed by parentheses as functions", () => {
+    expect(functionNames("CREATE TABLE t (id INT PRIMARY KEY (id))")).toEqual([]);
+    expect(functionNames("ALTER TABLE t ADD (a INT)")).toEqual([]);
+    expect(functionNames("CREATE TABLE p PARTITION BY RANGE (a) (PARTITION p1 VALUES LESS THAN (10))")).toEqual([]);
+    expect(functionNames("INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET a = excluded.a", "postgres")).toEqual([]);
+    expect(functionNames("WITH RECURSIVE cte (n) AS (SELECT 1) SELECT * FROM cte", "postgres")).toEqual([]);
+    expect(functionNames("SELECT * FROM t TABLESAMPLE (10)", "postgres")).toEqual([]);
+  });
+
+  it("treats only a directly preceding word as introducing table position", () => {
+    expect(functionNames("INSERT INTO /* target */ hr.employees (id) SELECT f(id) FROM s")).toEqual(["f"]);
+    expect(functionNames("CREATE TABLE t (a int, b numeric(10, 2), c f(a))")).toEqual(["f"]);
+  });
+
   it("ignores window/pivot modifiers that precede parentheses", () => {
     expect(functionNames("SELECT row_number() OVER (PARTITION BY a) FROM t")).toEqual(["row_number"]);
     expect(functionNames("SELECT count(*) FILTER (WHERE a > 1) FROM t")).toEqual(["count"]);

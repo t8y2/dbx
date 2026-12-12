@@ -8,6 +8,8 @@ import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { SQL_FUNCTION_NAME_CLASS, createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
+import { IDE_EDITOR_THEMES, loadEditorTheme } from "@/lib/editor/editorThemes";
+import { DEFAULT_CUSTOM_THEME_COLORS } from "@/stores/settingsStore";
 
 let view: EditorView | null = null;
 
@@ -16,12 +18,12 @@ afterEach(() => {
   view = null;
 });
 
-function mount(doc: string) {
+function mount(doc: string, theme?: import("@codemirror/state").Extension) {
   const dialect = createDbxCodeMirrorSqlDialect(langSql, "oracle", "oracle");
   view = new EditorView({
     state: EditorState.create({
       doc,
-      extensions: [sql({ dialect }), createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree })],
+      extensions: [sql({ dialect }), createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree }), theme ?? []],
     }),
     parent: document.body,
   });
@@ -30,6 +32,11 @@ function mount(doc: string) {
 
 function decoratedTexts(editor: EditorView): string[] {
   return Array.from(editor.dom.querySelectorAll(`.${SQL_FUNCTION_NAME_CLASS}`)).map((node) => node.textContent ?? "");
+}
+
+/** style-mod mounts the editor theme as document-owned `<style>` rules. */
+function mountedCss(): string {
+  return Array.from(document.head.querySelectorAll("style")).map((node) => node.textContent ?? "").join("\n");
 }
 
 describe("createSqlFunctionHighlight", () => {
@@ -49,5 +56,18 @@ describe("createSqlFunctionHighlight", () => {
 
     editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "SELECT upper(c) FROM t" } });
     expect(decoratedTexts(editor)).toEqual(["upper"]);
+  });
+
+  // #16791: the grammar has no function token, so the decoration only shows the
+  // chosen colour if the built-in/custom and IDE themes both style the class.
+  it("binds the custom theme's function colour to the decoration class", async () => {
+    const theme = await loadEditorTheme("custom", "dark", { ...DEFAULT_CUSTOM_THEME_COLORS, function: "#123456" });
+    expect(decoratedTexts(mount("SELECT count(*) FROM t", theme))).toEqual(["count"]);
+    expect(mountedCss()).toMatch(/\.cm-sql-function-name[^{}]*\{[^{}]*color:\s*#123456 !important/);
+  });
+
+  it("binds the IDE themes' function colour to the decoration class as well", async () => {
+    mount("SELECT count(*) FROM t", await loadEditorTheme("idea-dark", "dark"));
+    expect(mountedCss()).toMatch(new RegExp(`\\.cm-sql-function-name[^{}]*\\{[^{}]*color:\\s*${IDE_EDITOR_THEMES.ideaDark.function} !important`));
   });
 });

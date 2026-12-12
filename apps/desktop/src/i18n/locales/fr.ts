@@ -3404,6 +3404,10 @@ export default withEnglishFallback({
     replaceMatchedCells: "{count} cellules correspondantes",
     replaceStagedCells: "{count} cellules remplacées ; enregistrement en attente",
     search: "Rechercher...",
+    searchTarget: "Rechercher dans",
+    searchTargetData: "Données",
+    searchTargetColumns: "Colonnes",
+    searchColumnsPlaceholder: "Rechercher un nom de colonne...",
     searchTruncatedValuesHint: "Certaines valeurs longues de texte/JSON sont tronquées à l'affichage ; la recherche ne porte que sur le texte des cellules chargées et peut manquer des correspondances.",
     searchOrWhere: "Rechercher, ou saisir une clause WHERE...",
     applyWhere: "Appliquer WHERE",
@@ -5198,6 +5202,7 @@ export default withEnglishFallback({
     apinebulaDescription:
       "APINebula est une plateforme d'agrégation d'IA d'entreprise de Galaxy Recording Bureau : Claude, GPT, Gemini et d'autres modèles à pleine capacité via une seule API, stable et économique, jusqu'à 60 % du tarif public, avec forte concurrence, contrat formel, paiement entreprise et facturation.\n🎁 Inscrivez-vous via ce lien et saisissez le code promo DBX lors de la recharge pour 10 % de remise.",
     x6aiSponsored: "Coupon de -20 %",
+    schemaRefreshFailed: "Échec de l'actualisation du schéma, les résultats précédents sont affichés.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Renommer la fenêtre : {name}",
@@ -11154,6 +11159,8 @@ export default withEnglishFallback({
     customThemeNumber: "Nombre",
     customThemeComment: "Commentaire",
     customThemeTable: "Table",
+    customThemeSchema: "Schéma",
+    customThemeAlias: "Alias de table",
     customThemeOperator: "Opérateur",
     customThemeType: "Type",
     customThemeBuiltin: "Intégré",

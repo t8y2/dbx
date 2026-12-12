@@ -261,8 +261,7 @@ public final class IgniteAgent extends AbstractJdbcAgent {
 
     @Override
     public String setSchemaSQL(String schema) {
-        // JdbcThinConnection implements Connection.setSchema, so no SQL switch is needed.
-        return "";
+        return null; // JdbcThinConnection changes schema through Connection.setSchema.
     }
 
     private static String buildUrl(ConnectParams params) {

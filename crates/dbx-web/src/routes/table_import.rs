@@ -68,13 +68,20 @@ fn send_import_progress(tx: &tokio::sync::watch::Sender<String>, progress: &Tabl
     }
 }
 
-fn schedule_import_progress_cleanup(state: Arc<WebState>, import_id: String) {
+fn schedule_import_progress_cleanup(state: Arc<WebState>, task_key: String, tx: tokio::sync::watch::Sender<String>) {
     // Keep the terminal snapshot briefly so an SSE client that connects after completion can
     // still observe the result, then release the channel and its captured state.
     tokio::spawn(async move {
         tokio::time::sleep(TABLE_IMPORT_PROGRESS_TTL).await;
-        state.table_import_channels.write().await.remove(&import_id);
+        remove_import_progress(&state, &task_key, &tx).await;
     });
+}
+
+async fn remove_import_progress(state: &WebState, task_key: &str, tx: &tokio::sync::watch::Sender<String>) {
+    let mut channels = state.relational_import_channels.write().await;
+    if channels.get(task_key).is_some_and(|current| current.same_channel(tx)) {
+        channels.remove(task_key);
+    }
 }
 
 #[derive(Deserialize)]
@@ -301,6 +308,8 @@ pub async fn execute_import(
     let mut req = body.request;
     let file_path = validated_uploaded_import_path(&state.data_dir, &req.file_path)?;
     req.file_path = file_path.to_string_lossy().to_string();
+    let task_key = table_import::table_import_task_key(&req.import_id);
+    let task = table_import::claim_table_import(&state.app, task_key.clone()).map_err(AppError::from)?;
 
     // Reject import early if the connection is read-only
     if let Some(name) = dbx_core::query::connection_readonly_name(&state.app, &req.connection_id).await {
@@ -320,12 +329,14 @@ pub async fn execute_import(
     // Unlike broadcast, watch retains the latest progress and cannot drop the terminal update
     // when the browser subscribes slightly after the import starts.
     let (tx, _) = tokio::sync::watch::channel(initial_progress);
-    state.table_import_channels.write().await.insert(import_id.clone(), tx.clone());
+    state.relational_import_channels.write().await.insert(task_key.clone(), tx.clone());
 
     let app = state.app.clone();
     let state_clone = state.clone();
+    let credential_owner = dbx_core::session_credentials::current_credential_owner();
 
-    tokio::spawn(async move {
+    tokio::spawn(dbx_core::session_credentials::with_credential_owner(credential_owner, async move {
+        let cancellation = task.token();
         let db_type = match transfer::get_db_type(&app, &req.connection_id).await {
             Ok(t) => t,
             Err(e) => {
@@ -333,44 +344,55 @@ pub async fn execute_import(
                 if !req.retain_source {
                     cleanup_uploaded_import_source(&req.file_path).await;
                 }
-                schedule_import_progress_cleanup(state_clone, req.import_id.clone());
+                schedule_import_progress_cleanup(state_clone, task_key, tx);
                 return;
             }
         };
 
-        let pool_key = match app.get_or_create_pool(&req.connection_id, Some(&req.database)).await {
-            Ok(k) => k,
-            Err(e) => {
-                send_import_progress(&tx, &failed_import_progress(&req.import_id, started_at, e));
-                if !req.retain_source {
-                    cleanup_uploaded_import_source(&req.file_path).await;
+        let database = (!req.database.trim().is_empty()).then_some(req.database.as_str());
+        // A row rollback belongs to this import. Even duplicate caller-supplied
+        // import IDs must not share the underlying transaction.
+        let client_session_id = table_import::table_import_client_session_id(&uuid::Uuid::new_v4().to_string());
+        let pool_key =
+            match app.get_or_create_pool_for_session(&req.connection_id, database, Some(&client_session_id)).await {
+                Ok(k) => k,
+                Err(e) => {
+                    send_import_progress(&tx, &failed_import_progress(&req.import_id, started_at, e));
+                    if !req.retain_source {
+                        cleanup_uploaded_import_source(&req.file_path).await;
+                    }
+                    schedule_import_progress_cleanup(state_clone, task_key, tx);
+                    return;
                 }
-                schedule_import_progress_cleanup(state_clone, req.import_id.clone());
-                return;
-            }
-        };
+            };
 
-        let tx_clone = tx.clone();
+        let mut terminal_sent = false;
         let result = table_import::import_table_file_core(
             &app,
             &req,
             &db_type,
             &pool_key,
-            |id: &str| {
-                let id = id.to_string();
-                Box::pin(async move { transfer::is_cancelled(&id).await })
+            |_| Box::pin(std::future::ready(cancellation.is_cancelled())),
+            |progress| {
+                terminal_sent |= !matches!(progress.status, TableImportStatus::Running);
+                send_import_progress(&tx, &progress);
             },
-            |progress| send_import_progress(&tx_clone, &progress),
         )
         .await;
 
-        let _ = result;
+        let _ = app.detach_client_session_pool(&req.connection_id, database, &client_session_id).await;
+        if let Err(error) = result {
+            if !terminal_sent {
+                send_import_progress(&tx, &failed_import_progress(&req.import_id, started_at, error));
+            }
+        }
 
         if !req.retain_source {
             cleanup_uploaded_import_source(&req.file_path).await;
         }
-        schedule_import_progress_cleanup(state_clone, req.import_id.clone());
-    });
+        schedule_import_progress_cleanup(state_clone, task_key, tx);
+        drop(task);
+    }));
 
     Ok(Json(serde_json::json!({ "importId": import_id })))
 }
@@ -379,19 +401,19 @@ pub async fn import_progress(
     State(state): State<Arc<WebState>>,
     Path(import_id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, AppError> {
-    let channels = state.table_import_channels.read().await;
-    let tx = channels.get(&import_id).ok_or_else(|| AppError::from("Import not found".to_string()))?;
+    let task_key = table_import::table_import_task_key(&import_id);
+    let channels = state.relational_import_channels.read().await;
+    let tx = channels.get(&task_key).ok_or_else(|| AppError::from("Import not found".to_string()))?;
     let rx = tx.subscribe();
     drop(channels);
     Ok(crate::sse::sse_from_watch(rx))
 }
 
 pub async fn cancel_import(
-    State(_state): State<Arc<WebState>>,
+    State(state): State<Arc<WebState>>,
     Json(req): Json<CancelImportRequest>,
 ) -> Json<serde_json::Value> {
-    transfer::set_cancelled(&req.import_id).await;
-    Json(serde_json::json!({ "cancelled": true }))
+    Json(serde_json::json!({ "cancelled": table_import::cancel_table_import(&state.app, &req.import_id) }))
 }
 
 fn import_upload_dir(data_dir: &StdPath) -> PathBuf {
@@ -476,6 +498,75 @@ mod tests {
 
     fn test_upload_path() -> PathBuf {
         std::env::temp_dir().join(format!("dbx-table-import-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn duplicate_import_cannot_replace_progress_or_be_cancelled_by_another_owner() {
+        use dbx_core::session_credentials::with_credential_owner;
+
+        let dir = test_upload_path();
+        let upload_dir = import_upload_dir(&dir);
+        tokio::fs::create_dir_all(&upload_dir).await.unwrap();
+        let source = upload_dir.join("source.csv");
+        tokio::fs::write(&source, "id\n1\n").await.unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let app = Arc::new(dbx_core::connection::AppState::new_with_plugin_dir(storage, dir.join("plugins")));
+        let state = Arc::new(WebState::for_tests(app, dir.clone()));
+        let body = serde_json::json!({
+            "request": {
+                "importId": "same-id", "connectionId": "unused-connection", "database": "",
+                "schema": "", "table": "items", "filePath": source, "mappings": [],
+                "mode": "append", "batchSize": 1
+            }
+        });
+        let (key, task) = with_credential_owner(Some("owner-one".into()), async {
+            let key = table_import::table_import_task_key("same-id");
+            let task = table_import::claim_table_import(&state.app, key.clone()).unwrap();
+            (key, task)
+        })
+        .await;
+        let (first, _) = tokio::sync::watch::channel("first".to_string());
+        state.relational_import_channels.write().await.insert(key.clone(), first.clone());
+
+        with_credential_owner(Some("owner-one".into()), async {
+            let err = execute_import(State(state.clone()), Json(serde_json::from_value(body.clone()).unwrap()))
+                .await
+                .unwrap_err();
+            assert!(err.message.contains("already been submitted"));
+            assert!(import_progress(State(state.clone()), Path("same-id".into())).await.is_ok());
+        })
+        .await;
+        assert!(source.exists());
+        assert!(state.relational_import_channels.read().await[&key].same_channel(&first));
+
+        with_credential_owner(Some("owner-two".into()), async {
+            assert!(import_progress(State(state.clone()), Path("same-id".into())).await.is_err());
+            let Json(result) =
+                cancel_import(State(state.clone()), Json(CancelImportRequest { import_id: "same-id".into() })).await;
+            assert_eq!(result["cancelled"], false);
+        })
+        .await;
+        assert!(!task.token().is_cancelled());
+        with_credential_owner(Some("owner-one".into()), async {
+            let Json(result) =
+                cancel_import(State(state.clone()), Json(CancelImportRequest { import_id: "same-id".into() })).await;
+            assert_eq!(result["cancelled"], true);
+            assert!(task.token().is_cancelled());
+            drop(task);
+            let err =
+                execute_import(State(state.clone()), Json(serde_json::from_value(body).unwrap())).await.unwrap_err();
+            assert!(err.message.contains("already been submitted"));
+        })
+        .await;
+
+        let (replacement, _) = tokio::sync::watch::channel("replacement".to_string());
+        state.relational_import_channels.write().await.insert(key.clone(), replacement.clone());
+        remove_import_progress(&state, &key, &first).await;
+        assert!(state.relational_import_channels.read().await[&key].same_channel(&replacement));
+        remove_import_progress(&state, &key, &replacement).await;
+        assert!(!state.relational_import_channels.read().await.contains_key(&key));
+        drop(state);
+        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]

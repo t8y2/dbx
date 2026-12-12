@@ -292,6 +292,48 @@ fn session_number(value: &serde_json::Value) -> u64 {
 }
 
 #[tokio::test]
+#[ignore = "requires DBX_LIVE_AUTOCOMMIT_MYSQL_* pointing at an isolated writable MariaDB 10.6.2+ database"]
+async fn live_mariadb_dynamic_sql_preserves_tab_diagnostics() {
+    let config = live_config("DBX_LIVE_AUTOCOMMIT_MYSQL");
+    let database = config.database.as_deref().unwrap();
+    let (state, storage_path, table) = setup(&config).await;
+    let session = "dynamic-sql-diagnostics";
+    let identity = Box::pin(run_in_tab(&state, &config, database, session, "SELECT CONNECTION_ID()")).await;
+
+    let update = format!("EXECUTE IMMEDIATE 'UPDATE {table} SET id = 2 WHERE id = 1'");
+    let result = Box::pin(run_in_tab(&state, &config, database, session, &update)).await;
+    assert_eq!(result.affected_rows, 1);
+    let diagnostic_batch = Box::pin(run_batch_in_tab(
+        &state,
+        &config,
+        database,
+        session,
+        "SELECT ROW_COUNT(), CONNECTION_ID(); SELECT 1",
+        false,
+    ))
+    .await;
+    assert_eq!(diagnostic_batch.len(), 2);
+    assert!(diagnostic_batch.iter().all(|result| !result.execution_error));
+    let diagnostics = &diagnostic_batch[0].result;
+    assert_eq!(diagnostics.rows.len(), 1);
+    assert_eq!(diagnostics.rows[0].len(), 2);
+    assert_eq!(session_number(&diagnostics.rows[0][0]), 1);
+    assert_eq!(session_number(&diagnostics.rows[0][1]), session_number(&identity.rows[0][0]));
+
+    let batch = format!("SET @dbx_unchanged = 1; EXECUTE IMMEDIATE 'INSERT IGNORE INTO {table} (id) VALUES (2)'");
+    let results = Box::pin(run_batch_in_tab(&state, &config, database, session, &batch, false)).await;
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| !result.execution_error));
+    assert_eq!(last_result(&results).result.affected_rows, 0);
+    let warnings = Box::pin(run_in_tab(&state, &config, database, session, "SHOW WARNINGS")).await;
+    assert_eq!(warnings.rows.len(), 1);
+    assert_eq!(session_number(&warnings.rows[0][1]), 1062);
+
+    state.close_client_session_pool(&config.id, Some(database), session).await.unwrap();
+    cleanup(&state, &config, &table, storage_path).await;
+}
+
+#[tokio::test]
 #[ignore = "requires DBX_LIVE_AUTOCOMMIT_MYSQL_* pointing at an isolated writable MySQL database"]
 async fn live_mysql_use_and_toolbar_database_selection_preserve_session_variables() {
     let config = live_config("DBX_LIVE_AUTOCOMMIT_MYSQL");

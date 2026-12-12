@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbx_core::connection::{AppState, PoolKind};
 use dbx_core::db::redis_driver::{
-    cluster_any_connection_in_db, redis_key_bytes_to_raw, RedisClusterConnectionGuard, RedisCollectionPage,
-    RedisConnection, RedisValueData,
+    cluster_any_connection_in_db, redis_key_bytes_to_raw, NativeClusterConnection, RedisClusterConnectionGuard,
+    RedisCollectionPage, RedisConnection, RedisValueData,
 };
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::redis_ops::*;
@@ -378,7 +378,7 @@ async fn core_cluster_db1_reconnect_restores_database_on_every_master() {
     let PoolKind::Redis(redis) = &pool else { panic!("expected Redis core pool") };
     let RedisConnection::Cluster(cluster) = redis.as_ref() else { panic!("expected native cluster") };
     let mut connection = match cluster_any_connection_in_db(cluster, 1).await.unwrap() {
-        RedisClusterConnectionGuard::Database(connection) => connection,
+        RedisClusterConnectionGuard::Database(NativeClusterConnection::Legacy(connection)) => connection,
         _ => panic!("db1 must use the core pool's database-fixed native cluster handle"),
     };
     let name = format!("{}-reconnect-client", fixture.prefix);

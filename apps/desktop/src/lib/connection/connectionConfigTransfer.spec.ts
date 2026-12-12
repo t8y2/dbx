@@ -154,6 +154,26 @@ describe("connectionConfigTransfer", () => {
     expect(scrubTunnelProfileForPlaintextExport({ type: "http_tunnel", id: "t", url: "https://example", token: "token" })).toMatchObject({ id: "t", token: "" });
   });
 
+  it.each([
+    ["?proxy=http://proxy-user:p%40ss@Proxy.test:8080/route@keep;HTTPS_PROXY=only-user@[::1]:8181&no_proxy=localhost", "?proxy=http://Proxy.test:8080/route@keep;HTTPS_PROXY=[::1]:8181&no_proxy=localhost"],
+    ["http_proxy=http://first-user@proxy.test&http_proxy=http://second-user@proxy.test?route=user@keep#frag@keep", "http_proxy=http://proxy.test&http_proxy=http://proxy.test?route=user@keep#frag@keep"],
+    ["proxy=http%3A%2F%2Fproxy-user%3Asecret%40example.test%3A8080&no_proxy=localhost", "proxy=&no_proxy=localhost"],
+    ["proxy=direct;https_proxy=env;no_proxy=@localhost&applicationName=DBX; Client&other_proxy=ops@example.test", "proxy=direct;https_proxy=env;no_proxy=@localhost&applicationName=DBX; Client&other_proxy=ops@example.test"],
+    ["proxy=http://proxy.test?route=user@keep&http_proxy=http://proxy.test/#frag%40keep;https_proxy=http%3A%2F%2Fproxy.test%2Froute%40keep", "proxy=http://proxy.test?route=user@keep&http_proxy=http://proxy.test/#frag%40keep;https_proxy=http%3A%2F%2Fproxy.test%2Froute%40keep"],
+    ["proxy=https%3A%2F%2Fproxy.test%3Froute%3Downer@keep&https_proxy=http://fixture-user:fixture-secret%40proxy.test", "proxy=&https_proxy="],
+    [String.raw`proxy=/fixture-user:fixture-secret@proxy.test;http_proxy=\fixture-user:fixture-secret@proxy.test&https_proxy=/proxy.test/path@keep?via=user@keep&no_proxy=localhost`, "proxy=;http_proxy=&https_proxy=/proxy.test/path@keep?via=user@keep&no_proxy=localhost"],
+  ])("cleans proxy authority userinfo in plaintext exports while preserving public parameters", (params, expected) => {
+    const source = conn("d1", "Cloudflare D1", { db_type: "cloudflare-d1", url_params: params });
+    expect(scrubConnectionForPlaintextExport(source).url_params).toBe(expected);
+    expect(source.url_params).toBe(params);
+  });
+
+  it("redacts a regular query secret containing semicolons as a whole value", () => {
+    const url_params = "password=fixture-part;fixture-secret&applicationName=DBX; Client;http_proxy=http://fixture-user@proxy.test";
+    const source = conn("pg", "Postgres", { db_type: "postgres", url_params });
+    expect(scrubConnectionForPlaintextExport(source).url_params).toBe("password=&applicationName=DBX; Client;http_proxy=http://proxy.test");
+  });
+
   it("redacts structured API key auth without removing unrelated values or mutating the source", () => {
     const source = conn("mq", "MQ", {
       external_config: {
@@ -181,6 +201,7 @@ describe("connectionConfigTransfer", () => {
     ["PWD={old-password;secret&value};encrypt=false;sqlserverAuth=windows", "PWD=;encrypt=false;sqlserverAuth=windows"],
     ["?PASSWORD={old-password;secret&sqlserverAuth=sql}}tail};applicationName={DBX; Client}&sqlserverAuth=windows", "?PASSWORD=;applicationName={DBX; Client}&sqlserverAuth=windows"],
     ["applicationName={DBX}}; Client};sqlserverAuth=windows;accessToken=old-token", "applicationName={DBX}}; Client};sqlserverAuth=windows;accessToken="],
+    ["?%50WD={old-password;secret}}tail};applicationName={DBX; Client}&sqlserverAuth=windows;proxy={https://old-user:old-token@proxy.test?path=literal@keep}", "?%50WD=;applicationName={DBX; Client}&sqlserverAuth=windows;proxy={https://proxy.test?path=literal@keep}"],
   ])("preserves Windows authentication through plaintext export and import while redacting JDBC credentials: %s", (params, expected) => {
     const source = conn("windows", "Windows SQL Server", { db_type: "sqlserver", driver_profile: "sqlserver", password: "old-sql-password", save_password: false, url_params: params });
     const exported = scrubConnectionForPlaintextExport(source);

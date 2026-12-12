@@ -123,6 +123,7 @@ pub struct DocumentInsertRequest {
     pub doc_json: String,
     pub routing: Option<String>,
     pub preserve_bson_types: Option<bool>,
+    pub mongo_write_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +135,7 @@ pub struct DocumentUpdateRequest {
     pub id: String,
     pub doc_json: String,
     pub routing: Option<String>,
+    pub mongo_write_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +147,7 @@ pub struct DocumentDeleteRequest {
     pub id: dbx_core::document_ops::DocumentDeleteId,
     pub routing: Option<String>,
     pub document_type: Option<String>,
+    pub mongo_write_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -441,27 +444,17 @@ pub async fn insert_document(
     Json(req): Json<DocumentInsertRequest>,
 ) -> Result<Json<String>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Insert").await?;
-    let result = if req.preserve_bson_types.unwrap_or(false) {
-        dbx_core::document_ops::insert_document_preserving_bson_types_core(
-            &state.app,
-            &req.connection_id,
-            &req.database,
-            &req.collection,
-            &req.doc_json,
-            req.routing.as_deref(),
-        )
-        .await
-    } else {
-        dbx_core::document_ops::insert_document_core(
-            &state.app,
-            &req.connection_id,
-            &req.database,
-            &req.collection,
-            &req.doc_json,
-            req.routing.as_deref(),
-        )
-        .await
-    }
+    let result = dbx_core::document_ops::insert_document_core_with_source(
+        &state.app,
+        &req.connection_id,
+        &req.database,
+        &req.collection,
+        &req.doc_json,
+        req.routing.as_deref(),
+        req.preserve_bson_types.unwrap_or(false),
+        req.mongo_write_source.as_deref(),
+    )
+    .await
     .map_err(AppError::from)?;
     Ok(Json(result))
 }
@@ -471,7 +464,7 @@ pub async fn update_document(
     Json(req): Json<DocumentUpdateRequest>,
 ) -> Result<Json<u64>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Update").await?;
-    let result = dbx_core::document_ops::update_document_core(
+    let result = dbx_core::document_ops::update_document_core_with_source(
         &state.app,
         &req.connection_id,
         &req.database,
@@ -479,6 +472,7 @@ pub async fn update_document(
         &req.id,
         &req.doc_json,
         req.routing.as_deref(),
+        req.mongo_write_source.as_deref(),
     )
     .await
     .map_err(AppError::from)?;
@@ -490,7 +484,7 @@ pub async fn delete_document(
     Json(req): Json<DocumentDeleteRequest>,
 ) -> Result<Json<u64>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Delete").await?;
-    let result = dbx_core::document_ops::delete_document_core_with_type(
+    let result = dbx_core::document_ops::delete_document_core_with_source(
         &state.app,
         &req.connection_id,
         &req.database,
@@ -498,6 +492,7 @@ pub async fn delete_document(
         req.id,
         req.routing.as_deref(),
         req.document_type.as_deref(),
+        req.mongo_write_source.as_deref(),
     )
     .await
     .map_err(AppError::from)?;

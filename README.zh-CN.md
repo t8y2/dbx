@@ -357,6 +357,14 @@ CLI 已内置官方 DBX Agent Skill；`dbx agent setup` 会离线安装或更新
 
 详见 [MCP Server 说明](packages/mcp-server/README.md) 和 [CLI 说明](packages/cli/README.md)。
 
+## Agent Skills
+
+本仓库提供面向 Agent 的 DBX skills 插件市场。可安装的 `dbx` 插件位于 [`.agents/plugins/dbx/`](.agents/plugins/dbx/)（含 MCP / 安装引导 skills，以及 Claude / Codex 清单与 MCP 配置）。官方 CLI skill 仍保留在 [`skills/dbx/`](skills/dbx/)，供 `dbx agent setup` 使用。
+
+支持 `.agents/plugins` 的 Agent 可将本仓库添加为 marketplace 并启用 `dbx` 插件，清单见 [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)（source：[`.agents/plugins/dbx`](.agents/plugins/dbx)）。
+
+其他宿主可通过 Claude Code（[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)）或 Codex（清单位于 [`.agents/plugins/dbx/`](.agents/plugins/dbx/)）加载同一插件。插件内 MCP 配置为 `npx -y @dbx-app/mcp-server`。也可以不经过 marketplace，仅用 `dbx agent setup` 安装 CLI skill。
+
 ## 安装
 
 从 [Releases](https://github.com/t8y2/dbx/releases/latest) 页面下载最新版本。

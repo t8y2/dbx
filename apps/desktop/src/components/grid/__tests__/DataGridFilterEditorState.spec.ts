@@ -9,6 +9,7 @@ import type { QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { clearDataGridStructuredFilterStates } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache } from "@/composables/useDataGridSortBuilder";
+import { restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 
 const backendMocks = vi.hoisted(() => ({
   buildTableSelectSql: vi.fn(async ({ tableName, whereInput, orderBy }: { tableName: string; whereInput?: string; orderBy?: string }) => `SELECT * FROM ${tableName}${whereInput ? ` WHERE ${whereInput}` : ""}${orderBy ? ` ORDER BY ${orderBy}` : ""}`),
@@ -799,5 +800,141 @@ describe("DataGrid sort synchronization (#13355)", () => {
     await vi.waitFor(() => expect(backendMocks.buildTableSelectSql).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: "`id` DESC" })));
     expect(text.value).toBe("`id` DESC");
     expect(host.querySelector('button[aria-label="Sort: id DESC"]')).not.toBeNull();
+  });
+
+  it("emits one ORDER BY term from a column-header sort with the ORDER BY editor visible (#16782/#16758)", async () => {
+    const mirrored = reactive<{ orderByInput?: string; structuredOrderByInput?: string }>({});
+    const { host, onSort } = mountGrid("conditions", false, {
+      overrides: {
+        "onUpdate:orderByInput": (value: string) => {
+          mirrored.orderByInput = value;
+        },
+        "onUpdate:structuredOrderByInput": (value: string) => {
+          mirrored.structuredOrderByInput = value;
+        },
+      },
+    });
+    await settle();
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id"]');
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    await settle();
+    const ascItem = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Sort Database Ascending"));
+    expect(ascItem).toBeDefined();
+    ascItem!.click();
+    await settle();
+
+    // The column arrow mirrors the imported structured sort; it must not be appended twice.
+    expect(onSort).toHaveBeenCalledWith("id", 0, "asc", undefined, "database", "`id` ASC");
+    // The tab fields the grid mirrors must not both hold the same clause either,
+    // otherwise refresh/restore merges them into a duplicate.
+    expect(restoredDataTabReloadFilters({ whereInput: undefined, orderByInput: mirrored.orderByInput, structuredOrderByInput: mirrored.structuredOrderByInput }).orderBy).toBe("`id` ASC");
+  });
+
+  it.each([
+    ["mysql", "`id` ASC", "`id` DESC"],
+    ["postgres", '"id" ASC', '"id" DESC'],
+    ["sqlserver", "[id] ASC", "[id] DESC"],
+  ] as const)("emits a single ORDER BY term when clicking column header sort in %s (#16814)", async (databaseType, expectedAsc, expectedDesc) => {
+    const tabState = reactive({
+      databaseType,
+      initialOrderByInput: undefined as string | undefined,
+      structuredOrderByInput: undefined as string | undefined,
+      "onUpdate:orderByInput": (value: string) => {
+        tabState.initialOrderByInput = value;
+      },
+      "onUpdate:structuredOrderByInput": (value: string) => {
+        tabState.structuredOrderByInput = value || undefined;
+      },
+    });
+    const { host, onSort, onReload } = mountGrid("conditions", false, {
+      overrides: tabState,
+    });
+    await settle();
+
+    // Open header sort menu and select Database Descending directly.
+    const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id"]');
+    expect(sortBtn).not.toBeNull();
+    sortBtn!.click();
+    await settle();
+    const descItem = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Sort Database Descending"));
+    expect(descItem).toBeDefined();
+    descItem!.click();
+    await settle();
+
+    expect(onSort).toHaveBeenLastCalledWith("id", 0, "desc", undefined, "database", expectedDesc);
+    expect(tabState.initialOrderByInput).toBe("");
+    expect(tabState.structuredOrderByInput).toBe(expectedDesc);
+    const orderByTextarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="ORDER BY"]')!;
+    expect(orderByTextarea.value).toBe(expectedDesc);
+
+    // Shift-click toggles to ascending without duplicating the clause.
+    const sortedBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id DESC"]');
+    expect(sortedBtn).not.toBeNull();
+    sortedBtn!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    await settle();
+    expect(onSort).toHaveBeenLastCalledWith("id", 0, "asc", undefined, "database", expectedAsc);
+    expect(tabState.initialOrderByInput).toBe("");
+    expect(tabState.structuredOrderByInput).toBe(expectedAsc);
+    expect(orderByTextarea.value).toBe(expectedAsc);
+
+    // Shift-click again switches back to descending without duplicating.
+    const ascBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Sort: id ASC"]');
+    expect(ascBtn).not.toBeNull();
+    ascBtn!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    await settle();
+    expect(onSort).toHaveBeenLastCalledWith("id", 0, "desc", undefined, "database", expectedDesc);
+    expect(tabState.initialOrderByInput).toBe("");
+    expect(tabState.structuredOrderByInput).toBe(expectedDesc);
+    expect(orderByTextarea.value).toBe(expectedDesc);
+
+    // Subsequent toolbar refresh keeps a single ORDER BY clause.
+    const refreshBtn = host.querySelector<HTMLButtonElement>('[data-toolbar-action="refresh"]');
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn!.click();
+    await settle();
+    expect(onReload).toHaveBeenLastCalledWith(undefined, "", undefined, expectedDesc, expect.any(Number), 0, "refresh");
+  });
+
+  it("does not duplicate the leading column when refreshing after applying a multi-column structured sort (#16814)", async () => {
+    const state = reactive<Record<string, unknown>>({
+      result: { columns: ["id", "name"], rows: [[1, "alpha"]], affected_rows: 0, execution_time_ms: 0 },
+      tableMeta: {
+        tableName: "items",
+        columns: [
+          { name: "id", data_type: "int" },
+          { name: "name", data_type: "varchar" },
+        ],
+        primaryKeys: ["id"],
+      },
+      sortColumn: undefined,
+      sortColumnIndex: undefined,
+      sortDirection: undefined,
+      sortMode: undefined,
+    });
+    for (const key of ["sortColumn", "sortColumnIndex", "sortDirection", "sortMode"]) {
+      state[`onUpdate:${key}`] = (value: unknown) => {
+        state[key] = value;
+      };
+    }
+    const { host, onReload } = mountGrid("conditions", false, { overrides: state });
+    await settle();
+
+    const text = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="ORDER BY"]')!;
+    text.value = "`id` DESC, `name` ASC";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    sortToggle(host).click();
+    await settle();
+    const panel = host.querySelector("[data-grid-sort-workbench]")!;
+    const apply = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Apply Sort")!;
+    apply.click();
+    await vi.waitFor(() => expect(state.sortColumn).toBe("id"));
+
+    const refreshBtn = host.querySelector<HTMLButtonElement>('[data-toolbar-action="refresh"]')!;
+    refreshBtn.click();
+    await settle();
+    expect(onReload).toHaveBeenLastCalledWith(undefined, "", undefined, "`id` DESC, `name` ASC", expect.any(Number), 0, "refresh");
   });
 });

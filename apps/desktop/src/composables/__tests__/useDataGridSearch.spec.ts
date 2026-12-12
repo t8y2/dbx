@@ -1,6 +1,7 @@
 import { nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDataGridSearch } from "@/composables/useDataGridSearch";
+import { buildVisibleColumnSearchCandidates, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { clearDataGridSearchStates, createDataGridSearchScopeKey, loadDataGridSearchState, saveDataGridSearchState } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 
 afterEach(() => {
@@ -451,5 +452,119 @@ describe("useDataGridSearch IME composition", () => {
 
     // A committed query still navigates as before.
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+});
+
+describe("useDataGridSearch column-name target (#16621)", () => {
+  beforeEach(() => clearDataGridSearchStates());
+
+  it("isolates data-only and column-name searches and switches immediately on target change", async () => {
+    vi.useFakeTimers();
+    const searchTarget = ref<DataGridSearchTarget>("data");
+    const caseSensitive = ref(false);
+    const onNavigate = vi.fn();
+    const columns = ["id", "order_status", "hidden_status", "Payment_Status"];
+    const visibleColumnIndexes = [0, 3, 1];
+    const search = useDataGridSearch({
+      columns,
+      rows: [["status_cell", "ok", "x", "done"]],
+      getCellSearchText: (row, col) => row[col].toLowerCase(),
+      searchTarget,
+      caseSensitive,
+      columnCandidates: () => buildVisibleColumnSearchCandidates({ columns, visibleColumnIndexes }),
+      onNavigate,
+    });
+
+    search.searchText.value = "status";
+    await flushSearchDebounce();
+    // Default "data" target matches only cell values, not column headers.
+    expect(search.matches.value).toEqual([{ kind: "cell", displayRow: 0, col: 0 }]);
+
+    // Switching to "columns" resolves immediately without debounce, follows visible order, and excludes hidden columns.
+    onNavigate.mockClear();
+    searchTarget.value = "columns";
+    await nextTick();
+    await nextTick();
+    expect(search.suggestions.value).toEqual([]);
+    expect(search.matches.value).toEqual([
+      { kind: "column", displayRow: -1, col: 3 },
+      { kind: "column", displayRow: -1, col: 1 },
+    ]);
+    expect(search.currentMatchIndex.value).toBe(0);
+    expect(onNavigate).toHaveBeenCalledWith({ kind: "column", displayRow: -1, col: 3 });
+
+    // Case-sensitive matching applies to column names without requiring getCellRawSearchText.
+    search.searchText.value = "Payment";
+    await flushSearchDebounce();
+    expect(search.matchCount.value).toBe(1);
+    caseSensitive.value = true;
+    await nextTick();
+    await nextTick();
+    expect(search.matches.value).toEqual([{ kind: "column", displayRow: -1, col: 3 }]);
+    search.searchText.value = "payment";
+    await flushSearchDebounce();
+    expect(search.matchCount.value).toBe(0);
+  });
+
+  it("navigates column matches with ArrowDown/ArrowUp and persists/resets searchTarget", async () => {
+    vi.useFakeTimers();
+    const searchTarget = ref<DataGridSearchTarget>("columns");
+    const onNavigate = vi.fn();
+    const columns = ["id", "user_id", "order_id"];
+    const scope = createDataGridSearchScopeKey(columns);
+    const search = useDataGridSearch({
+      columns,
+      rows: [["1", "2", "3"]],
+      getCellSearchText: (row, col) => row[col].toLowerCase(),
+      searchTarget,
+      columnCandidates: () => buildVisibleColumnSearchCandidates({ columns, visibleColumnIndexes: [0, 1, 2] }),
+      onNavigate,
+      persistenceKey: "tab-col",
+      persistenceScopeKey: scope,
+    });
+
+    search.overlayVisible.value = true;
+    search.searchText.value = "id";
+    await flushSearchDebounce();
+    expect(search.matchCount.value).toBe(3);
+
+    const arrowDown = { key: "ArrowDown", preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+    search.onKeydown(arrowDown);
+    expect(arrowDown.preventDefault).toHaveBeenCalled();
+    expect(search.currentMatchIndex.value).toBe(1);
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: "column", displayRow: -1, col: 1 });
+
+    const arrowUp = { key: "ArrowUp", preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+    search.onKeydown(arrowUp);
+    expect(search.currentMatchIndex.value).toBe(0);
+
+    await nextTick();
+    expect(loadDataGridSearchState("tab-col", scope)).toMatchObject({ searchTarget: "columns", searchText: "id", currentMatchIndex: 0 });
+
+    // Restoring into a fresh composable restores searchTarget = "columns" without auto-navigating.
+    const restoredTarget = ref<DataGridSearchTarget>("data");
+    const restoredOnNavigate = vi.fn();
+    const restored = useDataGridSearch({
+      columns,
+      rows: [["1", "2", "3"]],
+      getCellSearchText: (row, col) => row[col].toLowerCase(),
+      searchTarget: restoredTarget,
+      columnCandidates: () => buildVisibleColumnSearchCandidates({ columns, visibleColumnIndexes: [0, 1, 2] }),
+      onNavigate: restoredOnNavigate,
+      persistenceKey: "tab-col",
+      persistenceScopeKey: scope,
+    });
+    expect(restored.restorePersistedState()).toBe(true);
+    await nextTick();
+    await nextTick();
+    expect(restoredTarget.value).toBe("columns");
+    expect(restored.matchCount.value).toBe(3);
+    expect(restoredOnNavigate).not.toHaveBeenCalled();
+
+    // Closing resets searchTarget back to "data" and clears persisted state.
+    restored.close();
+    await nextTick();
+    expect(restoredTarget.value).toBe("data");
+    expect(loadDataGridSearchState("tab-col", scope)).toBeUndefined();
   });
 });

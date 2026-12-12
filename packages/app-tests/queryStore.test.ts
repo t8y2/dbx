@@ -5673,8 +5673,8 @@ test("jdbc query pagination sends the Agent-safe unlimited row boundary when the
   }
 });
 
-for (const pageSize of [1_000, 25_000, 100_000, 200_000]) {
-  test(`oracle agent pagination keeps ${pageSize} rows within the effective cursor limit`, async () => {
+for (const pageSize of [1_000, 25_000, 100_000]) {
+  test(`oracle agent pagination keeps ${pageSize} rows within the bounded cursor limit`, async () => {
     const restoreStorage = installMemoryStorage();
     setActivePinia(createPinia());
     const connectionStore = useConnectionStore();
@@ -5691,10 +5691,11 @@ for (const pageSize of [1_000, 25_000, 100_000, 200_000]) {
     globalThis.fetch = withConnectionHealthMock(async (input, init) => {
       const url = String(input);
       if (url === "/api/query/prepare-pagination-plan") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
         return new Response(
           JSON.stringify({
             sqlToExecute: "SELECT * FROM LARGE_TABLE",
-            pageLimit: pageSize,
+            pageLimit: body.options?.pagination?.limit ?? pageSize,
             pageOffset: 0,
             useAgentResultSession: true,
           }),
@@ -5731,13 +5732,98 @@ for (const pageSize of [1_000, 25_000, 100_000, 200_000]) {
 
       assert.equal(executeBody.pageSize, pageSize);
       assert.equal(executeBody.fetchSize, pageSize);
-      assert.equal(executeBody.maxRows, Math.max(100_000, pageSize));
+      assert.equal(executeBody.maxRows, 100000);
     } finally {
       globalThis.fetch = originalFetch;
       restoreStorage();
     }
   });
 }
+
+test("oracle agent pagination respects a lower user queryResultMaxRows when pageSize is larger and honors explicit override or unlimited mode (#16273)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  let prepareBody: any;
+  let executeBody: any;
+
+  connectionStore.addEphemeralConnection(oracleConn("oracle-1"));
+  const tabId = store.createTab("oracle-1", "ORCL", "Query", "query", "APP");
+  store.setAutoCommit(tabId, true);
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/query/prepare-pagination-plan") {
+      prepareBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          sqlToExecute: "SELECT * FROM LARGE_TABLE",
+          pageLimit: prepareBody.options.pagination.limit,
+          pageOffset: 0,
+          useAgentResultSession: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/execute-multi") {
+      executeBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify([
+          {
+            columns: ["ID"],
+            rows: [],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            truncated: false,
+            has_more: false,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/analyze-editability") {
+      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    // User sets lower row cap (500) with larger pageSize (1000): regular query must stay capped at 500.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 500, pageSize: 1_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(prepareBody.options.pagination.limit, 500);
+    assert.equal(executeBody.pageSize, 500);
+    assert.equal(executeBody.fetchSize, 500);
+    assert.equal(executeBody.maxRows, 500);
+
+    // Explicit per-query override raises cap for this query only without changing persisted settings.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 100 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE", {
+      pagination: { limit: 200_000, offset: 0 },
+      queryResultMaxRowsOverride: 200_000,
+    });
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 200_000);
+    assert.equal(settingsStore.editorSettings.queryResultMaxRows, 100_000);
+
+    // Unlimited mode (queryResultMaxRowsEnabled: false) honors 200,000 rows directly.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: false, queryResultMaxRows: 100_000, pageSize: 200_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 2_147_483_647);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
 
 test("mongo aggregate execution uses editor page size when pagination plan has no limit", async () => {
   const restoreStorage = installMemoryStorage();

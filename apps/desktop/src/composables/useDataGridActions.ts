@@ -608,7 +608,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     await queryStore.executeCurrentTab();
   }
 
-  async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false) {
+  async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false, queryResultMaxRowsOverride?: number) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
     const appendResult = (appendRequested || settingsStore.editorSettings.infiniteScroll) && offset > 0 && offset === tab.result?.rows.length;
@@ -645,6 +645,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
               }
             : {}),
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
+          ...(queryResultMaxRowsOverride !== undefined ? { queryResultMaxRowsOverride } : {}),
           ...appendOptions,
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,

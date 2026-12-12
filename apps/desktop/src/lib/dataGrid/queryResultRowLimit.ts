@@ -21,16 +21,29 @@ export function agentProtocolQueryResultMaxRows(maxRows: number | undefined): nu
 }
 
 /**
- * Ensures an enabled query-result row cap does not silently shrink an
- * explicitly requested single page below its own page size (e.g. a 200,000-row
- * page when the default cumulative cap is 100,000, #16273).
+ * Resolves the effective query-result row cap, honoring an explicit per-query
+ * override only when the user confirmed raising an enabled global cap.
  */
-export function effectivePageQueryResultMaxRows(maxRows: number | undefined, requestedPageLimit: number | undefined): number | undefined {
-  if (maxRows === undefined) return undefined;
-  if (typeof requestedPageLimit !== "number" || !Number.isFinite(requestedPageLimit) || requestedPageLimit < 1) {
-    return maxRows;
-  }
-  return Math.max(maxRows, Math.min(Math.floor(requestedPageLimit), MAX_QUERY_RESULT_MAX_ROWS));
+export function resolveQueryResultMaxRows(enabled: boolean | undefined, value: unknown, override?: unknown): number | undefined {
+  const configured = effectiveQueryResultMaxRows(enabled, value);
+  if (configured === undefined) return undefined;
+  if (override === undefined || override === null) return configured;
+  const parsedOverride = Number(override);
+  if (!Number.isFinite(parsedOverride) || parsedOverride < 1) return configured;
+  return Math.max(configured, normalizeQueryResultMaxRows(parsedOverride));
+}
+
+export function effectiveDataGridPageSize(pageSize: number, maxRows: number | undefined): number {
+  return maxRows === undefined ? pageSize : Math.min(pageSize, maxRows);
+}
+
+/**
+ * Caps a single page's requested row limit against an enabled row cap while
+ * leaving discrete server-side SQL offsets unclamped (#16521).
+ */
+export function capSinglePagePaginationLimit<T extends { limit: number; offset: number }>(pagination: T, maxRows: number | undefined): T {
+  if (maxRows === undefined || pagination.limit <= maxRows) return pagination;
+  return { ...pagination, limit: maxRows };
 }
 
 export function limitQueryPagination<T extends { limit: number; offset: number }>(pagination: T, maxRows: number | undefined): T {

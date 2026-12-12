@@ -13,6 +13,8 @@ type DataGridPageSizeSettings = {
 export interface DataGridQueryResultRowLimitSettings {
   queryResultMaxRowsEnabled?: boolean;
   queryResultMaxRows?: unknown;
+  /** Must be explicitly confirmed by the user before mutating queryResultMaxRows. */
+  raiseQueryResultMaxRows?: boolean;
 }
 
 export function resolveDataGridPageSizePreference(context: DataGridContext, preference?: DataGridPageSizePreference): DataGridPageSizePreference {
@@ -26,9 +28,11 @@ export function preferredDataGridPageSize(settings: DataGridPageSizeSettings, pr
 export function dataGridPageSizeSettingsPatch(preference: DataGridPageSizePreference, value: unknown, rowLimit?: DataGridQueryResultRowLimitSettings): { pageSize: number; queryResultMaxRows?: number } | { tableOpenPageSize: number } {
   const normalized = normalizeResultPageSize(value);
   if (preference === "table-open") return { tableOpenPageSize: normalized };
-  const currentMaxRows = rowLimit ? effectiveQueryResultMaxRows(rowLimit.queryResultMaxRowsEnabled, rowLimit.queryResultMaxRows) : undefined;
-  if (currentMaxRows !== undefined && normalized > currentMaxRows) {
-    return { pageSize: normalized, queryResultMaxRows: normalized };
+  if (rowLimit?.raiseQueryResultMaxRows === true) {
+    const currentMaxRows = effectiveQueryResultMaxRows(rowLimit.queryResultMaxRowsEnabled, rowLimit.queryResultMaxRows);
+    if (currentMaxRows !== undefined && normalized > currentMaxRows) {
+      return { pageSize: normalized, queryResultMaxRows: normalized };
+    }
   }
   return { pageSize: normalized };
 }

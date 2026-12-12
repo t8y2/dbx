@@ -40,11 +40,21 @@ describe("stripInvisibleCharacters", () => {
 });
 
 describe("stripInvisibleCharactersFromLayer", () => {
-  it("strips ssh user, password, and key passphrase", () => {
-    const layer = { type: "ssh", id: "1", host: "h", port: 22, user: "ro\u200Bot", password: "p\u2060w", key_passphrase: "k\uFEFFey" } as TransportLayerConfig;
+  it("strips ssh user, password, inline private key, and key passphrase", () => {
+    const layer = {
+      type: "ssh",
+      id: "1",
+      host: "h",
+      port: 22,
+      user: "ro\u200Bot",
+      password: "p\u2060w",
+      private_key: "\uFEFF-----BEGIN OPENSSH PRIVATE KEY-----\nbo\u200Bdy\n-----END OPENSSH PRIVATE KEY-----",
+      key_passphrase: "k\uFEFFey",
+    } as TransportLayerConfig;
     stripInvisibleCharactersFromLayer(layer);
     assert.equal(layer.type === "ssh" && layer.user, "root");
     assert.equal(layer.type === "ssh" && layer.password, "pw");
+    assert.equal(layer.type === "ssh" && layer.private_key, "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----");
     assert.equal(layer.type === "ssh" && layer.key_passphrase, "key");
   });
 

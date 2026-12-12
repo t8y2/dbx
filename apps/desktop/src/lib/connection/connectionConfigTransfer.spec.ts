@@ -139,7 +139,7 @@ describe("connectionConfigTransfer", () => {
         connection_string: "postgres://user:password@host/db",
         url_params: "applicationName=dbx&PASSWORD=url-password&sslmode=require",
         connection_secrets: { api_token: "plugin-token" },
-        transport_layers: [{ type: "ssh", id: "layer", host: "bastion", port: 22, user: "root", password: "ssh-password", key_passphrase: "key-password" }],
+        transport_layers: [{ type: "ssh", id: "layer", host: "bastion", port: 22, user: "root", password: "ssh-password", private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-KEY\n-----END OPENSSH PRIVATE KEY-----", key_passphrase: "key-password" }],
         external_config: { auth: { password: "nested-password" }, safe: "value" },
       }),
     );
@@ -147,11 +147,13 @@ describe("connectionConfigTransfer", () => {
     expect(exported.password).toBe("");
     expect(exported.connection_secrets).toEqual({});
     expect(JSON.stringify(exported)).not.toContain("db-password");
+    expect(JSON.stringify(exported)).not.toContain("SECRET-KEY");
     expect(JSON.stringify(exported)).not.toContain("nested-password");
     expect(JSON.stringify(exported)).not.toContain("plugin-token");
     expect(exported.url_params).toBe("applicationName=dbx&PASSWORD=&sslmode=require");
     expect(JSON.stringify(exported)).not.toContain("url-password");
     expect(scrubTunnelProfileForPlaintextExport({ type: "http_tunnel", id: "t", url: "https://example", token: "token" })).toMatchObject({ id: "t", token: "" });
+    expect(scrubTunnelProfileForPlaintextExport({ type: "ssh", id: "s", host: "bastion", port: 22, user: "deploy", password: "pw", private_key: "SECRET-PEM", key_passphrase: "kp" })).toMatchObject({ id: "s", password: "", private_key: "", key_passphrase: "" });
   });
 
   it("redacts structured API key auth without removing unrelated values or mutating the source", () => {

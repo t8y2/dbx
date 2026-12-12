@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import PasswordTextarea from "@/components/ui/PasswordTextarea.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
@@ -57,7 +58,7 @@ import { detachTunnelProfileLayer, tunnelProfileReferenceLayer, tunnelProfileSum
 import { insertSqliteRemoteTransportLayer, isSqliteRemoteTransportLayerType, sqliteRemoteTransportError } from "@/lib/connection/sqliteRemoteTransport";
 import { sanitizeConnectionCredentials } from "@/lib/connection/credentialSanitizer";
 import { connectionColorOptions as colorOptions } from "@/lib/connection/connectionColors";
-import { applySshAuthMethod, inferSshAuthMethod } from "@/lib/connection/sshAuthMethod";
+import { applySshAuthMethod, applySshKeySource, inferSshAuthMethod, resolveSshKeySource, type SshKeySource } from "@/lib/connection/sshAuthMethod";
 import { editableSshLocalPort, normalizeSshLocalPort, sshLocalPortState, sshLocalPortSupportedForConnection } from "@/lib/connection/sshLocalPort";
 import { applySshConfigHostAliasPrefill as prefillSshConfigHostAlias } from "@/lib/connection/sshConfigHosts";
 import { canPersistConnectionTestResult, connectionEditDraftSyncAction } from "./connectionEditDraftSync";
@@ -615,6 +616,7 @@ function defaultSshTunnel(): SshTunnelConfig {
     user: DEFAULT_SSH_USER,
     password: "",
     key_path: "",
+    private_key: "",
     key_passphrase: "",
     connect_timeout_secs: 5,
     expose_lan: false,
@@ -637,6 +639,7 @@ function normalizeSshTunnel(hop: Partial<SshTunnelConfig>): SshTunnelConfig {
     user: hop.user?.trim() || DEFAULT_SSH_USER,
     password: hop.password || "",
     key_path: hop.key_path || "",
+    private_key: hop.private_key || "",
     key_passphrase: hop.key_passphrase || "",
     connect_timeout_secs: Number(hop.connect_timeout_secs) || 5,
     expose_lan: !!hop.expose_lan,
@@ -964,6 +967,7 @@ const idleDisconnectKeepaliveWarning = computed(() => {
 });
 
 const selectedTransportLayerId = ref<string | null>(null);
+const sshKeySourceOverrides = ref<Record<string, SshKeySource>>({});
 const draggedTransportLayerId = ref<string | null>(null);
 const selectedType = ref("mysql");
 const pluginRegistry = computed(() => createFrontendPluginRegistry(installedPlugins.value, appLocale.value));
@@ -3519,6 +3523,7 @@ watch(
       h2ConnectionMode.value = h2ConnectionModeForConfig(config);
       customColorInput.value = config.color || "";
       selectedTransportLayerId.value = form.value.transport_layers?.[0]?.id || null;
+      sshKeySourceOverrides.value = {};
       selectedType.value = profile;
       if (config.db_type === "plugin") {
         selectedDbCategory.value = "plugins";
@@ -3561,6 +3566,7 @@ watch(
       redisKeyTemplatesText.value = "";
       productionProtectionEnabled.value = false;
       selectedTransportLayerId.value = null;
+      sshKeySourceOverrides.value = {};
       selectedType.value = "mysql";
       pluginFormValues.value = {};
       customDriverName.value = "";
@@ -3645,6 +3651,7 @@ const selectedTransportLayer = computed(() => {
   return layers.find((layer) => layer.id === selectedTransportLayerId.value) || layers[0] || null;
 });
 const selectedSshLayer = computed(() => (selectedTransportLayer.value?.type === "ssh" ? selectedTransportLayer.value : null));
+const selectedSshKeySource = computed<SshKeySource>(() => resolveSshKeySource(selectedSshLayer.value, sshKeySourceOverrides.value));
 const selectedProxyLayer = computed(() => (selectedTransportLayer.value?.type === "proxy" ? selectedTransportLayer.value : null));
 const selectedHttpTunnelLayer = computed(() => (selectedTransportLayer.value?.type === "http_tunnel" ? selectedTransportLayer.value : null));
 
@@ -3662,9 +3669,17 @@ function tunnelProfileOptionLabel(profile: (typeof tunnelProfiles.value)[number]
   return summary ? `${profile.name} (${summary})` : profile.name;
 }
 
+function clearSshKeySourceOverride(id: string) {
+  if (!(id in sshKeySourceOverrides.value)) return;
+  const next = { ...sshKeySourceOverrides.value };
+  delete next[id];
+  sshKeySourceOverrides.value = next;
+}
+
 function applyTunnelProfileSelection(value: unknown) {
   const selected = selectedTransportLayer.value;
   if (!selected) return;
+  clearSshKeySourceOverride(selected.id);
   if (!value || value === "custom") {
     if (!selected.profile_id) return;
     const detached = detachTunnelProfileLayer(selected, tunnelProfileStore.profileById(selected.profile_id));
@@ -6744,6 +6759,7 @@ function resetForm(options: { preservePickerState?: boolean } = {}) {
   editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
   selectedTransportLayerId.value = null;
+  sshKeySourceOverrides.value = {};
   draggedTransportLayerId.value = null;
   selectedType.value = "mysql";
   pluginFormValues.value = {};
@@ -7112,6 +7128,7 @@ function duplicateTransportLayer(layer: TransportLayerConfig) {
 }
 
 function removeTransportLayer(id: string) {
+  clearSshKeySourceOverride(id);
   form.value.transport_layers = transportLayers.value.filter((layer) => layer.id !== id);
   ensureSelectedTransportLayer();
   resetTestState();
@@ -7145,6 +7162,7 @@ function changeSelectedTransportLayerType(type: "ssh" | "proxy" | "http_tunnel")
   const selected = selectedTransportLayer.value;
   if (!selected || selected.type === type) return;
   if (sqliteRemoteTransportRestricted.value && !isSqliteRemoteTransportLayerType(type)) return;
+  clearSshKeySourceOverride(selected.id);
   const replacement: TransportLayerConfig =
     type === "proxy" ? { type: "proxy", ...defaultProxyTunnel(), id: selected.id, name: selected.name } : type === "http_tunnel" ? { type: "http_tunnel", ...defaultHttpTunnel(), id: selected.id, name: selected.name } : { type: "ssh", ...defaultSshTunnel(), id: selected.id, name: selected.name };
   form.value.transport_layers = transportLayers.value.map((layer) => (layer.id === selected.id ? replacement : layer));
@@ -7191,6 +7209,24 @@ function updateSelectedSshAuthMethod(value: unknown) {
   const layer = selectedSshLayer.value;
   if (!layer) return;
   applySshAuthMethod(layer, value);
+  if (layer.auth_method !== "key" && layer.auth_method !== "key+password") {
+    clearSshKeySourceOverride(layer.id);
+  }
+  resetTestState();
+}
+
+function updateSelectedSshKeySource(source: SshKeySource) {
+  const layer = selectedSshLayer.value;
+  if (!layer || selectedSshKeySource.value === source) return;
+  sshKeySourceOverrides.value = { ...sshKeySourceOverrides.value, [layer.id]: applySshKeySource(layer, source) };
+  resetTestState();
+}
+
+function clearSelectedSshPrivateKey() {
+  const layer = selectedSshLayer.value;
+  if (!layer) return;
+  layer.private_key = "";
+  sshKeySourceOverrides.value = { ...sshKeySourceOverrides.value, [layer.id]: "inline" };
   resetTestState();
 }
 
@@ -7458,6 +7494,9 @@ const sshConfigHostAliases = computed(() => sshConfigHosts.value.map((entry) => 
 
 function applySshConfigHostAliasPrefill(target: SshTunnelConfig) {
   prefillSshConfigHostAlias(target, sshConfigHosts.value);
+  if (selectedSshLayer.value?.id === target.id && selectedSshKeySource.value === "inline") {
+    target.key_path = "";
+  }
 }
 
 async function chooseSqlSaveDirectory() {
@@ -11745,6 +11784,33 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
                     <div v-if="selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.sshKeySource") }}</Label>
+                      <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
+                        <button
+                          type="button"
+                          data-ssh-key-source="file"
+                          class="h-7 rounded-sm px-3 text-sm transition-colors disabled:pointer-events-none disabled:opacity-50"
+                          :class="selectedSshKeySource === 'file' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="selectedSshKeySource === 'file'"
+                          :disabled="selectedSshLayer.enabled === false"
+                          @click="updateSelectedSshKeySource('file')"
+                        >
+                          {{ t("connection.sshKeySourceFile") }}
+                        </button>
+                        <button
+                          type="button"
+                          data-ssh-key-source="inline"
+                          class="h-7 rounded-sm px-3 text-sm transition-colors disabled:pointer-events-none disabled:opacity-50"
+                          :class="selectedSshKeySource === 'inline' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="selectedSshKeySource === 'inline'"
+                          :disabled="selectedSshLayer.enabled === false"
+                          @click="updateSelectedSshKeySource('inline')"
+                        >
+                          {{ t("connection.sshKeySourceInline") }}
+                        </button>
+                      </div>
+                    </div>
+                    <div v-if="(selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password') && selectedSshKeySource === 'file'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshKeyPath") }}</Label>
                       <div class="col-span-3 flex items-center gap-1">
                         <Input v-model="selectedSshLayer.key_path" class="flex-1" placeholder="~/.ssh/id_rsa" :disabled="selectedSshLayer.enabled === false" />
@@ -11756,6 +11822,32 @@ function openExternalUrl(url: string) {
                           </TooltipTrigger>
                           <TooltipContent>{{ t("connection.sshKeyPathBrowse") }}</TooltipContent>
                         </Tooltip>
+                      </div>
+                    </div>
+                    <div v-if="(selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password') && selectedSshKeySource === 'inline'" class="grid grid-cols-4 items-start gap-4">
+                      <Label :class="[connectionLabelSmallClass, 'pt-2']">{{ t("connection.sshPrivateKey") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <PasswordTextarea
+                          v-model="selectedSshLayer.private_key"
+                          class="w-full"
+                          textarea-class="min-h-28 font-mono text-xs leading-relaxed"
+                          :placeholder="t('connection.sshPrivateKeyPlaceholder')"
+                          :saved-placeholder="t('connection.sshPrivateKeySavedPlaceholder')"
+                          :disabled="selectedSshLayer.enabled === false"
+                        />
+                        <div class="flex items-start justify-between gap-2">
+                          <p class="text-xs text-muted-foreground">{{ t("connection.sshPrivateKeyHint") }}</p>
+                          <button
+                            v-if="selectedSshLayer.private_key"
+                            type="button"
+                            data-ssh-private-key-clear
+                            class="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
+                            :disabled="selectedSshLayer.enabled === false"
+                            @click="clearSelectedSshPrivateKey"
+                          >
+                            {{ t("connection.sshPrivateKeyClear") }}
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <div v-if="selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">

@@ -86,6 +86,7 @@ export function scrubConnectionForPlaintextExport(connection: ConnectionConfig):
     const copy = { ...layer } as typeof layer;
     if (copy.type === "ssh") {
       copy.password = "";
+      copy.private_key = "";
       copy.key_passphrase = "";
     } else if (copy.type === "proxy") {
       copy.password = "";
@@ -102,6 +103,7 @@ export function scrubTunnelProfileForPlaintextExport(profile: TunnelProfile): Tu
   const scrubbed = { ...profile };
   if (scrubbed.type === "ssh") {
     scrubbed.password = "";
+    scrubbed.private_key = "";
     scrubbed.key_passphrase = "";
   } else if (scrubbed.type === "proxy") {
     scrubbed.password = "";

@@ -3065,7 +3065,9 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
     }
     for layer in &config.transport_layers {
         match layer {
-            TransportLayerConfig::Ssh(layer) if !layer.password.is_empty() || !layer.key_passphrase.is_empty() => {
+            TransportLayerConfig::Ssh(layer)
+                if !layer.password.is_empty() || !layer.private_key.is_empty() || !layer.key_passphrase.is_empty() =>
+            {
                 return true;
             }
             TransportLayerConfig::Proxy(layer) if !layer.password.is_empty() => return true,
@@ -3734,6 +3736,10 @@ fn transport_layer_ssh_password_key(index: usize, layer: &TransportLayerConfig) 
     format!("{}{}.ssh_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
+fn transport_layer_ssh_private_key_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_private_key", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
 fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.ssh_key_passphrase", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
@@ -3751,6 +3757,7 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
         match layer {
             TransportLayerConfig::Ssh(ssh) => {
                 ssh.password.clear();
+                ssh.private_key.clear();
                 ssh.key_passphrase.clear();
             }
             TransportLayerConfig::Proxy(proxy) => {
@@ -5391,6 +5398,9 @@ fn merge_missing_tunnel_profile_secrets(profile: &mut TransportLayerConfig, prev
         (TransportLayerConfig::Ssh(current), TransportLayerConfig::Ssh(previous)) => {
             if current.password.is_empty() {
                 current.password = previous.password.clone();
+            }
+            if current.private_key.is_empty() {
+                current.private_key = previous.private_key.clone();
             }
             if current.key_passphrase.is_empty() {
                 current.key_passphrase = previous.key_passphrase.clone();
@@ -7586,6 +7596,13 @@ fn persist_connection_in_tx(
                     tx,
                     codec,
                     &config.id,
+                    &transport_layer_ssh_private_key_key(index, layer),
+                    &ssh.private_key,
+                )?;
+                persist_secret_in_tx(
+                    tx,
+                    codec,
+                    &config.id,
                     &transport_layer_ssh_key_passphrase_key(index, layer),
                     &ssh.key_passphrase,
                 )?;
@@ -8855,6 +8872,10 @@ impl Storage {
                                 }
                                 TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
                             })
+                            .unwrap_or_default();
+                        ssh.private_key = self
+                            .get_secret(&id, &transport_layer_ssh_private_key_key(index, &layer_for_key))
+                            .await?
                             .unwrap_or_default();
                         ssh.key_passphrase = self
                             .get_secret(&id, &transport_layer_ssh_key_passphrase_key(index, &layer_for_key))
@@ -10600,7 +10621,7 @@ fn apply_sync_tunnel_profiles_in_tx(
 
 fn preserve_tunnel_profile_local_paths(remote: &mut TransportLayerConfig, local: &TransportLayerConfig) {
     if let (TransportLayerConfig::Ssh(remote), TransportLayerConfig::Ssh(local)) = (remote, local) {
-        if remote.key_path.is_empty() {
+        if remote.key_path.is_empty() && remote.private_key.is_empty() {
             remote.key_path.clone_from(&local.key_path);
         }
         if remote.ssh_agent_sock_path.is_empty() {
@@ -13676,6 +13697,7 @@ mod tests {
             user: "deploy".to_string(),
             password: password.to_string(),
             key_path: String::new(),
+            private_key: String::new(),
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,
@@ -13873,6 +13895,72 @@ mod tests {
 
         let profile = ssh_profile("", "secret");
         assert!(storage.save_tunnel_profiles(&[profile]).await.is_err());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn ssh_inline_private_key_is_encrypted_at_rest_for_connections_and_tunnel_profiles() {
+        let path = temp_db_path("ssh-inline-private-key-at-rest");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSTORAGE-SECRET-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----";
+
+        // 1. Shared tunnel profile with inline private key
+        let mut profile = ssh_profile("ssh-inline-profile", "");
+        if let TransportLayerConfig::Ssh(ssh) = &mut profile {
+            ssh.auth_method = "key".to_string();
+            ssh.private_key = pem.to_string();
+            ssh.key_passphrase = "profile-passphrase".to_string();
+        }
+        storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+
+        let raw_profile = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM tunnel_profiles WHERE id = 'ssh-inline-profile'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw_profile.contains("STORAGE-SECRET-KEY-BODY"));
+        assert!(!raw_profile.contains("profile-passphrase"));
+        assert_eq!(storage.load_tunnel_profiles().await.unwrap(), vec![profile.clone()]);
+
+        // Preserving secrets keeps the inline private key when scrubbed metadata is written.
+        let mut scrubbed_profile = profile.clone();
+        scrubbed_profile.scrub_secrets();
+        storage.save_tunnel_profiles_preserving_secrets(&[scrubbed_profile]).await.unwrap();
+        assert_eq!(storage.load_tunnel_profiles().await.unwrap(), vec![profile.clone()]);
+
+        // 2. Per-connection SSH transport layer with inline private key
+        let mut connection = plain_connection("conn-ssh-inline", "db-pass");
+        connection.transport_layers = vec![profile.clone()];
+        storage.save_connections(std::slice::from_ref(&connection)).await.unwrap();
+
+        let raw_connection = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM connections WHERE id = 'conn-ssh-inline'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw_connection.contains("STORAGE-SECRET-KEY-BODY"));
+        let encrypted_key = storage
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT secret_enc FROM connection_secrets WHERE connection_id = 'conn-ssh-inline' AND key = 'transport_layers.ssh-inline-profile.ssh_private_key'",
+                    [],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(encrypted_key.is_some_and(|value| value.starts_with("dbxenc1.")));
+        assert_eq!(storage.load_connections().await.unwrap(), vec![connection]);
 
         let _ = std::fs::remove_file(path);
     }

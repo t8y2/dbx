@@ -62,6 +62,7 @@ export function createTunnelProfile(type: TunnelProfileType): TunnelProfile {
     user: "root",
     password: "",
     key_path: "",
+    private_key: "",
     key_passphrase: "",
     connect_timeout_secs: 5,
     expose_lan: false,

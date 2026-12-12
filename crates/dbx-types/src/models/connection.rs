@@ -380,6 +380,7 @@ fn redact_connection_debug_value(value: &mut serde_json::Value) {
                     || key.contains("token")
                     || key.contains("secret")
                     || key.contains("apikey")
+                    || key == "privatekey"
                     || key == "connectionstring"
                     || key == "initscript"
                 {
@@ -464,6 +465,7 @@ impl TransportLayerConfig {
         match self {
             TransportLayerConfig::Ssh(layer) => {
                 layer.password = String::new();
+                layer.private_key = String::new();
                 layer.key_passphrase = String::new();
             }
             TransportLayerConfig::Proxy(layer) => {
@@ -502,7 +504,7 @@ impl TransportLayerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshTunnelConfig {
     #[serde(default)]
     pub id: String,
@@ -520,6 +522,12 @@ pub struct SshTunnelConfig {
     pub password: String,
     #[serde(default)]
     pub key_path: String,
+    /// Inline SSH private key content (PEM / OpenSSH format). Stored in the
+    /// encrypted secret store rather than plaintext `config_json` so tunnel
+    /// configurations remain portable across machines during sync and backup.
+    /// Takes precedence over `key_path` when non-empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub private_key: String,
     #[serde(default)]
     pub key_passphrase: String,
     #[serde(default = "default_ssh_connect_timeout_secs")]
@@ -573,6 +581,34 @@ pub struct SshTunnelConfig {
     /// kept from the referencing layer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile_id: String,
+}
+
+impl fmt::Debug for SshTunnelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |value: &str| if value.is_empty() { "" } else { "[REDACTED]" };
+        f.debug_struct("SshTunnelConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &redact(&self.password))
+            .field("key_path", &self.key_path)
+            .field("private_key", &redact(&self.private_key))
+            .field("key_passphrase", &redact(&self.key_passphrase))
+            .field("connect_timeout_secs", &self.connect_timeout_secs)
+            .field("expose_lan", &self.expose_lan)
+            .field("local_port", &self.local_port)
+            .field("use_ssh_agent", &self.use_ssh_agent)
+            .field("ssh_agent_sock_path", &self.ssh_agent_sock_path)
+            .field("ssh_agent_key_fingerprint", &self.ssh_agent_key_fingerprint)
+            .field("auth_method", &self.auth_method)
+            .field("allow_exec_channel_proxy", &self.allow_exec_channel_proxy)
+            .field("proxy_command", &self.proxy_command)
+            .field("profile_id", &self.profile_id)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -5866,5 +5902,65 @@ mod tests {
         let url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=db2)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=orcl)))";
         let err = super::rewrite_jdbc_url_host(url, "127.0.0.1", 11521).unwrap_err();
         assert!(err.contains("single ADDRESS entry"), "{err}");
+    }
+
+    #[test]
+    fn ssh_tunnel_private_key_is_redacted_in_debug_and_cleared_by_scrub_secrets() {
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSUPER-SECRET-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----";
+        let mut layer: super::TransportLayerConfig = serde_json::from_value(serde_json::json!({
+            "type": "ssh",
+            "id": "ssh-inline",
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "deploy",
+            "password": "ssh-password-secret",
+            "private_key": pem,
+            "key_passphrase": "passphrase-secret",
+            "auth_method": "key"
+        }))
+        .unwrap();
+
+        let debug_layer = format!("{layer:?}");
+        assert!(!debug_layer.contains("SUPER-SECRET-KEY-BODY"), "{debug_layer}");
+        assert!(!debug_layer.contains("ssh-password-secret"), "{debug_layer}");
+        assert!(!debug_layer.contains("passphrase-secret"), "{debug_layer}");
+        assert!(debug_layer.contains("[REDACTED]"), "{debug_layer}");
+
+        let config: super::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "conn-1",
+            "name": "Prod",
+            "db_type": "postgres",
+            "host": "db.internal",
+            "port": 5432,
+            "username": "app",
+            "password": "db-password",
+            "transport_layers": [layer.clone()]
+        }))
+        .unwrap();
+        let debug_config = format!("{config:?}");
+        assert!(!debug_config.contains("SUPER-SECRET-KEY-BODY"), "{debug_config}");
+        assert!(!debug_config.contains("db-password"), "{debug_config}");
+
+        layer.scrub_secrets();
+        let scrubbed_json = serde_json::to_string(&layer).unwrap();
+        assert!(!scrubbed_json.contains("SUPER-SECRET-KEY-BODY"));
+        assert!(!scrubbed_json.contains("private_key"));
+    }
+
+    #[test]
+    fn ssh_tunnel_config_defaults_missing_private_key_and_omits_empty_field() {
+        let layer: super::TransportLayerConfig = serde_json::from_value(serde_json::json!({
+            "type": "ssh",
+            "id": "legacy-ssh",
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "deploy",
+            "key_path": "~/.ssh/id_ed25519",
+            "auth_method": "key"
+        }))
+        .unwrap();
+        let super::TransportLayerConfig::Ssh(ssh) = &layer else { unreachable!() };
+        assert!(ssh.private_key.is_empty());
+        assert!(!serde_json::to_string(&layer).unwrap().contains("private_key"));
     }
 }

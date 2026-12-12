@@ -94,7 +94,7 @@ fn apply_default_identity_file(ssh: SshTunnelConfig) -> SshTunnelConfig {
 /// Same as [`apply_default_identity_file`] with an injectable existence probe,
 /// so tests do not depend on the developer's real `~/.ssh`.
 fn apply_default_identity_file_with(mut ssh: SshTunnelConfig, exists: impl Fn(&str) -> bool) -> SshTunnelConfig {
-    if !ssh.key_path.trim().is_empty() {
+    if !ssh.key_path.trim().is_empty() || !ssh.private_key.trim().is_empty() {
         return ssh;
     }
     if ssh.auth_method != "key" && ssh.auth_method != "key+password" {
@@ -168,6 +168,10 @@ fn jump_hop_from_entry(leaf: &SshTunnelConfig, entry: SshConfigHostEntry) -> Ssh
     } else {
         leaf.ssh_agent_key_fingerprint.clone()
     };
+    let (key_path, private_key) = match entry.identity_file {
+        Some(identity_file) => (identity_file, String::new()),
+        None => (leaf.key_path.clone(), leaf.private_key.clone()),
+    };
     SshTunnelConfig {
         id: format!("{}::proxyjump::{}", leaf.id, entry.alias),
         name: entry.alias.clone(),
@@ -176,7 +180,8 @@ fn jump_hop_from_entry(leaf: &SshTunnelConfig, entry: SshConfigHostEntry) -> Ssh
         port: entry.port.unwrap_or(DEFAULT_PORT_SENTINEL),
         user: entry.user.unwrap_or_else(|| leaf.user.clone()),
         password: leaf.password.clone(),
-        key_path: entry.identity_file.unwrap_or_else(|| leaf.key_path.clone()),
+        key_path,
+        private_key,
         key_passphrase: leaf.key_passphrase.clone(),
         connect_timeout_secs: leaf.connect_timeout_secs,
         expose_lan: false,
@@ -216,7 +221,7 @@ fn apply_host_entry(ssh: &SshTunnelConfig, entry: SshConfigHostEntry) -> SshTunn
     // host to the listed identities.
     let config_agent_fingerprint =
         if entry.identities_only { single_agent_fingerprint(&entry.identity_files) } else { None };
-    if resolved.key_path.is_empty() {
+    if resolved.key_path.is_empty() && resolved.private_key.trim().is_empty() {
         if let Some(identity_file) = entry.identity_file {
             resolved.key_path = identity_file;
             // If the SSH config supplied the only usable credential, make the
@@ -577,6 +582,7 @@ mod tests {
             user: DEFAULT_USER_SENTINEL.to_string(),
             password: String::new(),
             key_path: String::new(),
+            private_key: String::new(),
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,
@@ -1017,6 +1023,70 @@ mod tests {
         ssh.ssh_agent_key_fingerprint = "SHA256:explicit".to_string();
         host.identity_files = vec![first.to_string_lossy().into_owned()];
         assert_eq!(apply_host_entry(&ssh, host).ssh_agent_key_fingerprint, "SHA256:explicit");
+    }
+
+    #[test]
+    fn inline_private_key_skips_default_identity_and_ssh_config_identity_file() {
+        let mut ssh = config("bastion");
+        ssh.auth_method = "key".to_string();
+        ssh.private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\ninline\n-----END OPENSSH PRIVATE KEY-----".to_string();
+
+        let with_default_probe = apply_default_identity_file_with(ssh.clone(), |_| true);
+        assert!(with_default_probe.key_path.is_empty());
+        assert_eq!(with_default_probe.private_key, ssh.private_key);
+
+        let entry = SshConfigHostEntry {
+            alias: "bastion".to_string(),
+            host_name: Some("10.0.0.10".to_string()),
+            port: Some(2222),
+            user: Some("ops".to_string()),
+            identity_file: Some("~/.ssh/from_config".to_string()),
+            identity_files: vec!["~/.ssh/from_config".to_string()],
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let applied = apply_host_entry(&ssh, entry);
+        assert_eq!(applied.host, "10.0.0.10");
+        assert!(applied.key_path.is_empty());
+        assert_eq!(applied.private_key, ssh.private_key);
+    }
+
+    #[test]
+    fn proxy_jump_hop_inherits_inline_private_key_unless_jump_declares_identity_file() {
+        let mut leaf = config("target");
+        leaf.auth_method = "key".to_string();
+        leaf.private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nleaf\n-----END OPENSSH PRIVATE KEY-----".to_string();
+
+        let jump_without_identity = SshConfigHostEntry {
+            alias: "jump-a".to_string(),
+            host_name: Some("10.0.1.1".to_string()),
+            port: None,
+            user: None,
+            identity_file: None,
+            identity_files: Vec::new(),
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let hop_inherited = jump_hop_from_entry(&leaf, jump_without_identity);
+        assert_eq!(hop_inherited.private_key, leaf.private_key);
+        assert!(hop_inherited.key_path.is_empty());
+
+        let jump_with_identity = SshConfigHostEntry {
+            alias: "jump-b".to_string(),
+            host_name: Some("10.0.1.2".to_string()),
+            port: None,
+            user: None,
+            identity_file: Some("~/.ssh/jump_key".to_string()),
+            identity_files: vec!["~/.ssh/jump_key".to_string()],
+            identities_only: false,
+            proxy_jump: None,
+            proxy_command: None,
+        };
+        let hop_explicit = jump_hop_from_entry(&leaf, jump_with_identity);
+        assert_eq!(hop_explicit.key_path, "~/.ssh/jump_key");
+        assert!(hop_explicit.private_key.is_empty());
     }
 }
 

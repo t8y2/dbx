@@ -340,6 +340,8 @@ export interface SshTunnelConfig {
   user: string;
   password?: string;
   key_path?: string;
+  /** Inline SSH private key content (PEM / OpenSSH format); encrypted at rest and included in config sync/backup. */
+  private_key?: string;
   key_passphrase?: string;
   connect_timeout_secs?: number;
   expose_lan?: boolean;

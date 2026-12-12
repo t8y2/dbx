@@ -5197,6 +5197,8 @@ export default withEnglishFallback({
     apinebulaDescription:
       "APINebula est une plateforme d'agrégation d'IA d'entreprise de Galaxy Recording Bureau : Claude, GPT, Gemini et d'autres modèles à pleine capacité via une seule API, stable et économique, jusqu'à 60 % du tarif public, avec forte concurrence, contrat formel, paiement entreprise et facturation.\n🎁 Inscrivez-vous via ce lien et saisissez le code promo DBX lors de la recharge pour 10 % de remise.",
     x6aiSponsored: "Coupon de -20 %",
+    sqlCommentGenerating: "Génération de SQL à partir des commentaires…",
+    sqlCommentEmpty: "Aucun SQL n'a été généré à partir des commentaires.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Renommer la fenêtre : {name}",

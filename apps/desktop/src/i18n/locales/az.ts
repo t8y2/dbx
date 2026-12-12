@@ -4016,6 +4016,8 @@ export default withEnglishFallback({
     setDatabaseTarget: "Hədəf kimi təyin et",
     searchDatabases: "Verilənlər bazalarında axtarış…",
     noDatabasesFound: "Verilənlər bazası tapılmadı",
+    sqlCommentGenerating: "Şərhlərə əsasən SQL yaradılır…",
+    sqlCommentEmpty: "Şərhlər SQL yaratmadı.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Pəncərənin adını dəyiş: {name}",

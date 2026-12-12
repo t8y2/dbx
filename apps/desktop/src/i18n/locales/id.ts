@@ -4329,6 +4329,8 @@ export default withEnglishFallback({
     setDatabaseTarget: "Jadikan target",
     searchDatabases: "Cari database…",
     noDatabasesFound: "Tidak ada database yang ditemukan",
+    sqlCommentGenerating: "Sedang membuat SQL berdasarkan komentar…",
+    sqlCommentEmpty: "Komentar tidak menghasilkan SQL.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Ubah nama jendela: {name}",

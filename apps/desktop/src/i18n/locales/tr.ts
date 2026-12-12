@@ -3991,6 +3991,8 @@ export default withEnglishFallback({
     setDatabaseTarget: "Hedef olarak ayarla",
     searchDatabases: "Veritabanlarında ara…",
     noDatabasesFound: "Veritabanı bulunamadı",
+    sqlCommentGenerating: "Yorumlara göre SQL oluşturuluyor…",
+    sqlCommentEmpty: "Yorumlar SQL oluşturmadı.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Pencereyi yeniden adlandır: {name}",

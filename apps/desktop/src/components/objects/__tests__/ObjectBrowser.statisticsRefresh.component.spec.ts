@@ -20,6 +20,8 @@ vi.mock("@/lib/backend/api", () => ({
   listSchemas: (...args: unknown[]) => mocks.listSchemas(...args),
   listObjectStatistics: (...args: unknown[]) => mocks.listObjectStatistics(...args),
   executeQuery: (...args: unknown[]) => mocks.executeQuery(...args),
+  getTableComment: vi.fn().mockResolvedValue(null),
+  getTableDisplayDdl: vi.fn().mockResolvedValue(""),
 }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
@@ -776,6 +778,31 @@ describe("MySQL table charset and collation pickers", () => {
     expect(document.querySelector("[data-test-danger-dialog]")).toBeNull();
     expect(mocks.executeQuery).not.toHaveBeenCalledWith(connection.id, "pgdemo", expect.stringContaining("ALTER TABLE"), expect.anything());
   });
+
+  it("keeps focus on a pressed picker trigger so WebKit cannot dismiss the popover (#16262)", async () => {
+    const host = await mountBrowser(ref("pgdemo"), ref("pgdemo"), "all");
+    await vi.waitFor(() => expect(host.textContent).toContain("utf8mb4_0900_ai_ci"));
+
+    // macOS WebKit focuses the nearest focusable ancestor instead of a pressed
+    // button; Reka treats that focusin as an outside focus and closes the picker
+    // the click just opened. The row-level mousedown guard must cancel it.
+    const trigger = tableRow(host, "a_utf8")!.querySelector<HTMLElement>("[data-object-charset-trigger]")!;
+    const triggerPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    trigger.dispatchEvent(triggerPress);
+    expect(triggerPress.defaultPrevented).toBe(true);
+
+    // Ctrl+click stays a context-menu gesture and inert cells keep their default.
+    const contextPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
+    trigger.dispatchEvent(contextPress);
+    expect(contextPress.defaultPrevented).toBe(false);
+    const inertPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    tableRow(host, "a_utf8")!.dispatchEvent(inertPress);
+    expect(inertPress.defaultPrevented).toBe(false);
+
+    // The guard must not swallow the click that opens the picker.
+    trigger.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-object-charset-option="latin1"]')).toBeTruthy());
+  });
 });
 
 describe("MySQL table auto-increment column (#13830)", () => {
@@ -903,9 +930,9 @@ describe("ObjectBrowser common columns and timestamps (#14944)", () => {
     expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({ totalBytes: false });
   });
 
-  it.each(["postgres", "mysql", "dameng"] as const)("merges statistics timestamps into the %s list and cached rows", async (databaseType) => {
+  it.each(["postgres", "mysql", "dameng", "oracle"] as const)("merges statistics timestamps into the %s list and cached rows", async (databaseType) => {
     connection.db_type = databaseType;
-    const target = databaseType === "mysql" ? mysqlScope : { ...scope, ...(databaseType === "dameng" ? { exactIdentity: true, oracleTriggerContract: 1 as const } : {}) };
+    const target = databaseType === "mysql" ? mysqlScope : { ...scope, ...(databaseType === "dameng" || databaseType === "oracle" ? { exactIdentity: true, oracleTriggerContract: 1 as const } : {}) };
     mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE", schema: target.schema, comment: "Order history" }]);
     mocks.listObjectStatistics.mockResolvedValue([{ name: "orders", schema: target.schema, created_at: createdAt, updated_at: updatedAt }]);
     const host = await mountBrowser(ref("public"), ref("pgdemo"), "all");
@@ -950,5 +977,30 @@ describe("ObjectBrowser common columns and timestamps (#14944)", () => {
     await vi.waitFor(() => expect(restored.textContent).toContain("Order history"));
     expect(mocks.listObjectStatistics).toHaveBeenCalledTimes(1);
     expect(mocks.listObjects).not.toHaveBeenCalled();
+  });
+
+  it("falls back to row timestamps in the table overview panel when statistics return blank values", async () => {
+    connection.db_type = "oracle";
+    mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE", schema: "public", created_at: createdAt, updated_at: updatedAt }]);
+    mocks.listObjectStatistics.mockResolvedValue([{ name: "orders", schema: "public", created_at: "   ", updated_at: "" }]);
+    const host = await mountBrowser(ref("public"), ref("pgdemo"), "all");
+    await vi.waitFor(() => expect(host.textContent).toContain("orders"));
+
+    const row = host.querySelector<HTMLElement>('[data-object-row="orders"]') ?? Array.from(host.querySelectorAll<HTMLElement>("div")).find((el) => el.textContent?.trim() === "orders");
+    expect(row).toBeDefined();
+    row!.click();
+    let overviewTab: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      overviewTab = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "grid.tableInfoOverview");
+      expect(overviewTab).toBeDefined();
+    });
+    overviewTab!.click();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("grid.tableInfoCreatedAt");
+      expect(host.textContent).toContain("grid.tableInfoUpdatedAt");
+      expect(host.textContent).toContain(createdAt);
+      expect(host.textContent).toContain(updatedAt);
+    });
   });
 });

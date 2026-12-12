@@ -118,7 +118,7 @@ For Windows portable builds, keep `data/.dbx/secret.key` beside `dbx.db`. When u
 
 ### Migration failed
 
-The source data is retained. Fix the issue shown by the wizard and choose **Retry migration**. Export only the redacted diagnostic; do not upload `dbx.db`, WAL files, or migration backup directories.
+The source data is retained. Fix the issue shown by the wizard and choose **Retry migration**. Export only the redacted diagnostic; do not upload `dbx.db`, WAL files, or migration backup directories. When the export reports `state: failed`, `failedStage` names the step that failed (`preflight`, `backup`, `secret-codec`, `database-legacy-migrations`, `legacy-json-import`, `verify`, `finalize-legacy-json`, or `mark-succeeded`); it carries a stage name only, never data or configuration values.
 
 ## Implementation map
 

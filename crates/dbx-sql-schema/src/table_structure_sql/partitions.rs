@@ -259,18 +259,23 @@ fn build_pg_operation_sql(
 
 fn build_mysql_operation_sql(
     operation: &TablePartitionOperation,
-    default_schema: &str,
-    default_parent_table: &str,
+    table_schema: &str,
+    table_name: &str,
     warnings: &mut Vec<String>,
 ) -> Option<String> {
     let dialect = StructureDialect::Mysql;
-    let parent_schema = pick(&operation.parent_schema, default_schema);
-    let parent_table = pick(&operation.parent_table, default_parent_table);
-    if parent_table.is_empty() {
+    if table_name.trim().is_empty() {
         warnings.push("A partition operation requires a parent table.".to_string());
         return None;
     }
-    let parent = qualify(dialect, &parent_schema, &parent_table);
+    // A subpartition's parent is a partition name, never an independent table.
+    if (!operation.parent_schema.trim().is_empty() && operation.parent_schema != table_schema)
+        || (!operation.parent_table.trim().is_empty() && operation.parent_table != table_name)
+    {
+        warnings.push("GoldenDB partition operations must target the edited table.".to_string());
+        return None;
+    }
+    let parent = qualify(dialect, table_schema, table_name);
 
     match operation.kind {
         TablePartitionOperationKind::Create => {

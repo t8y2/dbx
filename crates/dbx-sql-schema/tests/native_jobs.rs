@@ -223,10 +223,7 @@ fn dameng_search_preserves_name_owner_and_description_matching_across_all_pages(
 
 #[test]
 fn gaussdb_jobs_use_the_pg_job_catalog() {
-    let legacy = NativeJobRef::Legacy {
-        scope: scheduler("Owner", "Job").scope().clone(),
-        job_id: "42".into(),
-    };
+    let legacy = NativeJobRef::Legacy { scope: scheduler("Owner", "Job").scope().clone(), job_id: "42".into() };
     let list = native_job_list_queries(
         NativeJobCatalogDialect::Gaussdb,
         NativeJobKind::Legacy,
@@ -241,15 +238,9 @@ fn gaussdb_jobs_use_the_pg_job_catalog() {
     assert!(list[0].sql.contains("AS \"BROKEN\""));
     assert!(list[0].sql.contains("J.nspname = 'public'"));
     assert!(list[0].sql.contains("UPPER(J.job_id::text)"));
-    assert!(native_job_list_queries(
-        NativeJobCatalogDialect::Gaussdb,
-        NativeJobKind::Scheduler,
-        None,
-        "",
-        0,
-        100,
-    )
-    .is_err());
+    assert!(
+        native_job_list_queries(NativeJobCatalogDialect::Gaussdb, NativeJobKind::Scheduler, None, "", 0, 100,).is_err()
+    );
 
     let definition = native_job_definition_queries(NativeJobCatalogDialect::Gaussdb, &legacy).unwrap();
     assert_eq!(definition[0].source, "pg_catalog.pg_job");

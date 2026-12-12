@@ -4,6 +4,7 @@ import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearFocusedDiagramCacheForTests } from "@/lib/diagram/diagramMetadataCache";
 import { loadDraftTables, loadLiveTablePatches, loadPersistedLayers, loadPersistedPositions, saveDraftTables, saveLiveTablePatches, savePersistedLayers, savePersistedPositions } from "@/lib/diagram/draft-storage";
+import { GAP_Y, diagramCanvasCardHeight, diagramTableCardHeight } from "@/lib/diagram/diagram-constants";
 import type { DiagramTable } from "@/lib/diagram/erDiagram";
 import type { ColumnInfo, ForeignKeyInfo, IndexInfo } from "@/types/database";
 
@@ -18,14 +19,21 @@ const mocks = vi.hoisted(() => ({
   listForeignKeysForDatabase: vi.fn(async () => ({})),
   listIndexes: vi.fn(async () => []),
   getTableComment: vi.fn(async () => null),
+  saveDiagramTextExport: vi.fn(async (_path: string, _svg: string, _format: string) => true),
+  saveDiagramBinaryExport: vi.fn(async (_path: string, _blob: Blob, _format: string) => true),
+  svgToPngBlob: vi.fn(async (_svg: string, _scale: number) => new Blob()),
 }));
 vi.mock("@/lib/backend/api", () => mocks);
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "c", db_type: "postgres" }], getConfig: () => ({ id: "c", db_type: "postgres" }), ensureConnected: mocks.ensureConnected }) }));
-vi.mock("@vue-flow/core", async () => {
+vi.mock("@/lib/export/saveDiagramExport", () => ({ saveDiagramTextExport: mocks.saveDiagramTextExport, saveDiagramBinaryExport: mocks.saveDiagramBinaryExport }));
+vi.mock("@/lib/export/diagramFormats", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/export/diagramFormats")>()), svgToPngBlob: mocks.svgToPngBlob }));
+vi.mock("@vue-flow/core", async (importOriginal) => {
   const { ref } = await import("vue");
+  const { Position } = await importOriginal<typeof import("@vue-flow/core")>();
   return {
+    Position,
     VueFlow: {},
     useVueFlow: () => {
       const nodes = ref([]);
@@ -205,6 +213,64 @@ describe("diagram loading integration", () => {
     expect(state.positions.A).toEqual({ x: 90, y: 100 });
     toggle();
     expect(layerHeight()).toBe(collapsed);
+  });
+
+  it("exports full cards and fitted layers to SVG and PNG without updating live geometry", async () => {
+    const field = { name: "id", data_type: "int", is_nullable: false, is_primary_key: true, column_default: null, extra: null };
+    const columns = [field, ...Array.from({ length: 24 }, (_, i) => ({ ...field, name: `field_${i}`, is_primary_key: false }))];
+    const x = 90;
+    const y = 100;
+    const storedB = { x: 1000, y: 700 };
+    savePersistedLayers([{ id: "layer", name: "saved", color: "red", visible: true, collapsed: false, tableNames: ["A"], layoutMode: "free" }], "c", "db", "public");
+    savePersistedPositions({ A: { x, y }, B: storedB, C: { x: 1000, y: 500 } }, "c", "db", "public");
+    mocks.getColumns.mockResolvedValueOnce(columns);
+    const { state } = await mountDialog();
+    const table = state.tables.find((table: DiagramTable) => table.name === "A") as DiagramTable;
+    const b = state.nodes.find((node: { id: string }) => node.id === "B");
+    b.position = { x, y: y + diagramCanvasCardHeight(table, false) + 10 };
+    const liveB = { ...b.position };
+    const savedLayer = structuredClone(JSON.parse(JSON.stringify(state.layerStore.layers[0])));
+
+    await state.exportDiagram("svg");
+    expect(mocks.saveDiagramTextExport).toHaveBeenCalledTimes(1);
+    const svg = mocks.saveDiagramTextExport.mock.calls[0][1];
+    expect(svg).toContain(">field_23</text>");
+    expect(svg).toContain(`translate(${x} ${y + diagramTableCardHeight(table) + GAP_Y})`);
+    expect(svg).toContain('<g class="diagram-layers">');
+
+    await state.exportDiagram("png");
+    expect(mocks.svgToPngBlob).toHaveBeenCalledExactlyOnceWith(svg, 2);
+    expect(mocks.saveDiagramBinaryExport).toHaveBeenCalledTimes(1);
+    expect(state.positions.B).toEqual(storedB);
+    expect(b.position).toEqual(liveB);
+    expect(state.layerStore.layers[0]).toEqual(savedLayer);
+  });
+
+  it("saves both SVG and PNG when a third card covers an edge endpoint", async () => {
+    const covering = { name: "id", data_type: "int", is_nullable: false, is_primary_key: true, column_default: null, extra: null };
+    for (const _ of ["A", "B", "C"]) {
+      mocks.getColumns.mockImplementationOnce(async (_id?: string, _db?: string, _schema?: string, name?: string) => (name === "C" ? Array.from({ length: 30 }, (_, i) => ({ ...covering, name: `field_${i}` })) : [covering]));
+    }
+    const livePositions = { A: { x: 0, y: 80 }, B: { x: 800, y: 80 }, C: { x: 0, y: 0 } };
+    savePersistedPositions(livePositions, "c", "db", "public");
+    const { state } = await mountDialog();
+    const source = state.tables.find((table: DiagramTable) => table.name === "A");
+
+    await state.exportDiagram("svg");
+    await state.exportDiagram("png");
+
+    expect(mocks.toast).toHaveBeenNthCalledWith(1, "diagram.exportedFormat");
+    expect(mocks.toast).toHaveBeenNthCalledWith(2, "diagram.exportedFormat");
+    expect(mocks.saveDiagramTextExport).toHaveBeenCalledTimes(1);
+    const svg = mocks.saveDiagramTextExport.mock.calls[0][1];
+    expect(svg).toContain(`translate(0 ${livePositions.A.y + diagramTableCardHeight(source) + GAP_Y})`);
+    expect(svg).toContain(">field_29</text>");
+    expect(svg).toContain("<title>A.id -&gt; B.id</title>");
+    expect(svg).toContain("<title>B.id -&gt; C.id</title>");
+    expect(mocks.svgToPngBlob).toHaveBeenCalledExactlyOnceWith(svg, 2);
+    expect(mocks.saveDiagramBinaryExport).toHaveBeenCalledTimes(1);
+    expect(state.positions).toEqual(livePositions);
+    expect(state.nodes.find((node: { id: string }) => node.id === "C").position).toEqual(livePositions.C);
   });
 
   it("appends successful tables and keeps only failed selections for retry", async () => {

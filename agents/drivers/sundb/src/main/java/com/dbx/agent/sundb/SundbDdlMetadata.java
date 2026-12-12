@@ -35,6 +35,14 @@ final class SundbDdlMetadata {
           ON pk.TABLE_SCHEMA = col.TABLE_SCHEMA AND pk.TABLE_NAME = col.TABLE_NAME AND pk.CONSTRAINT_TYPE = 'P'
         WHERE col.TABLE_SCHEMA = ? AND col.TABLE_NAME = ?
         """;
+    private static final String COLUMN_COMMENTS = """
+        SELECT COLUMN_NAME, COMMENTS FROM DICTIONARY_SCHEMA.ALL_COL_COMMENTS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+        """;
+    private static final String TABLE_COMMENT = """
+        SELECT COMMENTS FROM DICTIONARY_SCHEMA.ALL_TAB_COMMENTS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+        """;
     private static final String SEQUENCES = """
         SELECT SEQUENCE_NAME, COMMENTS FROM INFORMATION_SCHEMA.SEQUENCES
         WHERE SEQUENCE_SCHEMA = ? ORDER BY SEQUENCE_NAME
@@ -68,17 +76,44 @@ final class SundbDdlMetadata {
     }
 
     void fillMissingColumnComments(String schema, String table, List<ColumnInfo> columns) {
-        TableMetadata metadata = readTableMetadata(schema, table);
+        Map<String, ColumnInfo> missing = new HashMap<>();
         for (ColumnInfo column : columns) {
-            ColumnMetadata catalogColumn = metadata.columns().get(column.getName());
-            if (DatabaseAgent.nonBlankComment(column.getComment()) == null && catalogColumn != null) {
-                column.setComment(catalogColumn.comment());
+            if (DatabaseAgent.nonBlankComment(column.getComment()) == null) {
+                missing.put(column.getName(), column);
             }
         }
+        if (missing.isEmpty()) return;
+        readComments(COLUMN_COMMENTS, schema, table, rows -> {
+            ColumnInfo column = missing.get(rows.getString("COLUMN_NAME"));
+            if (column != null) column.setComment(rows.getString("COMMENTS"));
+        });
     }
 
     String tableComment(String schema, String table) {
-        return readTableMetadata(schema, table).tableComment();
+        List<String> comments = new ArrayList<>();
+        readComments(TABLE_COMMENT, schema, table, rows -> comments.add(rows.getString("COMMENTS")));
+        return comments.size() == 1 ? DatabaseAgent.nonBlankComment(comments.get(0)) : null;
+    }
+
+    private void readComments(String sql, String schema, String table, CommentRow reader) {
+        try {
+            String owner = resolveSchema(schema);
+            if (owner == null || owner.isBlank()) return;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, owner);
+                statement.setString(2, table);
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) reader.read(rows);
+                }
+            }
+        } catch (SQLException unavailable) {
+            return;
+        }
+    }
+
+    @FunctionalInterface
+    private interface CommentRow {
+        void read(ResultSet rows) throws SQLException;
     }
 
     String enrichTable(
@@ -107,7 +142,8 @@ final class SundbDdlMetadata {
                 index.setIs_primary(true);
             }
         }
-        return metadata.tableComment();
+        fillMissingColumnComments(schema, table, columns);
+        return metadata.tableComment() != null ? metadata.tableComment() : tableComment(schema, table);
     }
 
     private TableMetadata readTableMetadata(String schema, String table) {

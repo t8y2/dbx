@@ -13,6 +13,8 @@ import {
   shouldBrowseObjectsOnDatabaseActivation,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -321,5 +323,18 @@ describe("treeNodeClick", () => {
     for (const invalid of ["open", "", 0, 1, null, {}]) {
       expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
     }
+  });
+
+  it("maps sidebar table double-click preferences to pointer click and double-click policies", () => {
+    expect(sidebarTablePointerClickPolicy("default")).toBe("default");
+    expect(sidebarTablePointerClickPolicy("new-tab")).toBe("locate-only");
+    expect(sidebarTablePointerClickPolicy("structure")).toBe("locate-only");
+
+    expect(sidebarTablePointerDoubleClickPolicy("default", true)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("default", false)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", true)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", false)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", true)).toBe("open-structure");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", false)).toBe("open-data-reuse");
   });
 });

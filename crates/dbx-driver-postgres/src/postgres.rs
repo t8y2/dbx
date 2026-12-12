@@ -1599,7 +1599,7 @@ fn pg_error_to_string(err: impl Into<PgError>) -> String {
 /// Used for infrastructure/setup statements (search_path, BEGIN/ROLLBACK, …)
 /// whose SQL is not the statement the user is editing: a marker from those would
 /// be resolved against the user's SQL and point at the wrong place.
-fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
+pub fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
     let err = err.into();
     err.as_db_error().map(pg_db_error_to_string).unwrap_or_else(|| error_with_sources_to_string(&err))
 }
@@ -2998,33 +2998,58 @@ where
         .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no socket addresses to dial")))
 }
 
-/// Resolve a single-host PostgreSQL config ahead of the driver's own dial and
-/// pin it to the first reachable resolved address (Happy Eyeballs, RFC 8305).
+#[derive(Debug, Clone)]
+struct PinnedPostgresHost {
+    host: String,
+    ips: Vec<IpAddr>,
+    from_cache: bool,
+}
+
+async fn system_lookup_postgres_host_ips(host: String, port: u16) -> std::io::Result<Vec<IpAddr>> {
+    let resolved = tokio::net::lookup_host((host.as_str(), port)).await?;
+    Ok(resolved.map(|addr| addr.ip()).collect())
+}
+
+fn postgres_error_is_connect(err: &tokio_postgres::Error) -> bool {
+    err.as_db_error().is_none() && err.to_string().contains("error connecting to server")
+}
+
+/// Resolve a single-host PostgreSQL config ahead of the driver's own dial via
+/// the shared DNS cache and pin it to a resolved `hostaddr`.
 ///
-/// The winning IP is passed as `hostaddr`, so the driver's dial goes straight
-/// to the reachable address while TLS still validates against the original
-/// hostname. Returns the config unchanged when there is nothing to race:
-/// several hosts, an explicit `hostaddr`, a Unix socket, an IP literal, a
-/// single resolved address, or an inconclusive probe (the driver's own dial
-/// then surfaces the real error).
-async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_postgres::Config {
+/// The chosen IP is passed as `hostaddr`, so `tokio-postgres` dials it directly
+/// without repeating DNS resolution (avoiding repeated macOS `.local` mDNS
+/// timeouts) while TLS still validates SNI and certificates against the
+/// original `Host::Tcp(host)` hostname. Multi-address hosts race via Happy
+/// Eyeballs (RFC 8305) to pick the first reachable address.
+async fn pin_postgres_hostaddr_with_cache<F, Fut>(
+    pg_config: &tokio_postgres::Config,
+    cache: &dbx_driver_support::dns_cache::DnsCache,
+    lookup: F,
+) -> (tokio_postgres::Config, Option<PinnedPostgresHost>)
+where
+    F: Fn(String, u16) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = std::io::Result<Vec<IpAddr>>> + Send + 'static,
+{
     let mut pg_config = pg_config.clone();
     let [Host::Tcp(host)] = pg_config.get_hosts() else {
-        return pg_config;
+        return (pg_config, None);
     };
-    if !pg_config.get_hostaddrs().is_empty() || host.parse::<IpAddr>().is_ok() {
-        return pg_config;
+    if !pg_config.get_hostaddrs().is_empty() || dbx_driver_support::dns_cache::parse_ip_literal(host).is_some() {
+        return (pg_config, None);
     }
+    let host = host.clone();
     let port = pg_config.get_ports().first().copied().unwrap_or(5432);
-    let Ok(resolved) = tokio::net::lookup_host((host.as_str(), port)).await else {
-        return pg_config;
+    let Ok(resolved) = cache.resolve_ips_with(&host, port, lookup.clone()).await else {
+        return (pg_config, None);
     };
-    let mut addrs: Vec<SocketAddr> = resolved.collect();
-    addrs.sort();
-    addrs.dedup();
-    if addrs.len() < 2 {
-        return pg_config;
+
+    if resolved.ips.len() == 1 {
+        pg_config.hostaddr(resolved.ips[0]);
+        return (pg_config, Some(PinnedPostgresHost { host, ips: resolved.ips, from_cache: resolved.from_cache }));
     }
+
+    let addrs: Vec<SocketAddr> = resolved.ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
     // The probe only picks the address; the driver's own dial (with its
     // connect_timeout and TLS setup) still opens the real connection.
     let probe =
@@ -3032,9 +3057,53 @@ async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_post
     if let Ok(Ok(winner)) = probe {
         if let Ok(addr) = winner.peer_addr() {
             pg_config.hostaddr(addr.ip());
+            return (pg_config, Some(PinnedPostgresHost { host, ips: resolved.ips, from_cache: resolved.from_cache }));
         }
     }
-    pg_config
+
+    cache.invalidate_if_matches(&host, &resolved.ips);
+    if resolved.from_cache {
+        if let Ok(fresh) = cache.resolve_ips_with(&host, port, lookup).await {
+            if fresh.ips != resolved.ips {
+                if fresh.ips.len() == 1 {
+                    pg_config.hostaddr(fresh.ips[0]);
+                    return (pg_config, Some(PinnedPostgresHost { host, ips: fresh.ips, from_cache: false }));
+                }
+                let fresh_addrs: Vec<SocketAddr> = fresh.ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+                let retry_probe = tokio::time::timeout(
+                    super::tcp_probe_timeout(),
+                    happy_eyeballs_dial(&fresh_addrs, HAPPY_EYEBALLS_STAGGER),
+                )
+                .await;
+                if let Ok(Ok(winner)) = retry_probe {
+                    if let Ok(addr) = winner.peer_addr() {
+                        pg_config.hostaddr(addr.ip());
+                        return (pg_config, Some(PinnedPostgresHost { host, ips: fresh.ips, from_cache: false }));
+                    }
+                }
+                cache.invalidate_if_matches(&host, &fresh.ips);
+            } else {
+                cache.invalidate_if_matches(&host, &fresh.ips);
+            }
+        }
+    }
+    (pg_config, None)
+}
+
+async fn pin_postgres_hostaddr_cached(
+    pg_config: &tokio_postgres::Config,
+) -> (tokio_postgres::Config, Option<PinnedPostgresHost>) {
+    pin_postgres_hostaddr_with_cache(
+        pg_config,
+        dbx_driver_support::dns_cache::global_dns_cache(),
+        system_lookup_postgres_host_ips,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn pin_postgres_hostaddr(pg_config: &tokio_postgres::Config) -> tokio_postgres::Config {
+    pin_postgres_hostaddr_cached(pg_config).await.0
 }
 
 struct NoticeCapturingConnect<T>
@@ -3063,11 +3132,42 @@ where
         let tls = self.tls.clone();
         let pg_config = pg_config.clone();
         Box::pin(async move {
-            // Prefer the first reachable resolved address so an unreachable
-            // IPv6 address cannot burn the whole connect timeout before IPv4
-            // is tried (issue #10955).
-            let pg_config = pin_postgres_hostaddr(&pg_config).await;
-            let (client, mut connection) = pg_config.connect(tls).await?;
+            // Pin a resolved address from the shared DNS cache (and race
+            // multi-address hosts via Happy Eyeballs, issue #10955) so neither
+            // unreachable IPv6 nor macOS `.local` mDNS timeouts stall connect.
+            let (pinned_config, pinned_host) = pin_postgres_hostaddr_cached(&pg_config).await;
+            let (client, mut connection) = match pinned_config.connect(tls.clone()).await {
+                Ok(pair) => pair,
+                Err(first_err) => {
+                    if let Some(stale) = pinned_host.filter(|_| postgres_error_is_connect(&first_err)) {
+                        let cache = dbx_driver_support::dns_cache::global_dns_cache();
+                        cache.invalidate_if_matches(&stale.host, &stale.ips);
+                        if stale.from_cache {
+                            let (retry_config, retry_host) = pin_postgres_hostaddr_cached(&pg_config).await;
+                            match retry_host {
+                                Some(fresh) if fresh.ips != stale.ips => match retry_config.connect(tls).await {
+                                    Ok(pair) => pair,
+                                    Err(retry_err) => {
+                                        if postgres_error_is_connect(&retry_err) {
+                                            cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+                                        }
+                                        return Err(retry_err);
+                                    }
+                                },
+                                Some(fresh) => {
+                                    cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+                                    return Err(first_err);
+                                }
+                                None => return Err(first_err),
+                            }
+                        } else {
+                            return Err(first_err);
+                        }
+                    } else {
+                        return Err(first_err);
+                    }
+                }
+            };
             let ignores_binary_results =
                 connection.parameter("server_version").is_some_and(postgres_server_ignores_binary_result_format);
             // No query can complete before the connection is being driven, so
@@ -4109,7 +4209,7 @@ fn database_storage_sql() -> &'static str {
             END AS size_bytes \
      FROM pg_database d \
      WHERE d.datallowconn = true \
-       AND d.datname = ANY($1::text[]) \
+       AND d.datname = ANY($1::pg_catalog.text[]) \
      ORDER BY d.datname"
 }
 
@@ -4275,7 +4375,7 @@ async fn list_tables_filtered_by_kind(
             // The pagination literals make this SQL vary by page. Use an unnamed
             // typed query so each load stays one round trip without growing the
             // statement cache.
-            let roots = client.query_typed(&roots_sql, &root_params).await.map_err(|e| e.to_string())?;
+            let roots = client.query_typed(&roots_sql, &root_params).await.map_err(pg_error_to_string_plain)?;
             let partitioned_roots: Vec<i64> =
                 roots.iter().filter_map(|row| row.try_get::<_, Option<i64>>(5).ok().flatten()).collect();
             let mut tables: Vec<TableInfo> = roots.iter().map(postgres_table_info_from_row).collect();
@@ -4284,7 +4384,7 @@ async fn list_tables_filtered_by_kind(
                 let descendant_params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
                     [(&schema, Type::VARCHAR), (&partitioned_roots, Type::INT8_ARRAY)];
                 let descendants =
-                    client.query_typed(&descendants_sql, &descendant_params).await.map_err(|e| e.to_string())?;
+                    client.query_typed(&descendants_sql, &descendant_params).await.map_err(pg_error_to_string_plain)?;
                 tables.extend(descendants.iter().map(postgres_table_info_from_row));
             }
             return Ok(tables);
@@ -4297,7 +4397,7 @@ async fn list_tables_filtered_by_kind(
     };
     // The pagination literals make this SQL vary by page. Use an unnamed typed
     // query so each load stays one round trip without growing the statement cache.
-    let rows = client.query_typed(&sql, params).await.map_err(|e| e.to_string())?;
+    let rows = client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?;
 
     Ok(rows.iter().map(postgres_table_info_from_row).collect())
 }
@@ -4553,11 +4653,11 @@ fn postgres_completion_tables_sql() -> &'static str {
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     WHERE ($1::text IS NOT NULL AND n.nspname = $1 \
-            OR $1::text IS NULL AND (pg_catalog.pg_table_is_visible(c.oid) \
+     WHERE ($1::pg_catalog.text IS NOT NULL AND n.nspname = $1 \
+            OR $1::pg_catalog.text IS NULL AND (pg_catalog.pg_table_is_visible(c.oid) \
                 OR $5::bool AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' \
                    AND pg_catalog.has_schema_privilege(n.oid, 'USAGE'))) \
-       AND c.relkind::text = ANY($3::text[]) \
+       AND c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
        AND ($2 = '%%' OR c.relname ILIKE $2 ESCAPE '~') \
      ORDER BY c.relname LIMIT $4"
 }
@@ -4569,7 +4669,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
             pg_get_function_identity_arguments(p.oid) AS signature \
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-     WHERE n.nspname = $1 AND p.prokind::text = ANY($3::text[]) \
+     WHERE n.nspname = $1 AND p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
        AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
      ORDER BY p.proname LIMIT $4";
     }
@@ -4612,8 +4712,8 @@ fn postgres_completion_sequences_sql() -> &'static str {
     "SELECT c.relname, n.nspname, obj_description(c.oid) AS sequence_comment \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-     WHERE ($1::text IS NOT NULL AND n.nspname = $1 \
-            OR $1::text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
+     WHERE ($1::pg_catalog.text IS NOT NULL AND n.nspname = $1 \
+            OR $1::pg_catalog.text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
        AND c.relkind = 'S' \
        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
        AND CASE WHEN c.relkind = 'S' \
@@ -5034,11 +5134,11 @@ fn split_top_level_commas(input: &str) -> Vec<String> {
 /// Cheap per-relation size/count estimates for a set of relation oids.
 /// Best-effort: an empty map on failure just means the UI omits the columns.
 fn postgres_partition_relation_stats_sql() -> &'static str {
-    "SELECT c.oid::bigint, \
-            CASE WHEN c.relkind = 'f' THEN NULL ELSE c.reltuples::bigint END, \
+    "SELECT c.oid::pg_catalog.int8, \
+            CASE WHEN c.relkind = 'f' THEN NULL ELSE c.reltuples::pg_catalog.int8 END, \
             CASE WHEN c.relkind = 'f' THEN NULL ELSE pg_catalog.pg_total_relation_size(c.oid) END \
      FROM pg_catalog.pg_class c \
-     WHERE c.oid::bigint = ANY($1)"
+     WHERE c.oid::pg_catalog.int8 = ANY($1)"
 }
 
 pub async fn get_partition_relation_stats(
@@ -5053,7 +5153,7 @@ pub async fn get_partition_relation_stats(
     let owned: Vec<i64> = oids.to_vec();
     let rows = postgres_query_cached(client, postgres_partition_relation_stats_sql(), &[&owned])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
@@ -5258,9 +5358,7 @@ fn gauss_partition_nodes(
         return Vec::new();
     };
     let mut sorted: Vec<&GaussPartitionRow> = children.iter().collect();
-    sorted.sort_by(|left, right| {
-        left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name))
-    });
+    sorted.sort_by(|left, right| left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name)));
     let modulus = i32::try_from(sorted.len()).unwrap_or(i32::MAX);
     let arity = key_arity.max(1);
     // Range partitions store only their upper bound; each partition's lower
@@ -5286,16 +5384,21 @@ fn gauss_partition_nodes(
         };
         let (bound, bound_definition) = match parent_kind {
             PgPartitionKind::Range => {
-                let upper: Vec<String> = if row.boundaries.is_empty() {
-                    vec!["MAXVALUE".to_string(); arity]
-                } else {
-                    row.boundaries
-                        .iter()
-                        .map(|value| {
-                            if value.eq_ignore_ascii_case("NULL") { "MAXVALUE".to_string() } else { value.clone() }
-                        })
-                        .collect()
-                };
+                let upper: Vec<String> =
+                    if row.boundaries.is_empty() {
+                        vec!["MAXVALUE".to_string(); arity]
+                    } else {
+                        row.boundaries
+                            .iter()
+                            .map(|value| {
+                                if value.eq_ignore_ascii_case("NULL") {
+                                    "MAXVALUE".to_string()
+                                } else {
+                                    value.clone()
+                                }
+                            })
+                            .collect()
+                    };
                 let from = previous_range_end.clone();
                 previous_range_end = upper.clone();
                 let from_display = from.iter().map(|value| gauss_partition_literal(value)).collect::<Vec<_>>();
@@ -5306,13 +5409,15 @@ fn gauss_partition_nodes(
                 )
             }
             PgPartitionKind::List => {
-                if row.boundaries.is_empty()
-                    || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL"))
-                {
+                if row.boundaries.is_empty() || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL")) {
                     (Some(PgPartitionBound::Default), "DEFAULT".to_string())
                 } else {
-                    let values: Vec<String> = row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
-                    (Some(PgPartitionBound::List { values: values.clone() }), format!("FOR VALUES IN ({})", values.join(", ")))
+                    let values: Vec<String> =
+                        row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
+                    (
+                        Some(PgPartitionBound::List { values: values.clone() }),
+                        format!("FOR VALUES IN ({})", values.join(", ")),
+                    )
                 }
             }
             PgPartitionKind::Hash => {
@@ -5382,8 +5487,7 @@ pub async fn get_table_partitioning_gaussdb(
         return Ok(PgTablePartitioning::default());
     };
     let partkey = root.try_get::<_, String>(2).map(|value| parse_gauss_partkey(&value)).unwrap_or_default();
-    let key_expression =
-        root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
+    let key_expression = root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
 
     let column_rows = postgres_query_cached(
         client,
@@ -5426,11 +5530,7 @@ pub async fn get_table_partitioning_gaussdb(
                 .flatten()
                 .map(|value| parse_gauss_partkey(&value))
                 .unwrap_or_default(),
-            key_expression: row
-                .try_get::<_, Option<String>>(6)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
+            key_expression: row.try_get::<_, Option<String>>(6).ok().flatten().filter(|value| !value.trim().is_empty()),
             row_estimate: row
                 .try_get::<_, Option<f32>>(7)
                 .ok()
@@ -5451,10 +5551,8 @@ pub async fn get_table_partitioning_gaussdb(
         schema,
         &mut HashSet::new(),
     );
-    let default_partition = partitions
-        .iter()
-        .find(|node| node.bound == Some(PgPartitionBound::Default))
-        .map(|node| node.name.clone());
+    let default_partition =
+        partitions.iter().find(|node| node.bound == Some(PgPartitionBound::Default)).map(|node| node.name.clone());
     let key_columns = partkey.iter().filter_map(|attnum| columns.get(attnum).cloned()).collect();
     Ok(PgTablePartitioning {
         is_partitioned: true,
@@ -5464,12 +5562,7 @@ pub async fn get_table_partitioning_gaussdb(
         parent_table: None,
         own_bound: None,
         strategy: Some(kind),
-        key_definition: Some(gauss_partition_key_definition(
-            kind,
-            &partkey,
-            key_expression.as_deref(),
-            &columns,
-        )),
+        key_definition: Some(gauss_partition_key_definition(kind, &partkey, key_expression.as_deref(), &columns)),
         key_columns,
         key_expression,
         default_partition,
@@ -5604,9 +5697,9 @@ pub struct PostgresPartitionTreeNode {
 
 fn postgres_partition_tree_sql() -> &'static str {
     "WITH RECURSIVE tree AS ( \
-       SELECT c.oid::bigint AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
-              ap.oid::bigint AS parent_oid, an.nspname::text COLLATE \"C\" AS parent_schema, ap.relname::text COLLATE \"C\" AS parent_relname, \
-              c.relkind::text AS relkind, ARRAY[c.oid]::bigint[] AS path \
+       SELECT c.oid::pg_catalog.int8 AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
+              ap.oid::pg_catalog.int8 AS parent_oid, an.nspname::text COLLATE \"C\" AS parent_schema, ap.relname::text COLLATE \"C\" AS parent_relname, \
+              c.relkind::text AS relkind, ARRAY[c.oid::pg_catalog.int8] AS path \
        FROM pg_catalog.pg_class c \
        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
        LEFT JOIN pg_catalog.pg_inherits ai ON ai.inhrelid = c.oid AND c.relispartition \
@@ -5614,8 +5707,8 @@ fn postgres_partition_tree_sql() -> &'static str {
        LEFT JOIN pg_catalog.pg_namespace an ON an.oid = ap.relnamespace \
        WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','f') \
        UNION ALL \
-       SELECT c.oid::bigint, n.nspname::text, c.relname::text, tree.oid, tree.schema, tree.relname, c.relkind::text, \
-              tree.path || c.oid::bigint \
+       SELECT c.oid::pg_catalog.int8, n.nspname::text, c.relname::text, tree.oid, tree.schema, tree.relname, c.relkind::text, \
+              tree.path || c.oid::pg_catalog.int8 \
        FROM pg_catalog.pg_inherits i \
        JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid AND c.relispartition \
        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -5643,8 +5736,8 @@ fn postgres_partition_tree_sql() -> &'static str {
 /// INHERITS children are plain tables there, so just the requested relation
 /// is returned.
 fn postgres_partition_tree_compat_sql() -> &'static str {
-    "SELECT c.oid::bigint AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
-            NULL::bigint AS parent_oid, NULL::text AS parent_schema, NULL::text AS parent_relname, \
+    "SELECT c.oid::pg_catalog.int8 AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
+            NULL::pg_catalog.int8 AS parent_oid, NULL::text AS parent_schema, NULL::text AS parent_relname, \
             c.relkind::text AS relkind, \
             NULL::text AS partition_bound, NULL::text AS partition_key, \
             fs.srvname AS foreign_server, \
@@ -5662,8 +5755,8 @@ fn postgres_partition_tree_compat_sql() -> &'static str {
 /// fields; Redshift has no declarative partitions, so the requested relation
 /// is the whole tree (issue #13293).
 fn postgres_partition_tree_legacy_sql() -> &'static str {
-    "SELECT c.oid::bigint AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
-            NULL::bigint AS parent_oid, NULL::text AS parent_schema, NULL::text AS parent_relname, \
+    "SELECT c.oid::pg_catalog.int8 AS oid, n.nspname::text AS schema, c.relname::text AS relname, \
+            NULL::pg_catalog.int8 AS parent_oid, NULL::text AS parent_schema, NULL::text AS parent_relname, \
             c.relkind::text AS relkind, \
             NULL::text AS partition_bound, NULL::text AS partition_key, \
             NULL::text AS foreign_server, \
@@ -5795,7 +5888,7 @@ fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
 // positionally by `column_info_from_row_offset`. A change to one almost
 // certainly needs the same change in the other.
 fn postgres_columns_for_relations_sql() -> &'static str {
-    "SELECT c.oid::bigint AS relid, a.attname AS column_name, \
+    "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              CASE WHEN a.attgenerated <> '' THEN NULL ELSE pg_get_expr(ad.adbin, ad.adrelid) END AS column_default, \
@@ -5858,7 +5951,7 @@ fn postgres_columns_for_relations_sql() -> &'static str {
                LIMIT 1 \
              ) dep ON TRUE \
              LEFT JOIN pg_sequence pseq ON pseq.seqrelid = dep.objid \
-             WHERE c.oid = ANY($1::bigint[]) \
+             WHERE c.oid = ANY($1::pg_catalog.int8[]) \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY c.oid, a.attnum"
 }
@@ -5866,7 +5959,7 @@ fn postgres_columns_for_relations_sql() -> &'static str {
 // Compat-tier sibling of `POSTGRES_COLUMNS_COMPAT_SQL` (~line 4938) — see the
 // note on `postgres_columns_for_relations_sql` above.
 fn postgres_columns_for_relations_compat_sql() -> &'static str {
-    "SELECT c.oid::bigint AS relid, a.attname AS column_name, \
+    "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              pg_get_expr(ad.adbin, ad.adrelid) AS column_default, \
@@ -5915,7 +6008,7 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
                ORDER BY sequence_dep.objid \
                LIMIT 1 \
              ) AND serial_seq.relkind = 'S' \
-             WHERE c.oid = ANY($1::bigint[]) \
+             WHERE c.oid = ANY($1::pg_catalog.int8[]) \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY c.oid, a.attnum"
 }
@@ -5943,7 +6036,7 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
 macro_rules! postgres_columns_for_relations_information_schema_sql {
     ($comment:literal) => {
         concat!(
-            "SELECT c.oid::bigint AS relid, ic.column_name AS column_name, \
+            "SELECT c.oid::pg_catalog.int8 AS relid, ic.column_name AS column_name, \
              ic.data_type AS full_type, \
              ic.is_nullable = 'YES' AS is_nullable, \
              ic.column_default AS column_default, \
@@ -5971,7 +6064,7 @@ macro_rules! postgres_columns_for_relations_information_schema_sql {
              JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name \
              WHERE ic.table_catalog = current_database() \
-             AND c.oid = ANY($1::bigint[]) \
+             AND c.oid = ANY($1::pg_catalog.int8[]) \
              ORDER BY c.oid, ic.ordinal_position"
         )
     };
@@ -6115,7 +6208,7 @@ fn postgres_indexes_for_relations_query_tiers() -> [&'static str; 2] {
 // `conindid`, so matching on `conindid` alone marked that standalone index as
 // constraint-backed and dropped it from generated DDL (#10484).
 fn postgres_indexes_for_relations_sql() -> &'static str {
-    "SELECT t.oid::bigint AS relid, i.relname AS index_name, \
+    "SELECT t.oid::pg_catalog.int8 AS relid, i.relname AS index_name, \
              array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)::text) ORDER BY k.n) AS columns, \
              array_agg(CASE WHEN oc.opcdefault THEN NULL ELSE quote_ident(opcns.nspname) || '.' || quote_ident(oc.opcname) END ORDER BY k.n) AS column_opclasses, \
              (ix.indisunique AND ix.indisvalid) AS is_unique, \
@@ -6136,7 +6229,7 @@ fn postgres_indexes_for_relations_sql() -> &'static str {
              LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 \
              LEFT JOIN pg_opclass oc ON oc.oid = k.class_oid \
              LEFT JOIN pg_namespace opcns ON opcns.oid = oc.opcnamespace \
-             WHERE t.oid = ANY($1::bigint[]) \
+             WHERE t.oid = ANY($1::pg_catalog.int8[]) \
              AND k.attnum >= 0 \
              GROUP BY t.oid, i.relname, i.oid, ix.indisunique, ix.indisvalid, ix.indisprimary, ix.indpred, ix.indrelid, am.amname, ix.indnkeyatts, ix.indkey \
              ORDER BY t.oid, i.relname"
@@ -6148,7 +6241,7 @@ fn postgres_indexes_for_relations_sql() -> &'static str {
 // B-compatibility mode exposes `pg_opclass.opcname` as `longtext`, which has no
 // array type (`could not find array type for data type longtext`, #15845).
 fn postgres_indexes_for_relations_compat_sql() -> &'static str {
-    "SELECT t.oid::bigint AS relid, i.relname AS index_name, \
+    "SELECT t.oid::pg_catalog.int8 AS relid, i.relname AS index_name, \
              ARRAY( \
                SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)::text) \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
@@ -6196,7 +6289,7 @@ fn postgres_indexes_for_relations_compat_sql() -> &'static str {
              JOIN pg_class t ON t.oid = ix.indrelid \
              JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_am am ON am.oid = i.relam \
-             WHERE t.oid = ANY($1::bigint[]) \
+             WHERE t.oid = ANY($1::pg_catalog.int8[]) \
              ORDER BY t.oid, i.relname"
 }
 
@@ -6253,7 +6346,7 @@ pub fn postgres_foreign_keys_for_relations_sql() -> &'static str {
      ref_a.attname AS ref_column, \
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
-     FROM unnest($1::text[], $2::text[]) AS rel(rel_schema, rel_table) \
+     FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[]) AS rel(rel_schema, rel_table) \
      JOIN pg_catalog.pg_constraint con ON true \
      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -6287,8 +6380,8 @@ pub fn postgres_foreign_keys_for_relations_compat_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM ( \
-       SELECT ($1::text[])[rel.i] AS rel_schema, ($2::text[])[rel.i] AS rel_table \
-       FROM generate_subscripts($1::text[], 1) AS rel(i) \
+       SELECT ($1::pg_catalog.text[])[rel.i] AS rel_schema, ($2::pg_catalog.text[])[rel.i] AS rel_table \
+       FROM generate_subscripts($1::pg_catalog.text[], 1) AS rel(i) \
      ) AS rel \
      JOIN pg_catalog.pg_constraint con ON true \
      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
@@ -6302,6 +6395,11 @@ pub fn postgres_foreign_keys_for_relations_compat_sql() -> &'static str {
      ORDER BY rel.rel_schema, rel.rel_table, con.conname, fk.ord"
 }
 
+fn postgres_table_comments_for_relations_sql() -> &'static str {
+    "SELECT c.oid::pg_catalog.int8 AS relid, obj_description(c.oid) AS table_comment \
+     FROM pg_catalog.pg_class c WHERE c.oid = ANY($1::pg_catalog.int8[])"
+}
+
 /// Batched sibling of `get_table_comment`.
 pub async fn get_table_comments_for_relations(
     pool: &Pool,
@@ -6309,14 +6407,9 @@ pub async fn get_table_comments_for_relations(
 ) -> Result<HashMap<i64, Option<String>>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let rows = postgres_query_cached(
-        client,
-        "SELECT c.oid::bigint AS relid, obj_description(c.oid) AS table_comment \
-         FROM pg_catalog.pg_class c WHERE c.oid = ANY($1::bigint[])",
-        &[&oids],
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows = postgres_query_cached(client, postgres_table_comments_for_relations_sql(), &[&oids])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Option<String>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -6339,7 +6432,7 @@ pub async fn list_trigger_definitions_for_relations(
     } else {
         postgres_trigger_definitions_for_relations_sql_without_tgparentid()
     };
-    let rows = postgres_query_cached(client, sql, &[&oids]).await.map_err(|e| e.to_string())?;
+    let rows = postgres_query_cached(client, sql, &[&oids]).await.map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Vec<String>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -6352,17 +6445,24 @@ pub async fn list_trigger_definitions_for_relations(
 }
 
 fn postgres_trigger_definitions_for_relations_sql() -> &'static str {
-    "SELECT t.tgrelid::bigint AS relid, pg_catalog.pg_get_triggerdef(t.oid, true) AS trigger_definition \
+    "SELECT t.tgrelid::pg_catalog.int8 AS relid, pg_catalog.pg_get_triggerdef(t.oid, true) AS trigger_definition \
      FROM pg_catalog.pg_trigger t \
-     WHERE t.tgrelid = ANY($1::bigint[]) AND NOT t.tgisinternal AND t.tgparentid = 0 \
+     WHERE t.tgrelid = ANY($1::pg_catalog.int8[]) AND NOT t.tgisinternal AND t.tgparentid = 0 \
      ORDER BY t.tgrelid, t.tgname, t.oid"
 }
 
 fn postgres_trigger_definitions_for_relations_sql_without_tgparentid() -> &'static str {
-    "SELECT t.tgrelid::bigint AS relid, pg_catalog.pg_get_triggerdef(t.oid, true) AS trigger_definition \
+    "SELECT t.tgrelid::pg_catalog.int8 AS relid, pg_catalog.pg_get_triggerdef(t.oid, true) AS trigger_definition \
      FROM pg_catalog.pg_trigger t \
-     WHERE t.tgrelid = ANY($1::bigint[]) AND NOT t.tgisinternal \
+     WHERE t.tgrelid = ANY($1::pg_catalog.int8[]) AND NOT t.tgisinternal \
      ORDER BY t.tgrelid, t.tgname, t.oid"
+}
+
+fn postgres_check_constraints_for_relations_sql() -> &'static str {
+    "SELECT con.conrelid::pg_catalog.int8 AS relid, con.conname, pg_catalog.pg_get_constraintdef(con.oid, true) AS definition \
+     FROM pg_catalog.pg_constraint con \
+     WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype = 'c' \
+     ORDER BY con.conrelid, con.conname"
 }
 
 /// Batched sibling of `list_check_constraints`.
@@ -6372,16 +6472,9 @@ pub async fn list_check_constraints_for_relations(
 ) -> Result<HashMap<i64, Vec<(String, String)>>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let rows = postgres_query_cached(
-        client,
-        "SELECT con.conrelid::bigint AS relid, con.conname, pg_catalog.pg_get_constraintdef(con.oid, true) AS definition \
-         FROM pg_catalog.pg_constraint con \
-         WHERE con.conrelid = ANY($1::bigint[]) AND con.contype = 'c' \
-         ORDER BY con.conrelid, con.conname",
-        &[&oids],
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows = postgres_query_cached(client, postgres_check_constraints_for_relations_sql(), &[&oids])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     let mut result: HashMap<i64, Vec<(String, String)>> = HashMap::new();
     for row in &rows {
         let Ok(relid) = row.try_get::<_, i64>(0) else { continue };
@@ -6440,23 +6533,23 @@ fn postgres_table_partition_local_objects_for_relations_query_tiers() -> [&'stat
 }
 
 pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static str {
-    "SELECT con.conrelid::bigint AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
+    "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
             CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
-     WHERE con.conrelid = ANY($1::bigint[]) AND con.contype IN ('p','u','f') \
+     WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
        AND COALESCE(NULLIF(pg_catalog.row_to_json(con)->>'conparentid', '')::oid, 0) = 0 \
      UNION ALL \
-     SELECT con.conrelid::bigint, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
+     SELECT con.conrelid::pg_catalog.int8, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_constraint con \
-     WHERE con.conrelid = ANY($1::bigint[]) AND con.contype = 'c' AND con.conislocal \
+     WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype = 'c' AND con.conislocal \
      UNION ALL \
-     SELECT ix.indrelid::bigint, 'index'::text AS object_kind, idx.relname AS object_name, NULL::text AS object_type, NULL::text \
+     SELECT ix.indrelid::pg_catalog.int8, 'index'::text AS object_kind, idx.relname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_index ix \
      JOIN pg_catalog.pg_class idx ON idx.oid = ix.indexrelid \
-     WHERE ix.indrelid = ANY($1::bigint[]) \
+     WHERE ix.indrelid = ANY($1::pg_catalog.int8[]) \
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = idx.oid) \
      UNION ALL \
-     SELECT a.attrelid::bigint, 'column_default'::text AS object_kind, a.attname AS object_name, \
+     SELECT a.attrelid::pg_catalog.int8, 'column_default'::text AS object_kind, a.attname AS object_name, \
             CASE WHEN ad.oid IS NOT NULL THEN 'overridden' ELSE 'dropped' END AS object_type, NULL::text \
      FROM pg_catalog.pg_attribute a \
      JOIN pg_catalog.pg_inherits i ON i.inhrelid = a.attrelid \
@@ -6464,7 +6557,7 @@ pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static st
        ON pa.attrelid = i.inhparent AND pa.attname = a.attname AND pa.attnum > 0 AND NOT pa.attisdropped \
      LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
      LEFT JOIN pg_catalog.pg_attrdef pad ON pad.adrelid = pa.attrelid AND pad.adnum = pa.attnum \
-     WHERE a.attrelid = ANY($1::bigint[]) AND a.attnum > 0 AND NOT a.attisdropped \
+     WHERE a.attrelid = ANY($1::pg_catalog.int8[]) AND a.attnum > 0 AND NOT a.attisdropped \
        AND ( \
          (ad.oid IS NOT NULL AND (pad.oid IS NULL \
               OR pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) \
@@ -6480,22 +6573,22 @@ pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static st
 // compatibility tier can omit only that filter and keep the same batched
 // result shape.
 pub fn postgres_table_partition_local_objects_for_relations_compat_sql() -> &'static str {
-    "SELECT con.conrelid::bigint AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
+    "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
             CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
-     WHERE con.conrelid = ANY($1::bigint[]) AND con.contype IN ('p','u','f') \
+     WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
      UNION ALL \
-     SELECT con.conrelid::bigint, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
+     SELECT con.conrelid::pg_catalog.int8, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_constraint con \
-     WHERE con.conrelid = ANY($1::bigint[]) AND con.contype = 'c' AND con.conislocal \
+     WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype = 'c' AND con.conislocal \
      UNION ALL \
-     SELECT ix.indrelid::bigint, 'index'::text AS object_kind, idx.relname AS object_name, NULL::text AS object_type, NULL::text \
+     SELECT ix.indrelid::pg_catalog.int8, 'index'::text AS object_kind, idx.relname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_index ix \
      JOIN pg_catalog.pg_class idx ON idx.oid = ix.indexrelid \
-     WHERE ix.indrelid = ANY($1::bigint[]) \
+     WHERE ix.indrelid = ANY($1::pg_catalog.int8[]) \
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = idx.oid) \
      UNION ALL \
-     SELECT a.attrelid::bigint, 'column_default'::text AS object_kind, a.attname AS object_name, \
+     SELECT a.attrelid::pg_catalog.int8, 'column_default'::text AS object_kind, a.attname AS object_name, \
             CASE WHEN ad.oid IS NOT NULL THEN 'overridden' ELSE 'dropped' END AS object_type, NULL::text \
      FROM pg_catalog.pg_attribute a \
      JOIN pg_catalog.pg_inherits i ON i.inhrelid = a.attrelid \
@@ -6503,7 +6596,7 @@ pub fn postgres_table_partition_local_objects_for_relations_compat_sql() -> &'st
        ON pa.attrelid = i.inhparent AND pa.attname = a.attname AND pa.attnum > 0 AND NOT pa.attisdropped \
      LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
      LEFT JOIN pg_catalog.pg_attrdef pad ON pad.adrelid = pa.attrelid AND pad.adnum = pa.attnum \
-     WHERE a.attrelid = ANY($1::bigint[]) AND a.attnum > 0 AND NOT a.attisdropped \
+     WHERE a.attrelid = ANY($1::pg_catalog.int8[]) AND a.attnum > 0 AND NOT a.attisdropped \
        AND ( \
          (ad.oid IS NOT NULL AND (pad.oid IS NULL \
               OR pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) \
@@ -7029,6 +7122,9 @@ fn postgres_table_objects_sql(limit: Option<i64>, offset: i64) -> String {
 /// page contains no partitioned root.
 fn postgres_table_roots_page_sql(limit: i64, offset: i64, table_objects_only: bool) -> String {
     let relation_kinds = if table_objects_only { "'r','f','p'" } else { "'r','v','m','f','p'" };
+    // Qualify `pg_catalog.int8` instead of bare `bigint`: KingbaseES in SQL Server
+    // compatibility mode resolves unqualified `bigint` to `sys.bigint`, which
+    // rejects casting from `pg_catalog.oid` (#16617).
     format!(
         "SELECT c.relname AS table_name, \
          CASE c.relkind WHEN 'r' THEN 'BASE TABLE' WHEN 'v' THEN 'VIEW' \
@@ -7037,7 +7133,7 @@ fn postgres_table_roots_page_sql(limit: i64, offset: i64, table_objects_only: bo
          obj_description(c.oid) AS table_comment, \
          NULL::text AS parent_schema, \
          NULL::text AS parent_name, \
-         CASE WHEN c.relkind = 'p' THEN c.oid::bigint END AS partitioned_oid \
+         CASE WHEN c.relkind = 'p' THEN c.oid::pg_catalog.int8 END AS partitioned_oid \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = $1 AND c.relkind IN ({relation_kinds}) \
@@ -7054,7 +7150,7 @@ fn postgres_table_roots_page_sql(limit: i64, offset: i64, table_objects_only: bo
 }
 
 /// Every descendant partition of the partitioned roots on the current page,
-/// at any depth. `$2` is the `bigint[]` of root OIDs returned by
+/// at any depth. `$2` is the `pg_catalog.int8[]` of root OIDs returned by
 /// [`postgres_table_roots_page_sql`].
 fn postgres_partition_descendants_sql(table_objects_only: bool) -> String {
     let relation_kinds = if table_objects_only { "'r','f','p'" } else { "'r','v','m','f','p'" };
@@ -7065,7 +7161,7 @@ fn postgres_partition_descendants_sql(table_objects_only: bool) -> String {
            JOIN pg_catalog.pg_class parent ON parent.oid = i.inhparent \
            JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid \
            JOIN pg_catalog.pg_namespace child_n ON child_n.oid = child.relnamespace \
-           WHERE i.inhparent = ANY($2::bigint[]) AND parent.relkind = 'p' \
+           WHERE i.inhparent = ANY($2::pg_catalog.int8[]) AND parent.relkind = 'p' \
              AND child_n.nspname = $1 \
            UNION ALL \
            SELECT i.inhrelid \
@@ -7155,6 +7251,26 @@ fn like_fuzzy_pattern(value: &str) -> String {
     })
 }
 
+/// How the relation branch types its `signature` placeholder.
+///
+/// The routine branch returns `pg_catalog.text` from
+/// `pg_get_function_identity_arguments()`, so the placeholder must resolve to
+/// the same type for the `UNION ALL`. KingbaseES in SQL Server compatibility
+/// mode (`database_mode = sqlserver`) resolves an unqualified `text` to
+/// `sys.text` (base type `sys.varcharbyte`) and then rejects the union with
+/// SQLSTATE 42846 (#16104), so the placeholder is schema-qualified by default.
+///
+/// Amazon Redshift keeps the unqualified placeholder: its `pg_catalog` is
+/// incomplete and does not guarantee schema-qualified type names, and
+/// `list_redshift_objects` queries the relation branch on its own (routines
+/// come from `svv_redshift_functions`), never in a union with the routine
+/// branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignatureText {
+    Qualified,
+    Unqualified,
+}
+
 /// Relation branch of the object list.
 ///
 /// The timestamp variant calls `pg_stat_file` in `FROM` without the explicit
@@ -7179,7 +7295,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        ) AS updated_at, \
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
-       NULL::text AS signature, \
+       NULL::pg_catalog.text AS signature, \
        CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -7204,7 +7320,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        NULL::text AS updated_at, \
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
-       NULL::text AS signature, \
+       NULL::pg_catalog.text AS signature, \
        CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -7500,6 +7616,7 @@ fn list_objects_sql(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        SignatureText::Qualified,
     )
 }
 
@@ -7512,6 +7629,7 @@ fn list_objects_sql_with_timestamps(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if include_relations {
@@ -7536,6 +7654,12 @@ fn list_objects_sql_with_timestamps(
     let mut sql = parts.join(" UNION ALL ");
     if !parts.is_empty() {
         sql = format!("{sql} ORDER BY sort_order, object_name");
+    }
+    if signature_text == SignatureText::Unqualified {
+        // Redshift keeps the unqualified placeholder: its pg_catalog is
+        // incomplete and its relation branch is never unioned with the routine
+        // branch, so it does not need to match pg_catalog.text here.
+        sql = sql.replace("NULL::pg_catalog.text AS signature", "NULL::text AS signature");
     }
     if has_function_identity_arguments {
         sql
@@ -7599,7 +7723,7 @@ async fn postgres_has_function_identity_arguments(client: &deadpool_postgres::Cl
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_has_function_identity_arguments_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7615,8 +7739,9 @@ fn postgres_proc_has_prokind_sql() -> &'static str {
 
 async fn postgres_proc_has_prokind(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row =
-        postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prokind_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7638,7 +7763,7 @@ async fn postgres_trigger_has_tgparentid(client: &deadpool_postgres::Client) -> 
     let client = &EncodingClient::new(client);
     let row = postgres_query_one_cached(client, postgres_trigger_has_tgparentid_sql(), &[])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
@@ -7654,10 +7779,13 @@ fn postgres_proc_has_prosp_sql() -> &'static str {
 
 async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<bool, String> {
     let client = &EncodingClient::new(client);
-    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[]).await.map_err(|e| e.to_string())?;
+    let row = postgres_query_one_cached(client, postgres_proc_has_prosp_sql(), &[])
+        .await
+        .map_err(pg_error_to_string_plain)?;
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list_objects_rows(
     client: &deadpool_postgres::Client,
     schema: &str,
@@ -7669,6 +7797,7 @@ async fn list_objects_rows(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
 ) -> Result<Vec<Row>, String> {
     let client = &EncodingClient::new(client);
     let sql = list_objects_sql_with_timestamps(
@@ -7680,6 +7809,7 @@ async fn list_objects_rows(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        signature_text,
     );
     if sql.is_empty() {
         // No branch was selected (e.g. an object_types filter the catalog
@@ -7713,6 +7843,7 @@ async fn list_objects_rows_with_timestamp_fallback(
     include_routines: bool,
     include_custom_types: bool,
     exclude_package_members: bool,
+    signature_text: SignatureText,
     fallback_label: &str,
 ) -> Result<Vec<Row>, String> {
     match list_objects_rows(
@@ -7726,6 +7857,7 @@ async fn list_objects_rows_with_timestamp_fallback(
         include_routines,
         include_custom_types,
         exclude_package_members,
+        signature_text,
     )
     .await
     {
@@ -7743,6 +7875,7 @@ async fn list_objects_rows_with_timestamp_fallback(
                 include_routines,
                 include_custom_types,
                 exclude_package_members,
+                signature_text,
             )
             .await
             .map_err(|fallback_error| format!("{primary_error}; timestamp fallback failed: {fallback_error}"))
@@ -7801,6 +7934,7 @@ pub async fn list_objects(
         include_routines,
         include_custom_types,
         false,
+        SignatureText::Qualified,
         "list_objects",
     )
     .await?;
@@ -7851,6 +7985,7 @@ pub async fn list_opengauss_objects(
         include_routines,
         include_custom_types,
         true,
+        SignatureText::Qualified,
         "list_opengauss_objects",
     )
     .await?;
@@ -8239,6 +8374,7 @@ pub async fn list_redshift_objects(
             false,
             false,
             false,
+            SignatureText::Unqualified,
         )
         .await?;
     }
@@ -8970,8 +9106,8 @@ pub async fn get_custom_type_details(pool: &Pool, schema: &str, name: &str) -> R
 /// When no DML was observed, fall back to `reltuples` instead.
 const POSTGRES_OBJECT_STATISTICS_SQL: &str = "SELECT c.relname, \
         GREATEST(CASE WHEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) > 0 \
-        THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END, 0)::bigint AS estimated_rows, \
-        pg_catalog.pg_total_relation_size(c.oid)::bigint AS total_bytes \
+        THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END, 0)::pg_catalog.int8 AS estimated_rows, \
+        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
  FROM pg_catalog.pg_class c \
  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
  LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid \
@@ -8981,8 +9117,8 @@ const POSTGRES_OBJECT_STATISTICS_SQL: &str = "SELECT c.relname, \
 /// Some Postgres-compatible engines do not expose `pg_stat_user_tables`; fall
 /// back to the ANALYZE-time estimate rather than dropping the columns entirely.
 const POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL: &str = "SELECT c.relname, \
-        GREATEST(c.reltuples, 0)::bigint AS estimated_rows, \
-        pg_catalog.pg_total_relation_size(c.oid)::bigint AS total_bytes \
+        GREATEST(c.reltuples, 0)::pg_catalog.int8 AS estimated_rows, \
+        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
  FROM pg_catalog.pg_class c \
  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
  WHERE n.nspname = $1 AND c.relkind IN ('r','m','f','p') \
@@ -9001,7 +9137,7 @@ pub async fn list_object_statistics(pool: &Pool, schema: &str) -> Result<Vec<Obj
             );
             postgres_query_cached(client, POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL, &[&schema])
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(pg_error_to_string_plain)?
         }
     };
     Ok(rows
@@ -9184,7 +9320,7 @@ const POSTGRES_COLUMNS_SQL: &str = "SELECT a.attname AS column_name, \
                LIMIT 1 \
              ) dep ON TRUE \
              LEFT JOIN pg_sequence pseq ON pseq.seqrelid = dep.objid \
-             WHERE a.attrelid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
+             WHERE a.attrelid = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY a.attnum";
 
@@ -9238,7 +9374,7 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = "SELECT a.attname AS column_name, \
                ORDER BY sequence_dep.objid \
                LIMIT 1 \
              ) AND serial_seq.relkind = 'S' \
-             WHERE a.attrelid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
+             WHERE a.attrelid = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY a.attnum";
 
@@ -9282,7 +9418,7 @@ macro_rules! information_schema_columns_sql {
              c.character_maximum_length::text AS character_maximum_length, \
              NULL::text AS enum_values \
              FROM information_schema.columns c \
-             WHERE c.table_schema = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN current_schema() ELSE $1 END) \
+             WHERE c.table_schema = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN current_schema() ELSE $1 END) \
              AND c.table_name = $2 \
              ORDER BY c.ordinal_position"
         )
@@ -9456,7 +9592,7 @@ fn postgres_relation_case_insensitive_sql() -> &'static str {
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE c.relkind IN ('r','p','f','v','m') \
        AND lower(c.relname) = lower($2) \
-       AND (CASE WHEN coalesce(length($1::text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
+       AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
                  ELSE lower(n.nspname) = lower($1) END) \
        AND 1 = (SELECT count(*) FROM pg_catalog.pg_class c2 \
                 JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace \
@@ -10977,7 +11113,7 @@ const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
              LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 \
              LEFT JOIN pg_opclass oc ON oc.oid = k.class_oid \
              LEFT JOIN pg_namespace opcns ON opcns.oid = oc.opcnamespace \
-             WHERE t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
+             WHERE t.oid = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
              AND k.attnum >= 0 \
              GROUP BY i.relname, i.oid, ix.indisunique, ix.indisvalid, ix.indisprimary, ix.indpred, ix.indrelid, am.amname, ix.indnkeyatts, ix.indkey \
              ORDER BY i.relname";
@@ -11042,7 +11178,7 @@ const POSTGRES_INDEXES_COMPAT_SQL: &str = "SELECT i.relname AS index_name, \
              JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              JOIN pg_am am ON am.oid = i.relam \
-             WHERE t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
+             WHERE t.oid = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2) ELSE concat(concat(quote_ident($1), '.'), quote_ident($2)) END)::regclass \
              ORDER BY i.relname";
 
 const POSTGRES_OWNERS_SQL: &str =
@@ -11885,13 +12021,14 @@ pub async fn list_extension_member_objects(pool: &Pool, schema: &str) -> Result<
     let rows = match postgres_query_cached(client, list_extension_member_objects_sql(), &[&schema]).await {
         Ok(rows) => rows,
         Err(primary_error) => {
+            let primary_error = pg_error_to_string_plain(primary_error);
             // PostgreSQL-compatible servers before the identity-argument
             // formatter can still be filtered using their legacy formatter.
             let fallback_sql = list_extension_member_objects_sql()
                 .replace("pg_get_function_identity_arguments(p.oid)", "pg_get_function_arguments(p.oid)");
-            postgres_query_cached(client, &fallback_sql, &[&schema])
-                .await
-                .map_err(|fallback_error| format!("{primary_error}; legacy fallback failed: {fallback_error}"))?
+            postgres_query_cached(client, &fallback_sql, &[&schema]).await.map_err(|fallback_error| {
+                format!("{primary_error}; legacy fallback failed: {}", pg_error_to_string_plain(fallback_error))
+            })?
         }
     };
 
@@ -13919,7 +14056,7 @@ mod tests {
     #[test]
     fn database_storage_is_scoped_and_permission_guarded() {
         let sql = database_storage_sql();
-        assert!(sql.contains("d.datname = ANY($1::text[])"));
+        assert!(sql.contains("d.datname = ANY($1::pg_catalog.text[])"));
         assert!(sql.contains("has_database_privilege"));
         assert!(sql.contains("pg_read_all_stats"));
         assert!(sql.contains("pg_database_size"));
@@ -16116,7 +16253,7 @@ mod tests {
         assert!(sql.contains("parent.relkind = 'p'"));
         assert!(sql.contains("parent_n.nspname = n.nspname"));
         assert!(sql.contains("LIMIT 101 OFFSET 100"));
-        assert!(sql.contains("CASE WHEN c.relkind = 'p' THEN c.oid::bigint END AS partitioned_oid"));
+        assert!(sql.contains("CASE WHEN c.relkind = 'p' THEN c.oid::pg_catalog.int8 END AS partitioned_oid"));
         assert!(sql.contains("NULL::text AS parent_schema"));
         assert!(sql.contains("NULL::text AS parent_name"));
         // Root paging must stay usable on servers without recursive CTEs.
@@ -16128,13 +16265,45 @@ mod tests {
         let sql = postgres_partition_descendants_sql(false);
 
         assert!(sql.contains("WITH RECURSIVE partition_tree AS"));
-        assert!(sql.contains("i.inhparent = ANY($2::bigint[])"));
+        assert!(sql.contains("i.inhparent = ANY($2::pg_catalog.int8[])"));
         assert!(sql.contains("i.inhparent = tree.oid"));
         assert!(sql.contains("child_n.nspname = $1"));
         assert!(sql.contains("c.oid IN (SELECT oid FROM partition_tree)"));
         assert!(sql.contains("pn.nspname AS parent_schema"));
         assert!(sql.contains("pc.relname AS parent_name"));
         assert!(sql.contains("c.relkind IN ('r','v','m','f','p')"));
+    }
+
+    /// Regression for #16617: KingbaseES in SQL Server compatibility mode
+    /// resolves unqualified `bigint` to `sys.bigint`, which rejects casting
+    /// from `pg_catalog.oid` and disagrees with `Type::INT8` / `INT8_ARRAY`.
+    /// Every PostgreSQL table-listing, partition, batched-metadata, and
+    /// statistics query must spell the type as `pg_catalog.int8`.
+    #[test]
+    fn postgres_catalog_oid_queries_qualify_int8_casts_for_kingbase_sqlserver_mode() {
+        let mut queries: Vec<String> = vec![
+            postgres_table_roots_page_sql(100, 0, true),
+            postgres_table_roots_page_sql(100, 0, false),
+            postgres_partition_descendants_sql(true),
+            postgres_partition_descendants_sql(false),
+            postgres_partition_relation_stats_sql().to_string(),
+            postgres_table_comments_for_relations_sql().to_string(),
+            postgres_trigger_definitions_for_relations_sql().to_string(),
+            postgres_trigger_definitions_for_relations_sql_without_tgparentid().to_string(),
+            postgres_check_constraints_for_relations_sql().to_string(),
+            POSTGRES_OBJECT_STATISTICS_SQL.to_string(),
+            POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.to_string(),
+        ];
+        queries.extend(postgres_partition_tree_query_tiers().into_iter().map(str::to_string));
+        queries.extend(postgres_columns_for_relations_query_tiers().into_iter().map(str::to_string));
+        queries.extend(postgres_indexes_for_relations_query_tiers().into_iter().map(str::to_string));
+        queries
+            .extend(postgres_table_partition_local_objects_for_relations_query_tiers().into_iter().map(str::to_string));
+
+        for sql in &queries {
+            assert!(sql.contains("::pg_catalog.int8"), "expected qualified pg_catalog.int8 cast: {sql}");
+            assert!(!sql.contains("::bigint"), "unqualified ::bigint breaks KingbaseES SQL Server mode: {sql}");
+        }
     }
 
     #[test]
@@ -16213,7 +16382,7 @@ mod tests {
         assert!(!compat_sql.contains("pg_get_partkeydef"));
         assert!(!compat_sql.contains("pg_inherits"));
         assert!(!compat_sql.contains("WITH RECURSIVE"));
-        assert!(compat_sql.contains("NULL::bigint AS parent_oid"));
+        assert!(compat_sql.contains("NULL::pg_catalog.int8 AS parent_oid"));
         assert!(compat_sql.contains("NULL::text AS parent_schema"));
         assert!(compat_sql.contains("NULL::text AS parent_relname"));
         assert!(compat_sql.contains("NULL::text AS partition_bound"));
@@ -16385,20 +16554,91 @@ mod tests {
     #[test]
     fn postgres_single_relation_metadata_can_resolve_through_search_path() {
         // GaussDB A mode folds `''` to NULL, so `$1 = ''` is never true there and the
-        // unqualified branch was skipped (issue #12198). `coalesce(length($1::text), 0) = 0`
-        // matches both NULL and the empty string on every PostgreSQL-compatible kernel.
+        // unqualified branch was skipped (issue #12198). `coalesce(length($1::pg_catalog.text), 0) = 0`
+        // matches both NULL and the empty string on every PostgreSQL-compatible kernel
+        // while keeping `$1` bound to `pg_catalog.text` instead of KingbaseES SQL Server
+        // mode's `sys.text` (issue #16618).
         for sql in [POSTGRES_COLUMNS_SQL, POSTGRES_COLUMNS_COMPAT_SQL] {
-            assert!(sql.contains("CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2)"), "{sql}");
+            assert!(
+                sql.contains("CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2)"),
+                "{sql}"
+            );
             assert!(!sql.contains("information_schema.columns"));
         }
         for sql in [POSTGRES_INDEXES_SQL, POSTGRES_INDEXES_COMPAT_SQL] {
-            assert!(sql.contains("t.oid = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN quote_ident($2)"), "{sql}");
+            assert!(
+                sql.contains("t.oid = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN quote_ident($2)"),
+                "{sql}"
+            );
         }
         assert!(
             POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL
-                .contains("CASE WHEN coalesce(length($1::text), 0) = 0 THEN current_schema() ELSE $1 END"),
+                .contains("CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN current_schema() ELSE $1 END"),
             "{POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL}"
         );
+    }
+
+    #[test]
+    fn postgres_metadata_queries_qualify_text_parameter_casts_for_kingbase_sqlserver_mode() {
+        // KingbaseES in SQL Server compatibility mode resolves unqualified `text`
+        // (and `text[]`) to `sys.text` (OID 6075), which tokio-postgres rejects
+        // when binding Rust `&str`/`&[&str]`/`&[String]` parameters (#16618).
+        let opengauss_routines_sql = opengauss_completion_routines_sql(true);
+        let queries: [(&str, &str, &str); 14] = [
+            ("POSTGRES_COLUMNS_SQL", POSTGRES_COLUMNS_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_COLUMNS_COMPAT_SQL", POSTGRES_COLUMNS_COMPAT_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL, "$1::pg_catalog.text"),
+            (
+                "GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL",
+                GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL,
+                "$1::pg_catalog.text",
+            ),
+            ("postgres_relation_case_insensitive_sql", postgres_relation_case_insensitive_sql(), "$1::pg_catalog.text"),
+            ("POSTGRES_INDEXES_SQL", POSTGRES_INDEXES_SQL, "$1::pg_catalog.text"),
+            ("POSTGRES_INDEXES_COMPAT_SQL", POSTGRES_INDEXES_COMPAT_SQL, "$1::pg_catalog.text"),
+            (
+                "postgres_foreign_keys_for_relations_sql",
+                postgres_foreign_keys_for_relations_sql(),
+                "unnest($1::pg_catalog.text[], $2::pg_catalog.text[])",
+            ),
+            (
+                "postgres_foreign_keys_for_relations_compat_sql",
+                postgres_foreign_keys_for_relations_compat_sql(),
+                "generate_subscripts($1::pg_catalog.text[], 1)",
+            ),
+            ("database_storage_sql", database_storage_sql(), "$1::pg_catalog.text[]"),
+            ("postgres_completion_tables_sql", postgres_completion_tables_sql(), "$3::pg_catalog.text[]"),
+            ("postgres_completion_routines_sql", postgres_completion_routines_sql(true), "$3::pg_catalog.text[]"),
+            ("opengauss_completion_routines_sql", &opengauss_routines_sql, "$3::pg_catalog.text[]"),
+            ("postgres_completion_sequences_sql", postgres_completion_sequences_sql(), "$1::pg_catalog.text"),
+        ];
+
+        for (name, sql, expected_cast) in queries {
+            assert!(sql.contains(expected_cast), "{name} must qualify {expected_cast}: {sql}");
+            for unqualified in ["$1::text", "$2::text", "$3::text"] {
+                assert!(
+                    !sql.contains(unqualified),
+                    "{name} must not leave unqualified parameter cast `{unqualified}`: {sql}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn postgres_text_param_binding_rejects_kingbase_sys_text_and_accepts_pg_catalog_text() {
+        use tokio_postgres::types::{Kind, ToSql};
+
+        let sys_text = Type::new("text".to_string(), 6075, Kind::Simple, "sys".to_string());
+        let sys_text_array = Type::new("_text".to_string(), 6076, Kind::Array(sys_text.clone()), "sys".to_string());
+
+        assert!(!<&str as ToSql>::accepts(&sys_text));
+        assert!(<&str as ToSql>::accepts(&Type::TEXT));
+        assert!(!<Option<&str> as ToSql>::accepts(&sys_text));
+        assert!(<Option<&str> as ToSql>::accepts(&Type::TEXT));
+        assert!(!<&[&str] as ToSql>::accepts(&sys_text_array));
+        assert!(<&[&str] as ToSql>::accepts(&Type::TEXT_ARRAY));
+        assert!(!<&[String] as ToSql>::accepts(&sys_text_array));
+        assert!(<&[String] as ToSql>::accepts(&Type::TEXT_ARRAY));
     }
 
     #[test]
@@ -16496,7 +16736,7 @@ mod tests {
         // Two `pg_attribute` tiers, a comment-preserving information-schema
         // tier, and the final information-schema last resort (#8728).
         assert_eq!(column_tiers.len(), 4);
-        assert!(column_tiers.iter().all(|sql| sql.contains("c.oid = ANY($1::bigint[])")));
+        assert!(column_tiers.iter().all(|sql| sql.contains("c.oid = ANY($1::pg_catalog.int8[])")));
         assert!(column_tiers[0].contains("a.attgenerated"));
         assert!(!column_tiers[0].contains("information_schema.columns"));
         assert!(!column_tiers[1].contains("a.attgenerated"));
@@ -16513,7 +16753,7 @@ mod tests {
 
         let index_tiers = postgres_indexes_for_relations_query_tiers();
         assert_eq!(index_tiers.len(), 2);
-        assert!(index_tiers.iter().all(|sql| sql.contains("t.oid = ANY($1::bigint[])")));
+        assert!(index_tiers.iter().all(|sql| sql.contains("t.oid = ANY($1::pg_catalog.int8[])")));
         assert!(index_tiers[0].contains("ix.indnkeyatts"));
         assert!(!index_tiers[1].contains("ix.indnkeyatts"));
         assert!(index_tiers[1].contains("string_to_array(ix.indkey::text, ' ')"));
@@ -16523,7 +16763,7 @@ mod tests {
         assert!(local_object_tiers[0].contains("row_to_json(con)->>'conparentid'"));
         assert!(!local_object_tiers[1].contains("row_to_json"));
         assert!(!local_object_tiers[1].contains("conparentid"));
-        assert!(local_object_tiers.iter().all(|sql| sql.contains("con.conrelid = ANY($1::bigint[])")));
+        assert!(local_object_tiers.iter().all(|sql| sql.contains("con.conrelid = ANY($1::pg_catalog.int8[])")));
     }
 
     #[test]
@@ -16533,7 +16773,7 @@ mod tests {
 
         let modern_sql = tiers[0];
         assert_eq!(modern_sql, postgres_foreign_keys_for_relations_sql());
-        assert!(modern_sql.contains("unnest($1::text[], $2::text[])"));
+        assert!(modern_sql.contains("unnest($1::pg_catalog.text[], $2::pg_catalog.text[])"));
         assert!(!modern_sql.contains("generate_subscripts"));
         assert!(modern_sql.contains("pg_catalog.pg_constraint"));
         assert!(!modern_sql.contains("information_schema"));
@@ -16544,10 +16784,10 @@ mod tests {
 
         let compat_sql = tiers[1];
         assert_eq!(compat_sql, postgres_foreign_keys_for_relations_compat_sql());
-        assert!(!compat_sql.contains("unnest($1::text[]"));
-        assert!(compat_sql.contains("generate_subscripts($1::text[], 1)"));
-        assert!(compat_sql.contains("($1::text[])[rel.i] AS rel_schema"));
-        assert!(compat_sql.contains("($2::text[])[rel.i] AS rel_table"));
+        assert!(!compat_sql.contains("unnest($1::pg_catalog.text[]"));
+        assert!(compat_sql.contains("generate_subscripts($1::pg_catalog.text[], 1)"));
+        assert!(compat_sql.contains("($1::pg_catalog.text[])[rel.i] AS rel_schema"));
+        assert!(compat_sql.contains("($2::pg_catalog.text[])[rel.i] AS rel_table"));
         assert!(compat_sql.contains("pg_catalog.pg_constraint"));
         assert!(!compat_sql.contains("information_schema"));
         assert!(compat_sql.contains("confdeltype"));
@@ -16616,12 +16856,12 @@ mod tests {
         assert!(!sql.contains("regclass"));
         // `relid` must stay first, and the ignored positions must stay NULL, so
         // `column_info_from_row_offset` can decode this tier unchanged.
-        assert!(sql.starts_with("SELECT c.oid::bigint AS relid, ic.column_name AS column_name,"));
+        assert!(sql.starts_with("SELECT c.oid::pg_catalog.int8 AS relid, ic.column_name AS column_name,"));
         assert!(sql.contains("NULL::text AS column_comment"));
         assert!(sql.contains("NULL::text AS column_extra"));
         assert!(sql.contains("NULL::text AS enum_values"));
         assert!(sql.contains("WHERE ic.table_catalog = current_database()"));
-        assert!(sql.contains("AND c.oid = ANY($1::bigint[])"));
+        assert!(sql.contains("AND c.oid = ANY($1::pg_catalog.int8[])"));
     }
 
     #[tokio::test]
@@ -18108,7 +18348,7 @@ mod tests {
         assert!(sql.contains("pg_catalog.pg_inherits"));
         assert!(sql.contains("parent_schema"));
         assert!(sql.contains("parent_name"));
-        assert!(sql.contains("NULL::text AS signature"));
+        assert!(sql.contains("NULL::pg_catalog.text AS signature"));
         assert!(sql.contains("pg_get_function_identity_arguments(p.oid) AS signature"));
         assert!(sql.contains("pc.relkind = 'p'"));
         assert!(sql.contains("pg_stat_file"));
@@ -18116,6 +18356,38 @@ mod tests {
         assert!(sql.contains("'PROCEDURE'"));
         assert!(sql.contains("'FUNCTION'"));
         assert!(!sql.contains("pg_catalog.pg_type"));
+    }
+
+    /// KingbaseES in SQL Server compatibility mode resolves an unqualified
+    /// `text` to `sys.text`, which it cannot union with the routine branch's
+    /// `pg_catalog.text` (#16104). Both relation variants must name the type
+    /// explicitly.
+    #[test]
+    fn list_objects_signature_is_pg_catalog_text_in_both_timestamp_variants() {
+        for include_timestamps in [true, false] {
+            let sql = list_objects_sql(include_timestamps, true, false, true, true, true, true, false);
+            assert!(sql.contains("NULL::pg_catalog.text AS signature"), "{sql}");
+            assert!(!sql.contains("NULL::text AS signature"), "{sql}");
+        }
+    }
+
+    /// Redshift's incomplete `pg_catalog` keeps the unqualified placeholder;
+    /// `list_redshift_objects` never unions this branch with the routine branch.
+    #[test]
+    fn redshift_objects_sql_keeps_unqualified_signature_text() {
+        let sql = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport::default(),
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            SignatureText::Unqualified,
+        );
+        assert!(sql.contains("NULL::text AS signature"), "{sql}");
+        assert!(!sql.contains("NULL::pg_catalog.text AS signature"), "{sql}");
     }
 
     #[test]
@@ -18267,6 +18539,7 @@ mod tests {
             true,
             true,
             false,
+            SignatureText::Qualified,
         );
         assert!(!sql.contains("pg_stat_file"), "{sql}");
         assert!(!sql.contains("current_setting"), "{sql}");
@@ -18288,6 +18561,7 @@ mod tests {
             false,
             false,
             false,
+            SignatureText::Qualified,
         );
         assert!(relations_only.contains("pg_stat_file"), "{relations_only}");
         assert!(relations_only.contains("pg_xact_commit_timestamp"), "{relations_only}");
@@ -18302,6 +18576,7 @@ mod tests {
             true,
             false,
             false,
+            SignatureText::Qualified,
         );
         assert!(!routines_only.contains("pg_stat_file"), "{routines_only}");
         assert!(routines_only.contains("pg_xact_commit_timestamp(p.xmin)"), "{routines_only}");
@@ -19193,11 +19468,13 @@ mod tests {
         );
         assert!(postgres_completion_tables_sql().contains("c.relname ILIKE $2 ESCAPE '~'"));
         assert!(postgres_completion_tables_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
-        assert!(postgres_completion_tables_sql().contains("c.relkind::text = ANY($3::text[])"));
+        assert!(postgres_completion_tables_sql().contains("c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[])"));
         assert!(postgres_completion_tables_sql().contains("WHEN 'm' THEN 'MATERIALIZED_VIEW'"));
         assert!(postgres_completion_tables_sql().contains("ORDER BY c.relname LIMIT $4"));
         assert!(postgres_completion_routines_sql(true).contains("p.proname ILIKE $2 ESCAPE '~'"));
-        assert!(postgres_completion_routines_sql(true).contains("p.prokind::text = ANY($3::text[])"));
+        assert!(
+            postgres_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
+        );
         assert!(
             postgres_completion_routines_sql(true).contains("pg_get_function_identity_arguments(p.oid) AS signature")
         );
@@ -19240,7 +19517,9 @@ mod tests {
             // The prefix mask still applies before the LIMIT.
             assert!(sql.contains("$2 = '%%' OR p.proname ILIKE $2 ESCAPE '~'"));
         }
-        assert!(opengauss_completion_routines_sql(true).contains("p.prokind::text = ANY($3::text[])"));
+        assert!(
+            opengauss_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
+        );
         assert!(!opengauss_completion_routines_sql(false).contains("p.prokind"));
     }
 
@@ -19468,6 +19747,82 @@ mod tests {
         assert_eq!(pinned.get_hostaddrs().first(), Some(&"127.0.0.1".parse().unwrap()));
     }
 
+    #[tokio::test]
+    async fn pin_postgres_hostaddr_caches_single_resolved_ip_and_preserves_tls_hostname() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolved_ip: IpAddr = "10.20.30.40".parse().unwrap();
+        let lookup = {
+            let calls = Arc::clone(&calls);
+            move |_, _| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![resolved_ip])
+                }
+            }
+        };
+
+        let config = tokio_postgres::Config::from_str("host=pg.corp.local port=5432 user=dbx sslmode=require").unwrap();
+        let (first, first_meta) = pin_postgres_hostaddr_with_cache(&config, &cache, lookup.clone()).await;
+        let (second, second_meta) = pin_postgres_hostaddr_with_cache(&config, &cache, lookup).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.get_hosts(), &[Host::Tcp("pg.corp.local".to_string())]);
+        assert_eq!(first.get_hostaddrs(), &[resolved_ip]);
+        assert!(!first_meta.expect("first pin metadata").from_cache);
+        assert_eq!(second.get_hosts(), &[Host::Tcp("pg.corp.local".to_string())]);
+        assert_eq!(second.get_hostaddrs(), &[resolved_ip]);
+        assert!(second_meta.expect("second pin metadata").from_cache);
+    }
+
+    #[tokio::test]
+    async fn pin_postgres_hostaddr_evicts_stale_cached_multi_ip_and_recovers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move { listener.accept().await });
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        // Seed two non-listening / immediately unreachable addresses so Happy
+        // Eyeballs fails on the stale cached entry and triggers fresh resolution.
+        let stale_ips: Vec<IpAddr> = vec!["::1".parse().unwrap(), "fe80::1".parse().unwrap()];
+        cache
+            .resolve_ips_with("pg-failover.corp.local", port, {
+                let stale_ips = stale_ips.clone();
+                move |_, _| async move { Ok(stale_ips) }
+            })
+            .await
+            .unwrap();
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let live_ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let config = tokio_postgres::Config::from_str(&format!(
+            "host=pg-failover.corp.local port={port} user=dbx sslmode=require"
+        ))
+        .unwrap();
+        let (pinned, meta) = pin_postgres_hostaddr_with_cache(&config, &cache, {
+            let refresh_calls = Arc::clone(&refresh_calls);
+            move |_, _| {
+                let refresh_calls = Arc::clone(&refresh_calls);
+                async move {
+                    refresh_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![live_ip])
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pinned.get_hosts(), &[Host::Tcp("pg-failover.corp.local".to_string())]);
+        assert_eq!(pinned.get_hostaddrs(), &[live_ip]);
+        assert!(!meta.expect("fresh pin metadata").from_cache);
+        drop(accept_task);
+    }
+
     #[test]
     fn routine_definitions_drop_their_schema_qualifier() {
         let body = "(IN a integer)\n LANGUAGE plpgsql\nAS $procedure$ BEGIN NULL; END $procedure$\n";
@@ -19590,6 +19945,133 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn list_table_roots_page_surfaces_server_db_error_without_cursor_marker() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+
+            // StartupMessage (NoTls skips SSLRequest)
+            let mut len_bytes = [0u8; 4];
+            socket.read_exact(&mut len_bytes).await.unwrap();
+            let startup_len = u32::from_be_bytes(len_bytes) as usize;
+            let mut startup_body = vec![0u8; startup_len - 4];
+            socket.read_exact(&mut startup_body).await.unwrap();
+
+            // AuthenticationOk + ReadyForQuery('I')
+            let mut ready = Vec::new();
+            ready.push(b'R');
+            ready.extend_from_slice(&8u32.to_be_bytes());
+            ready.extend_from_slice(&0u32.to_be_bytes());
+            ready.push(b'Z');
+            ready.extend_from_slice(&5u32.to_be_bytes());
+            ready.push(b'I');
+            socket.write_all(&ready).await.unwrap();
+
+            // Handle extended-query cycles until the client closes the pool:
+            // `checkout_postgres_client` first probes connection identity
+            // (`pg_backend_pid()`), then `list_table_roots_page_filtered` sends
+            // the roots page query.
+            let mut roots_sql = String::new();
+            loop {
+                let mut current_sql = String::new();
+                let mut saw_sync = false;
+                loop {
+                    let mut header = [0u8; 5];
+                    if socket.read_exact(&mut header).await.is_err() {
+                        break;
+                    }
+                    let tag = header[0];
+                    if tag == b'X' {
+                        break;
+                    }
+                    let msg_len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+                    let mut body = vec![0u8; msg_len - 4];
+                    if !body.is_empty() && socket.read_exact(&mut body).await.is_err() {
+                        break;
+                    }
+                    if tag == b'P' {
+                        // Parse payload: stmt_name\0 query\0 num_params ...
+                        let mut parts = body.split(|byte| *byte == 0);
+                        let _stmt_name = parts.next();
+                        if let Some(sql_bytes) = parts.next() {
+                            current_sql = String::from_utf8_lossy(sql_bytes).into_owned();
+                        }
+                    }
+                    if tag == b'S' {
+                        saw_sync = true;
+                        break;
+                    }
+                }
+                if !saw_sync {
+                    break;
+                }
+
+                let is_roots_query = current_sql.contains("partitioned_oid");
+                if is_roots_query {
+                    roots_sql = current_sql;
+                }
+
+                // Reply with ErrorResponse (including cursor position 'P') + ReadyForQuery
+                let mut err_payload = Vec::new();
+                err_payload.push(b'S');
+                err_payload.extend_from_slice(b"ERROR\0");
+                err_payload.push(b'V');
+                err_payload.extend_from_slice(b"ERROR\0");
+                err_payload.push(b'C');
+                err_payload.extend_from_slice(if is_roots_query { b"42846\0" } else { b"0A000\0" });
+                err_payload.push(b'M');
+                err_payload.extend_from_slice(if is_roots_query {
+                    "不能够从oid到bigint转换类型\0".as_bytes()
+                } else {
+                    b"identity probe unavailable\0"
+                });
+                err_payload.push(b'P');
+                err_payload.extend_from_slice(b"291\0");
+                err_payload.push(0);
+
+                let mut response = Vec::new();
+                response.push(b'E');
+                response.extend_from_slice(&((err_payload.len() + 4) as u32).to_be_bytes());
+                response.extend_from_slice(&err_payload);
+                response.push(b'Z');
+                response.extend_from_slice(&5u32.to_be_bytes());
+                response.push(b'I');
+                if socket.write_all(&response).await.is_err() || socket.flush().await.is_err() {
+                    break;
+                }
+            }
+
+            roots_sql
+        });
+
+        let pg_config = tokio_postgres::Config::from_str(&format!(
+            "host=127.0.0.1 port={port} user=system dbname=test connect_timeout=3"
+        ))
+        .unwrap();
+        let manager = deadpool_postgres::Manager::new(pg_config, NoTls);
+        let pool =
+            Pool::builder(manager).runtime(Runtime::Tokio1).max_size(1).build().expect("build mock postgres pool");
+
+        let err = list_table_roots_page_filtered(&pool, "dbo", None, Some(100), Some(0), true)
+            .await
+            .expect_err("mock server error must surface");
+        pool.close();
+        let parsed_sql = server.await.unwrap();
+        assert!(err.contains("不能够从oid到bigint转换类型"), "server message missing: {err}");
+        assert!(err.contains("SQLSTATE 42846"), "SQLSTATE missing: {err}");
+        assert_ne!(err, "db error");
+        assert!(
+            !err.contains(crate::sql_error_position::SQL_ERROR_POSITION_MARKER),
+            "internal metadata error must not carry a cursor marker: {err}"
+        );
+
+        assert!(parsed_sql.contains("c.oid::pg_catalog.int8"), "wire SQL must use pg_catalog.int8: {parsed_sql}");
+        assert!(!parsed_sql.contains("::bigint"), "wire SQL must not use bare ::bigint: {parsed_sql}");
+    }
+
     #[test]
     fn gauss_partition_kind_reads_kernel_strategies() {
         assert_eq!(gauss_partition_kind("r"), Some(PgPartitionKind::Range));
@@ -19666,10 +20148,7 @@ mod tests {
         assert_eq!(nodes[0].strategy, Some(PgPartitionKind::List));
         assert_eq!(nodes[0].key_definition.as_deref(), Some("LIST (region)"));
         assert_eq!(nodes[0].children.len(), 1);
-        assert_eq!(
-            nodes[0].children[0].bound,
-            Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] })
-        );
+        assert_eq!(nodes[0].children[0].bound, Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] }));
         assert_eq!(nodes[0].children[0].bound_definition.as_deref(), Some("FOR VALUES IN (1, 2)"));
         assert!(nodes[0].children[0].is_leaf);
         assert_eq!(
@@ -19713,10 +20192,7 @@ mod tests {
         let nodes = gauss_partition_nodes(7, PgPartitionKind::Hash, 1, &rows, &columns, "public", &mut HashSet::new());
         assert_eq!(nodes[0].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 0 }));
         assert_eq!(nodes[1].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 1 }));
-        assert_eq!(
-            nodes[1].bound_definition.as_deref(),
-            Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)")
-        );
+        assert_eq!(nodes[1].bound_definition.as_deref(), Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)"));
 
         let mut list_rows: HashMap<i64, Vec<GaussPartitionRow>> = HashMap::new();
         list_rows.insert(

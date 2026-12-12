@@ -179,6 +179,15 @@ pub async fn mq_get_topic_stats(
 }
 
 #[tauri::command]
+pub async fn mq_get_topic_message_counts(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    topic_names: Vec<String>,
+) -> Result<std::collections::HashMap<String, u64>, String> {
+    dbx_core::mq::service::mq_get_topic_message_counts_core(&state, &connection_id, topic_names).await
+}
+
+#[tauri::command]
 pub async fn mq_get_topic_internal_stats(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

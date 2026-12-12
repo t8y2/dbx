@@ -9,7 +9,7 @@ import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
 import { editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
@@ -21,6 +21,7 @@ import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy
 import { applyMongoFindSort } from "@/lib/mongo/mongoShellCommand";
 import { uuid } from "@/lib/common/utils";
 import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
@@ -124,7 +125,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : (tableMeta?.primaryKeys ?? []);
     // 已确认该连接拒绝合成行定位器（如 Hologres 拒绝 tableoid，#12647）时不再注入，
     // 避免无主键表每次打开都报错。
-    const useRowId = includeRowId ?? (shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType) && !rowIdLocatorUnsupported(tab.connectionId) && !postgresTupleLocatorUnsupportedEngine(config));
+    const locatorTableKey = tableMeta ? rowIdLocatorTableKey(tab.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName) : undefined;
+    const useRowId = includeRowId ?? (shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType, tableMeta?.accessMethod) && !rowIdLocatorUnsupported(tab.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config));
     // 列投影只信任真实元数据列：tableMetaForDataTab 的 fallback 列来自查询
     // 结果（可能是失败结果的 ["Error"]），进入 SQL 会生成非法投影；
     // 真实列缺失时省略 columns 让 builder 生成 SELECT *
@@ -163,7 +165,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const fallbackSql = await rebuildSql();
       queryStore.updateSql(tab.id, fallbackSql);
       await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
-      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId);
+      const fallbackMeta = tableMetaForDataTab(tab);
+      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
     }
@@ -725,11 +728,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
 
     if (!tableMetaForDataTab(tab)) return;
     tab.whereInput = whereInput ?? "";
+    const resolvedOrderBy = orderBy ?? combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput);
     const sql = await buildTableSql(tab, {
       limit,
       offset,
       whereInput,
-      orderBy: orderBy ?? tab.orderByInput,
+      orderBy: resolvedOrderBy,
       previewPageSize: tableDataPreviewRowBudget({
         limit,
         offset,
@@ -755,7 +759,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           limit,
           offset,
           whereInput,
-          orderBy: orderBy ?? tab.orderByInput,
+          orderBy: resolvedOrderBy,
           includeRowId: false,
           previewPageSize: tableDataPreviewRowBudget({
             limit,
@@ -782,6 +786,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       if (tab.mode === "data") {
         tab.whereInput = whereInput ?? "";
         tab.orderByInput = undefined;
+        tab.structuredOrderByInput = undefined;
       }
       queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
       return;
@@ -796,7 +801,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const orderBy = effectiveOrderBy === undefined ? headerOrderBy : effectiveOrderBy.trim() || undefined;
       const limit = tableDataPageLimit(tab);
       const pagination = { limit, offset: 0 };
-      tab.orderByInput = headerOrderBy;
+      // DataGrid 已在 emit("sort") 之前通过 update:orderByInput/update:structuredOrderByInput
+      // 把排序写回 tab；这里再写 headerOrderBy 会让同一排序同时存在于两个字段，
+      // 刷新/页签恢复合并时重复（#16782/#16758）。只有未携带排序状态的旧调用才回退。
+      if (effectiveOrderBy === undefined) tab.orderByInput = headerOrderBy;
       const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
       queryStore.updateSql(tab.id, sql);
       const sortOptions = {

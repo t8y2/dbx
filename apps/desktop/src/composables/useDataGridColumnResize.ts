@@ -1,5 +1,5 @@
 import { ref, shallowRef, computed, watch, type ComputedRef, type Ref } from "vue";
-import { calculateDataGridColumnWidth, DATA_GRID_AUTO_FIT_VALUE_TEXT_LIMIT, DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH, COLUMN_WIDTH_DENSITY_PRESETS, sampleDataGridColumnValues } from "@/lib/dataGrid/dataGridColumnWidth";
+import { calculateDataGridColumnWidth, DATA_GRID_AUTO_FIT_VALUE_TEXT_LIMIT, DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH, COLUMN_WIDTH_DENSITY_PRESETS, isDataGridExplicitColumnWidth, sampleDataGridColumnValues } from "@/lib/dataGrid/dataGridColumnWidth";
 import { createDataGridColumnMeasurementSignature, loadDataGridColumnWidthState, removeDataGridColumnWidthState, saveDataGridColumnWidthState } from "@/lib/dataGrid/dataGridColumnWidthState";
 import type { ColumnWidthDensity, DataGridColumnWidthMode } from "@/stores/settingsStore";
 
@@ -287,6 +287,27 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
     initColumnWidths(true);
   }
 
+  function setColumnWidths(indexes: readonly number[], width: number) {
+    if (!isDataGridExplicitColumnWidth(width) || columnWidths.value.length !== columnIndexes.value.length) return;
+    const targets = new Set(indexes);
+    const manual = new Set(manualColumnIndexes.value);
+    const fitted = new Set(autoFittedColumnIndexes.value);
+    const widths = columnWidths.value.slice();
+    let matched = false;
+    columnIndexes.value.forEach((actualIndex, visibleIndex) => {
+      if (!targets.has(actualIndex)) return;
+      widths[visibleIndex] = width;
+      manual.add(actualIndex);
+      fitted.delete(actualIndex);
+      matched = true;
+    });
+    if (!matched) return;
+    columnWidths.value = widths;
+    manualColumnIndexes.value = manual;
+    autoFittedColumnIndexes.value = fitted;
+    persistColumnWidths();
+  }
+
   const resolvedRowNumberWidth = computed(() => options.rowNumberWidth?.value ?? DATA_GRID_ROW_NUM_WIDTH);
 
   const renderedColumnWidths = computed(() => {
@@ -374,6 +395,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
     onResizeStart,
     autoFitColumn,
     autoFitAllColumns,
+    setColumnWidths,
     resetColumnWidths,
     hasUserSizedColumns,
     renderedColumnWidths,

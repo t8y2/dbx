@@ -178,15 +178,37 @@ pub(super) async fn prepare_table_ddl(
                 }
             }
         } else {
-            match crate::schema::get_table_transfer_ddl_core(
-                state,
-                &request.source_connection_id,
-                &request.source_database,
-                &request.source_schema,
-                table,
-            )
-            .await
+            let partition_ddl = if !rebuild
+                && matches!((source_db_type, target_db_type), (DatabaseType::Postgres, DatabaseType::Postgres))
+                && matches!(target_driver_profile.as_deref(), None | Some("postgres"))
             {
+                crate::schema::get_postgres_selected_partition_ddl(
+                    state,
+                    &request.source_connection_id,
+                    &request.source_database,
+                    &request.source_schema,
+                    table,
+                    &request.tables,
+                    None,
+                )
+                .await?
+            } else {
+                None
+            };
+            let source_ddl = match partition_ddl {
+                Some(ddl) => Ok(ddl),
+                None => {
+                    crate::schema::get_table_transfer_ddl_core(
+                        state,
+                        &request.source_connection_id,
+                        &request.source_database,
+                        &request.source_schema,
+                        table,
+                    )
+                    .await
+                }
+            };
+            match source_ddl {
                 Ok(ddl)
                     if matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
                         && xugu_table_ddl_is_unavailable(&ddl) =>

@@ -600,6 +600,45 @@ describe("DataGrid go-to-column shortcut", () => {
     expect(document.activeElement).toBe(root);
   });
 
+  it("toggles the selected column lookup text without changing a collapsed selection", async () => {
+    const { host, settingsStore } = mountGrid({ columns: ["id", "user_accounts"] });
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, toggleCaseSelection: "Shift+F6" } });
+    await settle();
+    goToColumnEvent(gridRoot(host));
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+
+    const insertText = vi.fn((_command: string, _showUi: boolean, replacement?: string) => {
+      input.setRangeText(replacement ?? "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+    try {
+      input.focus();
+      input.value = "user_accounts";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      input.setSelectionRange(0, 4);
+      const toggle = () => new KeyboardEvent("keydown", { key: "F6", code: "F6", shiftKey: true, bubbles: true, cancelable: true });
+      const event = toggle();
+      input.dispatchEvent(event);
+      await settle();
+      expect(event.defaultPrevented).toBe(true);
+      expect(insertText).toHaveBeenCalledWith("insertText", false, "USER");
+      expect(input.value).toBe("USER_accounts");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4]);
+
+      input.setSelectionRange(4, 4);
+      const noSelection = toggle();
+      input.dispatchEvent(noSelection);
+      expect(noSelection.defaultPrevented).toBe(false);
+      expect(insertText).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
   it.each([
     { key: "Enter", isComposing: true },
     { key: "Enter", keyCode: 229 },

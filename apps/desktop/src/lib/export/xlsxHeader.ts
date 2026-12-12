@@ -8,6 +8,11 @@ export interface XlsxExportOptions {
   autoFilter: boolean;
   executionMode?: ManualExportMode;
   exportScope?: XlsxExportScope;
+  bigintAsText?: boolean;
+}
+
+export function xlsxBigintAsTextArgument(enabled?: boolean): [boolean?] {
+  return enabled ? [true] : [];
 }
 
 export function hasXlsxHeaderComments(comments: readonly (string | null | undefined)[] | undefined): boolean {

@@ -33,7 +33,6 @@ vi.mock("@/components/ui/dialog", () => ({
   DialogTitle: { template: "<div><slot /></div>" },
 }));
 
-import { h } from "vue";
 import McpSqlApprovalDialog from "../McpSqlApprovalDialog.vue";
 
 let dialogContentAttrs: Record<string, ((event: { preventDefault: () => void }) => void) | undefined> = {};

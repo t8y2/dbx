@@ -22,12 +22,22 @@ describe("tabSwitcherOrder", () => {
 });
 
 describe("initialTabSwitcherSelection", () => {
-  it("highlights the previous tab so a quick tap toggles between the two most recent", () => {
+  it("highlights the next tab when opening forward so a quick tap toggles between the two most recent", () => {
     expect(initialTabSwitcherSelection(3)).toBe(1);
+    expect(initialTabSwitcherSelection(4, 1)).toBe(1);
+    expect(initialTabSwitcherSelection(2, 1)).toBe(1);
   });
 
-  it("highlights the only tab when just one is open", () => {
+  it("wraps to the last tab when opening backward with Ctrl+Shift+Tab", () => {
+    expect(initialTabSwitcherSelection(4, -1)).toBe(3);
+    expect(initialTabSwitcherSelection(3, -1)).toBe(2);
+    expect(initialTabSwitcherSelection(2, -1)).toBe(1);
+  });
+
+  it("highlights the only tab when just one is open regardless of direction", () => {
     expect(initialTabSwitcherSelection(1)).toBe(0);
+    expect(initialTabSwitcherSelection(1, -1)).toBe(0);
+    expect(initialTabSwitcherSelection(0, -1)).toBe(0);
   });
 });
 
@@ -40,6 +50,11 @@ describe("moveTabSwitcherSelection", () => {
   it("moves backward and wraps before the start", () => {
     expect(moveTabSwitcherSelection(0, -1, 3)).toBe(2);
     expect(moveTabSwitcherSelection(2, -1, 3)).toBe(1);
+  });
+
+  it("stays on the single tab when cycling forward or backward with one tab", () => {
+    expect(moveTabSwitcherSelection(0, 1, 1)).toBe(0);
+    expect(moveTabSwitcherSelection(0, -1, 1)).toBe(0);
   });
 
   it("returns -1 when there is nothing to select", () => {

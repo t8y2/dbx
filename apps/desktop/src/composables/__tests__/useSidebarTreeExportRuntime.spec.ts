@@ -38,7 +38,7 @@ vi.mock("vue-i18n", () => ({
 
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS } from "@/lib/dataGrid/dataGridCopyExtractor";
-import { isLoadingStructurePreview, showStructurePreviewDialog, structurePreviewDdlStorageType, structurePreviewDefaultFileName, structurePreviewError, structurePreviewSql, structurePreviewTitle } from "@/components/sidebar/sidebarTreeDialogState";
+import { isLoadingStructurePreview, showStructurePreviewDialog, structurePreviewDdlPreferences, structurePreviewDdlStorageType, structurePreviewDefaultFileName, structurePreviewError, structurePreviewSql, structurePreviewTitle } from "@/components/sidebar/sidebarTreeDialogState";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -86,6 +86,30 @@ function structureRuntimeFixture(databaseType: "mysql" | "oracle" | "oceanbase-o
 }
 
 describe("useSidebarTreeExportRuntime", () => {
+  it("keeps the structure preview's switches out of the editor defaults (#16698)", async () => {
+    const scope = effectScope();
+    const ddl = 'CREATE TABLE "T" ("ID" NUMBER) PCTFREE 20';
+    apiMock.getTableDdl.mockResolvedValue(ddl);
+    const node = { id: "ora-table", type: "table", label: "T", connectionId: "ora", database: "DB", schema: "APP" } as TreeNode;
+    const settingsStore = reactive({ editorSettings: { includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false } });
+    const connectionStore = { ensureConnected: vi.fn(), getConfig: () => ({ db_type: "oracle" }), treeNodes: [node], selectedTreeNodeIds: [] };
+    const runtime = scope.run(() => useSidebarTreeExportRuntime({ activeNode: shallowRef(node), connectionStore: connectionStore as never, settingsStore: settingsStore as never, acceptedSelectionIds: () => null }))!;
+    try {
+      await runtime.exportStructure();
+      expect(structurePreviewSql.value).not.toContain("PCTFREE");
+      // Flipping the editor default must not rewrite the preview the user is looking at.
+      settingsStore.editorSettings.includeDdlStorage = true;
+      await nextTick();
+      expect(structurePreviewSql.value).not.toContain("PCTFREE");
+      // The preview's own switch still does.
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
+      await nextTick();
+      expect(structurePreviewSql.value).toContain("PCTFREE 20");
+    } finally {
+      scope.stop();
+    }
+  });
+
   it("toggles OceanBase structure exports from the original DDL without querying again", async () => {
     const scope = effectScope();
     const ddl = 'CREATE TABLE "T" ("ID" NUMBER) REPLICA_NUM=1 PCTFREE=0 PARTITION BY HASH("ID") PARTITIONS 2';
@@ -98,10 +122,10 @@ describe("useSidebarTreeExportRuntime", () => {
       await runtime.exportStructure();
       expect(structurePreviewSql.value).not.toContain("REPLICA_NUM");
       expect(structurePreviewSql.value).toContain('PARTITION BY HASH("ID") PARTITIONS 2');
-      settingsStore.editorSettings.includeDdlStorage = !false;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
       await nextTick();
       expect(structurePreviewSql.value).toBe(ddl + ";\n");
-      settingsStore.editorSettings.includeDdlStorage = !true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
       expect(apiMock.getTableDdl).toHaveBeenCalledOnce();
@@ -109,6 +133,22 @@ describe("useSidebarTreeExportRuntime", () => {
       scope.stop();
     }
   });
+
+  it("copies multiple selected structures as one Markdown document", async () => {
+    const { scope, activeNode, secondNode, runtime, connectionStore } = structureRuntimeFixture();
+    connectionStore.selectedTreeNodeIds = [activeNode.value.id, secondNode.id];
+    apiMock.getColumns.mockResolvedValueOnce([column("id", true)]).mockResolvedValueOnce([column("name")]);
+    try {
+      await runtime.copyStructureAs("markdown");
+    } finally {
+      scope.stop();
+    }
+    expect(copyToClipboardMock).toHaveBeenCalledWith(
+      "### app.A\n\n| contextMenu.structureDocColumn | contextMenu.structureDocType | contextMenu.structureDocPrimaryKey | contextMenu.structureDocNullable | contextMenu.structureDocDefault | contextMenu.structureDocComment |\n| --- | --- | --- | --- | --- | --- |\n| id | text | contextMenu.structureDocYes | contextMenu.structureDocNo |  |  |\n\n### app.B\n\n| contextMenu.structureDocColumn | contextMenu.structureDocType | contextMenu.structureDocPrimaryKey | contextMenu.structureDocNullable | contextMenu.structureDocDefault | contextMenu.structureDocComment |\n| --- | --- | --- | --- | --- | --- |\n| name | text | contextMenu.structureDocNo | contextMenu.structureDocYes |  |  |\n",
+    );
+    expect(toastMock).toHaveBeenCalledWith("contextMenu.structureDocCopied", 2000);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getTableDdl.mockReset();
@@ -128,12 +168,12 @@ describe("useSidebarTreeExportRuntime", () => {
   });
 
   it.each(["oracle", "oceanbase-oracle"])("reloads the captured %s export target when independent indexes change", async (databaseType) => {
-    const { scope, activeNode, secondNode, settingsStore, runtime } = structureRuntimeFixture(databaseType);
+    const { scope, activeNode, secondNode, runtime } = structureRuntimeFixture(databaseType);
     apiMock.getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id INT)").mockResolvedValueOnce("CREATE TABLE A(id INT);\nCREATE INDEX ix ON A(id)");
     try {
       await runtime.exportStructure();
       activeNode.value = secondNode;
-      settingsStore.editorSettings.separateDdlIndexes = true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
       await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledTimes(2));
       expect(apiMock.getTableDdl.mock.calls[1]).toEqual(["conn-1", "db", "app", "A", undefined, undefined, true, undefined, true, "app"]);
       await vi.waitFor(() => expect(isLoadingStructurePreview.value).toBe(false));
@@ -154,7 +194,7 @@ describe("useSidebarTreeExportRuntime", () => {
       expect(structurePreviewError.value).toBe("index metadata unavailable");
       expect(structurePreviewDdlStorageType.value).toBe("oracle");
       expect(structurePreviewSql.value).toBe("");
-      settingsStore.editorSettings.separateDdlIndexes = false;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: false };
       await vi.waitFor(() => expect(structurePreviewSql.value).toContain("CREATE TABLE A"));
       expect(structurePreviewError.value).toBe("");
     } finally {
@@ -164,13 +204,13 @@ describe("useSidebarTreeExportRuntime", () => {
   });
 
   it("retains the same object's preview when independent-index regeneration fails", async () => {
-    const { scope, settingsStore, runtime } = structureRuntimeFixture("oceanbase-oracle");
+    const { scope, runtime } = structureRuntimeFixture("oceanbase-oracle");
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     apiMock.getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id INT)").mockRejectedValueOnce(new Error("index metadata unavailable"));
     try {
       await runtime.exportStructure();
       const original = structurePreviewSql.value;
-      settingsStore.editorSettings.separateDdlIndexes = true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
       await vi.waitFor(() => expect(structurePreviewError.value).toBe("index metadata unavailable"));
       expect(structurePreviewSql.value).toBe(original);
     } finally {
@@ -217,7 +257,7 @@ describe("useSidebarTreeExportRuntime", () => {
     apiMock.getTableDdl.mockReturnValueOnce(old.promise).mockResolvedValueOnce("CREATE INDEX current_index ON A(id)");
     const first = runtime.exportStructure();
     await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledOnce());
-    settingsStore.editorSettings.separateDdlIndexes = true;
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
     try {
       await vi.waitFor(() => expect(structurePreviewSql.value).toContain("current_index"));
       old.resolve("STALE");
@@ -310,12 +350,12 @@ describe("useSidebarTreeExportRuntime", () => {
     apiMock.getTableDdl.mockReturnValueOnce(pendingDdl.promise);
     const pendingRequest = runtime.exportStructure();
     await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledOnce());
-    settingsStore.editorSettings.includeDdlStorage = !false;
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
     pendingDdl.resolve(ddl);
     try {
       await pendingRequest;
       expect(structurePreviewSql.value).toBe(ddl + ";\n");
-      settingsStore.editorSettings.includeDdlStorage = !true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
       expect(apiMock.getTableDdl).toHaveBeenCalledOnce();
@@ -784,5 +824,96 @@ describe("useSidebarTreeExportRuntime", () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it("exports selectedTables as XLSX without resetting sidebar structure preview state on dispose", async () => {
+    apiMock.getColumns.mockResolvedValueOnce([column("id", true), column("name")]).mockResolvedValueOnce([column("order_id", true)]);
+    const connectionStore = {
+      ensureConnected: vi.fn(),
+      getConfig: vi.fn(() => ({ db_type: "postgres" })),
+      connectionIdentifierQuote: vi.fn(() => '"'),
+      treeNodes: [],
+      selectedTreeNodeIds: [],
+    };
+    const scope = effectScope();
+    showStructurePreviewDialog.value = true;
+    isLoadingStructurePreview.value = true;
+    try {
+      const runtime = scope.run(() =>
+        useSidebarTreeExportRuntime({
+          connectionStore: connectionStore as never,
+          settingsStore: exportSettings() as never,
+          selectedTables: () => [
+            { id: "table:public:users", label: "users", connectionId: "conn-1", database: "app", schema: "public" },
+            { id: "table:public:orders", label: "orders", connectionId: "conn-1", database: "app", schema: "public" },
+          ],
+        }),
+      )!;
+
+      await runtime.exportDataXlsx();
+
+      expect(apiMock.startTableExport).toHaveBeenCalledTimes(2);
+      expect(apiMock.startTableExport).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          connectionId: "conn-1",
+          database: "app",
+          schema: "public",
+          tableName: "users",
+          filePath: "users.xlsx",
+          format: "xlsx",
+          columns: ["id", "name"],
+          primaryKeys: ["id"],
+        }),
+        expect.any(Function),
+      );
+      expect(apiMock.startTableExport).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          connectionId: "conn-1",
+          database: "app",
+          schema: "public",
+          tableName: "orders",
+          filePath: "orders.xlsx",
+          format: "xlsx",
+          columns: ["order_id"],
+          primaryKeys: ["order_id"],
+        }),
+        expect.any(Function),
+      );
+
+      scope.stop();
+      expect(isLoadingStructurePreview.value).toBe(true);
+    } finally {
+      scope.stop();
+      showStructurePreviewDialog.value = false;
+      isLoadingStructurePreview.value = false;
+    }
+  });
+
+  it("sanitizes special characters and deduplicates case-insensitive batch export filenames", async () => {
+    apiMock.getColumns.mockResolvedValue([column("id", true)]);
+    const connectionStore = {
+      ensureConnected: vi.fn(),
+      getConfig: vi.fn(() => ({ db_type: "postgres" })),
+      connectionIdentifierQuote: vi.fn(() => '"'),
+      treeNodes: [],
+      selectedTreeNodeIds: [],
+    };
+    const runtime = useSidebarTreeExportRuntime({
+      connectionStore: connectionStore as never,
+      settingsStore: exportSettings() as never,
+      selectedTables: () => [
+        { id: "t1", label: "Users", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t2", label: "users", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t3", label: "a/b", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t4", label: "a:b", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t5", label: "...", connectionId: "conn-1", database: "app", schema: "public" },
+      ],
+    });
+
+    await runtime.exportDataXlsx();
+
+    expect(apiMock.startTableExport.mock.calls.map(([request]) => request.filePath)).toEqual(["Users.xlsx", "users-2.xlsx", "a_b.xlsx", "a_b-2.xlsx", "table.xlsx"]);
   });
 });

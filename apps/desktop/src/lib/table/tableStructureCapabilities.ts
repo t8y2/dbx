@@ -1,3 +1,4 @@
+import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { getStarRocksCapabilities } from "./starrocksCapabilities";
 import type { DatabaseType } from "@/types/database";
 import type { EditableStructureIndex } from "@/lib/table/tableStructureEditorSql";
@@ -473,6 +474,11 @@ export function sanitizeStructureIndexesForCapabilities(indexes: EditableStructu
 export function canEditTableStructure(dbType?: DatabaseType): boolean {
   const caps = getTableStructureCapabilities(dbType);
   return caps.createTable || caps.addColumn || caps.alterExistingColumn || caps.createIndex || caps.dropIndex;
+}
+
+export function hasTableStructureDatabaseContext(dbType: DatabaseType | undefined, database?: string, schema?: string): database is string {
+  // Single-database engines (e.g. Dameng, Oracle) identify objects by schema/owner and may legitimately carry an empty tab database.
+  return !!database || (database === "" && ((!!dbType && SINGLE_DATABASE_TYPES.has(dbType)) || (dbType === "sundb" && !!schema?.trim())));
 }
 
 export function supportsLocalTableColumnReorder(dbType?: DatabaseType, connectionDbType?: DatabaseType): boolean {

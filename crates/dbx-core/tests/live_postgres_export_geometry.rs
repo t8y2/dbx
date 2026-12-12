@@ -175,6 +175,7 @@ async fn round_trip(snapshot: bool, dialect: SqlInsertDialect, extension_schema:
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         },
         &path,

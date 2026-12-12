@@ -39,14 +39,14 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
   schema: ["contextMenu.openObjectBrowser", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.refreshChildren"],
   table: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editStructure", "contextMenu.newQuery", "contextMenu.refreshChildren"],
   view: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editView", "contextMenu.newQuery", "contextMenu.refreshChildren"],
-  "sql-editor": ["editor.execute", "editor.format", "editor.contextMenu.copySelection", "editor.contextMenu.cutSelection", "editor.contextMenu.pasteFromClipboard", "editor.contextMenu.findReplace"],
+  "sql-editor": ["editor.execute", "editor.format", "editor.contextMenu.undo", "editor.contextMenu.redo", "editor.contextMenu.copySelection", "editor.contextMenu.cutSelection", "editor.contextMenu.pasteFromClipboard", "editor.contextMenu.findReplace"],
 };
 
 const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly string[]>> = {
   connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
   database: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject", "visibleSchemas.title"],
   schema: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
-  table: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
+  table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
 };
@@ -83,11 +83,24 @@ export function reorderSidebarMenuEntries(savedOrder: readonly string[], visible
 }
 
 const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
-  data: ["contextMenu.importData", "contextMenu.exportData", "contextMenu.exportDatabase", "contextMenu.exportAllDatabases", "transfer.dataTransfer", "dataCompare.title", "contextMenu.backupSqliteDatabase", "contextMenu.restoreSqliteDatabase", "databaseBackup.title", "databaseSearch.open"],
+  data: [
+    "toolbar.executeAllSqlNoTimeout",
+    "contextMenu.importData",
+    "contextMenu.exportData",
+    "contextMenu.exportDatabase",
+    "contextMenu.exportAllDatabases",
+    "transfer.dataTransfer",
+    "dataCompare.title",
+    "contextMenu.backupSqliteDatabase",
+    "contextMenu.restoreSqliteDatabase",
+    "databaseBackup.title",
+    "databaseSearch.open",
+  ],
   sql: ["contextMenu.generateSql", "contextMenu.copyGeneratedSql", "contextMenu.sqlHistory", "contextMenu.addToAi", "modelGeneration.title", "sqlFile.title"],
   structure: [
     "contextMenu.editObject",
     "contextMenu.viewDdl",
+    "contextMenu.peekStructure",
     "contextMenu.viewSource",
     "contextMenu.viewDependencies",
     "oracleSecurity.tableGrants",

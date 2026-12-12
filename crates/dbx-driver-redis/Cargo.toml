@@ -17,6 +17,7 @@ redis = { version = "1.7.1", features = ["tokio-comp", "tls-rustls", "tls-rustls
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 futures-util = "0.3"

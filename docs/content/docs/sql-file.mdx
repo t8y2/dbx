@@ -40,7 +40,7 @@ In Docker/Web, reading and execution happen on the server. Temporary resources a
   <Step>
     ### Choose Error Policy and Confirm
 
-    Execution stops on the first failure by default. Continue on error records failures and proceeds to later statements and files. Protected production contexts require a fresh confirmation before execution.
+    Continue on error is selected by default. DBX records failures and proceeds to later statements and files. Protected production contexts require a fresh confirmation before execution.
 
   </Step>
   <Step>
@@ -99,15 +99,17 @@ Database dialects and script generators vary widely. Test complex scripts first,
 
 ### Stop on Error
 
-The default ends the task after the first failed statement. DBX retains completed statistics, the failed statement summary, and the database error.
+Clearing Continue on error ends the task after the first failed statement. DBX retains completed statistics, the failed statement summary, and the database error.
 
 ### Continue on Error
 
-When enabled, DBX records a failure and proceeds. Multi-file tasks also move to the next file and report success count, failure count, affected rows, and elapsed time for each file.
+This option is on by default. DBX records a failure and proceeds. Manual transaction mode stops on error. Multi-file tasks also move to the next file and report success count, failure count, affected rows, and elapsed time for each file.
 
 <Callout type="info">Continue on error changes task control flow only. It does not repair transaction state. Some databases require an explicit rollback after a transaction error, so later statements may continue failing.</Callout>
 
 ## Cancellation and Transactions
+
+Native MySQL connections select **Disable autocommit** by default. DBX disables autocommit before running the script and commits outstanding changes when execution finishes. If the task stops on error or is cancelled, outstanding changes roll back. DDL and `COMMIT` in the script may commit earlier, and nontransactional tables cannot roll back. Clear the checkbox to use the script’s original commit behavior.
 
 Cancellation stops later statements, but statements already submitted or committed are not reverted automatically. If the script must be atomic, control transactions explicitly and verify that the target engine, DDL, and import statements provide the required semantics.
 

@@ -1536,7 +1536,7 @@ describe("useDataGridActions", () => {
     expect(tab.resultSortMode).toBe("database");
   });
 
-  it("executes a column sort through the effective ORDER BY channel without exposing the structured part in the input", async () => {
+  it("keeps the tab ORDER BY input untouched when the grid supplies the effective ORDER BY", async () => {
     const tab = tableDataTab({
       resultPageLimit: 7,
       tableMeta: {
@@ -1556,7 +1556,80 @@ describe("useDataGridActions", () => {
     await actions.onSort(tab.id, "sort_value", 0, "asc", undefined, "database", '"sort_value" ASC, "created_at" DESC');
 
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"sort_value" ASC, "created_at" DESC', limit: 7, offset: 0 }));
-    expect(tab.orderByInput).toBe('"sort_value" ASC');
+    // The grid already mirrored this sort into the tab's update events; writing the
+    // header clause here too would duplicate it on refresh/restore (#16782/#16758).
+    expect(tab.orderByInput).toBeUndefined();
+  });
+
+  it("keeps the mirrored grid sort single-valued when the tab already holds both fields", async () => {
+    const tab = tableDataTab({
+      orderByInput: "",
+      structuredOrderByInput: '"sort_value" ASC',
+      resultPageLimit: 7,
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "sort_value", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: false, extra: null }],
+        primaryKeys: [],
+      },
+    });
+    mocks.buildTableSelectSql.mockResolvedValueOnce("SELECT sorted");
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "sort_value", 0, "asc", undefined, "database", '"sort_value" ASC');
+
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"sort_value" ASC' }));
+    expect(tab.orderByInput).toBe("");
+    expect(restoredDataTabReloadFilters(tab)).toEqual({ whereInput: undefined, orderBy: '"sort_value" ASC' });
+  });
+
+  it("does not mirror a structured column sort into orderByInput and preserves it across pagination (#16814)", async () => {
+    const tab = tableDataTab({
+      result: { columns: ["id"], rows: Array.from({ length: 10 }, (_, index) => [index + 1]), affected_rows: 30, execution_time_ms: 1 },
+      resultPageLimit: 10,
+      resultPageOffset: 0,
+      structuredOrderByInput: '"id" DESC',
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+        primaryKeys: ["id"],
+      },
+    });
+    mocks.infiniteScroll = false;
+    mocks.buildTableSelectSql.mockResolvedValue("SELECT sorted");
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "id", 0, "desc", undefined, "database", '"id" DESC');
+
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"id" DESC', limit: 10, offset: 0 }));
+    expect(tab.orderByInput).toBeUndefined();
+    expect(tab.structuredOrderByInput).toBe('"id" DESC');
+
+    await actions.onPaginate(tab.id, 10, 10);
+    expect(mocks.buildTableSelectSql).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: '"id" DESC', limit: 10, offset: 10 }));
+  });
+
+  it("clears stale structuredOrderByInput when switching a data tab sort to local mode (#16814)", async () => {
+    const tab = tableDataTab({
+      result: { columns: ["id"], rows: [[2], [1]], affected_rows: 2, execution_time_ms: 1 },
+      structuredOrderByInput: '"id" DESC',
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+        primaryKeys: ["id"],
+      },
+    });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "id", 0, "asc", undefined, "local");
+
+    expect(tab.orderByInput).toBeUndefined();
+    expect(tab.structuredOrderByInput).toBeUndefined();
   });
 
   it("clears paginated table sorting by querying the first page without the generated order", async () => {
@@ -1849,5 +1922,53 @@ describe("useDataGridActions", () => {
     mocks.buildTableSelectSql.mockClear();
     await actions.onSort(tab.id, "payload", 0, "asc");
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
+  });
+
+  it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {
+    mocks.infiniteScroll = false;
+    mocks.queryResultMaxRowsEnabled = true;
+    mocks.queryResultMaxRows = 100_000;
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const tab = {
+      id: "tab-sql",
+      connectionId: "mysql-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultBaseSql: "SELECT * FROM orders WHERE status = 'paid'",
+      resultPageLimit: 1000,
+      resultPageOffset: 99_000,
+      result: { columns: ["id"], rows: Array.from({ length: 1000 }, (_, index) => [99_001 + index]), affected_rows: 0, execution_time_ms: 1 },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 100_000, 1000);
+    await actions.onPaginate(tab.id, 149_000, 1000);
+
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      1,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 100_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+        preserveResultDuringExecution: true,
+        preserveTotalRowCountDuringExecution: true,
+      }),
+    );
+    expect(mocks.executeTabSql.mock.calls[0]?.[2]).not.toHaveProperty("appendResult");
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      2,
+      "tab-sql",
+      "SELECT * FROM orders WHERE status = 'paid'",
+      expect.objectContaining({
+        pagination: { offset: 149_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+      }),
+    );
   });
 });

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { mqttGetBrokerInfo, mqttListTopics, mqttListSavedTopicConfigs, mqttGetMessages, mqttSubscribe, mqttUnsubscribe, mqttSaveTopicConfig, mqttDeleteTopicConfig, mqttClearMessages, mqttDeleteMessage } from "@/lib/backend/api";
 import type { MqttBrokerInfo, MqttSavedTopic, MqttTopicNode, MqttMessage, MqttMessageDirection, MqttQoS } from "@/types/mqtt";
 import { Button } from "@/components/ui/button";
@@ -57,6 +59,10 @@ const MQTT_POLLING_INTERVAL_OPTIONS = [
 ] as const;
 
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<MqttTabUiState>({}, "MqttAdminConsole");
+const connectionStore = getActivePinia() ? useConnectionStore() : undefined;
+const connectionConnected = computed(() => (connectionStore ? connectionStore.connectedIds.has(props.connectionId) : null));
+const isConnectionDisconnected = () => connectionConnected.value === false;
+let refreshRevision = 0;
 
 const brokerInfo = ref<MqttBrokerInfo | null>(null);
 const savedTopics = ref<MqttSavedTopic[]>([]);
@@ -141,6 +147,10 @@ function suggestPublishTopic(topic: string, force = false) {
 
 const connected = computed(() => brokerInfo.value?.connected ?? false);
 const mqtt5 = computed(() => brokerInfo.value?.protocolVersion?.includes("5") ?? false);
+const hasPendingEnabledSubscriptions = computed(() => {
+  const active = new Set(subscribedTopics.value.map(([topic]) => topic));
+  return savedTopics.value.some((config) => config.enabled !== false && !active.has(config.topic));
+});
 
 function buildTopicTree(topics: MqttSavedTopic[]): MqttTopicNode {
   const root: MqttTopicNode = { name: "root", fullPath: "", children: [], isLeaf: false };
@@ -233,6 +243,7 @@ function getMessagesForTopics(topics: string[]) {
 }
 
 async function refreshData() {
+  const revision = ++refreshRevision;
   const topics = selectedMessageTopics.value;
   try {
     const [info, active, configs, msgs] = await Promise.all([
@@ -241,19 +252,21 @@ async function refreshData() {
       mqttListSavedTopicConfigs(props.connectionId) as Promise<MqttSavedTopic[]>,
       getMessagesForTopics(topics),
     ]);
-    if (selectedMessageTopics.value !== topics) return;
+    if (revision !== refreshRevision || selectedMessageTopics.value !== topics) return;
     brokerInfo.value = info;
     subscribedTopics.value = active;
-    savedTopics.value = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
+    const normalizedSavedTopics = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
+    savedTopics.value = normalizedSavedTopics;
+    connectionStore?.syncMqttSavedTopics(props.connectionId, normalizedSavedTopics);
     messages.value = msgs;
     error.value = null;
     void nextTick(() => {
       if (messageListRef.value) messageListRef.value.scrollTop = 0;
     });
   } catch (e) {
-    if (selectedMessageTopics.value === topics) error.value = String(e);
+    if (revision === refreshRevision && selectedMessageTopics.value === topics) error.value = String(e);
   } finally {
-    if (selectedMessageTopics.value === topics) loading.value = false;
+    if (revision === refreshRevision && selectedMessageTopics.value === topics) loading.value = false;
   }
 }
 
@@ -493,11 +506,22 @@ function openMessageContextMenu(event: MouseEvent, msg: MqttMessagePreview, open
 function startPolling() {
   stopPolling();
   pollingTimer.value = setInterval(async () => {
-    if (messagesPaused.value) return;
+    const refreshPendingSubscriptions = hasPendingEnabledSubscriptions.value && !isConnectionDisconnected();
+    if (messagesPaused.value && !refreshPendingSubscriptions) return;
     const topics = selectedMessageTopics.value;
+    const revision = refreshRevision;
     try {
-      const nextMessages = await getMessagesForTopics(topics);
-      if (!messagesPaused.value && selectedMessageTopics.value === topics) messages.value = nextMessages;
+      if (refreshPendingSubscriptions) {
+        const [info, active] = await Promise.all([mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>, mqttListTopics(props.connectionId) as Promise<[string, string][]>]);
+        if (revision === refreshRevision && !isConnectionDisconnected()) {
+          brokerInfo.value = info;
+          subscribedTopics.value = active;
+        }
+      }
+      if (!messagesPaused.value) {
+        const nextMessages = await getMessagesForTopics(topics);
+        if (revision === refreshRevision && !messagesPaused.value && selectedMessageTopics.value === topics) messages.value = nextMessages;
+      }
     } catch {
       /* ignore polling errors */
     }
@@ -568,6 +592,18 @@ watch(
     }
   },
 );
+
+watch(connectionConnected, (isConnected, wasConnected) => {
+  if (isConnected === false && wasConnected === true) {
+    refreshRevision += 1;
+    if (brokerInfo.value) {
+      brokerInfo.value = { ...brokerInfo.value, connected: false, subscriptionCount: 0 };
+    }
+    subscribedTopics.value = [];
+  } else if (isConnected === true && wasConnected === false) {
+    void refreshData();
+  }
+});
 
 onMounted(async () => {
   await refreshData();

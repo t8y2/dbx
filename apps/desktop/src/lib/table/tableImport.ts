@@ -373,7 +373,7 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
     case "text":
     default:
       if (databaseType === "sqlserver") return "NVARCHAR(MAX)";
-      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng") return "CLOB";
+      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng" || databaseType === "oscar") return "CLOB";
       if (databaseType === "clickhouse") return "String";
       if (["hive", "argo", "trino", "prestosql", "databricks"].includes(databaseType || "")) return "STRING";
       return "TEXT";

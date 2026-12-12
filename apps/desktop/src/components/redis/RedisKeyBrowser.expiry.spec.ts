@@ -2885,12 +2885,12 @@ describe("RedisKeyBrowser connection default key scope", () => {
     expect(mocks.redisScanValues).not.toHaveBeenCalled();
     expect(groupRowOrUndefined("order")).toBeDefined();
     await submitKeySearch("value-needle");
-    expect(mocks.redisScanValues).toHaveBeenCalledWith("connection", 0, 0, "order:*", "value-needle", 100, mode === "all");
+    expect(mocks.redisScanValues).toHaveBeenCalledWith("connection", 0, 0, "order:*", "value-needle", 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1+ keys");
     clickButtonWithText("redis.fetchAllKeys");
     await settle();
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("redis.stopFetchAll"));
-    expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 7, "order:*", "value-needle", 100, mode === "all");
+    expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 7, "order:*", "value-needle", 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2 keys");
     expect(groupRowOrUndefined("session")).toBeUndefined();
     await submitKeySearch("");
@@ -3011,7 +3011,7 @@ describe("RedisKeyBrowser connection default key scope", () => {
     }
     const query = valueSearch ? "value-needle" : first.key_display;
     await submitKeySearch(query);
-    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys");
+    await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys"));
     const scanCalls = valueSearch ? mocks.redisScanValues.mock.calls.length : mocks.redisScanKeysBatch.mock.calls.length;
     mocks.redisGetValue.mockResolvedValue({ ...redisValue(created.key_raw), key_display: created.key_display });
     await openCreateDialog();
@@ -3020,11 +3020,11 @@ describe("RedisKeyBrowser connection default key scope", () => {
     await submitCreate();
     expect(mocks.redisSetString).toHaveBeenCalledWith("connection", 0, created.key_raw, "value");
     expect(requiredElement<HTMLInputElement>("[data-redis-search-input]").value).toBe(query);
-    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys");
+    await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys"));
     expect(document.querySelector(`[data-redis-leaf="${created.key_raw}"]`)).toBeNull();
     if (valueSearch) {
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(scanCalls + 1);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "order:*", query, 100, mode === "all");
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "order:*", query, 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     } else {
       expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(scanCalls + 1);
       expect(mocks.redisScanKeysBatch.mock.calls[mocks.redisScanKeysBatch.mock.calls.length - 1]?.[3]).toBe(query);

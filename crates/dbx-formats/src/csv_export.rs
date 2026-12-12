@@ -32,6 +32,16 @@ pub fn default_csv_null_literal() -> String {
     DEFAULT_CSV_NULL_LITERAL.to_string()
 }
 
+/// 查询结果导出的 NULL 字面量 serde 默认值：空字段。
+///
+/// 查询结果导出不参与「导出再导入」的往返，不需要区分 NULL 与空字符串的 `\N`
+/// 标记；写空字段才和其它客户端一致，也不会把 `\N` 漏进普通 CSV 文件。
+/// `\N` 仍是整表导出的默认值（[`default_csv_null_literal`]），那里靠它保住
+/// `NOT NULL DEFAULT ''` 列的往返语义。
+pub fn default_query_result_csv_null_literal() -> String {
+    String::new()
+}
+
 /// Excel/Sheets 公式注入中和（OWASP CSV Injection 触发字符）：以 `=`、`+`、`-`、
 /// `@`、Tab、CR 开头的文本在导出时前置 `'`，避免 `=WEBSERVICE(...)` 类值被电子
 /// 表格应用按公式执行（数据外泄）。DataGrip 导出 CSV 时采用同一惯例。

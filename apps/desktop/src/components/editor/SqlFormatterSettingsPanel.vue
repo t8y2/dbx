@@ -12,6 +12,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { saveTextFile } from "@/lib/export/saveTextFile";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
 import { formatSqlText, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import { formatSqlFormatErrorReason, parseSqlFormatError } from "@/lib/sql/sqlFormatError";
 import {
   DEFAULT_SQL_FORMATTER_SETTINGS,
   SQL_FORMATTER_CONFIG_FORMATTER,
@@ -110,6 +111,7 @@ const indentStyleOptions: { value: SqlFormatterIndentStyle; labelKey: string }[]
   { value: "standard", labelKey: "settings.sqlFormatterIndentStyleStandard" },
   { value: "tabularLeft", labelKey: "settings.sqlFormatterIndentStyleTabularLeft" },
   { value: "tabularRight", labelKey: "settings.sqlFormatterIndentStyleTabularRight" },
+  { value: "tabularRightFirstKeyword", labelKey: "settings.sqlFormatterIndentStyleTabularRightFirstKeyword" },
 ];
 
 const layoutStyleOptions: { value: SqlFormatterLayoutStyle; labelKey: string }[] = [
@@ -122,6 +124,7 @@ const linesBetweenQueriesOptions: SqlFormatterLinesBetweenQueries[] = [0, 1, 2];
 const sqlFormatterOptionLabelKeys: Record<keyof SqlFormatterOptionSettings, string> = {
   layoutStyle: "settings.sqlFormatterLayoutStyle",
   keywordCase: "settings.sqlFormatterKeywordCase",
+  autoCaseKeywordsOnSpace: "settings.sqlFormatterAutoCaseKeywordsOnSpace",
   dataTypeCase: "settings.sqlFormatterDataTypeCase",
   functionCase: "settings.sqlFormatterFunctionCase",
   identifierCase: "settings.sqlFormatterIdentifierCase",
@@ -232,7 +235,7 @@ function onIdentifierCase(value: any) {
 }
 
 function onIndentStyle(value: any) {
-  if (value === "standard" || value === "tabularLeft" || value === "tabularRight") updateOption("indentStyle", value);
+  if (value === "standard" || value === "tabularLeft" || value === "tabularRight" || value === "tabularRightFirstKeyword") updateOption("indentStyle", value);
 }
 
 function onLayoutStyle(value: any) {
@@ -299,7 +302,7 @@ function schedulePreview() {
       previewStale.value = false;
     } catch (error) {
       if (requestId !== previewRequestId) return;
-      previewError.value = error instanceof Error ? error.message : String(error);
+      previewError.value = formatSqlFormatErrorReason(parseSqlFormatError(error), t);
       previewStale.value = !!previewResult.value;
     } finally {
       if (requestId === previewRequestId) previewLoading.value = false;
@@ -693,9 +696,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterIndentStyle") }}</Label>
+            <Label for="sql-formatter-indent-style">{{ t("settings.sqlFormatterIndentStyle") }}</Label>
             <Select :model-value="settings.indentStyle" @update:model-value="onIndentStyle">
-              <SelectTrigger class="w-full">
+              <SelectTrigger id="sql-formatter-indent-style" class="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -802,6 +805,11 @@ onBeforeUnmount(() => {
               {{ t("settings.sqlFormatterNewlineBeforeSemicolon") }}
             </Label>
             <Switch id="sql-formatter-newline-before-semicolon" :model-value="settings.newlineBeforeSemicolon" @update:model-value="(value: boolean) => updateOption('newlineBeforeSemicolon', value)" />
+          </div>
+
+          <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+            <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
+            <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
           </div>
         </div>
 

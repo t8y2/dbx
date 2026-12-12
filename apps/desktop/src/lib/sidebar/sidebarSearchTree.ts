@@ -1,5 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
-import { createSidebarLabelMatcher, matchSidebarLabel, type SidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarLabelMatcher, type SidebarLabelMatcher, type SidebarSearchMatcherOptions, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
 
@@ -11,7 +11,7 @@ const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema",
 // groups whose children ARE real objects, so their children stay searchable
 // and the group only survives through a child hit. saved-sql-root is exempt:
 // its saved queries are real searchable files rather than a shortcut.
-const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
+export const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
 
 function bestMatch(matchLabel: SidebarLabelMatcher, label: string, comment?: string | null, aliases?: readonly string[]) {
   let best = matchLabel(label);
@@ -83,19 +83,27 @@ export function reuseLiveSidebarTreeNodes(indexedNodes: TreeNode[], liveNodes: r
 }
 
 export const localTableSearchParentTypes = new Set<TreeNodeType>(["database", "schema", "linked-server-schema", "group-tables", "group-views", "group-materialized-views"]);
-const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
+export const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 
-interface LocalTableSearchOptions {
+export interface LocalTableSearchOptions {
   enabled: boolean;
   queries: Readonly<Record<string, string>>;
   indexedResults: Readonly<Record<string, TableInfo[] | null>>;
+  matchMode?: SidebarSearchMatchMode;
+  resolveIndexedTable?: (node: TreeNode) => TreeNode;
+}
+
+export interface RemoteTableSearchNarrowOptions {
+  enabled: boolean;
+  queries: Readonly<Record<string, string>>;
+  matchMode?: SidebarSearchMatchMode;
 }
 
 /**
  * Splits a `schema.table` local-search query into its qualifier and object name.
  * Null for an unqualified query (or an empty side), so plain matching is untouched.
  */
-function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
+export function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
   const dot = query.lastIndexOf(".");
   if (dot <= 0 || dot === query.length - 1) return null;
   const qualifier = query.slice(0, dot).trim();
@@ -151,6 +159,63 @@ export function qualifiedTableQueryMatchesScope(qualified: QualifiedSidebarTable
   return [scope.database, scope.catalog].map((value) => (value ?? "").trim().toLowerCase()).includes(database);
 }
 
+type LocalTableSearchEntryMatcher = (name: string, comment?: string | null, schema?: string | null) => boolean;
+
+function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, matchMode: SidebarSearchMatchMode = "fuzzy", allowLiteralQualifiedFallback = false): LocalTableSearchEntryMatcher {
+  // A "schema.table" query names the scope it wants, so only that schema's objects
+  // match; a plain query keeps the historical name/comment matching (#14316).
+  // The schema comes from the entry's own attribution, never from `parent_schema`
+  // (that field is the partitioned parent's schema).
+  const qualified = splitQualifiedLocalTableQuery(query);
+  const nameQuery = qualified?.name ?? query;
+  const qualifierLower = qualified?.qualifier.toLowerCase();
+  const matchLabel = createSidebarLabelMatcher(nameQuery, { matchMode });
+  const matchFullQuery = allowLiteralQualifiedFallback && qualified ? createSidebarLabelMatcher(query, { matchMode }) : null;
+  const includeComment = matchMode !== "exact";
+  const scopeMatches = (schema: string | null | undefined) => {
+    if (qualifierLower === undefined) return true;
+    const scope = (schema ?? node.schema ?? node.database ?? node.catalog ?? "").toLowerCase();
+    return scope === qualifierLower;
+  };
+  // createSidebarLabelMatcher compares case-insensitively internally and needs
+  // the ORIGINAL label (and entry name) so camelCase boundaries stay detectable.
+  // Table comments participate in fuzzy/contains matching (mirroring global
+  // sidebar search and the backend metadata filter) and are skipped in exact mode.
+  return (name, comment, schema) => {
+    if (scopeMatches(schema) && (!!matchLabel(name) || (includeComment && !!comment && !!matchLabel(comment)))) {
+      return true;
+    }
+    return !!matchFullQuery && (!!matchFullQuery(name) || (includeComment && !!comment && !!matchFullQuery(comment)));
+  };
+}
+
+function filterLoadedTableSearchChild(child: TreeNode, entryMatches: LocalTableSearchEntryMatcher): TreeNode | null {
+  if (entryMatches(child.label, child.comment, child.schema)) return child;
+  if (!child.children?.length) return null;
+  let matchedPartitions = false;
+  const nextChildren = child.children.map((group) => {
+    if (group.type !== "group-partitions" || !group.children?.length) return group;
+    const partitions = group.children.flatMap((partition) => {
+      const matched = filterLoadedTableSearchChild(partition, entryMatches);
+      return matched ? [matched] : [];
+    });
+    if (partitions.length === 0) return group;
+    matchedPartitions = true;
+    return { ...group, isExpanded: true, children: partitions };
+  });
+  return matchedPartitions ? { ...child, isExpanded: true, children: nextChildren } : null;
+}
+
+function filterLoadedTableSearchChildren(children: readonly TreeNode[], entryMatches: LocalTableSearchEntryMatcher): TreeNode[] {
+  const matching: TreeNode[] = [];
+  for (const child of children) {
+    if (!localTableSearchChildTypes.has(child.type)) continue;
+    const matched = filterLoadedTableSearchChild(child, entryMatches);
+    if (matched) matching.push(matched);
+  }
+  return matching;
+}
+
 export function filterLocallySearchedTables(nodes: TreeNode[], options: LocalTableSearchOptions): TreeNode[] {
   // Avoid cloning and tracking the entire reactive tree when there is no local
   // search. Check the query map once, not at each recursive subtree.
@@ -159,34 +224,20 @@ export function filterLocallySearchedTables(nodes: TreeNode[], options: LocalTab
 }
 
 function filterLocallySearchedTableNodes(nodes: TreeNode[], options: LocalTableSearchOptions): TreeNode[] {
+  const matchMode = options.matchMode ?? "fuzzy";
   return nodes.map((node) => {
     const children = node.children ? filterLocallySearchedTableNodes(node.children, options) : undefined;
     const query = options.enabled && localTableSearchParentTypes.has(node.type) ? options.queries[node.id]?.trim() : "";
     if (!query || !children) return children === node.children ? node : { ...node, children };
 
     const indexed = options.indexedResults[node.id];
-    // A "schema.table" query names the scope it wants, so only that schema's objects
-    // match; a plain query keeps the historical name/comment matching (#14316).
-    // The schema comes from the entry's own attribution, never from `parent_schema`
-    // (that field is the partitioned parent's schema).
-    const qualified = splitQualifiedLocalTableQuery(query);
-    const nameQuery = qualified?.name ?? query;
-    const scopeMatches = (schema: string | null | undefined) => {
-      if (!qualified) return true;
-      const scope = (schema ?? node.schema ?? node.database ?? node.catalog ?? "").toLowerCase();
-      return scope === qualified.qualifier.toLowerCase();
-    };
-    // matchSidebarLabel compares case-insensitively internally and needs the
-    // ORIGINAL label (and entry name) so camelCase boundaries stay detectable.
-    // Table comments participate in matching, mirroring the global sidebar
-    // search and the backend's name-or-comment metadata filter.
-    const entryMatches = (name: string, comment?: string | null, schema?: string | null) => scopeMatches(schema) && (!!matchSidebarLabel(name, nameQuery) || (!!comment && !!matchSidebarLabel(comment, nameQuery)));
+    const entryMatches = createLocalTableSearchEntryMatcher(node, query, matchMode);
     // Grouped tables are flattened before matching so virtual groups stay
     // transparent during local table search.
     const flatChildren = stripTableVGroupsFromChildren(children);
     const matchingChildren =
       indexed === null
-        ? flatChildren.filter((child) => localTableSearchChildTypes.has(child.type) && entryMatches(child.label, child.comment, child.schema))
+        ? filterLoadedTableSearchChildren(flatChildren, entryMatches)
         : indexed
           ? reuseLiveSidebarTreeNodes(
               buildSidebarIndexedTableNodes({
@@ -197,12 +248,51 @@ function filterLocallySearchedTableNodes(nodes: TreeNode[], options: LocalTableS
                 schema: node.schema,
                 catalog: node.catalog,
                 entries: indexed.filter((entry) => entryMatches(entry.name, entry.comment, entry.schema)),
-              }),
+              }).map((table) => options.resolveIndexedTable?.(table) ?? table),
               flatChildren,
             )
-          : flatChildren.filter((child) => localTableSearchChildTypes.has(child.type) && entryMatches(child.label, child.comment, child.schema));
+          : filterLoadedTableSearchChildren(flatChildren, entryMatches);
     return { ...node, children: matchingChildren };
   });
+}
+
+/**
+ * Narrows remote per-database table search results when a stricter match mode
+ * (`contains` / `exact`) is active. Backend table filters return a fuzzy
+ * superset (`LIKE '%q%' OR LIKE '%c1%c2%...'`), so client-side narrowing keeps
+ * remote database table search consistent with local mode across all drivers.
+ */
+export function narrowRemotelySearchedTables(nodes: TreeNode[], options: RemoteTableSearchNarrowOptions): TreeNode[] {
+  const matchMode = options.matchMode ?? "fuzzy";
+  if (!options.enabled || matchMode === "fuzzy" || !Object.values(options.queries).some((query) => query.trim())) return nodes;
+  return narrowRemotelySearchedTableNodes(nodes, options.queries, matchMode);
+}
+
+function narrowRemotelySearchedTableNodes(nodes: TreeNode[], queries: Readonly<Record<string, string>>, matchMode: SidebarSearchMatchMode): TreeNode[] {
+  let changed = false;
+  const nextNodes = nodes.map((node) => {
+    const children = node.children ? narrowRemotelySearchedTableNodes(node.children, queries, matchMode) : undefined;
+    if (children !== node.children) changed = true;
+    const query = localTableSearchParentTypes.has(node.type) ? queries[node.id]?.trim() : "";
+    if (!query || !children) return children === node.children ? node : { ...node, children };
+
+    const entryMatches = createLocalTableSearchEntryMatcher(node, query, matchMode, true);
+    const flatChildren = stripTableVGroupsFromChildren(children);
+    const narrowedChildren: TreeNode[] = [];
+    for (const child of flatChildren) {
+      if (!localTableSearchChildTypes.has(child.type)) {
+        narrowedChildren.push(child);
+        continue;
+      }
+      const matched = filterLoadedTableSearchChild(child, entryMatches);
+      if (matched) narrowedChildren.push(matched);
+    }
+    const childrenUnchanged = narrowedChildren.length === children.length && narrowedChildren.every((child, index) => child === children[index]);
+    if (childrenUnchanged) return children === node.children ? node : { ...node, children };
+    changed = true;
+    return { ...node, children: narrowedChildren };
+  });
+  return changed ? nextNodes : nodes;
 }
 
 export interface SidebarRegexIndexScope {

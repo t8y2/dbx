@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
+import { createIndexTable, sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
 
 describe("sqlMetadataRefreshTarget", () => {
   it.each([
@@ -31,5 +31,35 @@ describe("sqlMetadataRefreshTarget", () => {
 
   it("refreshes persistent DDL while ignoring temporary statements in the same batch", () => {
     expect(sqlMetadataRefreshTarget("CREATE TABLE #stage (id int); ALTER TABLE sales.orders ADD note varchar(50)", "dbo")).toEqual({ scope: "database", schema: "sales" });
+  });
+
+  it("extracts schema from CREATE INDEX variants", () => {
+    expect(sqlMetadataRefreshTarget("CREATE NONCLUSTERED INDEX ix_orders ON [sales].[orders] ([created_at])", "dbo")).toEqual({ scope: "database", schema: "sales" });
+    expect(sqlMetadataRefreshTarget("CREATE FULLTEXT INDEX `ft_body` ON `blog`.`posts` (`body`)", "default")).toEqual({ scope: "database", schema: "blog" });
+  });
+});
+
+describe("createIndexTable", () => {
+  it("parses PostgreSQL CONCURRENTLY, ONLY, and USING clauses", () => {
+    expect(createIndexTable('CREATE UNIQUE INDEX CONCURRENTLY idx_u ON ONLY "Sales"."Users" USING btree (created_at)', "postgres")).toEqual([
+      { name: "Sales", quoted: true },
+      { name: "Users", quoted: true },
+    ]);
+  });
+
+  it("parses SQLite schema-qualified index names", () => {
+    expect(createIndexTable('CREATE INDEX IF NOT EXISTS "main".idx_t ON events (created_at)', "sqlite")).toEqual([
+      { name: "main", quoted: true },
+      { name: "events", quoted: false },
+    ]);
+  });
+
+  it("parses 3-part catalog/database/table index targets and ignores non-index SQL", () => {
+    expect(createIndexTable("CREATE INDEX idx_c ON cat1.db1.events (id)", "mysql")).toEqual([
+      { name: "cat1", quoted: false },
+      { name: "db1", quoted: false },
+      { name: "events", quoted: false },
+    ]);
+    expect(createIndexTable("SELECT * FROM events", "postgres")).toBeUndefined();
   });
 });

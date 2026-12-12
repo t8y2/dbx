@@ -57,6 +57,7 @@ impl DuckDbWorkerSession {
                 &locked,
                 &self.attached_names,
                 params.database.as_deref(),
+                params.schema.as_deref(),
                 &params.sql,
                 params.max_rows,
             )?
@@ -211,6 +212,7 @@ fn execute_with_preserved_insertion_order(
             connection,
             attached_names,
             params.database.as_deref(),
+            params.schema.as_deref(),
             &params.sql,
             params.max_rows,
         );
@@ -226,6 +228,7 @@ fn execute_with_preserved_insertion_order(
         connection,
         attached_names,
         params.database.as_deref(),
+        params.schema.as_deref(),
         &params.sql,
         params.max_rows,
     );
@@ -300,7 +303,10 @@ impl DuckDbWorkerRuntime {
         match request.method {
             DuckDbWorkerMethod::Connect => self.handle_session_request(request, |session, request| {
                 session.connect(request.parse_params()?)?;
-                Ok(DuckDbWorkerResponse::ok(request.id, serde_json::json!({ "connected": true })))
+                Ok(DuckDbWorkerResponse::ok(
+                    request.id,
+                    serde_json::json!({ "connected": true, "supportsExecuteSchema": true }),
+                ))
             }),
             DuckDbWorkerMethod::ListDatabases => self.handle_session_request(request, |session, request| {
                 Ok(DuckDbWorkerResponse::ok(request.id, session.list_databases()?))
@@ -551,6 +557,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT 1 AS value".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -575,6 +582,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -585,6 +593,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: true,
             })
@@ -595,6 +604,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT * FROM missing_table".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: true,
             })
@@ -604,6 +614,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "SELECT current_setting('preserve_insertion_order') AS setting".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -628,6 +639,7 @@ mod tests {
                       CREATE TABLE analytics.items (id INTEGER)"
                     .to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -673,6 +685,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: "CREATE VIEW active_orders AS SELECT 1 AS id".to_string(),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -830,6 +843,7 @@ mod tests {
             .execute(DuckDbWorkerExecuteParams {
                 sql: format!("ATTACH '{}' AS \"sales db\";", attached_path.to_string_lossy().replace('\'', "''")),
                 database: None,
+                schema: None,
                 max_rows: None,
                 preserve_insertion_order: false,
             })
@@ -871,5 +885,80 @@ mod tests {
         let response = result.response.expect("response");
         assert!(!response.ok);
         assert_eq!(response.error.expect("error").code, "duckdb_worker_busy");
+    }
+
+    #[test]
+    fn worker_session_syncs_schema_in_normal_and_preserved_insertion_order_paths() {
+        let mut session = DuckDbWorkerSession::default();
+        session
+            .connect(DuckDbWorkerConnectParams {
+                path: ":memory:".to_string(),
+                attached_databases: Vec::new(),
+                init_script: Some("SET preserve_insertion_order = false".to_string()),
+            })
+            .expect("connect");
+
+        session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "CREATE SCHEMA a; CREATE TABLE a.items (val VARCHAR); INSERT INTO a.items VALUES ('alpha');"
+                    .to_string(),
+                database: Some("main".to_string()),
+                schema: None,
+                max_rows: None,
+                preserve_insertion_order: false,
+            })
+            .expect("seed schema a");
+
+        let normal = session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "SELECT current_schema(), val FROM items".to_string(),
+                database: Some("main".to_string()),
+                schema: Some("a".to_string()),
+                max_rows: None,
+                preserve_insertion_order: false,
+            })
+            .expect("execute in schema a");
+        assert_eq!(normal.rows, vec![vec![serde_json::json!("a"), serde_json::json!("alpha")]]);
+
+        let preserved = session
+            .execute(DuckDbWorkerExecuteParams {
+                sql: "SELECT current_schema(), current_setting('preserve_insertion_order'), val FROM items".to_string(),
+                database: Some("main".to_string()),
+                schema: Some("a".to_string()),
+                max_rows: None,
+                preserve_insertion_order: true,
+            })
+            .expect("execute with preserved insertion order in schema a");
+        assert_eq!(
+            preserved.rows,
+            vec![vec![serde_json::json!("a"), serde_json::json!(true), serde_json::json!("alpha")]]
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_connect_advertises_supports_execute_schema() {
+        let runtime = DuckDbWorkerRuntime::default();
+        let stdout = Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
+        let result = runtime
+            .handle_request(
+                DuckDbWorkerRequest::new(
+                    "req-connect",
+                    DuckDbWorkerMethod::Connect,
+                    DuckDbWorkerConnectParams {
+                        path: ":memory:".to_string(),
+                        attached_databases: Vec::new(),
+                        init_script: None,
+                    },
+                )
+                .expect("request"),
+                stdout,
+            )
+            .await;
+
+        let response = result.response.expect("response");
+        assert!(response.ok);
+        let payload = response.result.expect("connect result");
+        assert_eq!(payload.get("connected"), Some(&serde_json::json!(true)));
+        assert_eq!(payload.get("supportsExecuteSchema"), Some(&serde_json::json!(true)));
     }
 }

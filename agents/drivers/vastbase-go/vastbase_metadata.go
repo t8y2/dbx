@@ -2456,14 +2456,22 @@ func (s *server) listPackages(schema string) ([]objectInfo, error) {
 // vastbasePackageListQueries prefers pg_catalog, which every openGauss-derived
 // kernel exposes directly, and falls back to the sys_catalog mirror used by
 // instances that only publish the system catalogs there. The mirror renames the
-// table as well (sys_package), not just the catalog schema.
+// package table (sys_package) together with the namespace and description
+// tables, so each candidate keeps its own catalog family.
+//
+// The body probe must not compare with '': A-compatibility kernels evaluate ''
+// as NULL (Oracle semantics), which turns `COALESCE(col, '') <> ''` into NULL
+// for every row and fails the boolean scan. length() is NULL-safe in every
+// compatibility mode.
 func vastbasePackageListQueries(schema string) []string {
 	queries := make([]string, 0, 2)
-	for _, catalogs := range [][2]string{{"pg_catalog", "gs"}, {"sys_catalog", "sys"}} {
-		catalog, prefix := catalogs[0], catalogs[1]
+	for _, catalogs := range [][3]string{
+		{"pg_catalog.gs_package", "pg_catalog.pg_namespace", "pg_catalog.pg_description"},
+		{"sys_catalog.sys_package", "sys_catalog.sys_namespace", "sys_catalog.sys_description"},
+	} {
 		queries = append(queries, fmt.Sprintf(
-			"SELECT p.pkgname, d.description, (COALESCE(p.pkgbodydeclsrc, '') <> '' OR COALESCE(p.pkgbodyinitsrc, '') <> '') FROM %s.%s_package p JOIN %s.%s_namespace n ON n.oid = p.pkgnamespace LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0 WHERE n.nspname = %s ORDER BY p.pkgname",
-			catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema)))
+			"SELECT p.pkgname, d.description, (COALESCE(length(p.pkgbodydeclsrc), 0) > 0 OR COALESCE(length(p.pkgbodyinitsrc), 0) > 0) FROM %s p JOIN %s n ON n.oid = p.pkgnamespace LEFT JOIN %s d ON d.objoid = p.oid AND d.objsubid = 0 WHERE n.nspname = %s ORDER BY p.pkgname",
+			catalogs[0], catalogs[1], catalogs[2], quoteLiteral(schema)))
 	}
 	return queries
 }
@@ -2518,13 +2526,19 @@ func (s *server) packageSource(schema, name, kind string) (string, error) {
 	return "", firstErr
 }
 
+// vastbasePackageSourceQueries mirrors the catalog pairing of the list queries:
+// pg_catalog.gs_package lives next to pg_namespace/pg_description (there is no
+// gs_namespace on a real G100 kernel), while the sys_catalog mirror keeps the
+// sys_* spellings for every table.
 func vastbasePackageSourceQueries(schema, name string) []string {
 	queries := make([]string, 0, 2)
-	for _, catalogs := range [][2]string{{"pg_catalog", "gs"}, {"sys_catalog", "sys"}} {
-		catalog, prefix := catalogs[0], catalogs[1]
+	for _, catalogs := range [][2]string{
+		{"pg_catalog.gs_package", "pg_catalog.pg_namespace"},
+		{"sys_catalog.sys_package", "sys_catalog.sys_namespace"},
+	} {
 		queries = append(queries, fmt.Sprintf(
-			"SELECT p.pkgspecsrc, p.pkgbodydeclsrc, p.pkgbodyinitsrc, p.pkgsecdef FROM %s.%s_package p JOIN %s.%s_namespace n ON n.oid = p.pkgnamespace WHERE n.nspname = %s AND p.pkgname = %s LIMIT 1",
-			catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name)))
+			"SELECT p.pkgspecsrc, p.pkgbodydeclsrc, p.pkgbodyinitsrc, p.pkgsecdef FROM %s p JOIN %s n ON n.oid = p.pkgnamespace WHERE n.nspname = %s AND p.pkgname = %s LIMIT 1",
+			catalogs[0], catalogs[1], quoteLiteral(schema), quoteLiteral(name)))
 	}
 	return queries
 }
@@ -2567,7 +2581,7 @@ func vastbasePackageSpecSource(schema, name, spec string, secdef bool) string {
 		authid = " AUTHID DEFINER"
 	}
 	return fmt.Sprintf("CREATE OR REPLACE PACKAGE %s.%s%s AS\n%s\nEND %s;",
-		quoteIdentifier(schema), quoteIdentifier(name), authid, decl, quoteIdentifier(name))
+		packageDDLIdentifier(schema), packageDDLIdentifier(name), authid, decl, packageDDLIdentifier(name))
 }
 
 // vastbasePackageBodySource rebuilds a complete CREATE OR REPLACE PACKAGE BODY.
@@ -2581,7 +2595,7 @@ func vastbasePackageBodySource(schema, name, declFragment, initFragment string) 
 		return strings.TrimSpace(strings.Join([]string{declFragment, initFragment}, "\n"))
 	}
 	var source strings.Builder
-	fmt.Fprintf(&source, "CREATE OR REPLACE PACKAGE BODY %s.%s AS\n", quoteIdentifier(schema), quoteIdentifier(name))
+	fmt.Fprintf(&source, "CREATE OR REPLACE PACKAGE BODY %s.%s AS\n", packageDDLIdentifier(schema), packageDDLIdentifier(name))
 	if decl != "" {
 		source.WriteString(decl)
 		source.WriteString("\n")
@@ -2590,8 +2604,41 @@ func vastbasePackageBodySource(schema, name, declFragment, initFragment string) 
 		source.WriteString(init)
 		source.WriteString("\n")
 	}
-	fmt.Fprintf(&source, "END %s;", quoteIdentifier(name))
+	fmt.Fprintf(&source, "END %s;", packageDDLIdentifier(name))
 	return source.String()
+}
+
+// packageDDLIdentifier renders an identifier for a CREATE PACKAGE [BODY]
+// header. A-compatibility kernels reject quoted package names — the parser
+// reads the quoted token as the start of the member list and the statement
+// fails with "package ... not terminated" — so plain identifiers must stay
+// unquoted to keep the rebuilt DDL runnable. Names that genuinely need quoting
+// (mixed case, spaces, reserved words) have no runnable spelling and keep the
+// quoted form.
+func packageDDLIdentifier(value string) string {
+	if isPlainVastbaseIdentifier(value) {
+		return value
+	}
+	return quoteIdentifier(value)
+}
+
+// isPlainVastbaseIdentifier reports whether the value round-trips unquoted:
+// starts with a lowercase letter or underscore, continues with lowercase
+// letters, digits or underscores, and stays within the 63-byte name limit.
+func isPlainVastbaseIdentifier(value string) bool {
+	if value == "" || len(value) > 63 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_':
+		default:
+			return false
+		}
+	}
+	first := value[0]
+	return first == '_' || (first >= 'a' && first <= 'z')
 }
 
 func constraintsMatch(constraints metadataListConstraints, name, kind string) bool {

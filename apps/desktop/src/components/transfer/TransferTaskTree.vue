@@ -9,6 +9,7 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { useToast } from "@/composables/useToast";
 import { useTransferTaskStore, TransferTaskNameConflictError } from "@/stores/transferTaskStore";
 import { focusSidebarRenameInput } from "@/lib/sidebar/sidebarRenameFocus";
+import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import type { TransferTask, TransferTaskFolder } from "@/types/database";
 
 const { t } = useI18n();
@@ -28,7 +29,6 @@ const emit = defineEmits<{
 }>();
 
 const UNFILED_DROP_TARGET_ID = "__transfer-task-unfiled__";
-const DRAG_THRESHOLD = 5;
 
 type DragItemType = "folder" | "task" | "unfiled";
 type DropPosition = "before" | "after" | "inside";
@@ -355,17 +355,61 @@ let pendingDrag: {
 } | null = null;
 let dragGhostEl: HTMLElement | null = null;
 let clearSuppressTimer: number | undefined;
+let dragListenersAttached = false;
 const suppressNextRowClick = ref(false);
 
-function markSuppressedClick() {
-  suppressNextRowClick.value = true;
+function releaseSuppressedClickOnMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  markSuppressedClick();
+}
+
+function clearSuppressedClick() {
   window.clearTimeout(clearSuppressTimer);
+  clearSuppressTimer = undefined;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  suppressNextRowClick.value = false;
+}
+
+function markSuppressedClick(waitForRelease = false) {
+  window.clearTimeout(clearSuppressTimer);
+  clearSuppressTimer = undefined;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  suppressNextRowClick.value = true;
+  if (waitForRelease) {
+    document.addEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+    return;
+  }
   clearSuppressTimer = window.setTimeout(() => {
+    clearSuppressTimer = undefined;
     suppressNextRowClick.value = false;
   }, 0);
 }
 
+function attachDragListeners() {
+  if (dragListenersAttached) return;
+  document.addEventListener("mousemove", onDocumentMouseMove, true);
+  document.addEventListener("mouseup", onDocumentMouseUp, true);
+  document.addEventListener("keydown", onDocumentDragKeydown, true);
+  document.addEventListener("pointercancel", onDragInterrupted, true);
+  document.addEventListener("contextmenu", onDragInterrupted, true);
+  window.addEventListener("blur", onDragInterrupted);
+  dragListenersAttached = true;
+}
+
+function detachDragListeners() {
+  if (!dragListenersAttached) return;
+  document.removeEventListener("mousemove", onDocumentMouseMove, true);
+  document.removeEventListener("mouseup", onDocumentMouseUp, true);
+  document.removeEventListener("keydown", onDocumentDragKeydown, true);
+  document.removeEventListener("pointercancel", onDragInterrupted, true);
+  document.removeEventListener("contextmenu", onDragInterrupted, true);
+  window.removeEventListener("blur", onDragInterrupted);
+  dragListenersAttached = false;
+}
+
 function resetDragState() {
+  detachDragListeners();
   dragState.active = false;
   dragState.draggedId = null;
   dragState.draggedType = null;
@@ -418,10 +462,13 @@ function moveDragGhost(x: number, y: number) {
 function onDocumentMouseMove(event: MouseEvent) {
   if (!pendingDrag && !dragState.active) return;
 
+  if (!isPrimaryDragButtonHeld(event)) {
+    resetDragState();
+    return;
+  }
+
   if (pendingDrag && !dragState.active) {
-    const dx = event.clientX - pendingDrag.startX;
-    const dy = event.clientY - pendingDrag.startY;
-    if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
+    if (!hasExceededTreeNodeDragThreshold(pendingDrag.startX, pendingDrag.startY, event.clientX, event.clientY)) return;
 
     dragState.active = true;
     dragState.draggedId = pendingDrag.id;
@@ -474,7 +521,8 @@ async function performDrop() {
   }
 }
 
-function onDocumentMouseUp() {
+function onDocumentMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
   const hadActiveDrag = dragState.active;
   const dropPromise = hadActiveDrag ? performDrop() : Promise.resolve();
   if (hadActiveDrag) markSuppressedClick();
@@ -482,21 +530,30 @@ function onDocumentMouseUp() {
   void dropPromise.catch((error) => toast(t("transfer.tasks.moveFailed", { message: (error as Error)?.message || String(error) }), 5000));
 }
 
-document.addEventListener("mousemove", onDocumentMouseMove, true);
-document.addEventListener("mouseup", onDocumentMouseUp, true);
+function onDocumentDragKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || (!pendingDrag && !dragState.active)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (dragState.active) markSuppressedClick(true);
+  resetDragState();
+}
+
+function onDragInterrupted() {
+  if (!pendingDrag && !dragState.active) return;
+  resetDragState();
+}
 
 onBeforeUnmount(() => {
-  document.removeEventListener("mousemove", onDocumentMouseMove, true);
-  document.removeEventListener("mouseup", onDocumentMouseUp, true);
-  window.clearTimeout(clearSuppressTimer);
+  clearSuppressedClick();
   resetDragState();
 });
 
 function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragItemType, "folder" | "task">) {
-  if (event.button !== 0) return;
-  if (event.shiftKey || event.metaKey || event.ctrlKey) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest("[data-no-drag='true']")) return;
+  clearSuppressedClick();
+  if (!isPrimaryDragStartEvent(event)) return;
+  if (hasDragBlockingModifier(event)) return;
+  if (isInteractiveDragExclusionTarget(event.target)) return;
+  resetDragState();
   pendingDrag = {
     id,
     type,
@@ -504,6 +561,7 @@ function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragIt
     startY: event.clientY,
     sourceEl: event.currentTarget as HTMLElement,
   };
+  attachDragListeners();
 }
 
 function updateDropTarget(event: MouseEvent, targetId: string, targetType: DragItemType) {

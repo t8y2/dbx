@@ -25,7 +25,7 @@ export interface UseDataGridCellDetailEditOptions {
   getRowItem: (rowId: number) => DetailEditRowItem | undefined;
   hydrateLargeValueCell: (rowId: number, columnIndex: number) => Promise<boolean>;
   applyCellValue: (rowId: number, columnIndex: number, value: string | null) => void;
-  restoreCellValue: (rowId: number, columnIndex: number) => void;
+  restoreCellValue: (rowId: number, columnIndex: number) => boolean | void;
   syncEditor: (value: string, columnType?: string) => void;
   refreshDetail: () => void;
   warnFormattedJsonEdit: (detail: DataGridCellDetail, force?: boolean) => void;

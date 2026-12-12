@@ -157,6 +157,38 @@ pub fn quote_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Whether `value` is one complete SQL single-quoted literal, escapes included
+/// (`'a'`, `''`, `'it''s'`). A value that only starts with a quote — `'`,
+/// `'abc` — is not complete: emitting it verbatim would leave a literal open and
+/// swallow whatever follows in the statement.
+pub fn is_complete_string_literal(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) else {
+        return false;
+    };
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\'' && chars.next() != Some('\'') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Renders a metadata-reported string default that may already be a literal.
+///
+/// Complete literals pass through unchanged. A value that starts with a quote
+/// but never closes it is a metadata artifact: the unterminated quote is
+/// dropped and the payload is re-quoted. An empty-string default whose closing
+/// quote was lost (`'`) therefore renders as `''` instead of an unterminated
+/// literal that swallows the following column definition clauses (#16581).
+pub fn recover_string_literal(value: &str) -> String {
+    if is_complete_string_literal(value) {
+        return value.to_string();
+    }
+    let payload = value.strip_prefix('\'').unwrap_or(value);
+    quote_string_literal(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +200,22 @@ mod tests {
         assert_eq!(quote_string_literal("O'Reilly"), "'O''Reilly'");
         assert_eq!(quote_string_literal(""), "''");
         assert_eq!(quote_string_literal("中文注释"), "'中文注释'");
+    }
+
+    #[test]
+    fn complete_literals_pass_through_but_unterminated_ones_are_recovered() {
+        for complete in ["''", "'a'", "'it''s'", "''''"] {
+            assert!(is_complete_string_literal(complete), "{complete}");
+            assert_eq!(recover_string_literal(complete), complete);
+        }
+        for incomplete in ["'", "'abc", "abc'"] {
+            assert!(!is_complete_string_literal(incomplete), "{incomplete}");
+        }
+        // An empty-string default whose closing quote was lost.
+        assert_eq!(recover_string_literal("'"), "''");
+        // A truncated non-empty literal keeps its payload.
+        assert_eq!(recover_string_literal("'abc"), "'abc'");
+        assert_eq!(recover_string_literal("'it's"), "'it''s'");
     }
 
     #[test]

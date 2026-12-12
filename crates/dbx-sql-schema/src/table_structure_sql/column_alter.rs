@@ -108,6 +108,10 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     }
 
     let has_rename = options.column.name != original.name;
+    if dialect == StructureDialect::Spark && options.column.name.trim() != original.name {
+        warnings.push("Rename Spark columns in the table structure editor so DBX can check partition rules.".into());
+        return TableStructureSqlResult { statements, warnings };
+    }
     let has_comment_change = clean(&options.column.comment) != original_comment(&options.column);
     let has_attribute_change = options.column.data_type.trim() != original.data_type.trim()
         || options.column.is_nullable != original.is_nullable

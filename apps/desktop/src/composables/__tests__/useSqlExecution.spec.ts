@@ -605,6 +605,24 @@ describe("useSqlExecution", () => {
     expect(executeCurrentSql).toHaveBeenCalledWith(selectedSql, { tabId: "tab-1", sourceOffset: selectionFrom });
   });
 
+  it.each([false, true])("submits disjoint selections as one script without contiguous source offsets (variable substitution: %s)", async (substitutionEnabled) => {
+    const prefix = "@set target_id = 42;\n";
+    const first = "SELECT ${target_id};";
+    const last = "SELECT ${target_id} + 1;";
+    const fullSql = `${prefix}${first}\n@set target_id = 99;\n${last}`;
+    const selectedSql = `${first}\n${last}`;
+    useSettingsStore().editorSettings.sqlVariableSubstitutionEnabled = substitutionEnabled;
+    const activeTab = ref<QueryTab | undefined>({ ...queryTab("app"), sql: fullSql });
+    const config = connection("postgres");
+    const executeCurrentSql = vi.spyOn(useQueryStore(), "executeCurrentSql").mockResolvedValue(undefined);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    const execution = useSqlExecution({ activeTab: computed(() => activeTab.value), activeConnection: computed(() => config), executableSql: computed(() => fullSql), activeOutputView: ref("result") });
+
+    await execution.tryExecute({ fullSql, selectedSql, cursorPos: prefix.length, selectionFrom: prefix.length, selectionTo: fullSql.length, disjointSelection: true });
+
+    expect(executeCurrentSql).toHaveBeenCalledExactlyOnceWith(substitutionEnabled ? "SELECT 42;\nSELECT 42 + 1;" : selectedSql, { tabId: "tab-1" });
+  });
+
   it("keeps a toolbar snapshot bound to its owning tab when focus changes", async () => {
     const fullSql = "SELECT active_value;\nSELECT selected_value;";
     const selectedSql = "SELECT selected_value;";
@@ -2313,6 +2331,35 @@ SELECT @value AS Message;`;
     await execution.onDangerConfirm();
 
     expect(executeCurrentSql).toHaveBeenCalledWith(sql, { tabId: "tab-1", openInNewResultTab: true });
+  });
+
+  it("keeps the script timeout override through danger confirmation", async () => {
+    const activeTab = ref<QueryTab | undefined>(queryTab("app"));
+    const activeConnection = ref<ConnectionConfig | undefined>(connection("mysql"));
+    const activeOutputView = ref<"result" | "summary" | "explain" | "chart">("result");
+    const queryStore = useQueryStore();
+    const sql = "DELETE FROM users WHERE id = 1";
+    activeTab.value!.sql = sql;
+    const executeCurrentSql = vi.spyOn(queryStore, "executeCurrentSql").mockResolvedValue(undefined);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+
+    const execution = useSqlExecution({
+      activeTab: computed(() => activeTab.value),
+      activeConnection: computed(() => activeConnection.value),
+      executableSql: computed(() => sql),
+      activeOutputView,
+    });
+
+    await execution.tryExecute(sql, { tabId: "tab-1", timeoutSecsOverride: 0 });
+    expect(execution.showDangerDialog.value).toBe(true);
+    expect(executeCurrentSql).not.toHaveBeenCalled();
+
+    await execution.onDangerConfirm();
+
+    // A migration script hits the danger dialog almost every time; the deadline
+    // opt-out has to survive that confirmation, otherwise the run silently
+    // falls back to the connection timeout.
+    expect(executeCurrentSql).toHaveBeenCalledWith(sql, expect.objectContaining({ tabId: "tab-1", timeoutSecsOverride: 0 }));
   });
 
   it("settles a failed execution after accepting a dangerous-SQL dialog", async () => {

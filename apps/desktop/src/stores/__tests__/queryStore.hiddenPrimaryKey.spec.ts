@@ -3332,4 +3332,119 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.queryEditabilityReason).toBeUndefined();
     expect(tab.queryAnalysis).toBeDefined();
   });
+
+  it("paginates discrete server-side MySQL SQL queries past page 100 without clamping to queryResultMaxRows (#16521)", async () => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 100_000;
+    editorSettings.pageSize = 1000;
+    getConnectionConfig.mockReturnValue({ id: "mysql-1", name: "MySQL 5.7", db_type: "mysql", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => {
+      const { limit, offset } = options.pagination;
+      const pageSql = `${options.sql} LIMIT ${limit} OFFSET ${offset}`;
+      return {
+        sqlToExecute: pageSql,
+        pageSql,
+        pageLimit: limit,
+        pageOffset: offset,
+        countSql: `SELECT COUNT(*) FROM (${options.queryBaseSql}) AS _dbx_count`,
+        useAgentResultSession: false,
+      };
+    });
+    executeMulti.mockImplementation(async (_conn, _db, sql) => {
+      const offsetMatch = /OFFSET\s+(\d+)/i.exec(sql);
+      const offset = offsetMatch ? Number(offsetMatch[1]) : 0;
+      return [
+        {
+          columns: ["id"],
+          rows: Array.from({ length: 1000 }, (_, index) => [offset + index + 1]),
+          affected_rows: 0,
+          execution_time_ms: 2,
+        },
+      ];
+    });
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    const sql = "SELECT * FROM orders WHERE status = 'paid'";
+
+    // Page 100 (offset 99,000, limit 1,000) hits 100,000 rows but is a discrete server-side SQL page.
+    await store.executeTabSql(tabId, sql, { pagination: { limit: 1000, offset: 99_000 } });
+    expect(prepareQueryPaginationExecutionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ pagination: { limit: 1000, offset: 99_000 } }));
+    expect(executeMulti).toHaveBeenLastCalledWith("mysql-1", "app", `${sql} LIMIT 1000 OFFSET 99000`, undefined, expect.any(String), expect.objectContaining({ maxRows: 1000 }));
+    expect(tab.resultPageOffset).toBe(99_000);
+    expect(tab.resultPageLimit).toBe(1000);
+    expect(tab.result?.truncated).not.toBe(true);
+    expect(tab.result?.has_more).not.toBe(false);
+    expect(tab.resultTotalRowCount).toBeUndefined();
+
+    // Advance to page 101 (offset 100,000) with autoCalculateTotalRows disabled.
+    await store.executeTabSql(tabId, sql, {
+      pagination: { limit: 1000, offset: 100_000 },
+      preserveResultDuringExecution: true,
+      preserveTotalRowCountDuringExecution: true,
+    });
+    expect(prepareQueryPaginationExecutionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ pagination: { limit: 1000, offset: 100_000 } }));
+    expect(executeMulti).toHaveBeenLastCalledWith("mysql-1", "app", `${sql} LIMIT 1000 OFFSET 100000`, undefined, expect.any(String), expect.objectContaining({ maxRows: 1000 }));
+    expect(tab.resultPageOffset).toBe(100_000);
+    expect(tab.resultPageLimit).toBe(1000);
+    expect(tab.result?.rows[0]).toEqual([100_001]);
+    expect(tab.result?.truncated).not.toBe(true);
+    expect(tab.resultTotalRowCount).toBeUndefined();
+
+    // With autoCalculateTotalRows enabled, page 150 keeps the real 250,000 count instead of capping to 100,000.
+    editorSettings.autoCalculateTotalRows = true;
+    executeQuery.mockResolvedValue({
+      columns: ["row_count"],
+      rows: [[250_000]],
+      affected_rows: 0,
+      execution_time_ms: 1,
+    });
+    await store.executeTabSql(tabId, sql, {
+      pagination: { limit: 1000, offset: 149_000 },
+      preserveResultDuringExecution: true,
+      preserveTotalRowCountDuringExecution: true,
+    });
+    expect(prepareQueryPaginationExecutionPlan).toHaveBeenLastCalledWith(expect.objectContaining({ pagination: { limit: 1000, offset: 149_000 } }));
+    expect(tab.resultPageOffset).toBe(149_000);
+    expect(tab.result?.rows[0]).toEqual([149_001]);
+    await vi.waitFor(() => expect(tab.resultTotalRowCount).toBe(250_000));
+  });
+
+  it("still enforces queryResultMaxRows on unpaginated SQL statements (#16521)", async () => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 50;
+    getConnectionConfig.mockReturnValue({ id: "mysql-1", name: "MySQL 5.7", db_type: "mysql", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockResolvedValue({
+      sqlToExecute: "SHOW TABLES",
+      pageSql: undefined,
+      pageLimit: undefined,
+      pageOffset: undefined,
+      countSql: undefined,
+      useAgentResultSession: false,
+    });
+    executeMulti.mockResolvedValue([
+      {
+        columns: ["table_name"],
+        rows: Array.from({ length: 50 }, (_, index) => [`tbl_${index + 1}`]),
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    await store.executeTabSql(tabId, "SHOW TABLES");
+
+    expect(executeMulti).toHaveBeenLastCalledWith("mysql-1", "app", "SHOW TABLES", undefined, expect.any(String), expect.objectContaining({ maxRows: 50 }));
+    expect(tab.result?.truncated).toBe(true);
+    expect(tab.result?.has_more).toBe(false);
+    expect(tab.resultTotalRowCount).toBe(50);
+  });
 });

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onActivated, onDeactivated, provide, ref } from "vue";
+import { QUERY_SEARCH_EDITOR_ACTIVE } from "@/composables/useQuerySearchScope";
 import ContentArea from "./ContentArea.vue";
 import { createContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
 import type { ContentAreaSurfaceEmits, ContentAreaSurfaceProps, QueryEditorSurfaceHandle, StatementRange } from "./querySurfaces";
@@ -21,6 +22,11 @@ const surfaceProps = computed<ContentAreaSurfaceProps>(() => ({
 const contentEmits = createContentSurfaceEventForwarders(emit);
 const bindings = computed(() => ({ ...surfaceProps.value, ...contentEmits }));
 const contentAreaRef = ref<InstanceType<typeof ContentArea> | null>(null);
+// The async editor may finish mounting while this cached surface is inactive.
+const searchEditorActive = ref(false);
+provide(QUERY_SEARCH_EDITOR_ACTIVE, searchEditorActive);
+onActivated(() => (searchEditorActive.value = true));
+onDeactivated(() => (searchEditorActive.value = false));
 
 defineExpose<QueryEditorSurfaceHandle>({
   focusSqlEditor: () => contentAreaRef.value?.focusSqlEditor() ?? false,

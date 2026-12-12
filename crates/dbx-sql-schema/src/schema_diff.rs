@@ -1,6 +1,7 @@
-use dbx_sql_core::value_literals::quote_string_literal;
+use dbx_sql_core::value_literals::{quote_string_literal, recover_string_literal};
 use dbx_sql_dialect::postgres_index_key::decorate_postgres_index_key;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use log;
 use rayon::prelude::*;
@@ -665,27 +666,136 @@ fn default_rollback_complete() -> RollbackCompleteness {
 
 /// Regex-based text scanning for table references in SQL/DDL text.
 /// Used as fallback when no live DB query (YAML metadata_queries.dependencies) is available.
-fn extract_ddl_references(sql: &str, known_tables: &HashSet<&str>) -> Vec<String> {
-    let upper = sql.to_uppercase();
-    let mut refs: Vec<String> = Vec::new();
+/// Case-insensitive index of the table names a DDL text may reference.
+///
+/// Built once per dependency graph so [`extract_ddl_references`] can resolve
+/// every identifier with one hash lookup. The previous implementation searched
+/// the whole text once per known table, which made dependency extraction cost
+/// `objects × tables × text length` and dominated large schema comparisons.
+struct KnownTableIndex<'a> {
+    /// Upper-cased name → the known names that fold to it. Schemas that allow
+    /// case-only duplicates (`Users` and `users`) keep both entries.
+    by_upper: HashMap<String, Vec<&'a str>>,
+}
 
-    for table in known_tables {
-        let table_up = table.to_uppercase();
-        // Match after SQL keywords that indicate table references
-        let patterns = [
-            format!(" FROM {table_up}"),
-            format!(" JOIN {table_up}"),
-            format!(" INTO {table_up}"),
-            format!(" TABLE {table_up}"),
-            format!(" REFERENCES {table_up}"),
-            format!(" UPDATE {table_up}"),
-            format!("DELETE FROM {table_up}"),
-            format!("FROM {table_up} ("),
-            format!(" {table_up}."),
-        ];
-        if patterns.iter().any(|p| upper.contains(p.as_str())) {
-            refs.push(table.to_string());
+impl<'a> KnownTableIndex<'a> {
+    fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut by_upper: HashMap<String, Vec<&'a str>> = HashMap::new();
+        for name in names {
+            by_upper.entry(name.to_uppercase()).or_default().push(name);
         }
+        KnownTableIndex { by_upper }
+    }
+
+    fn get(&self, identifier: &str) -> &[&'a str] {
+        self.by_upper.get(&identifier.to_uppercase()).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '#'
+}
+
+/// Table names a DDL text references, in order of first appearance.
+///
+/// The text is scanned once for identifier tokens outside string literals and
+/// comments. A token is a reference when a reference keyword precedes it
+/// (`FROM orders`, `JOIN "order items"`, `UPDATE t`) or when it is qualified
+/// with a dot (`orders.id`). Matching whole tokens keeps `FROM table_1` from
+/// being read as a reference to a table named `t`.
+fn extract_ddl_references<'a>(sql: &str, known: &KnownTableIndex<'a>) -> Vec<&'a str> {
+    let mut refs: Vec<&'a str> = Vec::new();
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut previous_is_keyword = false;
+    let mut previous_end = 0usize;
+
+    let mut chars = sql.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let (end, identifier) = match ch {
+            // String literals and comments can contain anything; skip them.
+            '\'' => {
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '\'' {
+                        if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            '-' if chars.peek().is_some_and(|(_, next)| *next == '-') => {
+                for (_, inner) in chars.by_ref() {
+                    if inner == '\n' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            '/' if chars.peek().is_some_and(|(_, next)| *next == '*') => {
+                chars.next();
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '*' && chars.peek().is_some_and(|(_, next)| *next == '/') {
+                        chars.next();
+                        break;
+                    }
+                }
+                continue;
+            }
+            // Quoted identifiers: `"name"`, `` `name` ``, `[name]`.
+            '"' | '`' | '[' => {
+                let closing = if ch == '[' { ']' } else { ch };
+                let mut value = String::new();
+                let mut end = sql.len();
+                while let Some((index, inner)) = chars.next() {
+                    if inner != closing {
+                        value.push(inner);
+                        continue;
+                    }
+                    // A doubled closing quote is an escaped quote, not the end.
+                    if closing != ']' && chars.peek().is_some_and(|(_, next)| *next == closing) {
+                        chars.next();
+                        value.push(closing);
+                        continue;
+                    }
+                    end = index + closing.len_utf8();
+                    break;
+                }
+                (end, Cow::Owned(value))
+            }
+            ch if is_identifier_char(ch) => {
+                let mut end = sql.len();
+                while let Some((index, inner)) = chars.peek().copied() {
+                    if !is_identifier_char(inner) {
+                        end = index;
+                        break;
+                    }
+                    chars.next();
+                }
+                (end, Cow::Borrowed(&sql[start..end]))
+            }
+            _ => continue,
+        };
+
+        let preceded_by_whitespace = sql[..start].chars().next_back().is_some_and(char::is_whitespace);
+        let after_keyword = previous_is_keyword && sql[previous_end..start].chars().all(char::is_whitespace);
+        let qualified = preceded_by_whitespace && sql[end..].starts_with('.');
+        if after_keyword || qualified {
+            for &name in known.get(&identifier) {
+                if seen.insert(name) {
+                    refs.push(name);
+                }
+            }
+        }
+        previous_is_keyword = match &identifier {
+            Cow::Borrowed(token) => {
+                let upper = token.to_ascii_uppercase();
+                matches!(upper.as_str(), "FROM" | "JOIN" | "INTO" | "TABLE" | "REFERENCES" | "UPDATE")
+            }
+            Cow::Owned(_) => false,
+        };
+        previous_end = end;
     }
 
     refs
@@ -737,7 +847,7 @@ impl DependencyGraph {
     }
 
     /// Extended build: also extracts dependencies from view DDLs, triggers, and function/sequence definitions.
-    /// Falls back to regex-based text scanning when no live DB query is available.
+    /// Falls back to keyword-based text scanning when no live DB query is available.
     pub fn build_with_functions(
         details: &[TableSchemaDetail],
         tables: &[TableInfo],
@@ -754,13 +864,17 @@ impl DependencyGraph {
         _sequences: &[SequenceInfo],
         ignore_table_name_case: bool,
     ) -> Self {
-        let table_names: HashSet<&str> =
+        // Iterate the caller's table list rather than the sets: hash iteration
+        // order changes per process, which used to reorder `depended_by` (and
+        // with it nothing else, since the topological sort is now sorted).
+        let ordered_table_names: Vec<&str> =
             tables.iter().filter(|t| !t.table_type.contains("VIEW")).map(|t| t.name.as_str()).collect();
-        let view_names: HashSet<&str> =
+        let ordered_view_names: Vec<&str> =
             tables.iter().filter(|t| t.table_type.contains("VIEW")).map(|t| t.name.as_str()).collect();
-        let all_names: HashSet<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+        let ordered_all_names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+        let table_names: HashSet<&str> = ordered_table_names.iter().copied().collect();
 
-        let mut nodes: HashMap<String, DependencyNode> = all_names
+        let mut nodes: HashMap<String, DependencyNode> = ordered_all_names
             .iter()
             .map(|name| {
                 (
@@ -771,10 +885,10 @@ impl DependencyGraph {
             .collect();
 
         let detail_map: HashMap<&str, &TableSchemaDetail> = details.iter().map(|d| (d.name.as_str(), d)).collect();
-        let function_by_name: HashMap<&str, &FunctionInfo> = functions.iter().map(|f| (f.name.as_str(), f)).collect();
+        let known_table_index = KnownTableIndex::new(ordered_table_names.iter().copied());
 
         // Phase 1: FK-based dependencies (existing logic)
-        for table_name in &table_names {
+        for table_name in &ordered_table_names {
             if let Some(detail) = detail_map.get(table_name) {
                 for fk in &detail.foreign_keys {
                     let referenced_table = if table_names.contains(fk.ref_table.as_str()) {
@@ -805,17 +919,17 @@ impl DependencyGraph {
         }
 
         // Phase 2: View DDL text scanning
-        for view_name in &view_names {
+        for view_name in &ordered_view_names {
             if let Some(detail) = detail_map.get(view_name) {
                 if let Some(ddl) = &detail.ddl {
-                    let refs = extract_ddl_references(ddl, &table_names);
+                    let refs = extract_ddl_references(ddl, &known_table_index);
                     for ref_table in refs {
                         if let Some(node) = nodes.get_mut(*view_name) {
-                            if !node.depends_on.contains(&ref_table) {
-                                node.depends_on.push(ref_table.clone());
+                            if !node.depends_on.iter().any(|name| name == ref_table) {
+                                node.depends_on.push(ref_table.to_string());
                             }
                         }
-                        if let Some(ref_node) = nodes.get_mut(&ref_table) {
+                        if let Some(ref_node) = nodes.get_mut(ref_table) {
                             if !ref_node.depended_by.iter().any(|d| d == *view_name) {
                                 ref_node.depended_by.push((*view_name).to_string());
                             }
@@ -826,18 +940,18 @@ impl DependencyGraph {
         }
 
         // Phase 3: Trigger statement text scanning
-        for table_name in &all_names {
+        for table_name in &ordered_all_names {
             if let Some(detail) = detail_map.get(table_name) {
                 for trigger in &detail.triggers {
                     if let Some(stmt) = &trigger.statement {
-                        let refs = extract_ddl_references(stmt, &table_names);
+                        let refs = extract_ddl_references(stmt, &known_table_index);
                         for ref_table in refs {
                             if let Some(node) = nodes.get_mut(*table_name) {
-                                if !node.depends_on.contains(&ref_table) {
-                                    node.depends_on.push(ref_table.clone());
+                                if !node.depends_on.iter().any(|name| name == ref_table) {
+                                    node.depends_on.push(ref_table.to_string());
                                 }
                             }
-                            if let Some(ref_node) = nodes.get_mut(&ref_table) {
+                            if let Some(ref_node) = nodes.get_mut(ref_table) {
                                 if !ref_node.depended_by.iter().any(|d| d == *table_name) {
                                     ref_node.depended_by.push((*table_name).to_string());
                                 }
@@ -849,12 +963,13 @@ impl DependencyGraph {
         }
 
         // Phase 4: Function definition text scanning
-        for (_func_name, func) in &function_by_name {
-            let refs = extract_ddl_references(&func.definition, &table_names);
-            for ref_table in &refs {
+        for func in functions {
+            let func_name = func.name.as_str();
+            let refs = extract_ddl_references(&func.definition, &known_table_index);
+            for ref_table in refs {
                 if let Some(ref_node) = nodes.get_mut(ref_table) {
-                    if !ref_node.depended_by.iter().any(|d| d == _func_name) {
-                        ref_node.depended_by.push(_func_name.to_string());
+                    if !ref_node.depended_by.iter().any(|d| d == func_name) {
+                        ref_node.depended_by.push(func_name.to_string());
                     }
                 }
             }
@@ -873,26 +988,39 @@ impl DependencyGraph {
             }
         }
 
-        let mut queue: VecDeque<&str> = in_degree.iter().filter(|(_, &deg)| deg == 0).map(|(&name, _)| name).collect();
+        // Sorting the ready set and each batch of newly ready dependents makes the
+        // order reproducible: `HashMap` iteration order changes per process, which
+        // used to reshuffle independent tables between runs.
+        let mut ready: Vec<&str> = in_degree.iter().filter(|(_, &deg)| deg == 0).map(|(&name, _)| name).collect();
+        ready.sort_unstable();
+        let mut queue: VecDeque<&str> = VecDeque::from(ready);
 
-        let mut result = Vec::new();
+        let mut result = Vec::with_capacity(nodes.len());
         while let Some(name) = queue.pop_front() {
             result.push(name.to_string());
             if let Some(node) = nodes.get(name) {
+                let mut newly_ready: Vec<&str> = Vec::new();
                 for dependent in &node.depended_by {
                     if let Some(deg) = in_degree.get_mut(dependent.as_str()) {
                         *deg -= 1;
                         if *deg == 0 {
-                            queue.push_back(dependent.as_str());
+                            newly_ready.push(dependent.as_str());
                         }
                     }
                 }
+                newly_ready.sort_unstable();
+                queue.extend(newly_ready);
             }
         }
 
         if result.len() != nodes.len() {
-            let remaining: Vec<String> = nodes.keys().filter(|k| !result.contains(k)).cloned().collect();
-            result.extend(remaining);
+            // A cycle can never reach in-degree 0. Emit the rest in name order so
+            // the caller still gets every node exactly once, deterministically.
+            let emitted: HashSet<&str> = result.iter().map(String::as_str).collect();
+            let mut remaining: Vec<&str> =
+                nodes.keys().map(String::as_str).filter(|name| !emitted.contains(name)).collect();
+            remaining.sort_unstable();
+            result.extend(remaining.into_iter().map(str::to_string));
         }
 
         result
@@ -1073,7 +1201,7 @@ pub struct RenameCandidate {
     pub type_similarity: f64,
 }
 
-fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+fn jaccard_similarity<T: Eq + std::hash::Hash>(a: &HashSet<T>, b: &HashSet<T>) -> f64 {
     if a.is_empty() && b.is_empty() {
         return 1.0;
     }
@@ -1086,28 +1214,123 @@ fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     }
 }
 
-fn column_type_similarity(source_cols: &[ColumnInfo], target_cols: &[ColumnInfo]) -> f64 {
-    if source_cols.is_empty() || target_cols.is_empty() {
+/// Column fingerprint of one table for [`detect_renames`].
+///
+/// Built once per table on each side. The previous implementation rebuilt both
+/// column sets and re-parsed every column type for each candidate pair, so a
+/// comparison of `removed × added` tables spent seconds in allocations alone.
+struct RenameTableFingerprint<'a> {
+    /// Column names, for the Jaccard score.
+    names: HashSet<&'a str>,
+    /// `(column name, raw type)` with a duplicated name collapsed to its last
+    /// declaration, sorted by name. Two tables with the same signature always
+    /// score the same against any third table, so this is the memoization key.
+    signature: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> RenameTableFingerprint<'a> {
+    fn new(detail: &'a TableSchemaDetail) -> Self {
+        let mut types: HashMap<&'a str, &'a str> = HashMap::with_capacity(detail.columns.len());
+        for column in &detail.columns {
+            // The last declaration of a duplicated name wins, as it did in the
+            // name→column map the old per-pair type comparison built.
+            types.insert(column.name.as_str(), column.data_type.as_str());
+        }
+        let mut signature: Vec<(&'a str, &'a str)> = types.into_iter().collect();
+        signature.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let names = signature.iter().map(|(name, _)| *name).collect();
+        RenameTableFingerprint { names, signature }
+    }
+}
+
+/// Type compatibility between two rename candidates, averaged over the column
+/// names they share. `removed_side` keeps the `source` role the old
+/// `column_type_similarity` call gave it, so asymmetric scoring is unchanged.
+///
+/// Types are parsed here rather than in [`RenameTableFingerprint::new`] so a
+/// comparison that never reaches the Jaccard threshold parses nothing.
+fn rename_type_similarity(removed_side: &RenameTableFingerprint<'_>, added_side: &RenameTableFingerprint<'_>) -> f64 {
+    if removed_side.signature.is_empty() || added_side.signature.is_empty() {
         return 0.0;
     }
     let engine = DefaultTypeInferenceEngine;
-    let source_map: HashMap<&str, &ColumnInfo> = source_cols.iter().map(|c| (c.name.as_str(), c)).collect();
-    let target_map: HashMap<&str, &ColumnInfo> = target_cols.iter().map(|c| (c.name.as_str(), c)).collect();
-    let common_names: HashSet<&str> = source_map.keys().filter(|k| target_map.contains_key(**k)).copied().collect();
-
-    if common_names.is_empty() {
-        return 0.0;
+    let mut total = 0.0;
+    let mut common = 0usize;
+    let mut added = added_side.signature.iter().peekable();
+    // Both signatures are sorted, so the shared names are walked in one pass.
+    for (name, removed_type) in &removed_side.signature {
+        while added.peek().is_some_and(|(added_name, _)| added_name < name) {
+            added.next();
+        }
+        let Some((added_name, added_type)) = added.peek() else { break };
+        if added_name != name {
+            continue;
+        }
+        total += engine.type_compatibility_score(&ColumnType::parse(removed_type), &ColumnType::parse(added_type));
+        common += 1;
     }
+    if common == 0 {
+        0.0
+    } else {
+        total / common as f64
+    }
+}
 
-    let total: f64 = common_names
-        .iter()
-        .map(|name| {
-            let s = ColumnType::parse(&source_map[name].data_type);
-            let t = ColumnType::parse(&target_map[name].data_type);
-            engine.type_compatibility_score(&s, &t)
-        })
-        .sum();
-    total / common_names.len() as f64
+/// Upper bound on memoized signature pairs. Past it, pairs are rescored instead
+/// of growing the table without limit; that only costs time in the shape where
+/// the memo never hits anyway (every table a distinct signature).
+const RENAME_SIMILARITY_MEMO_LIMIT: usize = 65_536;
+
+/// One `(side, index, signature)` entry of the interning list: `side` is `0`
+/// for the removed side and `1` for the added side.
+type RenameSignatureEntry<'a> = (u8, usize, &'a [(&'a str, &'a str)]);
+
+fn intern_rename_signatures<'v>(
+    removed_side: &'v [Option<RenameTableFingerprint<'v>>],
+    added_side: &'v [Option<RenameTableFingerprint<'v>>],
+) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    // Sort every signature once and number the distinct ones. Comparing the
+    // signatures themselves keeps the grouping exact (no hash collisions) and
+    // avoids storing borrowed keys in a map.
+    let mut signatures: Vec<RenameSignatureEntry<'v>> = Vec::with_capacity(removed_side.len() + added_side.len());
+    for (index, fingerprint) in removed_side.iter().enumerate() {
+        if let Some(fingerprint) = fingerprint {
+            signatures.push((0, index, fingerprint.signature.as_slice()));
+        }
+    }
+    for (index, fingerprint) in added_side.iter().enumerate() {
+        if let Some(fingerprint) = fingerprint {
+            signatures.push((1, index, fingerprint.signature.as_slice()));
+        }
+    }
+    signatures.sort_unstable_by(|a, b| a.2.cmp(b.2));
+
+    let mut removed_ids: Vec<Option<u32>> = vec![None; removed_side.len()];
+    let mut added_ids: Vec<Option<u32>> = vec![None; added_side.len()];
+    let mut next_id = 0u32;
+    let mut previous: Option<&[(&str, &str)]> = None;
+    for (side, index, signature) in signatures {
+        if previous != Some(signature) {
+            next_id += 1;
+            previous = Some(signature);
+        }
+        if side == 0 {
+            removed_ids[index] = Some(next_id);
+        } else {
+            added_ids[index] = Some(next_id);
+        }
+    }
+    (removed_ids, added_ids)
+}
+
+/// One scored `(removed, added)` pair, kept as indices so the potentially
+/// quadratic candidate list holds no string clones.
+struct RenamePair {
+    removed_index: usize,
+    added_index: usize,
+    score: f64,
+    column_jaccard: f64,
+    type_similarity: f64,
 }
 
 pub fn detect_renames(
@@ -1122,28 +1345,113 @@ pub fn detect_renames(
     let target_detail_map: HashMap<&str, &TableSchemaDetail> =
         target_details.iter().map(|d| (d.name.as_str(), d)).collect();
 
-    let mut candidates = Vec::new();
-    for target_name in removed {
-        let Some(target_detail) = target_detail_map.get(target_name.as_str()) else { continue };
-        for source_name in added {
-            let Some(source_detail) = source_detail_map.get(source_name.as_str()) else { continue };
+    // `removed` names are target-side tables and `added` names source-side ones.
+    let removed_side: Vec<Option<RenameTableFingerprint<'_>>> = removed
+        .iter()
+        .map(|name| target_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
+        .collect();
+    let added_side: Vec<Option<RenameTableFingerprint<'_>>> = added
+        .iter()
+        .map(|name| source_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
+        .collect();
 
-            let col_names_source: HashSet<String> = source_detail.columns.iter().map(|c| c.name.clone()).collect();
-            let col_names_target: HashSet<String> = target_detail.columns.iter().map(|c| c.name.clone()).collect();
-            let column_jaccard = jaccard_similarity(&col_names_target, &col_names_source);
+    // Tables with identical signatures score every pair the same way, so the
+    // signature pair is the memoization key: renaming N equal-shaped tables
+    // then scores one pair instead of N².
+    let (removed_ids, added_ids) = intern_rename_signatures(&removed_side, &added_side);
+    let mut jaccard_memo: HashMap<(u32, u32), f64> = HashMap::new();
+    let mut type_similarity_memo: HashMap<(u32, u32), f64> = HashMap::new();
+
+    // A pair only reaches a positive Jaccard score when the two tables share a
+    // column name (or both have none), so with a threshold above zero an
+    // inverted index over the added side replaces the full cross product. The
+    // surviving candidates are visited in `added` order, which keeps the
+    // candidate order — and with it the greedy selection below — unchanged.
+    let index_candidates = threshold > 0.0;
+    let mut added_by_column: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut columnless_added: Vec<usize> = Vec::new();
+    if index_candidates {
+        for (index, fingerprint) in added_side.iter().enumerate() {
+            let Some(fingerprint) = fingerprint else { continue };
+            if fingerprint.names.is_empty() {
+                columnless_added.push(index);
+            } else {
+                for &name in &fingerprint.names {
+                    added_by_column.entry(name).or_default().push(index);
+                }
+            }
+        }
+    }
+
+    // Candidates are bucketed by score instead of sorted: with many equal-shaped
+    // tables every pair scores the same, and a comparison sort then dominates.
+    // Scores are non-negative, so their bit patterns sort in numeric order, and
+    // the per-bucket insertion order keeps the old stable-sort tie order.
+    let mut score_buckets: BTreeMap<u64, Vec<RenamePair>> = BTreeMap::new();
+    let mut candidate_indices: Vec<usize> = Vec::new();
+    for removed_index in 0..removed.len() {
+        let Some(removed_fingerprint) = removed_side[removed_index].as_ref() else { continue };
+
+        candidate_indices.clear();
+        if index_candidates {
+            for &name in &removed_fingerprint.names {
+                if let Some(indices) = added_by_column.get(name) {
+                    candidate_indices.extend_from_slice(indices);
+                }
+            }
+            if removed_fingerprint.names.is_empty() {
+                candidate_indices.extend_from_slice(&columnless_added);
+            }
+            candidate_indices.sort_unstable();
+            candidate_indices.dedup();
+        } else {
+            candidate_indices.extend(0..added.len());
+        }
+
+        for &added_index in &candidate_indices {
+            let Some(added_fingerprint) = added_side[added_index].as_ref() else { continue };
+            // Both fingerprints exist here, so both sides have a signature id.
+            let (Some(removed_id), Some(added_id)) = (removed_ids[removed_index], added_ids[added_index]) else {
+                continue;
+            };
+            let key = (removed_id, added_id);
+
+            // Both scores depend only on the two signatures, so identical-shaped
+            // tables are scored once instead of once per pair.
+            let column_jaccard = match jaccard_memo.get(&key) {
+                Some(&cached) => cached,
+                None => {
+                    let computed = jaccard_similarity(&removed_fingerprint.names, &added_fingerprint.names);
+                    if jaccard_memo.len() < RENAME_SIMILARITY_MEMO_LIMIT {
+                        jaccard_memo.insert(key, computed);
+                    }
+                    computed
+                }
+            };
 
             if column_jaccard < threshold {
                 continue;
             }
 
-            let type_sim = column_type_similarity(&target_detail.columns, &source_detail.columns);
+            let type_sim = match type_similarity_memo.get(&key) {
+                Some(&cached) => cached,
+                None => {
+                    let computed = rename_type_similarity(removed_fingerprint, added_fingerprint);
+                    if type_similarity_memo.len() < RENAME_SIMILARITY_MEMO_LIMIT {
+                        type_similarity_memo.insert(key, computed);
+                    }
+                    computed
+                }
+            };
 
             let score = column_jaccard * 0.6 + type_sim * 0.4;
 
             if score >= threshold {
-                candidates.push(RenameCandidate {
-                    source_name: source_name.clone(),
-                    target_name: target_name.clone(),
+                // Normalize `-0.0` so it does not sort above every positive score.
+                let bucket = if score == 0.0 { 0 } else { score.to_bits() };
+                score_buckets.entry(bucket).or_default().push(RenamePair {
+                    removed_index,
+                    added_index,
                     score,
                     column_jaccard,
                     type_similarity: type_sim,
@@ -1152,17 +1460,26 @@ pub fn detect_renames(
         }
     }
 
-    candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-
     let mut final_candidates = Vec::new();
-    let mut used_target: HashSet<String> = HashSet::new();
-    let mut used_source: HashSet<String> = HashSet::new();
+    let mut used_target: HashSet<&str> = HashSet::new();
+    let mut used_source: HashSet<&str> = HashSet::new();
 
-    for c in &candidates {
-        if !used_target.contains(&c.target_name) && !used_source.contains(&c.source_name) {
-            final_candidates.push(c.clone());
-            used_target.insert(c.target_name.clone());
-            used_source.insert(c.source_name.clone());
+    for pairs in score_buckets.values().rev() {
+        for pair in pairs {
+            let target_name = removed[pair.removed_index].as_str();
+            let source_name = added[pair.added_index].as_str();
+            if used_target.contains(target_name) || used_source.contains(source_name) {
+                continue;
+            }
+            used_target.insert(target_name);
+            used_source.insert(source_name);
+            final_candidates.push(RenameCandidate {
+                source_name: source_name.to_string(),
+                target_name: target_name.to_string(),
+                score: pair.score,
+                column_jaccard: pair.column_jaccard,
+                type_similarity: pair.type_similarity,
+            });
         }
     }
 
@@ -3523,14 +3840,44 @@ fn diff_columns_with_identifier_options(
                     if source_column.is_nullable { "YES" } else { "NO" }
                 ));
             }
-            if source_column.column_default.as_deref().unwrap_or_default()
-                != target_column.column_default.as_deref().unwrap_or_default()
-            {
+            let source_default = source_column.column_default.as_deref();
+            let target_default = target_column.column_default.as_deref();
+            if source_default.unwrap_or_default() != target_default.unwrap_or_default() {
                 changes.push(format!(
                     "default: {} → {}",
-                    target_column.column_default.as_deref().unwrap_or("NULL"),
-                    source_column.column_default.as_deref().unwrap_or("NULL")
+                    target_default.unwrap_or("NULL"),
+                    source_default.unwrap_or("NULL")
                 ));
+            } else if let (Some(src_val), Some(tgt_val)) = (source_default, target_default) {
+                // On MySQL/MariaDB, an expression default (`DEFAULT (uuid())`, marked
+                // `DEFAULT_GENERATED`) and a string literal (`DEFAULT 'uuid()'`, unmarked)
+                // can carry the exact same raw `column_default` text (`uuid()`). Compare
+                // their rendered SQL semantics so the change is not silently dropped.
+                let src_dialect = source_dialect.unwrap_or(DialectKind::Mysql);
+                let tgt_dialect = target_dialect.unwrap_or(src_dialect);
+                if src_dialect == DialectKind::Mysql
+                    && tgt_dialect == DialectKind::Mysql
+                    && (has_mysql_default_generated(source_column.extra.as_deref())
+                        || has_mysql_default_generated(target_column.extra.as_deref()))
+                {
+                    let src_rendered = default_literal(
+                        src_val,
+                        &source_type,
+                        src_dialect,
+                        source_column.extra.as_deref(),
+                        source_column.is_nullable,
+                    );
+                    let tgt_rendered = default_literal(
+                        tgt_val,
+                        &target_type,
+                        tgt_dialect,
+                        target_column.extra.as_deref(),
+                        target_column.is_nullable,
+                    );
+                    if src_rendered != tgt_rendered {
+                        changes.push(format!("default: {tgt_rendered} → {src_rendered}"));
+                    }
+                }
             }
             if compare_charset
                 && mysql_charset_values_differ(
@@ -5033,6 +5380,12 @@ fn effective_source_dialect(source_dialect: Option<DialectKind>, db_type: Databa
     source_dialect.unwrap_or_else(|| DialectKind::from_database_type(db_type))
 }
 
+fn has_mysql_default_generated(extra: Option<&str>) -> bool {
+    extra.is_some_and(|value| {
+        value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("DEFAULT_GENERATED"))
+    })
+}
+
 /// Render a column default as a SQL literal.
 ///
 /// Drivers hand `column_default` back verbatim and they do not agree on its
@@ -5080,7 +5433,7 @@ fn default_literal(
     // MySQL 8.0.13 and later flag an expression default in `EXTRA`. That marker
     // is authoritative, so consult it before looking at the value at all: a
     // default is a literal unless the server says it was generated.
-    if extra.is_some_and(|value| value.to_ascii_uppercase().contains("DEFAULT_GENERATED")) {
+    if has_mysql_default_generated(extra) {
         return mysql_defaults::generated_default(normalized, data_type);
     }
 
@@ -5094,9 +5447,14 @@ fn default_literal(
         return normalized.to_string();
     }
 
-    // Already a literal: `'x'` or a prefixed form like `x'1f'`.
+    // Already a literal: `'x'` or a prefixed form like `x'1f'`. A value that
+    // only opens a quote lost its terminator in metadata; recovering it keeps
+    // the rendered statement from swallowing the clauses that follow (#16581).
     let lowered = normalized.to_ascii_lowercase();
-    if normalized.starts_with('\'') || QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
+    if normalized.starts_with('\'') {
+        return recover_string_literal(normalized);
+    }
+    if QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
         return normalized.to_string();
     }
 
@@ -6549,7 +6907,7 @@ pub fn generate_schema_sync_sql_plan_with_charset(
 /// object only has the source side, a `removed` object only the target side.
 /// View definitions have no foreign keys, so their DDL is scanned for table
 /// references — the same fallback `DependencyGraph::build_*` uses.
-fn diff_referenced_objects(diff: &TableDiff, known: &HashSet<&str>) -> Vec<String> {
+fn diff_referenced_objects(diff: &TableDiff, known: &KnownTableIndex<'_>) -> Vec<String> {
     fn push_unique(names: &mut Vec<String>, name: &str) {
         if !name.is_empty() && !names.iter().any(|existing| existing == name) {
             names.push(name.to_string());
@@ -6569,10 +6927,10 @@ fn diff_referenced_objects(diff: &TableDiff, known: &HashSet<&str>) -> Vec<Strin
 
     if diff.object_type.as_deref() == Some("view") {
         if let Some(ddl) = diff.ddl.as_deref().or(diff.target_ddl.as_deref()) {
-            // Identifier quoting would hide the reference from the keyword scan.
-            let unquoted: String = ddl.chars().filter(|ch| !matches!(ch, '`' | '"' | '[' | ']')).collect();
-            for name in extract_ddl_references(&unquoted, known) {
-                push_unique(&mut names, name.as_str());
+            // The keyword scan understands quoted identifiers, so the DDL is
+            // scanned as written.
+            for name in extract_ddl_references(ddl, known) {
+                push_unique(&mut names, name);
             }
         }
     }
@@ -6609,7 +6967,7 @@ fn order_diffs_for_execution(diffs: &[TableDiff]) -> Vec<&TableDiff> {
         return diffs.iter().collect();
     }
 
-    let known: HashSet<&str> = diffs.iter().map(|diff| diff.name.as_str()).collect();
+    let known = KnownTableIndex::new(diffs.iter().map(|diff| diff.name.as_str()));
     let references: Vec<Vec<String>> = diffs.iter().map(|diff| diff_referenced_objects(diff, &known)).collect();
 
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); diffs.len()];
@@ -7556,6 +7914,36 @@ mod tests {
     /// below except the ones about `NOT NULL` columns actually describes.
     fn lit(default: &str, data_type: &str, source: DialectKind, extra: Option<&str>) -> String {
         default_literal(default, data_type, source, extra, true)
+    }
+
+    #[test]
+    fn mysql_string_defaults_recover_a_lost_terminator() {
+        // #16581: metadata reported the empty-string default as a lone quote.
+        // Emitting it verbatim produced `DEFAULT ' COMMENT '...'`, which is not
+        // valid SQL and swallowed the comment clause.
+        assert_eq!(lit("'", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("''", "varchar(255)", DialectKind::Mysql, None), "''");
+        // Complete literals still pass through untouched.
+        assert_eq!(lit("'a'", "varchar(255)", DialectKind::Mysql, None), "'a'");
+        assert_eq!(lit("'it''s'", "varchar(255)", DialectKind::Mysql, None), "'it''s'");
+        // A truncated non-empty literal keeps its payload.
+        assert_eq!(lit("'abc", "varchar(255)", DialectKind::Mysql, None), "'abc'");
+    }
+
+    #[test]
+    fn mysql_modify_column_keeps_the_comment_after_a_recovered_empty_default() {
+        // The reported statement shape: the unterminated default used to swallow
+        // ` COMMENT '产品名称'` (#16581).
+        let mut col = column("product_name", "varchar(255)", Some("产品名称"));
+        col.column_default = Some("'".to_string());
+        col.is_nullable = false;
+        col.character_set = Some("utf8mb4".to_string());
+        col.collation = Some("utf8mb4_unicode_ci".to_string());
+
+        let definition = column_def_with_charset(&col, DatabaseType::Mysql, None, true);
+        assert!(definition.ends_with("NOT NULL DEFAULT '' COMMENT '产品名称'"), "unexpected definition: {definition}");
+        assert!(!definition.contains("DEFAULT ' COMMENT"), "unexpected definition: {definition}");
     }
 
     use super::*;
@@ -12841,6 +13229,175 @@ mod tests {
     }
 
     #[test]
+    fn mariadb_expression_defaults_preserve_function_syntax_in_schema_diff() {
+        use sqlparser::{dialect::MySqlDialect, parser::Parser};
+
+        let source = vec![
+            ColumnInfo { is_primary_key: true, ..column("id", "int(11)", None) },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("uuid()".into()),
+                extra: Some("DEFAULT_GENERATED".into()),
+                ..column("expr_uuid", "varchar(36)", None)
+            },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("concat('v','1')".into()),
+                extra: Some("DEFAULT_GENERATED".into()),
+                ..column("expr_concat", "varchar(40)", None)
+            },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("'uuid()'".into()),
+                ..column("literal_like_fn", "varchar(36)", None)
+            },
+        ];
+        let target = vec![
+            ColumnInfo { is_primary_key: true, ..column("id", "int(11)", None) },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("'old'".into()),
+                ..column("expr_uuid", "varchar(36)", None)
+            },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("'old'".into()),
+                ..column("expr_concat", "varchar(40)", None)
+            },
+            ColumnInfo {
+                is_nullable: true,
+                column_default: Some("'old'".into()),
+                ..column("literal_like_fn", "varchar(36)", None)
+            },
+        ];
+
+        let diffs = diff_columns_with_options(&source, &target, false, false, false, 0.5);
+        assert_eq!(diffs.len(), 3);
+
+        let plan = generate_schema_sync_sql_plan(
+            &[wrap_table_diff("t08_expression", diffs)],
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            Some("dbx_expr_repro_tgt"),
+            false,
+            None,
+            &[],
+            true,
+            false,
+        );
+
+        assert!(plan.sync_sql.contains("MODIFY COLUMN `expr_uuid` varchar(36) DEFAULT (uuid())"), "{}", plan.sync_sql);
+        assert!(
+            plan.sync_sql.contains("MODIFY COLUMN `expr_concat` varchar(40) DEFAULT (concat('v','1'))"),
+            "{}",
+            plan.sync_sql
+        );
+        assert!(
+            plan.sync_sql.contains("MODIFY COLUMN `literal_like_fn` varchar(36) DEFAULT 'uuid()'"),
+            "{}",
+            plan.sync_sql
+        );
+        assert!(!plan.sync_sql.contains("MODIFY COLUMN `expr_uuid` varchar(36) DEFAULT 'uuid()'"), "{}", plan.sync_sql);
+        assert!(!plan.sync_sql.contains("DEFAULT 'concat("), "{}", plan.sync_sql);
+        Parser::parse_sql(&MySqlDialect {}, &plan.sync_sql).expect("generated MariaDB sync SQL must parse");
+
+        let rollback = plan.rollback_sync_sql.as_deref().expect("rollback SQL expected");
+        assert!(rollback.contains("MODIFY COLUMN `expr_uuid` varchar(36) DEFAULT 'old'"), "{rollback}");
+        assert!(rollback.contains("MODIFY COLUMN `expr_concat` varchar(40) DEFAULT 'old'"), "{rollback}");
+        Parser::parse_sql(&MySqlDialect {}, rollback).expect("generated MariaDB rollback SQL must parse");
+    }
+
+    #[test]
+    fn mysql_diff_detects_expression_vs_literal_default_with_same_raw_text() {
+        use sqlparser::{dialect::MySqlDialect, parser::Parser};
+
+        let expr_col = vec![ColumnInfo {
+            is_nullable: true,
+            column_default: Some("uuid()".into()),
+            extra: Some("DEFAULT_GENERATED".into()),
+            ..column("token", "varchar(36)", None)
+        }];
+        let literal_col = vec![ColumnInfo {
+            is_nullable: true,
+            column_default: Some("uuid()".into()),
+            ..column("token", "varchar(36)", None)
+        }];
+
+        // Expression source -> literal target
+        let forward_diffs = diff_columns_with_options(&expr_col, &literal_col, false, false, false, 0.5);
+        assert_eq!(forward_diffs.len(), 1);
+        assert_eq!(forward_diffs[0].changes, vec!["default: 'uuid()' → (uuid())"]);
+        let forward_plan = generate_schema_sync_sql_plan(
+            &[wrap_table_diff("t", forward_diffs)],
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            None,
+            &[],
+            true,
+            false,
+        );
+        assert!(
+            forward_plan.sync_sql.contains("MODIFY COLUMN `token` varchar(36) DEFAULT (uuid())"),
+            "{}",
+            forward_plan.sync_sql
+        );
+        let forward_rollback = forward_plan.rollback_sync_sql.as_deref().expect("rollback SQL expected");
+        assert!(forward_rollback.contains("MODIFY COLUMN `token` varchar(36) DEFAULT 'uuid()'"), "{forward_rollback}");
+        Parser::parse_sql(&MySqlDialect {}, &forward_plan.sync_sql).expect("forward sync SQL must parse");
+        Parser::parse_sql(&MySqlDialect {}, forward_rollback).expect("forward rollback SQL must parse");
+
+        // Literal source -> expression target
+        let reverse_diffs = diff_columns_with_options(&literal_col, &expr_col, false, false, false, 0.5);
+        assert_eq!(reverse_diffs.len(), 1);
+        assert_eq!(reverse_diffs[0].changes, vec!["default: (uuid()) → 'uuid()'"]);
+        let reverse_plan = generate_schema_sync_sql_plan(
+            &[wrap_table_diff("t", reverse_diffs)],
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            None,
+            &[],
+            true,
+            false,
+        );
+        assert!(
+            reverse_plan.sync_sql.contains("MODIFY COLUMN `token` varchar(36) DEFAULT 'uuid()'"),
+            "{}",
+            reverse_plan.sync_sql
+        );
+        let reverse_rollback = reverse_plan.rollback_sync_sql.as_deref().expect("rollback SQL expected");
+        assert!(reverse_rollback.contains("MODIFY COLUMN `token` varchar(36) DEFAULT (uuid())"), "{reverse_rollback}");
+        Parser::parse_sql(&MySqlDialect {}, &reverse_plan.sync_sql).expect("reverse sync SQL must parse");
+        Parser::parse_sql(&MySqlDialect {}, reverse_rollback).expect("reverse rollback SQL must parse");
+
+        // Equivalent temporal keyword default across MySQL 8 (DEFAULT_GENERATED) and 5.7 (no marker) must not diff.
+        let ts_marked = vec![ColumnInfo {
+            is_nullable: false,
+            column_default: Some("CURRENT_TIMESTAMP".into()),
+            extra: Some("DEFAULT_GENERATED".into()),
+            ..column("created_at", "timestamp", None)
+        }];
+        let ts_unmarked = vec![ColumnInfo {
+            is_nullable: false,
+            column_default: Some("CURRENT_TIMESTAMP".into()),
+            ..column("created_at", "timestamp", None)
+        }];
+        assert!(diff_columns_with_options(&ts_marked, &ts_unmarked, false, false, false, 0.5).is_empty());
+    }
+
+    #[test]
     fn default_value_change_postgres() {
         let source = vec![ColumnInfo { column_default: Some("'guest'".into()), ..column("name", "varchar(50)", None) }];
         let target = vec![ColumnInfo { column_default: None, ..column("name", "varchar(50)", None) }];
@@ -17295,5 +17852,661 @@ mod tests {
             Some(DialectKind::Postgres),
         );
         assert!(diffs.is_empty(), "{diffs:?}");
+    }
+}
+
+#[cfg(test)]
+mod dependency_scan_tests {
+    use super::*;
+    use std::time::Instant;
+
+    // ---------------------------------------------------------------------
+    // Reference implementations: the code these tests replaced. They stay here
+    // so the differential tests can prove the rewrites agree with them wherever
+    // they are meant to.
+    // ---------------------------------------------------------------------
+
+    fn extract_ddl_references_legacy(sql: &str, known_tables: &HashSet<&str>) -> Vec<String> {
+        let upper = sql.to_uppercase();
+        let mut refs: Vec<String> = Vec::new();
+        for table in known_tables {
+            let table_up = table.to_uppercase();
+            let patterns = [
+                format!(" FROM {table_up}"),
+                format!(" JOIN {table_up}"),
+                format!(" INTO {table_up}"),
+                format!(" TABLE {table_up}"),
+                format!(" REFERENCES {table_up}"),
+                format!(" UPDATE {table_up}"),
+                format!("DELETE FROM {table_up}"),
+                format!("FROM {table_up} ("),
+                format!(" {table_up}."),
+            ];
+            if patterns.iter().any(|p| upper.contains(p.as_str())) {
+                refs.push(table.to_string());
+            }
+        }
+        refs
+    }
+
+    fn column_type_similarity_legacy(source_cols: &[ColumnInfo], target_cols: &[ColumnInfo]) -> f64 {
+        if source_cols.is_empty() || target_cols.is_empty() {
+            return 0.0;
+        }
+        let engine = DefaultTypeInferenceEngine;
+        let source_map: HashMap<&str, &ColumnInfo> = source_cols.iter().map(|c| (c.name.as_str(), c)).collect();
+        let target_map: HashMap<&str, &ColumnInfo> = target_cols.iter().map(|c| (c.name.as_str(), c)).collect();
+        let common_names: HashSet<&str> = source_map.keys().filter(|k| target_map.contains_key(**k)).copied().collect();
+        if common_names.is_empty() {
+            return 0.0;
+        }
+        let total: f64 = common_names
+            .iter()
+            .map(|name| {
+                let s = ColumnType::parse(&source_map[name].data_type);
+                let t = ColumnType::parse(&target_map[name].data_type);
+                engine.type_compatibility_score(&s, &t)
+            })
+            .sum();
+        total / common_names.len() as f64
+    }
+
+    fn detect_renames_legacy(
+        removed: &[String],
+        added: &[String],
+        source_details: &[TableSchemaDetail],
+        target_details: &[TableSchemaDetail],
+        threshold: f64,
+    ) -> Vec<RenameCandidate> {
+        let source_detail_map: HashMap<&str, &TableSchemaDetail> =
+            source_details.iter().map(|d| (d.name.as_str(), d)).collect();
+        let target_detail_map: HashMap<&str, &TableSchemaDetail> =
+            target_details.iter().map(|d| (d.name.as_str(), d)).collect();
+
+        let mut candidates = Vec::new();
+        for target_name in removed {
+            let Some(target_detail) = target_detail_map.get(target_name.as_str()) else { continue };
+            for source_name in added {
+                let Some(source_detail) = source_detail_map.get(source_name.as_str()) else { continue };
+                let col_names_source: HashSet<String> = source_detail.columns.iter().map(|c| c.name.clone()).collect();
+                let col_names_target: HashSet<String> = target_detail.columns.iter().map(|c| c.name.clone()).collect();
+                let column_jaccard = jaccard_similarity(&col_names_target, &col_names_source);
+                if column_jaccard < threshold {
+                    continue;
+                }
+                let type_sim = column_type_similarity_legacy(&target_detail.columns, &source_detail.columns);
+                let score = column_jaccard * 0.6 + type_sim * 0.4;
+                if score >= threshold {
+                    candidates.push(RenameCandidate {
+                        source_name: source_name.clone(),
+                        target_name: target_name.clone(),
+                        score,
+                        column_jaccard,
+                        type_similarity: type_sim,
+                    });
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let mut final_candidates = Vec::new();
+        let mut used_target: HashSet<String> = HashSet::new();
+        let mut used_source: HashSet<String> = HashSet::new();
+        for c in &candidates {
+            if !used_target.contains(&c.target_name) && !used_source.contains(&c.source_name) {
+                final_candidates.push(c.clone());
+                used_target.insert(c.target_name.clone());
+                used_source.insert(c.source_name.clone());
+            }
+        }
+        final_candidates
+    }
+
+    fn topological_sort_legacy(nodes: &HashMap<String, DependencyNode>) -> Vec<String> {
+        let mut in_degree: HashMap<&str, usize> = nodes.keys().map(|k| (k.as_str(), 0usize)).collect();
+        for node in nodes.values() {
+            in_degree.entry(node.table_name.as_str()).or_insert(0);
+            for _dep in &node.depends_on {
+                *in_degree.entry(node.table_name.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut queue: VecDeque<&str> = in_degree.iter().filter(|(_, &deg)| deg == 0).map(|(&name, _)| name).collect();
+        let mut result = Vec::new();
+        while let Some(name) = queue.pop_front() {
+            result.push(name.to_string());
+            if let Some(node) = nodes.get(name) {
+                for dependent in &node.depended_by {
+                    if let Some(deg) = in_degree.get_mut(dependent.as_str()) {
+                        *deg -= 1;
+                        if *deg == 0 {
+                            queue.push_back(dependent.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        if result.len() != nodes.len() {
+            let remaining: Vec<String> = nodes.keys().filter(|k| !result.contains(k)).cloned().collect();
+            result.extend(remaining);
+        }
+        result
+    }
+
+    // ---------------------------------------------------------------------
+    // Fixtures
+    // ---------------------------------------------------------------------
+
+    fn refs(sql: &str, names: &[&str]) -> Vec<String> {
+        let index = KnownTableIndex::new(names.iter().copied());
+        extract_ddl_references(sql, &index).into_iter().map(str::to_string).collect()
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    fn column(name: &str, data_type: &str) -> ColumnInfo {
+        ColumnInfo {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+            resolved_schema: None,
+            resolved_table: None,
+            resolved_object_type: None,
+            is_nullable: false,
+            column_default: None,
+            is_primary_key: false,
+            is_unique: false,
+            extra: None,
+            comment: None,
+            numeric_precision: None,
+            numeric_scale: None,
+            character_maximum_length: None,
+            metadata_capabilities: None,
+            enum_values: None,
+            character_set: None,
+            collation: None,
+        }
+    }
+
+    fn table(name: &str, columns: &[(&str, &str)]) -> TableSchemaDetail {
+        TableSchemaDetail {
+            name: name.to_string(),
+            columns: columns.iter().map(|(column_name, data_type)| column(column_name, data_type)).collect(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            triggers: Vec::new(),
+            ddl: None,
+        }
+    }
+
+    fn graph(edges: &[(&str, &str)], isolated: &[&str]) -> HashMap<String, DependencyNode> {
+        let mut nodes: HashMap<String, DependencyNode> = HashMap::new();
+        let mut ensure = |name: &str| {
+            nodes.entry(name.to_string()).or_insert_with(|| DependencyNode {
+                table_name: name.to_string(),
+                depends_on: Vec::new(),
+                depended_by: Vec::new(),
+            });
+        };
+        for (from, to) in edges {
+            ensure(from);
+            ensure(to);
+        }
+        for name in isolated {
+            ensure(name);
+        }
+        for (from, to) in edges {
+            nodes.get_mut(*from).unwrap().depends_on.push((*to).to_string());
+            nodes.get_mut(*to).unwrap().depended_by.push((*from).to_string());
+        }
+        nodes
+    }
+
+    fn assert_valid_topological_order(nodes: &HashMap<String, DependencyNode>, order: &[String]) {
+        assert_eq!(order.len(), nodes.len());
+        let position: HashMap<&str, usize> =
+            order.iter().enumerate().map(|(index, name)| (name.as_str(), index)).collect();
+        for node in nodes.values() {
+            for dependency in &node.depends_on {
+                if let (Some(&dependency_position), Some(&node_position)) =
+                    (position.get(dependency.as_str()), position.get(node.table_name.as_str()))
+                {
+                    assert!(dependency_position < node_position, "{} must precede {}", dependency, node.table_name);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // extract_ddl_references
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn references_follow_reference_keywords() {
+        let names = ["orders", "users", "audit"];
+        let cases: &[(&str, &[&str])] = &[
+            ("SELECT * FROM orders", &["orders"]),
+            ("SELECT * from  orders", &["orders"]),
+            ("SELECT *\nFROM\n\torders", &["orders"]),
+            ("SELECT * FROM orders o JOIN users u ON u.id = o.user_id", &["orders", "users"]),
+            ("INSERT INTO audit (id) VALUES (1)", &["audit"]),
+            ("UPDATE orders SET total = 1", &["orders"]),
+            ("DELETE FROM orders", &["orders"]),
+            ("CREATE TABLE audit (id int)", &["audit"]),
+            ("ALTER TABLE audit ADD COLUMN x int", &["audit"]),
+            ("CREATE TABLE t (id int, FOREIGN KEY (id) REFERENCES orders(id))", &["orders"]),
+            ("SELECT * FROM (SELECT * FROM orders) x", &["orders"]),
+            ("SELECT * FROM orders (nolock)", &["orders"]),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(
+                sorted(refs(sql, &names)),
+                sorted(expected.iter().map(|name| name.to_string()).collect()),
+                "{sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn references_require_whole_identifiers() {
+        let names = ["t", "table_1", "orders"];
+        let cases: &[(&str, &[&str])] = &[
+            ("SELECT * FROM table_1", &["table_1"]),
+            ("SELECT * FROM t2", &[]),
+            ("SELECT * FROM t_", &[]),
+            ("SELECT * FROM my_t", &[]),
+            ("SELECT * FROM tt", &[]),
+            ("SELECT * xFROM t", &[]),
+            ("SELECT * FROM orders WHERE t.id = 1", &["orders", "t"]),
+            ("SELECT * FROM orders WHERE x.t.id = 1", &["orders"]),
+            ("SELECT * FROM orders WHERE (t.id) = 1", &["orders"]),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(
+                sorted(refs(sql, &names)),
+                sorted(expected.iter().map(|name| name.to_string()).collect()),
+                "{sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn references_understand_quoted_identifiers() {
+        let names = ["order items", "orders", "app"];
+        let cases: &[(&str, &[&str])] = &[
+            ("SELECT * FROM \"order items\"", &["order items"]),
+            ("SELECT * FROM `orders`", &["orders"]),
+            ("SELECT * FROM [orders]", &["orders"]),
+            ("SELECT * FROM \"app\".\"orders\"", &["app"]),
+            ("SELECT * FROM \"a\"\"b\"", &[]),
+            ("SELECT * FROM \"unterminated", &[]),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(
+                sorted(refs(sql, &names)),
+                sorted(expected.iter().map(|name| name.to_string()).collect()),
+                "{sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn references_ignore_string_literals_and_comments() {
+        let names = ["orders"];
+        for sql in [
+            "SELECT * FROM users WHERE note = 'from orders'",
+            "SELECT * FROM users -- from orders",
+            "SELECT * FROM users /* from orders */ WHERE 1 = 1",
+            "SELECT * FROM users WHERE note = 'it''s from orders'",
+            "SELECT * FROM users /* unterminated from orders",
+        ] {
+            assert!(refs(sql, &names).is_empty(), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn references_are_case_insensitive_and_deduplicated() {
+        assert_eq!(refs("SELECT * FROM orders JOIN ORDERS ON 1 = 1", &["orders"]), vec!["orders".to_string()]);
+        // Order of first appearance.
+        assert_eq!(
+            refs("SELECT * FROM users JOIN orders ON 1 = 1", &["orders", "users"]),
+            vec!["users".to_string(), "orders".to_string()]
+        );
+        // A schema that allows case-only duplicates keeps both names.
+        assert_eq!(
+            sorted(refs("SELECT * FROM orders", &["Orders", "orders"])),
+            vec!["Orders".to_string(), "orders".to_string()]
+        );
+    }
+
+    #[test]
+    fn references_match_legacy_on_single_line_sql() {
+        let names = ["orders", "users", "audit", "order_items"];
+        let legacy_known: HashSet<&str> = names.iter().copied().collect();
+        let index = KnownTableIndex::new(names.iter().copied());
+        for sql in [
+            "CREATE VIEW v AS SELECT o.id FROM orders o JOIN users u ON u.id = o.user_id WHERE o.total > 0",
+            "CREATE TRIGGER trg AFTER INSERT ON audit FOR EACH ROW UPDATE orders SET total = total + 1",
+            "CREATE FUNCTION f() RETURNS int AS $$ SELECT count(*) FROM order_items $$",
+            "CREATE VIEW v2 AS SELECT * FROM users",
+            "CREATE VIEW v3 AS SELECT * FROM users u JOIN audit a ON a.id = u.id",
+            "CREATE VIEW v4 AS SELECT * FROM users WHERE id IN (SELECT id FROM audit)",
+        ] {
+            let tokenized = sorted(extract_ddl_references(sql, &index).into_iter().map(str::to_string).collect());
+            let legacy = sorted(extract_ddl_references_legacy(sql, &legacy_known));
+            assert_eq!(tokenized, legacy, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn references_differ_from_legacy_only_where_intended() {
+        let names: HashSet<&str> = ["t", "table_1", "orders"].into_iter().collect();
+        let index = KnownTableIndex::new(names.iter().copied());
+
+        // The legacy scan matched a prefix of a longer identifier.
+        let sql = "SELECT * FROM table_1";
+        assert_eq!(sorted(extract_ddl_references_legacy(sql, &names)), vec!["t".to_string(), "table_1".to_string()]);
+        assert_eq!(extract_ddl_references(sql, &index), vec!["table_1"]);
+
+        // The legacy scan needed a literal space before the keyword, so a
+        // reference that starts a line was missed.
+        let sql = "SELECT 1\nFROM orders";
+        assert!(extract_ddl_references_legacy(sql, &names).is_empty());
+        assert_eq!(extract_ddl_references(sql, &index), vec!["orders"]);
+    }
+
+    // ---------------------------------------------------------------------
+    // topological_sort
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn topological_sort_orders_dependencies_first() {
+        let nodes = graph(&[("orders", "users"), ("order_items", "orders"), ("audit", "users")], &["settings"]);
+        let order = DependencyGraph::topological_sort(&nodes);
+        assert_valid_topological_order(&nodes, &order);
+        assert_eq!(order, vec!["settings", "users", "audit", "orders", "order_items"]);
+    }
+
+    #[test]
+    fn topological_sort_does_not_depend_on_map_iteration_order() {
+        let edges = [("b", "a"), ("c", "a"), ("d", "c")];
+        let first = DependencyGraph::topological_sort(&graph(&edges, &["e", "f"]));
+        // A second map with the same content iterates in a different order.
+        let second = DependencyGraph::topological_sort(&graph(&edges, &["f", "e"]));
+        assert_eq!(first, second);
+        assert_eq!(first, vec!["a", "e", "f", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn topological_sort_keeps_every_node_when_a_cycle_exists() {
+        let mut nodes = graph(&[("orders", "users")], &["self_ref"]);
+        let node = nodes.get_mut("self_ref").unwrap();
+        node.depends_on.push("self_ref".to_string());
+        node.depended_by.push("self_ref".to_string());
+        let order = DependencyGraph::topological_sort(&nodes);
+        assert_eq!(order, vec!["users", "orders", "self_ref"]);
+    }
+
+    #[test]
+    fn topological_sort_agrees_with_legacy_on_acyclic_graphs() {
+        let mut nodes: HashMap<String, DependencyNode> = HashMap::new();
+        for index in 0..200 {
+            let name = format!("t{index}");
+            nodes.insert(
+                name.clone(),
+                DependencyNode { table_name: name, depends_on: Vec::new(), depended_by: Vec::new() },
+            );
+        }
+        for index in 1..200 {
+            let parent = format!("t{}", index / 2);
+            nodes.get_mut(&format!("t{index}")).unwrap().depends_on.push(parent.clone());
+            nodes.get_mut(&parent).unwrap().depended_by.push(format!("t{index}"));
+        }
+        let order = DependencyGraph::topological_sort(&nodes);
+        let legacy = topological_sort_legacy(&nodes);
+        assert_valid_topological_order(&nodes, &order);
+        assert_valid_topological_order(&nodes, &legacy);
+    }
+
+    // ---------------------------------------------------------------------
+    // detect_renames
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn detect_renames_matches_legacy() {
+        // `added` names live on the source side, `removed` names on the target side.
+        let source = vec![
+            table("users_v2", &[("id", "int"), ("name", "varchar(100)"), ("email", "varchar(255)")]),
+            table("orders_v2", &[("id", "int"), ("user_id", "int"), ("total", "decimal(10,2)")]),
+            table("payments", &[("id", "int"), ("amount", "decimal(10,2)")]),
+            table("logs", &[("id", "int"), ("message", "text")]),
+            table("empty_added", &[]),
+        ];
+        let target = vec![
+            table("users", &[("id", "integer"), ("name", "varchar(100)"), ("email", "varchar(255)")]),
+            table("orders", &[("id", "int"), ("user_id", "int"), ("total", "numeric(10,2)")]),
+            table("invoices", &[("id", "int"), ("amount", "decimal(10,2)")]),
+            table("empty_removed", &[]),
+            table("legacy_only", &[("x", "int")]),
+        ];
+        let added: Vec<String> = source.iter().map(|detail| detail.name.clone()).collect();
+        let removed: Vec<String> = target.iter().map(|detail| detail.name.clone()).collect();
+
+        for threshold in [0.0, 0.3, 0.5, 0.9, 1.0] {
+            let expected = detect_renames_legacy(&removed, &added, &source, &target, threshold);
+            let actual = detect_renames(&removed, &added, &source, &target, threshold);
+            assert_eq!(actual.len(), expected.len(), "threshold {threshold}");
+            for (actual, expected) in actual.iter().zip(expected.iter()) {
+                assert_eq!(
+                    (&actual.source_name, &actual.target_name),
+                    (&expected.source_name, &expected.target_name),
+                    "threshold {threshold}"
+                );
+                assert!((actual.score - expected.score).abs() < 1e-9, "threshold {threshold}");
+                assert!((actual.column_jaccard - expected.column_jaccard).abs() < 1e-9, "threshold {threshold}");
+                assert!((actual.type_similarity - expected.type_similarity).abs() < 1e-9, "threshold {threshold}");
+            }
+        }
+    }
+
+    #[test]
+    fn detect_renames_keeps_last_declaration_of_a_duplicated_column_name() {
+        let source = vec![table("added", &[("id", "int"), ("id", "bigint"), ("name", "text")])];
+        let target = vec![table("removed", &[("id", "bigint"), ("name", "text")])];
+        let added = vec!["added".to_string()];
+        let removed = vec!["removed".to_string()];
+        let actual = detect_renames(&removed, &added, &source, &target, 0.5);
+        let expected = detect_renames_legacy(&removed, &added, &source, &target, 0.5);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual.len(), expected.len());
+        assert!((actual[0].type_similarity - expected[0].type_similarity).abs() < 1e-9);
+    }
+
+    #[test]
+    fn detect_renames_matches_legacy_for_many_identical_signatures() {
+        // Every table shares one signature, so all pairs hit the memoized
+        // score. The result must still be the same greedy set as the old
+        // implementation, pairing tables in `removed` × `added` order.
+        let count = 30;
+        let columns: Vec<(&str, &str)> = vec![("id", "int"), ("name", "varchar(64)"), ("updated_at", "datetime")];
+        let source: Vec<TableSchemaDetail> =
+            (0..count).map(|index| table(&format!("added_{index}"), &columns)).collect();
+        let target: Vec<TableSchemaDetail> =
+            (0..count).map(|index| table(&format!("removed_{index}"), &columns)).collect();
+        let added: Vec<String> = source.iter().map(|detail| detail.name.clone()).collect();
+        let removed: Vec<String> = target.iter().map(|detail| detail.name.clone()).collect();
+
+        let actual = detect_renames(&removed, &added, &source, &target, 0.5);
+        let expected = detect_renames_legacy(&removed, &added, &source, &target, 0.5);
+        assert_eq!(actual.len(), count);
+        for (actual, expected) in actual.iter().zip(expected.iter()) {
+            assert_eq!(actual.source_name, expected.source_name);
+            assert_eq!(actual.target_name, expected.target_name);
+            assert!((actual.score - expected.score).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn detect_renames_matches_legacy_for_distinct_signatures() {
+        // No two tables share a signature: the memo never hits and every pair
+        // that passes the threshold is scored from scratch.
+        let count = 40;
+        let source: Vec<TableSchemaDetail> = (0..count)
+            .map(|index| {
+                table(&format!("added_{index}"), &[("id", "int"), ("shared", &format!("varchar({})", 10 + index))])
+            })
+            .collect();
+        let target: Vec<TableSchemaDetail> = (0..count)
+            .map(|index| table(&format!("removed_{index}"), &[("id", "bigint"), ("shared", "text")]))
+            .collect();
+        let added: Vec<String> = source.iter().map(|detail| detail.name.clone()).collect();
+        let removed: Vec<String> = target.iter().map(|detail| detail.name.clone()).collect();
+
+        for threshold in [0.1, 0.5, 0.95] {
+            let actual = detect_renames(&removed, &added, &source, &target, threshold);
+            let expected = detect_renames_legacy(&removed, &added, &source, &target, threshold);
+            assert_eq!(actual.len(), expected.len(), "threshold {threshold}");
+            for (actual, expected) in actual.iter().zip(expected.iter()) {
+                assert_eq!(actual.source_name, expected.source_name, "threshold {threshold}");
+                assert_eq!(actual.target_name, expected.target_name, "threshold {threshold}");
+                assert!((actual.type_similarity - expected.type_similarity).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn detect_renames_pairs_columnless_tables() {
+        let source = vec![table("added_empty", &[])];
+        let target = vec![table("removed_empty", &[])];
+        let added = vec!["added_empty".to_string()];
+        let removed = vec!["removed_empty".to_string()];
+        let candidates = detect_renames(&removed, &added, &source, &target, 0.5);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].source_name, "added_empty");
+        assert_eq!(candidates[0].target_name, "removed_empty");
+        assert!((candidates[0].column_jaccard - 1.0).abs() < f64::EPSILON);
+    }
+
+    // ---------------------------------------------------------------------
+    // Timing probes. `#[ignore]`d: run with
+    // `cargo test -p dbx-sql-schema -p dbx-core --no-default-features --features sqlite-bundled
+    //  --lib probe_ -- --ignored --nocapture` to compare both implementations.
+    // ---------------------------------------------------------------------
+
+    fn view_ddl() -> String {
+        let mut ddl = String::from("CREATE VIEW v_orders AS SELECT ");
+        for index in 0..40 {
+            ddl.push_str(&format!("a{index}.col_{index}, "));
+        }
+        ddl.push_str(" FROM table_1 a JOIN table_2 b ON a.id = b.id JOIN table_3 c ON c.id = b.id WHERE a.x = 1");
+        while ddl.len() < 2048 {
+            ddl.push_str(" AND a.pad = 'xxxxxxxxxxxxxxxx'");
+        }
+        ddl
+    }
+
+    fn probe_table(name: &str, prefix: &str, columns: usize) -> TableSchemaDetail {
+        let columns: Vec<(String, String)> =
+            (0..columns).map(|index| (format!("{prefix}_{index}"), "varchar(64)".to_string())).collect();
+        TableSchemaDetail {
+            name: name.to_string(),
+            columns: columns.iter().map(|(column_name, data_type)| column(column_name, data_type)).collect(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            triggers: Vec::new(),
+            ddl: None,
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_extract_ddl_references() {
+        let ddl = view_ddl();
+        for table_count in [500usize, 2000, 5000] {
+            let names: Vec<String> = (0..table_count).map(|index| format!("table_{index}")).collect();
+            let index = KnownTableIndex::new(names.iter().map(String::as_str));
+            let legacy_known: HashSet<&str> = names.iter().map(String::as_str).collect();
+            let views = 200u32;
+
+            let started = Instant::now();
+            let mut found = 0;
+            for _ in 0..views {
+                found += extract_ddl_references(&ddl, &index).len();
+            }
+            let tokenized = started.elapsed();
+
+            let started = Instant::now();
+            let mut legacy_found = 0;
+            for _ in 0..views {
+                legacy_found += extract_ddl_references_legacy(&ddl, &legacy_known).len();
+            }
+            let legacy = started.elapsed();
+
+            println!(
+                "PROBE extract_ddl_references tables={table_count} views={views} ddl_bytes={} legacy={legacy:?} tokenized={tokenized:?} speedup={:.0}x refs={legacy_found}/{found}",
+                ddl.len(),
+                legacy.as_secs_f64() / tokenized.as_secs_f64().max(f64::MIN_POSITIVE)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_detect_renames() {
+        for (label, same_columns) in [("disjoint_columns", false), ("identical_columns", true)] {
+            for count in [200usize, 1000, 2000] {
+                let removed: Vec<String> = (0..count).map(|index| format!("old_{index}")).collect();
+                let added: Vec<String> = (0..count).map(|index| format!("new_{index}")).collect();
+                let source: Vec<TableSchemaDetail> =
+                    added.iter().map(|name| probe_table(name, if same_columns { "c" } else { "s" }, 20)).collect();
+                let target: Vec<TableSchemaDetail> =
+                    removed.iter().map(|name| probe_table(name, if same_columns { "c" } else { "t" }, 20)).collect();
+
+                let started = Instant::now();
+                let candidates = detect_renames(&removed, &added, &source, &target, 0.5);
+                let elapsed = started.elapsed();
+
+                let started = Instant::now();
+                let legacy_candidates = detect_renames_legacy(&removed, &added, &source, &target, 0.5);
+                let legacy = started.elapsed();
+
+                assert_eq!(candidates.len(), legacy_candidates.len(), "{label} n={count}");
+                println!(
+                    "PROBE detect_renames {label} n={count} pairs={} legacy={legacy:?} elapsed={elapsed:?} candidates={}",
+                    count * count,
+                    candidates.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_topological_sort_cycle() {
+        for count in [1000usize, 5000, 10000] {
+            let mut nodes: HashMap<String, DependencyNode> = (0..count)
+                .map(|index| {
+                    let name = format!("t{index}");
+                    (name.clone(), DependencyNode { table_name: name, depends_on: Vec::new(), depended_by: Vec::new() })
+                })
+                .collect();
+            let first = nodes.get_mut("t0").unwrap();
+            first.depends_on.push("t0".to_string());
+            first.depended_by.push("t0".to_string());
+
+            let started = Instant::now();
+            let order = DependencyGraph::topological_sort(&nodes);
+            let elapsed = started.elapsed();
+
+            let started = Instant::now();
+            let legacy = topological_sort_legacy(&nodes);
+            let legacy_elapsed = started.elapsed();
+
+            assert_eq!(order.len(), legacy.len());
+            println!(
+                "PROBE topological_sort_cycle n={count} legacy={legacy_elapsed:?} elapsed={elapsed:?} order_len={}",
+                order.len()
+            );
+        }
     }
 }

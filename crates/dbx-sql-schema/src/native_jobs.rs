@@ -259,7 +259,8 @@ pub fn native_job_list_queries(
                 "(UPPER(J.job_id::text) LIKE UPPER({search}) ESCAPE '!' OR UPPER(COALESCE(J.job_name, '')) LIKE UPPER({search}) ESCAPE '!')"
             ));
         }
-        let condition = if predicates.is_empty() { String::new() } else { format!(" WHERE {}", predicates.join(" AND ")) };
+        let condition =
+            if predicates.is_empty() { String::new() } else { format!(" WHERE {}", predicates.join(" AND ")) };
         return Ok(vec![NativeJobCatalogQuery {
             source: "pg_catalog.pg_job",
             coverage: NativeJobCatalogCoverage::Database,

@@ -13,13 +13,16 @@ import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatement
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
+import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { elasticsearchLanguage } from "@/lib/elasticsearch/elasticsearchLanguage";
-import { createDbxCodeMirrorSqlDialect, supportsQueryEditorSqlLanguage } from "@/lib/editor/codemirrorSqlDialect";
+import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, supportsQueryEditorSqlLanguage } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
 import { createSqlWindowTreeParser } from "@/lib/editor/codemirrorSqlWindowTree";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { graphQueryLanguage, isGraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
 import { getGraphFunctionSignatureHelp } from "@/lib/graph/graphSignatureHelp";
-import { sqlSemanticTableNameSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import { sqlSemanticHighlightSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import type { SqlSemanticHighlightSpan, SqlSemanticHighlightTokenKind } from "@/lib/sql/semantic/types";
 import { queryEditorCommentTokens, queryEditorLineCommentToken, queryEditorWordLanguageData } from "@/lib/editor/queryEditorLineComment";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { createShellLineCommentHighlight } from "@/lib/editor/codemirrorShellLineCommentHighlight";
@@ -27,7 +30,7 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
-import type { EditorView as EditorViewType } from "@codemirror/view";
+import type { EditorView as EditorViewType, Tooltip, ViewUpdate } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -411,9 +414,66 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  const setCompletionLoading = StateEffect.define<Tooltip | null>();
+  const completionLoading = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(previous, transaction) {
+      for (const effect of transaction.effects) {
+        if (effect.is(setCompletionLoading)) return effect.value;
+      }
+      return transaction.docChanged || transaction.selection ? null : previous;
+    },
+    provide: (field) => showTooltip.from(field),
+  });
+  const completionLoadingPlugin = ViewPlugin.fromClass(
+    class {
+      private timer: ReturnType<typeof setTimeout> | undefined;
+
+      private loading(view: EditorViewType) {
+        return view.hasFocus && options.modules.completionStatus(view.state) === "pending" && options.modules.currentCompletions(view.state).length === 0;
+      }
+
+      update(update: ViewUpdate) {
+        const loading = this.loading(update.view);
+        if (update.docChanged || update.selectionSet || !loading) this.destroy();
+        if (this.timer !== undefined || loading === !!update.state.field(completionLoading)) return;
+
+        const { view } = update;
+        this.timer = setTimeout(
+          () => {
+            this.timer = undefined;
+            const tooltip: Tooltip | null = this.loading(view)
+              ? {
+                  pos: view.state.selection.main.head,
+                  above: true,
+                  create: () => {
+                    const dom = view.dom.ownerDocument.createElement("div");
+                    dom.className = "cm-completion-loading";
+                    dom.setAttribute("role", "status");
+                    dom.textContent = t("common.loading");
+                    return { dom };
+                  },
+                }
+              : null;
+            view.dispatch({ effects: setCompletionLoading.of(tooltip) });
+          },
+          this.loading(view) ? 150 : 0,
+        );
+      }
+
+      destroy() {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+    },
+  );
+  const completionLoadingTheme = EditorView.baseTheme({
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+  });
+
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType)) return [];
-    return autocompletion({
+    const completionExtension = autocompletion({
       activateOnTyping: true,
       // DBeaver-style auto-activation delay: typing bursts do not pop the list
       // until the pause elapses (#15340). CodeMirror treats this as the gap
@@ -431,9 +491,11 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
+    return props.databaseType === "saphana" ? [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme] : completionExtension;
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });
+  const sqlFunctionHighlightPlugin = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
 
   codeMirrorRuntime.parseSqlWindowTree = createSqlWindowTreeParser(langSql, {
     key: () => `${options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect}|${props.databaseType}|${sqlDriverProfile.value}`,
@@ -441,18 +503,19 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   });
 
   codeMirrorRuntime.buildSqlLanguageExtension = () => {
+    const syntaxDialect = options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect;
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, props.databaseType, sqlDriverProfile.value);
     const commentDatabaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
     return [
+      sqlRegionDialect.of(sqlRegionDialectSpec(dialect, syntaxDialect, props.databaseType)),
       props.databaseType === "elasticsearch" || props.databaseType === "easysearch"
-        ? elasticsearchLanguage(createDbxCodeMirrorSqlDialect(langSql, options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect, props.databaseType, sqlDriverProfile.value).language.parser, () => !boundedAnalysisEnabled())
+        ? elasticsearchLanguage(dialect.language.parser, () => !boundedAnalysisEnabled())
         : isGraphQueryDatabase(props.databaseType)
           ? graphQueryLanguage(props.databaseType)
           : supportsQueryEditorSqlLanguage(props.databaseType)
             ? syntaxParsingEnabled()
-              ? langSql.sql({
-                  dialect: createDbxCodeMirrorSqlDialect(langSql, options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect, props.databaseType, sqlDriverProfile.value, sqlStatementParameterOptions()),
-                })
-              : createLargeDocumentSqlLanguage(langSql, options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect, props.databaseType, sqlStatementParameterOptions())
+              ? langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, props.databaseType, sqlDriverProfile.value, sqlStatementParameterOptions()) })
+              : createLargeDocumentSqlLanguage(langSql, syntaxDialect, props.databaseType, sqlStatementParameterOptions())
             : [],
       // Non-SQL editors (MongoDB shell) keep the SQL grammar for highlighting, so override the
       // comment marker that toggleLineComment reads from language data.
@@ -477,6 +540,27 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
 
   const refreshSqlSemanticHighlightEffect = StateEffect.define<null>();
 
+  const semanticHighlightMarks: Record<SqlSemanticHighlightTokenKind, ReturnType<typeof Decoration.mark>> = {
+    table: Decoration.mark({
+      class: "cm-sql-table-name",
+      attributes: {
+        "data-sql-token": "table",
+      },
+    }),
+    schema: Decoration.mark({
+      class: "cm-sql-schema-name",
+      attributes: {
+        "data-sql-token": "schema",
+      },
+    }),
+    alias: Decoration.mark({
+      class: "cm-sql-table-alias",
+      attributes: {
+        "data-sql-token": "alias",
+      },
+    }),
+  };
+
   codeMirrorRuntime.buildSqlSemanticHighlightExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
     return [
@@ -495,7 +579,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           private cachedWindows: Array<{
             from: number;
             to: number;
-            spans: Array<{ start: number; end: number }>;
+            spans: SqlSemanticHighlightSpan[];
           }> = [];
 
           constructor(private currentView: import("@codemirror/view").EditorView) {
@@ -553,7 +637,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const windows: Array<{
               from: number;
               to: number;
-              spans: Array<{ start: number; end: number }>;
+              spans: SqlSemanticHighlightSpan[];
             }> = [];
             const pendingWindows: Array<{ from: number; to: number }> = [];
             const rangesToHighlight = shouldPrewarmFullDocument ? [{ from: 0, to: sql.length }] : currentView.visibleRanges;
@@ -594,9 +678,10 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                 for (const window of pendingWindows) {
                   const windowSql = sql.slice(window.from, window.to);
                   const windowTree = parseWindowTree(windowSql);
-                  const spans = sqlSemanticTableNameSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
+                  const spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
                     start: span.start + window.from,
                     end: span.end + window.from,
+                    kind: span.kind,
                   }));
                   const entry = { ...window, spans };
                   this.cachedWindows.push(entry);
@@ -632,7 +717,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                   for (const window of pendingWindows) {
                     const entry = {
                       ...window,
-                      spans: sqlSemanticTableNameSpansForSyntaxTree(sql, window, tree, highlightOptions),
+                      spans: sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions),
                     };
                     this.cachedWindows.push(entry);
                     windows.push(entry);
@@ -645,16 +730,9 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             }
 
             const allRanges = windows.flatMap((window) => window.spans);
-            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
+            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
             return Decoration.set(
-              ranges.map((range) =>
-                Decoration.mark({
-                  class: "cm-sql-table-name",
-                  attributes: {
-                    "data-sql-token": "table",
-                  },
-                }).range(range.start, range.end),
-              ),
+              ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
               true,
             );
           }
@@ -662,6 +740,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         { decorations: (value) => value.decorations },
       ),
       sqlSemanticHighlightTheme(EditorView),
+      sqlFunctionHighlightPlugin,
       shellLineCommentTheme(EditorView),
     ];
   };

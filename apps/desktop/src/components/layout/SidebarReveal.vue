@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { isPanelResizing } from "@/lib/app/panelResizeState";
 
-const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
+const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
 const panel = ref<HTMLElement | null>(null);
 const revealed = ref(false);
 const visible = computed(() => props.enabled && (props.pinned || revealed.value));
@@ -104,13 +104,13 @@ defineExpose({ dismiss });
 
 <template>
   <div v-if="enabled && hoverEnabled && !pinned" data-sidebar-reveal-edge aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
-  <Transition :name="pinned ? '' : 'sidebar-reveal'">
+  <Transition :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
     <div
       v-show="visible"
       ref="panel"
       data-sidebar-reveal-panel
       :data-sidebar-preview="!pinned && revealed ? '' : undefined"
-      :class="pinned ? 'h-full shrink-0' : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
+      :class="pinned && !overlayPinned ? 'h-full shrink-0' : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
       @pointerenter="enterPanel"
       @pointerleave="leave"
     >

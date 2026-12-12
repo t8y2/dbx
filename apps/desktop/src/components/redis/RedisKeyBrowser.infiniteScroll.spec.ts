@@ -691,6 +691,59 @@ function clickFetchAll(host: HTMLElement) {
   button!.click();
 }
 
+describe("RedisKeyBrowser value search cancellation (issue #16301)", () => {
+  it.each(["value", "all"] as const)("stops a pending %s page, retains its partial hits, and can resume from zero", async (mode) => {
+    const aborted = vi.fn();
+    mocks.redisScanValues
+      .mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+        return new Promise((resolve) => {
+          controls?.onProgress({ checked: 32, matched: 1 });
+          controls?.signal.addEventListener("abort", () => {
+            aborted();
+            resolve({ cursor: 0, keys: [keyInfo("partial-match")], total_keys: 1000, cancelled: true });
+          });
+        });
+      })
+      .mockResolvedValueOnce({ cursor: 0, keys: [keyInfo("partial-match"), keyInfo("next-match")], total_keys: 1000 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    await searchByValue(host, mode);
+    expect(host.textContent).toContain("redis.valueSearchProgress");
+    const stop = Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === "redis.collectionSearchStop");
+    expect(stop).toBeDefined();
+    stop!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("partial-match"));
+
+    expect(aborted).toHaveBeenCalledOnce();
+    expect(mocks.redisScanValues).toHaveBeenCalledTimes(1);
+    clickLoadMore(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("next-match"));
+    expect(mocks.redisScanValues.mock.calls[1]?.[2]).toBe(0);
+    expect(host.textContent?.match(/partial-match/g)).toHaveLength(1);
+  });
+
+  it("cancels the old page when switching back to keys and ignores its late hits", async () => {
+    const partialPage = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number; cancelled: boolean }>();
+    const aborted = vi.fn();
+    mocks.redisScanValues.mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+      controls?.signal.addEventListener("abort", aborted);
+      return partialPage.promise;
+    });
+    const host = mountBrowser();
+    await settleThoroughly();
+    await searchByValue(host, "all");
+
+    mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("needle-key")], total_keys: 1 });
+    host.querySelectorAll<HTMLButtonElement>(".redis-search-mode-button")[0]!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("needle-key"));
+    expect(aborted).toHaveBeenCalledOnce();
+    partialPage.resolve({ cursor: 0, keys: [keyInfo("stale-match")], total_keys: 1000, cancelled: true });
+    await settleThoroughly();
+    expect(host.textContent).not.toContain("stale-match");
+  });
+});
+
 describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
   describe.each([
     ["value", false],
@@ -710,14 +763,14 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       await settleThoroughly(10);
 
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(1);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "*", "needle", pageSize, searchBoth);
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "*", "needle", pageSize, searchBoth, expect.objectContaining({ signal: expect.any(AbortSignal) }));
       expect(host.textContent).toContain("redis.fetchMoreKeys");
 
       clickLoadMore(host);
       await settleThoroughly(10);
 
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 41, "*", "needle", pageSize, searchBoth);
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 41, "*", "needle", pageSize, searchBoth, expect.objectContaining({ signal: expect.any(AbortSignal) }));
       expect(host.textContent).toContain("redis.fetchMoreKeys");
     });
 
@@ -736,16 +789,23 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       clickFetchAll(host);
       await settleThoroughly();
 
-      expect(mocks.redisScanValues.mock.calls).toEqual([0, 11, 12].map((cursor) => ["connection", 0, cursor, "*", "needle", pageSize, searchBoth]));
+      expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 11, 12].map((cursor) => ["connection", 0, cursor, "*", "needle", pageSize, searchBoth]));
       expect(host.textContent).toContain("last");
     });
 
-    it("stops Fetch all after the in-flight configured page and retains its prior cursor", async () => {
+    it("stops Fetch all during a page, publishes partial hits, and resumes at that page", async () => {
       mocks.redisScanPageSize = 5000;
-      const pending = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number }>();
+      const aborted = vi.fn();
       mocks.redisScanValues
         .mockResolvedValueOnce({ cursor: 41, keys: [], total_keys: 5_000_000 })
-        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+          return new Promise((resolve) => {
+            controls.signal.addEventListener("abort", () => {
+              aborted();
+              resolve({ cursor: 41, keys: [keyInfo("partial")], total_keys: 0, cancelled: true });
+            });
+          });
+        })
         .mockResolvedValue({ cursor: 0, keys: [keyInfo("resumed")], total_keys: 0 });
 
       const host = mountBrowser();
@@ -754,17 +814,17 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       clickFetchAll(host);
       await settleThoroughly();
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
-      const stop = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("redis.stopFetchAll") && !button.disabled);
-      expect(stop, "stop fetch all button").toBeDefined();
+      const stop = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "redis.collectionSearchStop");
+      expect(stop).toBeDefined();
       stop!.click();
-      pending.resolve({ cursor: 73, keys: [], total_keys: 0 });
-      await settleThoroughly(10);
+      await vi.waitFor(() => expect(host.textContent).toContain("partial"));
 
+      expect(aborted).toHaveBeenCalledOnce();
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
       clickLoadMore(host);
-      await settleThoroughly();
-      expect(mocks.redisScanValues.mock.calls).toEqual([0, 41, 41].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, searchBoth]));
-      expect(host.textContent).toContain("resumed");
+      await vi.waitFor(() => expect(host.textContent).toContain("resumed"));
+      expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 41, 41].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, searchBoth]));
+      expect(host.textContent).toContain("partial");
     });
   });
 
@@ -796,7 +856,7 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
     await settleThoroughly(10);
     expect(mocks.redisScanValues).toHaveBeenCalledTimes(3);
     expect(mocks.redisScanValues.mock.calls[2]?.[2]).toBe(73);
-    expect(mocks.redisScanValues.mock.calls).toEqual([0, 41, 73].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, mode === "all"]));
+    expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 41, 73].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, mode === "all"]));
     expect(host.textContent).toContain("sparse");
   });
 

@@ -1,6 +1,7 @@
 import * as api from "@/lib/backend/api";
 import { mongoCommandRangeAtCursor, statementRangeAtCursor } from "@/lib/sql/sqlStatementRanges";
 import type { MongoQueryLanguage } from "@/lib/mongo/mongoSql";
+import type { SqlStatementSyntaxDialect } from "./sqlParameters";
 import type { DatabaseType } from "@/types/database";
 
 export type ExecuteMode = "all" | "current";
@@ -11,7 +12,12 @@ export interface SqlExecutionSnapshot {
   cursorPos: number;
   selectionFrom: number;
   selectionTo: number;
+  /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
+  disjointSelection?: true;
+  syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
+  /** This run must not be stopped by the client-side query deadline. */
+  noClientTimeout?: boolean;
 }
 
 export type SqlExecutionOverride = string | SqlExecutionSnapshot;
@@ -39,6 +45,15 @@ export interface SqlExecutionChoiceRequest {
   selectedSql: string;
   cursorPos: number;
   candidates: SqlExecutionCandidate[];
+}
+
+/**
+ * Deadline override a snapshot asks for. `noClientTimeout` maps to `0`, which
+ * the query store reads as "no client-side deadline for this run"; every other
+ * run keeps the configured deadline.
+ */
+export function executionDeadlineOverride(override?: SqlExecutionOverride): number | undefined {
+  return isSqlExecutionSnapshot(override) && override.noClientTimeout === true ? 0 : undefined;
 }
 
 export function isSqlExecutionSnapshot(value: SqlExecutionOverride | undefined): value is SqlExecutionSnapshot {
@@ -73,7 +88,7 @@ export function resolveExecutableSql(fullSql: string, selectedSql: string, optio
   return fullSql;
 }
 
-export async function resolveExecutableSqlWithBackend(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number; databaseType?: DatabaseType; mongoQueryLanguage?: MongoQueryLanguage }): Promise<string> {
+export async function resolveExecutableSqlWithBackend(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number; databaseType?: DatabaseType; syntaxDialect?: SqlStatementSyntaxDialect; mongoQueryLanguage?: MongoQueryLanguage }): Promise<string> {
   const trimmedSelection = selectedSql.trim();
   if (trimmedSelection) return trimmedSelection;
 
@@ -92,7 +107,7 @@ export async function resolveExecutableSqlWithBackend(fullSql: string, selectedS
   }
 
   if (options?.mode === "current" && options.cursorPos !== undefined) {
-    return await api.findStatementAtCursor(fullSql, options.cursorPos, options.databaseType);
+    return await api.findStatementAtCursor(fullSql, options.cursorPos, options.databaseType, options.syntaxDialect);
   }
 
   return fullSql;

@@ -115,6 +115,43 @@ export function createDataGridHighlightSubmenu(options: {
   };
 }
 
+export function createDataGridColumnFormatterSubmenu(options: {
+  label: string;
+  icon: Component;
+  clearIcon?: Component;
+  activeKind?: string;
+  canClear?: boolean;
+  binaryFormats?: ReadonlyArray<{ kind: string; label: string; action: () => void }>;
+  openFormatterLabel: string;
+  clearLabel: string;
+  openFormatter: () => void;
+  clear: () => void;
+}): DataGridContextMenuItem {
+  const formats = options.binaryFormats ?? [];
+  if (!formats.length) {
+    return {
+      label: options.label,
+      icon: options.icon,
+      checked: options.canClear,
+      action: options.openFormatter,
+    };
+  }
+  return {
+    label: options.label,
+    icon: options.icon,
+    children: [
+      ...formats.map((format) => ({
+        label: format.label,
+        checked: options.activeKind === format.kind,
+        action: format.action,
+      })),
+      { label: "", separator: true },
+      { label: options.openFormatterLabel, icon: options.icon, action: options.openFormatter },
+      { label: options.clearLabel, icon: options.clearIcon, disabled: !options.canClear, action: options.clear },
+    ],
+  };
+}
+
 export function createDataGridColumnContextMenuItems(options: {
   headerColumn: boolean;
   contextColumn: boolean;
@@ -166,6 +203,7 @@ export function createDataGridColumnContextMenuItems(options: {
     clearRememberedColumnWidths?: () => void;
   };
   filterSubmenu: DataGridContextMenuItem;
+  formatterSubmenu?: DataGridContextMenuItem;
   highlightSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
   const items: DataGridContextMenuItem[] = [];
@@ -177,7 +215,8 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ label: options.labels.copyNames, action: options.actions.copyNames, icon: options.icons.copy });
     items.push({ label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
-    if (options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
+    if (options.formatterSubmenu) items.push({ label: "", separator: true }, options.formatterSubmenu);
+    if (options.highlightSubmenu) items.push(...(options.formatterSubmenu ? [] : [{ label: "", separator: true }]), { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {
@@ -280,6 +319,7 @@ export function createDataGridCellContextMenuItems(options: {
   foreignKeyItem?: DataGridContextMenuItem | null;
   copySubmenu: DataGridContextMenuItem;
   pasteCellItem?: DataGridContextMenuItem | null;
+  revertCellItem?: DataGridContextMenuItem | null;
   clearSelectionItem?: DataGridContextMenuItem;
   generateSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
@@ -303,6 +343,7 @@ export function createDataGridCellContextMenuItems(options: {
     items.push({ cellMenuActionId: "bulkEdit", label: options.labels.bulkEdit, action: options.actions.bulkEdit, disabled: !options.hasEditableSelection, icon: options.icons.bulkEdit });
     if (options.generateSubmenu) items.push({ ...options.generateSubmenu, cellMenuActionId: "generate" });
   }
+  if (options.editable && options.revertCellItem) items.push({ ...options.revertCellItem, cellMenuActionId: "revertCell" });
   if (options.hasCell) items.push({ cellMenuActionId: "transpose", label: options.labels.transpose, action: options.actions.transpose, icon: options.icons.transpose });
   if (options.hasSelection && options.clearSelectionItem) items.push({ ...options.clearSelectionItem, cellMenuActionId: "clearSelection" });
   return items;
@@ -314,6 +355,7 @@ export function createDataGridRowContextMenuItems(options: {
   canClone: boolean;
   deleted: boolean;
   canDelete: boolean;
+  revertRowItem?: DataGridContextMenuItem | null;
   deferDeleteToDangerousMenu?: boolean;
   labels: Record<"clone" | "restore" | "delete", string>;
   icons: Pick<DataGridContextMenuIcons, "clone" | "restore" | "delete">;
@@ -322,6 +364,7 @@ export function createDataGridRowContextMenuItems(options: {
   if (!options.editable || !options.hasRow) return [];
   const items: DataGridContextMenuItem[] = [{ label: "", separator: true }];
   if (options.canClone) items.push({ cellMenuActionId: "cloneRow", label: options.labels.clone, action: options.actions.clone, icon: options.icons.clone });
+  if (options.revertRowItem) items.push({ ...options.revertRowItem, cellMenuActionId: "revertRowChanges" });
   if (options.deleted) items.push({ cellMenuActionId: "restoreRow", label: options.labels.restore, action: options.actions.restore, icon: options.icons.restore });
   else if (options.canDelete && !options.deferDeleteToDangerousMenu) items.push({ label: options.labels.delete, action: options.actions.delete, icon: options.icons.delete, variant: "destructive" });
   items.push({ label: "", separator: true });

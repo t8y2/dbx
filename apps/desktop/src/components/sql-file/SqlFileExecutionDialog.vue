@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -56,7 +56,7 @@ import SqlFileProgressIndicator from "./SqlFileProgressIndicator.vue";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { readSqlFileCloseOnSuccess, writeSqlFileCloseOnSuccess } from "@/lib/sql/sqlFileExecutionOptions";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Check, CheckSquare, FileCode, FolderOpen, Loader2, Play, Square, X } from "@lucide/vue";
+import { Check, FileCode, FolderOpen, Loader2, Play, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { toast } = useToast();
@@ -164,13 +164,17 @@ const schemaOptions = ref<string[]>([]);
 const loadingSchemas = ref(false);
 const targetSchema = ref("");
 const preferredTarget = ref<ExternalSqlFileTarget>();
-const continueOnError = ref(false);
+const continueOnError = ref(true);
 const skipRelationalConstraints = ref(false);
 const closeOnSuccess = ref(readSqlFileCloseOnSuccess());
 watch(closeOnSuccess, (enabled) => {
   writeSqlFileCloseOnSuccess(enabled);
 });
 const manualTransaction = ref(false);
+const manualTransactionHintId = useId();
+const mysqlDisableAutocommitHintId = useId();
+const resolveIncludesHintId = useId();
+const mysqlDisableAutocommit = ref(true);
 const txnSessionId = ref<string>();
 const commitUncertain = ref(false);
 const resolvingTransaction = ref(false);
@@ -289,6 +293,11 @@ const supportsRelationalConstraintBypass = computed(() => {
 
 const selectedConnection = computed(() => sqlConnections.value.find((c) => c.id === connectionId.value));
 const canUseManualTransaction = computed(() => supportsTransaction(selectedConnection.value?.db_type));
+const canDisableMysqlAutocommit = computed(() => {
+  const connection = selectedConnection.value;
+  const profile = connection?.driver_profile?.trim().toLowerCase();
+  return connection?.db_type === "mysql" && (!profile || profile === "mysql");
+});
 const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value);
 
 async function finishTransaction(commit: boolean) {
@@ -340,7 +349,6 @@ async function finishTransaction(commit: boolean) {
 
 watch(manualTransaction, (enabled) => {
   if (enabled) {
-    continueOnError.value = false;
     skipRelationalConstraints.value = false;
   }
 });
@@ -659,9 +667,10 @@ function resetState() {
   applyTarget(initialTarget);
   databaseOptions.value = [];
   loadingDatabases.value = false;
-  continueOnError.value = false;
+  continueOnError.value = true;
   skipRelationalConstraints.value = false;
   manualTransaction.value = false;
+  mysqlDisableAutocommit.value = true;
   closeOnSuccess.value = readSqlFileCloseOnSuccess();
   restoreSelectedTables.value = false;
   resetExecution();
@@ -1048,8 +1057,9 @@ async function startExecution() {
           filePath: executionPaths[0]!,
           encoding: encoding.value,
           resolveIncludes: canResolveIncludes.value && resolveIncludes.value,
-          continueOnError: continueOnError.value,
+          continueOnError: !manualTransaction.value && continueOnError.value,
           ...(txnSessionId.value ? { txnSessionId: txnSessionId.value } : {}),
+          ...(canDisableMysqlAutocommit.value && !manualTransaction.value && mysqlDisableAutocommit.value ? { mysqlDisableAutocommit: true } : {}),
           ...(restoreSelectedTables.value ? { selectedTables: selectedTables.value.map((table) => ({ ...table })) } : {}),
           partCooldownMs: previews.value.some((item) => item.packageFilePaths) ? 500 : 0,
           skipRelationalConstraints: skipRelationalConstraints.value,
@@ -1385,31 +1395,39 @@ watch(
             {{ t("sqlFile.options") }}
           </div>
 
-          <label v-if="canUseManualTransaction" class="flex items-center gap-2 text-xs">
-            <input v-model="manualTransaction" type="checkbox" :disabled="executionLocked" />
-            {{ t("toolbar.manualTransaction") }}
+          <div v-if="canUseManualTransaction" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="manualTransaction" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" :aria-describedby="manualTransaction ? manualTransactionHintId : undefined" />
+              <span>{{ t("toolbar.manualTransaction") }}</span>
+            </label>
+            <p v-if="manualTransaction" :id="manualTransactionHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.manualTransactionHint") }}</p>
+          </div>
+          <div v-if="canDisableMysqlAutocommit && !manualTransaction" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="mysqlDisableAutocommit" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" :aria-describedby="mysqlDisableAutocommit ? mysqlDisableAutocommitHintId : undefined" />
+              <span>{{ t("sqlFile.mysqlDisableAutocommit") }}</span>
+            </label>
+            <p v-if="mysqlDisableAutocommit" :id="mysqlDisableAutocommitHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.mysqlDisableAutocommitHint") }}</p>
+          </div>
+          <div v-if="isDesktopRuntime" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="resolveIncludes" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || !canResolveIncludes" :aria-describedby="resolveIncludes ? resolveIncludesHintId : undefined" />
+              <span>{{ t("sqlFile.resolveIncludes") }}</span>
+            </label>
+            <p v-if="resolveIncludes" :id="resolveIncludesHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.resolveIncludesHint") }}</p>
+          </div>
+          <label class="flex items-center gap-2 text-xs">
+            <input :checked="!manualTransaction && continueOnError" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || manualTransaction" @change="continueOnError = ($event.target as HTMLInputElement).checked" />
+            <span>{{ t("sqlFile.continueOnError") }}</span>
           </label>
-          <p v-if="manualTransaction" class="text-xs text-muted-foreground">{{ t("sqlFile.manualTransactionHint") }}</p>
-          <label v-if="isDesktopRuntime" class="flex items-center gap-2 text-xs">
-            <input v-model="resolveIncludes" type="checkbox" :disabled="executionLocked || !canResolveIncludes" />
-            {{ t("sqlFile.resolveIncludes") }}
+          <label v-if="supportsRelationalConstraintBypass" class="flex items-center gap-2 text-xs">
+            <input v-model="skipRelationalConstraints" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || manualTransaction" />
+            <span>{{ t("sqlFile.skipRelationalConstraints") }}</span>
           </label>
-          <p v-if="resolveIncludes" class="text-xs text-muted-foreground">{{ t("sqlFile.resolveIncludesHint") }}</p>
-          <button type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked || manualTransaction" @click="continueOnError = !continueOnError">
-            <CheckSquare v-if="continueOnError" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.continueOnError") }}
-          </button>
-          <button v-if="supportsRelationalConstraintBypass" type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked || manualTransaction" @click="skipRelationalConstraints = !skipRelationalConstraints">
-            <CheckSquare v-if="skipRelationalConstraints" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.skipRelationalConstraints") }}
-          </button>
-          <button type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked" @click="closeOnSuccess = !closeOnSuccess">
-            <CheckSquare v-if="closeOnSuccess" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.closeOnSuccess") }}
-          </button>
+          <label class="flex items-center gap-2 text-xs">
+            <input v-model="closeOnSuccess" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" />
+            <span>{{ t("sqlFile.closeOnSuccess") }}</span>
+          </label>
         </div>
 
         <div v-if="running || terminalStatus !== 'idle' || progress" class="min-w-0 space-y-3">

@@ -19,6 +19,9 @@ const backend = vi.hoisted(() => ({
 const dataGrid = vi.hoisted(() => ({
   rows: [] as unknown[],
   columns: [] as string[],
+  showCancel: undefined as boolean | undefined,
+  cancelDisabled: undefined as boolean | undefined,
+  cancel: undefined as (() => void) | undefined,
 }));
 
 const settings = vi.hoisted(() => ({
@@ -78,8 +81,12 @@ vi.mock("@/components/grid/DataGrid.vue", () => ({
       pageOffset: { type: Number, required: false },
       pageLimit: { type: Number, required: false },
       pageSizePreference: { type: String, required: false },
+      showCancel: { type: Boolean, required: false },
+      cancelDisabled: { type: Boolean, required: false },
     },
-    setup(props, { expose }) {
+    emits: ["cancel"],
+    setup(props, { expose, emit }) {
+      dataGrid.cancel = () => emit("cancel");
       expose({
         visibleColumnCount: 2,
         displayableColumnCount: 2,
@@ -104,6 +111,8 @@ vi.mock("@/components/grid/DataGrid.vue", () => ({
         const result = props.result as { rows: unknown[]; columns?: string[] };
         dataGrid.rows = result.rows;
         dataGrid.columns = result.columns ?? [];
+        dataGrid.showCancel = props.showCancel;
+        dataGrid.cancelDisabled = props.cancelDisabled;
         return h("div", { "data-testid": "data-grid" });
       };
     },
@@ -239,6 +248,26 @@ describe("DocumentBrowser MongoDB page fetch (issue #16206)", () => {
     await vi.waitFor(() => expect(dataGrid.rows).toHaveLength(200));
     expect(backend.documentFindDocuments).toHaveBeenCalledTimes(2);
     expect(dataGrid.columns).toContain("name");
+  });
+
+  it("lets the grid stop the rest of a page once its first chunk is shown", async () => {
+    backend.documentFindDocuments.mockImplementation((_c: string, _db: string, _col: string, skip: number, limit: number) => {
+      if (skip === 0) return Promise.resolve(documentResult(0, limit));
+      return new Promise(() => undefined);
+    });
+    backend.cancelQuery.mockResolvedValue(undefined);
+
+    await mountBrowser();
+    await vi.waitFor(() => expect(dataGrid.rows).toHaveLength(200));
+    expect(dataGrid.showCancel).toBe(true);
+    expect(dataGrid.cancelDisabled).toBe(false);
+
+    const inFlightChunkId = backend.documentFindDocuments.mock.calls[1][9];
+    dataGrid.cancel?.();
+    await vi.waitFor(() => expect(backend.cancelQuery).toHaveBeenCalledWith(inFlightChunkId));
+    await flushUi();
+    expect(dataGrid.rows).toHaveLength(200);
+    expect(dataGrid.cancelDisabled).toBe(true);
   });
 
   it("keeps loaded rows and shows the failure in the table view when a later chunk fails", async () => {

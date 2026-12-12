@@ -30,6 +30,7 @@ function semanticCompletion(markedSql: string, input: Partial<SqlCompletionProvi
     databaseType: options.databaseType,
     keywordCase: input.keywordCase,
     autoAliasTables: input.autoAliasTables,
+    qualifyColumnCompletions: input.qualifyColumnCompletions,
     tableCompletionSchemaQualification: input.tableCompletionSchemaQualification,
   });
   return { sql, cursor, model, context, items };
@@ -747,6 +748,34 @@ FROM (
 
     expect(joined.items.find((item) => item.label === "order_items")?.apply).toBe("order_items oi");
     expect(queried.items.find((item) => item.label === "DH_MODEL_CAP")?.apply).toBe("DH_MODEL_CAP dmc");
+  });
+
+  it("qualifies single-table SELECT columns using semantic aliases, including quoted aliases", () => {
+    const columnsByTable = new Map<string, SqlCompletionColumn[]>([
+      [
+        "user_detail",
+        [
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const quoted = semanticCompletion('SELECT * FROM user_detail "T" WHERE |', { columnsByTable, autoAliasTables: true, qualifyColumnCompletions: true }, { databaseType: "postgres", dialect: "postgres" });
+    expect(quoted.items.filter((item) => item.type === "column")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: '"T".user_id',
+          filterText: "user_id",
+          apply: '"T".user_id',
+        }),
+        expect.objectContaining({
+          label: '"T".created_at',
+          filterText: "created_at",
+          apply: '"T".created_at',
+        }),
+      ]),
+    );
   });
 
   it("preserves dialect-aware identifier quoting in apply text", () => {

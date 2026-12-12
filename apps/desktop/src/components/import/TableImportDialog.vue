@@ -199,6 +199,12 @@ let existingTablesRequestId = 0;
 let targetColumnsRequestId = 0;
 let previewRequestId = 0;
 let batchEncodingRequestId = 0;
+// Triggers can ask for the same preview while the previous parse is still running (assigning a
+// source, editing an option, re-entering the options step). Request ids only discard the stale
+// result afterwards, so every duplicate used to start another full parse of the file on the
+// backend — the reported #15047 logs showed four concurrent parses of one 30 MB dump. Identical
+// in-flight previews now share one request; a changed option still parses again.
+let inFlightPreview: { source: string | File; key: string; promise: Promise<api.TableImportPreview> } | null = null;
 
 const formatOptions: Array<{ value: api.TableImportSourceFormat; icon: any; labelKey: string; descriptionKey: string }> = [
   { value: "csv", icon: FileText, labelKey: "tableImport.formatCsv", descriptionKey: "tableImport.formatCsvDescription" },
@@ -639,18 +645,22 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
 
 function importParseOptions(format: api.TableImportSourceFormat, currentPreview: api.TableImportPreview, sheetName = ""): api.TableImportParseOptions {
   const options = taskParseOptions(format, sheetName);
-  // SQL 脚本与分隔文本一样依赖文本编码检测，导入时沿用预览阶段确定的编码避免二次检测结果不一致
-  if ((isDelimitedFormat(format) || format === "sql") && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
+  // SQL retains the preview options for cache validation. The backend reuses the validated encoding.
+  if (isDelimitedFormat(format) && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
     options.encoding = currentPreview.effectiveEncoding;
   }
   return options;
+}
+
+function importInferenceSample(currentPreview: api.TableImportPreview): unknown[][] {
+  return currentPreview.additionalInferenceRows?.length ? [...currentPreview.rows, ...currentPreview.additionalInferenceRows] : currentPreview.rows;
 }
 
 function preparedImportSource(currentPreview: api.TableImportPreview): api.TableImportPreparedSource {
   return {
     fingerprint: currentPreview.sourceFingerprint,
     columns: currentPreview.columns,
-    rows: currentPreview.rows,
+    rows: importInferenceSample(currentPreview),
     totalRows: currentPreview.totalRows,
     totalRowsExact: currentPreview.totalRowsExact !== false,
     effectiveEncoding: currentPreview.effectiveEncoding ?? null,
@@ -689,7 +699,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, currentPreview.rows, structureDatabaseType.value);
+  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value);
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -931,14 +941,25 @@ async function loadTargetColumns() {
 
 async function previewSelectedImportFile(fileOrPath: string | File) {
   const input = importPreviewInput(uploadedImportSourceFromPreview(preview.value), fileOrPath);
-  return api.previewTableImportFile(input.fileOrPath, {
+  const limit = Math.max(1, Number(previewLimit.value) || 50);
+  const key = JSON.stringify([input.sourceRef, props.prefillConnectionId, props.prefillDatabase, sourceFormat.value, parseOptions.value, limit]);
+  // Distinct browser File objects can share a name, size and modification time.
+  if (inFlightPreview?.source === fileOrPath && inFlightPreview.key === key) return inFlightPreview.promise;
+  const promise = api.previewTableImportFile(input.fileOrPath, {
     connectionId: props.prefillConnectionId,
     database: props.prefillDatabase || "",
     sourceRef: input.sourceRef,
     sourceFormat: sourceFormat.value,
     parseOptions: parseOptions.value,
-    previewLimit: Math.max(1, Number(previewLimit.value) || 50),
+    previewLimit: limit,
   });
+  const entry = { source: fileOrPath, key, promise };
+  inFlightPreview = entry;
+  try {
+    return await promise;
+  } finally {
+    if (inFlightPreview === entry) inFlightPreview = null;
+  }
 }
 
 async function loadPreview(fileOrPath = selectedSource.value) {
@@ -1080,7 +1101,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, taskPreview.rows, structureDatabaseType.value),
+          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -1951,7 +1972,7 @@ async function reloadBatchTextPreviews() {
       if (requestId !== batchEncodingRequestId) return;
       task.preview = nextPreview;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, nextPreview.rows, structureDatabaseType.value);
+      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value);
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {

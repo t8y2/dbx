@@ -81,6 +81,22 @@ vi.mock("@/composables/useToolbarOverflow", () => ({
     tier: { value: 0 },
   }),
 }));
+// Render every item: happy-dom has no layout for the real scroller to measure.
+vi.mock("vue-virtual-scroller", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    RecycleScroller: defineComponent({
+      props: { items: { type: Array, default: () => [] } },
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(
+            "div",
+            props.items.map((item) => slots.default?.({ item, active: true })),
+          ),
+    }),
+  };
+});
 
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: (...args: unknown[]) => mocks.copyToClipboard(...args) }));

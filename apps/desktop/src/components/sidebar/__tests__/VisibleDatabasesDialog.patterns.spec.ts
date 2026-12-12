@@ -59,6 +59,20 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/lib/backend/api", () => ({
   listDatabases: async () => ["ak_orders", "ak_users", "billing", "mysql"].map((name) => ({ name })),
 }));
+// Render every item in order: happy-dom has no layout, and the real scroller
+// recycles DOM nodes out of list order.
+vi.mock("vue-virtual-scroller", () => ({
+  RecycleScroller: defineComponent({
+    props: { items: { type: Array, default: () => [] } },
+    setup:
+      (props, { slots }) =>
+      () =>
+        h(
+          "div",
+          props.items.map((item) => slots.default?.({ item, active: true })),
+        ),
+  }),
+}));
 
 import VisibleDatabasesDialog from "@/components/sidebar/VisibleDatabasesDialog.vue";
 

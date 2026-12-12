@@ -93,7 +93,7 @@ test("contributor snapshot routing preserves docs deployment and mixed frontend 
   assert.match(job("changes"), /frontend:\s+- 'apps\/desktop\/\*\*'\s+- 'docs\/\*\*'/);
   const docsWorkflow = readFileSync(new URL("../workflows/docs.yml", import.meta.url), "utf8");
   assert.match(docsWorkflow, /paths: \["docs\/\*\*"\]/);
-  for (const file of ["contributors", "issue-claim", "notify", "plugin-dev-host", "spam-comment-guard"]) {
+  for (const file of ["contributors", "issue-automation", "notify", "plugin-dev-host"]) {
     assert.ok(job("changes").includes(`- '.github/workflows/${file}.yml'`));
   }
   for (const file of ["contributor-snapshot", "update-contributors"]) {
@@ -474,6 +474,7 @@ test("Windows compatibility jobs cache Rust compilation without wrapping C or C+
   assert.ok(hostConfig.includes("target-applies-to-host = false"));
   assert.ok(hostConfig.includes("[host.x86_64-pc-windows-msvc]"));
   assert.ok(hostConfig.includes('rustflags = ["-Clink-arg=/Brepro"]'));
+  assert.ok(win7.includes('CARGO_BUILD_JOBS: "1"'));
   assert.ok(win7.includes("--timings"));
   assert.ok(win7.includes("name: DBX-win7-cargo-timings"));
   assert.ok(win7.includes("path: target/cargo-timings/"));

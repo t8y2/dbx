@@ -185,6 +185,7 @@ export function useMigrationStore(backend: MigrationApi = api) {
       backupPath: s?.backupPath,
       errorCode: state.errorCode,
       errorDetail: s?.errorDetail,
+      failedStage: s?.failedStage,
     };
   }
   function enter() {

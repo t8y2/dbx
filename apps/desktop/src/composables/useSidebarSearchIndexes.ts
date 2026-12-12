@@ -36,8 +36,13 @@ export function useSidebarSearchIndexes(options: {
     const publish = (loaded: SidebarRegexIndexScope[]) => {
       if (!shouldCancel()) scopes.value = updates.patchScopes(loaded);
     };
-    void options
-      .load(shouldCancel, publish)
+    let pending: Promise<SidebarRegexIndexScope[]>;
+    try {
+      pending = Promise.resolve(options.load(shouldCancel, publish));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void pending
       .then((loaded) => {
         if (!shouldCancel()) scopes.value = updates.patchScopes(loaded);
       })
@@ -52,6 +57,7 @@ export function useSidebarSearchIndexes(options: {
 
   onScopeDispose(() => {
     generation += 1;
+    isLoading.value = false;
   });
 
   return { scopes, isLoading };

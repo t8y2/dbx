@@ -21,14 +21,33 @@ export type TreeNodeRowDoubleClickAction =
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
 
-/** Sidebar table double-click preference: follow defaults, always new data tab, or structure editor. */
+/**
+ * Sidebar table double-click preference:
+ * - `"default"`: follow the sidebar activation mode and data tab reuse settings.
+ * - `"new-tab"`: single click locates an open same-table tab; double click opens data following `dataTabReuseMode`.
+ * - `"structure"`: single click locates an open same-table tab without opening data; double click opens the table structure editor.
+ */
 export type SidebarTableDoubleClickAction = "default" | "new-tab" | "structure";
+
+export type SidebarTablePointerClickPolicy = "default" | "locate-only";
+export type SidebarTablePointerDoubleClickPolicy = "default" | "open-data-reuse" | "open-structure";
+
+export function sidebarTablePointerClickPolicy(action: SidebarTableDoubleClickAction): SidebarTablePointerClickPolicy {
+  if (action === "new-tab" || action === "structure") return "locate-only";
+  return "default";
+}
+
+export function sidebarTablePointerDoubleClickPolicy(action: SidebarTableDoubleClickAction, canOpenStructureEditor: boolean): SidebarTablePointerDoubleClickPolicy {
+  if (action === "new-tab") return "open-data-reuse";
+  if (action === "structure") return canOpenStructureEditor ? "open-structure" : "open-data-reuse";
+  return "default";
+}
 
 /**
  * Normalize the persisted/imported preference. Older builds stored the same
  * preference as the boolean `sidebarTableClickNavigation`, where `true` meant
- * "single click locates, double click opens a new data tab". Accept both
- * shapes so existing settings files keep importing.
+ * "single click locates, double click opens table data". Accept both shapes
+ * so existing settings files keep importing.
  */
 export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyValue?: unknown): SidebarTableDoubleClickAction {
   if (value === "default" || value === "new-tab" || value === "structure") return value;

@@ -3,7 +3,7 @@ import { formatExplainPlanDetails } from "@/lib/diagram/explainPlan";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { csvNullLiteralForMode } from "./csvNullMode";
+import { queryResultCsvNullLiteral } from "./csvNullMode";
 import { svgToPngBlob } from "./diagramFormats";
 import { buildExplainPlanSvg, type ExplainPlanSvgLabels } from "./explainPlanSvgExport";
 import { promptExportSavePath } from "./exportPath";
@@ -44,7 +44,7 @@ export async function saveExplainPlanExport(plan: ParsedExplainPlan, format: Exp
     return saveDiagramBinaryExport(defaultPath, png, "png");
   }
 
-  const { csvQuoteMode, csvNullMode, csvWithoutBom } = useSettingsStore().editorSettings;
+  const { csvQuoteMode, csvWithoutBom } = useSettingsStore().editorSettings;
   let path = defaultPath;
   if (isTauriRuntime()) {
     const selectedPath = await promptExportSavePath({
@@ -56,7 +56,7 @@ export async function saveExplainPlanExport(plan: ParsedExplainPlan, format: Exp
   }
 
   if (format === "csv") {
-    await api.exportQueryResultCsv(path, columns, rows, csvQuoteMode, csvNullLiteralForMode(csvNullMode), csvWithoutBom);
+    await api.exportQueryResultCsv(path, columns, rows, csvQuoteMode, queryResultCsvNullLiteral(), csvWithoutBom);
   } else if (format === "xlsx") {
     // Keep engine-native costs/rows (e.g. "148 (0)" and "0.29..1830.12") as text.
     await api.exportQueryResultXlsx(

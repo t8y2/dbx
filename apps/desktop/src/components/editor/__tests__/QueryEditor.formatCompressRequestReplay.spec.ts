@@ -10,6 +10,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import { compressSqlText, formatSqlForEditing, formatSqlText, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import { DEFAULT_SQL_FORMATTER_SETTINGS } from "@/lib/sql/sqlFormatterConfig";
 import type { DatabaseType } from "@/types/database";
 
@@ -67,6 +68,7 @@ function mountEditor(initial: {
   });
   const emits: string[] = [];
   const formatErrors: string[] = [];
+  const formatErrorDetails: Array<SqlFormatErrorDetail | undefined> = [];
   const root = defineComponent({
     setup: () => () =>
       h(QueryEditor, {
@@ -86,8 +88,9 @@ function mountEditor(initial: {
           // store, so the modelValue prop follows the editor document.
           state.modelValue = value;
         },
-        onFormatError: (message: string) => {
+        onFormatError: (message: string, detail?: SqlFormatErrorDetail) => {
           formatErrors.push(message);
+          formatErrorDetails.push(detail);
         },
       }),
   });
@@ -101,7 +104,7 @@ function mountEditor(initial: {
     app.unmount();
     host.remove();
   });
-  return { state, emits, formatErrors, host, settings, unmount: () => app.unmount() };
+  return { state, emits, formatErrors, formatErrorDetails, host, settings, unmount: () => app.unmount() };
 }
 
 async function waitForEditor(host: HTMLElement) {
@@ -336,6 +339,29 @@ describe("QueryEditor format/compress request replay", () => {
       expect(editorView.state.selection.main.from).toBe(0);
       expect(editorView.state.selection.main.to).toBe(editorView.state.doc.length);
     }
+  });
+
+  it("maps selection format errors back to exact document line and column numbers (#16320)", async () => {
+    const source = ["-- header", "SELECT 1;", "SELECT a,", "       b，", "       c", "FROM t;"].join("\n");
+    const { state, emits, formatErrors, formatErrorDetails, host } = mountEditor({ modelValue: source, tabId: "tab-selection-error", databaseType: "oracle", formatDialect: "oracle" });
+    await waitForEditor(host);
+    const editorView = EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+    const selectionFrom = source.indexOf("SELECT a,");
+    editorView.dispatch({ selection: { anchor: selectionFrom, head: source.length } });
+
+    state.formatRequestId = 25;
+    await vi.waitFor(() => expect(formatErrors).toHaveLength(1), WAIT);
+
+    expect(formatErrorDetails[0]).toMatchObject({
+      kind: "unexpected-character",
+      token: "，",
+      line: 4,
+      column: 9,
+    });
+    expect(emits).toEqual([]);
+    expect(editorView.state.doc.toString()).toBe(source);
+    expect(editorView.state.selection.main.from).toBe(selectionFrom);
+    expect(editorView.state.selection.main.to).toBe(source.length);
   });
 
   // #11828: the toolbar `a`/`A` button used to only flip the formatter

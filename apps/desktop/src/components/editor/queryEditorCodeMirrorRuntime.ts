@@ -62,6 +62,8 @@ interface CodeMirrorBindings {
   codeMirrorMoveLineDown: typeof import("@codemirror/commands").moveLineDown | null;
   codeMirrorUndo: typeof import("@codemirror/commands").undo | null;
   codeMirrorRedo: typeof import("@codemirror/commands").redo | null;
+  codeMirrorUndoDepth: typeof import("@codemirror/commands").undoDepth | null;
+  codeMirrorRedoDepth: typeof import("@codemirror/commands").redoDepth | null;
   codeMirrorSelectAll: typeof import("@codemirror/commands").selectAll | null;
   codeMirrorInsertNewlineKeepIndent: typeof import("@codemirror/commands").insertNewlineKeepIndent | null;
   codeMirrorToggleLineComment: typeof import("@codemirror/commands").toggleLineComment | null;
@@ -146,6 +148,8 @@ type ReadyCodeMirrorBindings = CodeMirrorBindings & {
       | "codeMirrorMoveLineDown"
       | "codeMirrorUndo"
       | "codeMirrorRedo"
+      | "codeMirrorUndoDepth"
+      | "codeMirrorRedoDepth"
       | "codeMirrorHistory"
       | "codeMirrorSelectAll"
       | "codeMirrorInsertNewlineKeepIndent"
@@ -219,6 +223,8 @@ export function createQueryEditorCodeMirrorRuntime() {
     codeMirrorMoveLineDown: null,
     codeMirrorUndo: null,
     codeMirrorRedo: null,
+    codeMirrorUndoDepth: null,
+    codeMirrorRedoDepth: null,
     codeMirrorSelectAll: null,
     codeMirrorInsertNewlineKeepIndent: null,
     codeMirrorToggleLineComment: null,
@@ -287,7 +293,7 @@ export function createQueryEditorCodeMirrorRuntime() {
           currentCompletions,
           setSelectedCompletion,
         },
-        { copyLineDown, copyLineUp, deleteLine, indentLess, indentMore, insertNewlineKeepIndent, moveLineDown, moveLineUp, redo, selectAll, undo, toggleLineComment, toggleBlockComment, history, defaultKeymap, historyKeymap },
+        { copyLineDown, copyLineUp, deleteLine, indentLess, indentMore, insertNewlineKeepIndent, moveLineDown, moveLineUp, redo, redoDepth, selectAll, undo, undoDepth, toggleLineComment, toggleBlockComment, history, defaultKeymap, historyKeymap },
         { bracketMatching, foldGutter, indentOnInput, indentUnit, syntaxHighlighting, defaultHighlightStyle, foldKeymap, toggleFold, foldAll, unfoldAll, ensureSyntaxTree, highlightingFor, syntaxTree },
         { searchKeymap },
       ] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("@codemirror/autocomplete"), import("@codemirror/commands"), import("@codemirror/language"), import("@codemirror/search")]);
@@ -349,6 +355,8 @@ export function createQueryEditorCodeMirrorRuntime() {
       runtime.codeMirrorMoveLineDown = moveLineDown;
       runtime.codeMirrorUndo = undo;
       runtime.codeMirrorRedo = redo;
+      runtime.codeMirrorUndoDepth = undoDepth;
+      runtime.codeMirrorRedoDepth = redoDepth;
       runtime.codeMirrorHistory = history;
       runtime.codeMirrorSelectAll = selectAll;
       runtime.codeMirrorInsertNewlineKeepIndent = insertNewlineKeepIndent;

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/composables/useToast";
 import { resolveSshPrompt } from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { subscribeWebAppEvent } from "@/lib/backend/webAppEvents";
 import { apiUrl } from "@/lib/common/webPath";
 
 interface SshPromptRequest {
@@ -86,7 +87,7 @@ const remember = ref(true);
 const secretCode = ref("");
 const resolving = ref(false);
 const unlisteners: Array<() => void> = [];
-let webEventSource: EventSource | null = null;
+
 let pendingTimer: ReturnType<typeof setInterval> | null = null;
 let mounted = true;
 
@@ -189,25 +190,21 @@ async function fetchPendingPrompts() {
 }
 
 function setupWebPromptBridge() {
-  webEventSource = new EventSource(apiUrl("/api/ssh/prompts"));
-  webEventSource.onmessage = (event) => handleWebEvent(event.data);
-  webEventSource.onopen = () => {
-    // The SSE stream is live; its replay already carries any prompt that fired
-    // before the stream opened, so stop polling to avoid needless requests.
-    if (pendingTimer) {
-      clearInterval(pendingTimer);
-      pendingTimer = null;
-    }
-  };
-  webEventSource.onerror = () => {
-    // EventSource reconnects automatically. While disconnected, fall back to
-    // polling so a prompt fired during the outage is not lost.
-    if (!pendingTimer) pendingTimer = setInterval(fetchPendingPrompts, 2000);
-  };
-  // First-connect fallback: the stream may not be open yet when the backend
-  // fires a host-key prompt, so poll until it is.
+  // Read pending prompts even when joining an already-open stream whose initial replay may have finished.
   void fetchPendingPrompts();
-  if (!pendingTimer) pendingTimer = setInterval(fetchPendingPrompts, 2000);
+  pendingTimer = setInterval(fetchPendingPrompts, 2000);
+  unlisteners.push(
+    subscribeWebAppEvent("ssh-prompt", handleWebEvent, {
+      onOpen: () => {
+        if (pendingTimer) clearInterval(pendingTimer);
+        pendingTimer = null;
+      },
+      onError: () => {
+        // While EventSource reconnects, recover pending prompts by polling.
+        if (!pendingTimer) pendingTimer = setInterval(fetchPendingPrompts, 2000);
+      },
+    }),
+  );
 }
 
 onMounted(() => {
@@ -218,8 +215,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   mounted = false;
   unlisteners.forEach((u) => u());
-  webEventSource?.close();
-  webEventSource = null;
   if (pendingTimer) {
     clearInterval(pendingTimer);
     pendingTimer = null;

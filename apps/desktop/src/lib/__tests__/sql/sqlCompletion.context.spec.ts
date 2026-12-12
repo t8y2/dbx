@@ -6,6 +6,7 @@ import {
   buildSqlCompletionItemsFromContext,
   getPostgresSequenceLiteralCompletionContext,
   getSqlCompletionContext,
+  isSqlCompletionSuppressedContext,
   prepareSqlCompletionReplacement,
   quotedCompletionFilterPrefix,
   selectStarResultColumnsMatch,
@@ -1667,6 +1668,139 @@ describe("sqlCompletion table aliases", () => {
       expect(table?.apply, databaseType).toMatch(/order_items"? oi$/);
     }
   });
+
+  it("qualifies single-table SELECT columns with the existing alias in SELECT, WHERE, and ORDER BY (#16221)", () => {
+    const columnsByTable = new Map([
+      [
+        "user_detail",
+        [
+          { name: "id", table: "user_detail", dataType: "bigint" },
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const selectSql = "SELECT us FROM user_detail t";
+    const selectItems = buildSqlCompletionItems(selectSql, "SELECT us".length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(selectItems.find((item) => item.type === "column" && item.label === "t.user_id")).toMatchObject({
+      label: "t.user_id",
+      filterText: "user_id",
+      apply: "t.user_id",
+    });
+
+    const whereSql = "SELECT * FROM user_detail t WHERE c";
+    const whereItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(whereItems.find((item) => item.type === "column" && item.label === "t.created_at")).toMatchObject({
+      label: "t.created_at",
+      filterText: "created_at",
+      apply: "t.created_at",
+    });
+
+    const orderBySql = "SELECT * FROM user_detail t ORDER BY cr";
+    const orderByItems = buildSqlCompletionItems(orderBySql, orderBySql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(orderByItems.find((item) => item.type === "column" && item.label === "t.created_at")).toMatchObject({
+      label: "t.created_at",
+      filterText: "created_at",
+      apply: "t.created_at",
+    });
+
+    // Supports explicit AS aliases as well.
+    const explicitAsSql = "SELECT * FROM user_detail AS t WHERE us";
+    const explicitAsItems = buildSqlCompletionItems(explicitAsSql, explicitAsSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(explicitAsItems.find((item) => item.type === "column" && item.label === "t.user_id")).toMatchObject({
+      label: "t.user_id",
+      filterText: "user_id",
+      apply: "t.user_id",
+    });
+  });
+
+  it("keeps single-table columns bare for explicit qualifiers, unaliased tables, disabled toggles, and non-SELECT DML", () => {
+    const columnsByTable = new Map([
+      [
+        "user_detail",
+        [
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const explicitQualifierSql = "SELECT * FROM user_detail t WHERE t.us";
+    const explicitQualifierItems = buildSqlCompletionItems(explicitQualifierSql, explicitQualifierSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(explicitQualifierItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const unaliasedSql = "SELECT * FROM user_detail WHERE us";
+    const unaliasedItems = buildSqlCompletionItems(unaliasedSql, unaliasedSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(unaliasedItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const whereSql = "SELECT * FROM user_detail t WHERE us";
+    const autoAliasOffItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: false,
+      qualifyColumnCompletions: true,
+    });
+    expect(autoAliasOffItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const qualifyOffItems = buildSqlCompletionItems(whereSql, whereSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: false,
+    });
+    expect(qualifyOffItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const updateSql = "UPDATE user_detail t SET us";
+    const updateItems = buildSqlCompletionItems(updateSql, updateSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      databaseType: "postgres",
+      dialect: "postgres",
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(updateItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+
+    const deleteSql = "DELETE FROM user_detail t WHERE us";
+    const deleteItems = buildSqlCompletionItems(deleteSql, deleteSql.length, {
+      tables: [{ name: "user_detail", type: "table" }],
+      columnsByTable,
+      autoAliasTables: true,
+      qualifyColumnCompletions: true,
+    });
+    expect(deleteItems.find((item) => item.type === "column" && item.label === "user_id")?.apply).toBe("user_id");
+  });
 });
 
 describe("sqlCompletion scoped context classification", () => {
@@ -3211,5 +3345,115 @@ describe("column completion item cap (#15129)", () => {
     // The per-table candidate prefilter still reaches later columns of a wide table.
     expect(columns.map((item) => item.label)).toEqual(["col_0250_field"]);
     expect(columns[0]?.apply).toBe("col_0250_field");
+  });
+});
+
+describe("SQL completion across statement-ending placeholders (#16436)", () => {
+  const mybatisEnabled = { enabledSyntaxes: ["mybatis", "shell"] as const };
+  const usersMetadata = {
+    tables: [{ name: "users", type: "table" as const }],
+    columnsByTable: new Map([
+      [
+        "users",
+        [
+          { name: "id", table: "users", dataType: "bigint" },
+          { name: "seller_id", table: "users", dataType: "bigint" },
+          { name: "selected_at", table: "users", dataType: "datetime" },
+        ],
+      ],
+    ]),
+  };
+
+  it.each([
+    ["mysql", "SELECT * FROM users WHERE id = #{id};\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = #{占位符};\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = #{params.user.id};\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = #{ id };\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id IN (#{id});\nsel"],
+    ["mysql", "SELECT * FROM users WHERE a = #{a} AND b = #{b};\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = #{id}; sel"],
+    ["mysql", "SELECT * FROM users WHERE id = #{id};\r\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = ${id};\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = [${id}];\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = :id;\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = ?;\nsel"],
+    ["mysql", "SELECT * FROM users WHERE id = @id;\nsel"],
+    ["mysql", "SELECT * FROM users WHERE name = '#{id}';\nsel"],
+    ["doris", "SELECT * FROM users WHERE id = #{id};\nsel"],
+    ["doris", "SELECT * FROM users WHERE id = ${id};\nsel"],
+  ] as const)("resets statement scope after placeholder-terminated %s SQL when parameter syntax is enabled: %s", (databaseType, sql) => {
+    const context = getSqlCompletionContext(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled });
+    const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
+    const standaloneItems = buildSqlCompletionItems("sel", 3, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
+    const semanticContext = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled }), context);
+
+    expect(context).toMatchObject({ prefix: "sel", referencedTables: [], suggestColumns: false, suggestKeywords: true, statementKind: "unknown" });
+    expect(semanticContext.referencedTables).toEqual([]);
+    expect(semanticContext.suggestColumns).toBe(false);
+    expect(items).toEqual(standaloneItems);
+    expect(items.some((item) => item.type === "column")).toBe(false);
+    expect(items.some((item) => item.type === "snippet" && item.label === "select *")).toBe(true);
+    expect(items.some((item) => item.type === "keyword" && item.label === "SELECT")).toBe(true);
+  });
+
+  it("contrasts MyBatis enabled vs disabled/default completion on next statement and leading #{tag} comment lines", () => {
+    const nextStatementSql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const enabledItems = buildSqlCompletionItems(nextStatementSql, nextStatementSql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["mybatis"] } });
+    expect(enabledItems.some((item) => item.type === "column")).toBe(false);
+    expect(enabledItems.some((item) => item.type === "snippet" && item.label === "select *")).toBe(true);
+    expect(enabledItems.some((item) => item.type === "keyword" && item.label === "SELECT")).toBe(true);
+
+    for (const parameterOptions of [undefined, { enabledSyntaxes: [] as const }, { enabledSyntaxes: ["shell"] as const }]) {
+      const offContext = getSqlCompletionContext(nextStatementSql, nextStatementSql.length, { databaseType: "mysql", parameterOptions });
+      const offItems = buildSqlCompletionItems(nextStatementSql, nextStatementSql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions });
+      expect(offContext.referencedTables.map((table) => table.name)).toEqual(["users"]);
+      expect(offContext.suggestColumns).toBe(true);
+      expect(offItems.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
+    }
+
+    const leadingCommentSql = "#{tag} SELECT * FROM users WHERE sel";
+    for (const parameterOptions of [undefined, { enabledSyntaxes: [] as const }]) {
+      expect(isSqlCompletionSuppressedContext(leadingCommentSql, leadingCommentSql.length, { databaseType: "mysql", parameterOptions })).toBe(true);
+      expect(buildSqlCompletionItems(leadingCommentSql, leadingCommentSql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions })).toEqual([]);
+    }
+    expect(isSqlCompletionSuppressedContext(leadingCommentSql, leadingCommentSql.length, { databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["mybatis"] } })).toBe(false);
+    const leadingEnabledItems = buildSqlCompletionItems(leadingCommentSql, leadingCommentSql.length, {
+      ...usersMetadata,
+      databaseType: "mysql",
+      parameterOptions: { enabledSyntaxes: ["mybatis"] },
+    });
+    expect(leadingEnabledItems.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
+  });
+
+  it("keeps non-hash placeholders splitting cleanly even when parameterOptions is omitted", () => {
+    for (const sql of ["SELECT * FROM users WHERE id = ${id};\nsel", "SELECT * FROM users WHERE id = [${id}];\nsel", "SELECT * FROM users WHERE id = :id;\nsel", "SELECT * FROM users WHERE id = ?;\nsel", "SELECT * FROM users WHERE id = @id;\nsel", "SELECT * FROM users WHERE name = '#{id}';\nsel"]) {
+      const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql" });
+      expect(context.referencedTables, sql).toEqual([]);
+      expect(context.suggestColumns, sql).toBe(false);
+    }
+  });
+
+  it("keeps same-line column completion active after a MyBatis placeholder when enabled", () => {
+    const sql = "SELECT * FROM users WHERE id = #{id} AND sel";
+    const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["mybatis"] } });
+
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
+  });
+
+  it.each([
+    ["real hash comment", "SELECT * FROM users WHERE id = 1 # comment;\nAND sel", mybatisEnabled],
+    ["real hash comment after placeholder", "SELECT * FROM users WHERE id = #{id} # comment;\nAND sel", mybatisEnabled],
+    ["malformed placeholder", "SELECT * FROM users WHERE id = #{1bad};\nAND sel", mybatisEnabled],
+    ["empty braces", "SELECT * FROM users WHERE id = #{};\nAND sel", mybatisEnabled],
+    ["spaces in placeholder name", "SELECT * FROM users WHERE id = #{not a name};\nAND sel", mybatisEnabled],
+    ["omitted parameterOptions", "SELECT * FROM users WHERE id = #{id};\nAND sel", undefined],
+    ["disabled MyBatis syntax", "SELECT * FROM users WHERE id = #{id};\nAND sel", { enabledSyntaxes: ["shell"] as const }],
+  ] as const)("keeps semicolons inside MySQL hash comments from splitting the statement: %s", (_label, sql, parameterOptions) => {
+    const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql", parameterOptions });
+    const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions });
+
+    expect(context.referencedTables.map((table) => table.name)).toEqual(["users"]);
+    expect(context.suggestColumns).toBe(true);
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
   });
 });

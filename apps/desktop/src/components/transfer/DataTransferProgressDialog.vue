@@ -165,6 +165,10 @@ onBeforeUnmount(() => {
           <div class="text-xs text-muted-foreground">{{ t("exportProgress.elapsed", { duration: elapsed }) }}</div>
         </div>
 
+        <p v-if="task.dataTransferOptions?.sourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          {{ t("transfer.postgresSourceSnapshotWarning") }}
+        </p>
+
         <div v-if="task.errorMessage" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {{ translateBackendError(t, task.errorMessage) }}
         </div>

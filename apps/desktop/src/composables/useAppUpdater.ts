@@ -29,8 +29,16 @@ interface UseAppUpdaterOptions {
   prepareForUpdate?: () => Promise<() => void>;
 }
 
-export function shouldOpenUpdateDialog(options: { silent?: boolean }) {
-  return options.silent !== true;
+export interface CheckUpdatesOptions {
+  /** Background/automatic check (startup, hourly, retry, watch); skipped when the toolbar update entry is hidden. */
+  silent?: boolean;
+  /** Whether to open the update center dialog when starting this check. Defaults to `!silent`. */
+  openDialog?: boolean;
+  downloadAutomatically?: boolean;
+}
+
+export function shouldOpenUpdateDialog(options: Pick<CheckUpdatesOptions, "silent" | "openDialog"> = {}) {
+  return options.openDialog ?? options.silent !== true;
 }
 
 export function canDownloadAndInstallUpdate(info: api.UpdateInfo | null, isDesktop: boolean) {
@@ -92,6 +100,35 @@ export function isUpdateIgnored(info: api.UpdateInfo | null, ignoredVersion: str
   if (!parsedLatest || !parsedIgnored) return normalizeUpdateVersion(latest) === normalizeUpdateVersion(ignoredVersion);
   return compareParsedUpdateVersions(parsedLatest, parsedIgnored) <= 0;
 }
+
+export type AppUpdateStatus = "available" | "ignored" | "upToDate" | "failed" | "unchecked";
+
+/**
+ * What the update surfaces may claim about the app itself.
+ *
+ * `upToDate` means a finished check compared versions and found nothing newer.
+ * "No result yet" and "the check failed" are not up to date: the settings tile
+ * rendered both as "已是最新" next to a changelog that already listed a newer
+ * release, which is what #16630 reported. An ignored release stays visible as
+ * ignored instead of disappearing behind the same false claim.
+ */
+export function deriveAppUpdateStatus(state: { updateAvailable: boolean; latestVersion?: string | null | undefined; ignoredVersion?: string | null | undefined; checkFailed: boolean; hasCheckResult: boolean }): AppUpdateStatus {
+  const latest = state.latestVersion?.trim();
+  // Only the version the user actually chose to ignore may be called ignored;
+  // a feed that moved past it is "available", one that lags it is still up to date.
+  const ignored = Boolean(latest && state.ignoredVersion && normalizeUpdateVersion(latest) === normalizeUpdateVersion(state.ignoredVersion));
+  if (state.updateAvailable) return ignored ? "ignored" : "available";
+  if (state.checkFailed) return "failed";
+  if (!state.hasCheckResult) return "unchecked";
+  return ignored ? "ignored" : "upToDate";
+}
+
+/**
+ * Message behind a failed check. The settings tile receives only booleans through
+ * App.vue's props, so it cannot render the reason on its own; App.vue is outside
+ * this change (concurrent PRs). Same singleton shape as `promotedBuild.ts`.
+ */
+export const appUpdateCheckError = ref("");
 
 /**
  * The update info as the UI should see it. An ignored version is hidden here
@@ -247,6 +284,16 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     updateCheckFailed.value = false;
     updateCheckMessage.value = "";
   }
+  // Publish the reason for surfaces that receive only props (see appUpdateCheckError).
+  // Watching instead of assigning in fail() also covers the UPDATE_BUSY and install
+  // error paths, which set the same two refs without going through fail().
+  const stopAppUpdateCheckErrorWatch = watch(
+    [updateCheckFailed, updateCheckMessage],
+    ([failed, message]) => {
+      appUpdateCheckError.value = failed ? message : "";
+    },
+    { immediate: true },
+  );
   function scheduleRetry(options: { downloadAutomatically?: boolean } = {}) {
     clearRetry();
     if (!initialized || disposed || retries >= 3) return;
@@ -318,13 +365,16 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       /* Promotion lookup is best-effort; the channel check already succeeded. */
     }
   }
-  async function checkUpdates(checkOptions: { silent?: boolean; downloadAutomatically?: boolean } = {}) {
+  async function checkUpdates(checkOptions: CheckUpdatesOptions = {}) {
     if (updaterDisabled || disposed || isIgnoringUpdate.value) return;
     if (checkOptions.silent && !updateEntryVisible.value) return;
-    if (!checkOptions.silent) showUpdateDialog.value = true;
+    if (shouldOpenUpdateDialog(checkOptions)) showUpdateDialog.value = true;
     // A downloaded-but-uninstalled update keeps the app in the ready phase; checks
     // continue so a newer release can replace the cached package.
-    if (phase.value !== "idle" && phase.value !== "ready") return;
+    if (phase.value !== "idle" && phase.value !== "ready") {
+      if (phase.value === "checking" && !checkOptions.silent) silentCheck = false;
+      return;
+    }
     clearRetry();
     const token = ++generation;
     silentCheck = checkOptions.silent === true;
@@ -350,7 +400,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if (token !== generation || disposed) return;
         // A shared download remains visible even when the release feed is unreachable.
         if (state?.state === "downloading") {
-          void observeNativeDownload(state, token);
+          void observeNativeDownload(state, token, checkOptions.silent === true);
           return;
         }
         if (state?.state === "ready") await adoptNativeDownload(state.update, token, "checking");
@@ -391,7 +441,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const nativeState = await api.getUpdateDownloadState().catch(() => null);
         if (token !== generation || disposed) return;
         if (nativeState?.state === "downloading") {
-          void observeNativeDownload(nativeState, token);
+          void observeNativeDownload(nativeState, token, checkOptions.silent === true);
           return;
         }
         if (nativeState?.state === "ready") {
@@ -435,7 +485,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     return true;
   }
 
-  async function observeNativeDownload(initial: RunningUpdateDownload, token: number) {
+  async function observeNativeDownload(initial: RunningUpdateDownload, token: number, background = false) {
     let state: UpdateDownloadState = initial;
     clearError();
     clearRetry();
@@ -463,7 +513,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     }
     if (token === generation && !disposed && (state.state === "idle" || state.state === "ready") && !updateInfo.value) {
       // Refresh after the shared attempt ends without a usable package or release offer.
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ silent: background, openDialog: false, downloadAutomatically: false });
     }
   }
 
@@ -505,7 +555,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           const state = await api.getUpdateDownloadState().catch(() => null);
           if (token !== generation || disposed) return;
           if (state?.state === "downloading") {
-            await observeNativeDownload(state, token);
+            await observeNativeDownload(state, token, automatic);
             return;
           }
           if (state?.state === "ready" && (await adoptNativeDownload(state.update, token))) return;
@@ -531,7 +581,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if ((message.includes("VERSION_CHANGED") || message.toLowerCase().includes("version changed")) && !versionRecheckPending) {
           versionRecheckPending = true;
           setTimeout(() => {
-            void checkUpdates({ silent: true }).finally(() => {
+            void checkUpdates({ silent: automatic, openDialog: false }).finally(() => {
               versionRecheckPending = false;
             });
           });
@@ -582,7 +632,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       }
     }
     if (cancelObserved && observed && token === generation && !disposed && !updateInfo.value) {
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ openDialog: false, downloadAutomatically: false });
     }
   }
   async function changeUpdateDownloadSource(source: SettingsUpdateDownloadSource) {
@@ -797,6 +847,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     stopSettingsWatch();
     stopChannelWatch();
     stopUpdateEntryWatch();
+    stopAppUpdateCheckErrorWatch();
     updatePreparationRelease?.();
     updatePreparationRelease = undefined;
     void cancelDownload().catch(() => {});

@@ -25,6 +25,12 @@ describe("sidebar tree structure shortcut", () => {
     expect(sidebarNodeSupportsStructureEdit({ id: "n", label: "n", type: "table", connectionId: "c" }, "mysql")).toBe(false);
   });
 
+  it("opens SUNDB structure under a schema in the default database", () => {
+    expect(sidebarNodeSupportsStructureEdit(node("table", { database: "", schema: "VPNEW" }), "sundb")).toBe(true);
+    expect(sidebarNodeSupportsStructureEdit(node("table", { database: "" }), "sundb")).toBe(false);
+    expect(sidebarNodeSupportsStructureEdit(node("table", { database: undefined, schema: "VPNEW" }), "sundb")).toBe(false);
+  });
+
   it("rejects non-table nodes", () => {
     expect(sidebarNodeSupportsStructureEdit(node("connection"), "mysql")).toBe(false);
     expect(sidebarNodeSupportsStructureEdit(node("database"), "mysql")).toBe(false);

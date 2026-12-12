@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, nextTick, ref, type App } from "vue";
+import { createApp, defineComponent, h, nextTick, ref, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstalledPlugin, PluginWorkbenchContribution } from "@/types/database";
 
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   readPluginLocalFileChunk: vi.fn(),
   writePluginLocalFileChunk: vi.fn(),
   closePluginLocalFile: vi.fn(),
+  closePluginSessionFolders: vi.fn(),
   openPluginWorkbench: vi.fn(),
   isTauriRuntime: vi.fn(),
   // Made reactive by the settingsStore mock so a test can flip the per-plugin
@@ -29,6 +30,7 @@ vi.mock("@/lib/backend/tauri", () => ({
   readPluginLocalFileChunk: mocks.readPluginLocalFileChunk,
   writePluginLocalFileChunk: mocks.writePluginLocalFileChunk,
   closePluginLocalFile: mocks.closePluginLocalFile,
+  closePluginSessionFolders: mocks.closePluginSessionFolders,
 }));
 
 vi.mock("@/lib/backend/api", () => ({
@@ -114,6 +116,7 @@ describe("PluginWorkbenchHost initialization", () => {
     mocks.setPluginObservationInterest.mockResolvedValue(undefined);
     mocks.clearPluginObservationInterest.mockResolvedValue(undefined);
     mocks.closePluginLocalFile.mockResolvedValue(undefined);
+    mocks.closePluginSessionFolders.mockResolvedValue(0);
     mocks.repushPluginConnection.mockReset().mockResolvedValue(undefined);
     mocks.reopenPluginConnection.mockResolvedValue(undefined);
     root = document.createElement("div");
@@ -142,6 +145,66 @@ describe("PluginWorkbenchHost initialization", () => {
     postMessage.mockClear();
     return { frame: frame!, postMessage, ready };
   }
+
+  it("releases only this workbench's folder session on unmount", async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    await mountHost();
+    app!.unmount();
+    app = undefined;
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [pluginId, sessionId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(pluginId).toBe("sample");
+    expect(sessionId.length).toBeGreaterThan(0);
+
+    // A second workbench must get its own session id, otherwise closing it
+    // would sweep the first workbench's grants.
+    mocks.closePluginSessionFolders.mockClear();
+    await mountHost();
+    app!.unmount();
+    app = undefined;
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [, secondSessionId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(secondSessionId).not.toBe(sessionId);
+  });
+
+  it("rotates the folder session when the sandbox rebuilds", async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    await mountHost();
+    // The first generation opened nothing, so there is no previous scope yet.
+    expect(mocks.closePluginSessionFolders).not.toHaveBeenCalled();
+
+    // Flipping the per-plugin graphics grant rebuilds the sandbox document.
+    mocks.editorSettings.pluginGraphicsEngineIds = ["sample"];
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [pluginId, retiredSessionId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(pluginId).toBe("sample");
+    expect(retiredSessionId.length).toBeGreaterThan(0);
+
+    // Unmounting retires the rotated session, not the already retired one.
+    app!.unmount();
+    app = undefined;
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(2));
+    const [, currentSessionId] = mocks.closePluginSessionFolders.mock.calls[1] as [string, string];
+    expect(currentSessionId).not.toBe(retiredSessionId);
+  });
+
+  it("retires the previous owner's grants when the plugin is replaced in place", async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    const currentPlugin = ref<InstalledPlugin>(plugin);
+    const Wrapper = defineComponent({
+      setup: () => () => h(PluginWorkbenchHost, { plugin: currentPlugin.value, contribution, context: { connectionId: "connection" } }),
+    });
+    app = createApp(Wrapper);
+    app.mount(root);
+    await flushWorkbenchLoad();
+    expect(mocks.closePluginSessionFolders).not.toHaveBeenCalled();
+
+    // The host swaps the plugin served by the same workbench instance.
+    currentPlugin.value = { ...plugin, manifest: { ...plugin.manifest, id: "sample-next" } };
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [pluginId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(pluginId).toBe("sample");
+  });
 
   it("registers observation interest only for plugins that declare host.observe", async () => {
     mocks.isTauriRuntime.mockReturnValue(true);

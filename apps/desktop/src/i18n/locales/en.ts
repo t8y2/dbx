@@ -5574,6 +5574,7 @@ export default {
     setDatabaseTarget: "Set as target",
     searchDatabases: "Search databases…",
     noDatabasesFound: "No databases found",
+    schemaRefreshFailed: "Could not refresh schemas. Showing the last list.",
   },
   contextMenu: {
     splitTab: "Split",

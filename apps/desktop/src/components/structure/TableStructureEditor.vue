@@ -112,6 +112,7 @@ import { useTheme } from "@/composables/useTheme";
 import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { useToast } from "@/composables/useToast";
 import { fetchNamespaceOptionsForConnection, fetchCatalogNamespaceOptions, namespaceOptionsAreSchemas, normalizedQueryTabCatalog, selectedQueryCatalogName } from "@/composables/useDatabaseOptions";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
@@ -523,6 +524,7 @@ async function initDdlEditor(content: string) {
 
   const requestId = ++ddlEditorInitRequestId;
   const [{ EditorView, keymap }, { EditorState, Prec }, langSql, { basicSetup }, { search: cmSearch }] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("codemirror"), import("@codemirror/search")]);
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   if (requestId !== ddlEditorInitRequestId || activeTab.value !== "ddl" || loading.value || ddlLoading.value || ddlEditorContainer.value !== container) return;
 
   const editorSettings = settingsStore.editorSettings;
@@ -547,6 +549,7 @@ async function initDdlEditor(content: string) {
       basicSetup,
       EditorState.allowMultipleSelections.of(true),
       langSql.sql({ dialect }),
+      sqlFunctionHighlight,
       themeExt,
       fontExt,
       ddlEditorShortcut.of(keymap.of([{ key: shortcutToCodeMirrorKey(selectLineEndsShortcut()), preventDefault: true, run: selectLineEnds }])),
@@ -11318,7 +11321,9 @@ watch(
 .structure-ddl-editor :deep(.cm-scroller::-webkit-scrollbar-thumb:hover) {
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
+  /* Full-track thickness on hover, as the card scrollers do (#15585). Keeping an
+     inset here left the DDL thumb visibly thinner than the fields/indexes tabs. */
+  border-width: 0;
   background-clip: padding-box;
 }
 

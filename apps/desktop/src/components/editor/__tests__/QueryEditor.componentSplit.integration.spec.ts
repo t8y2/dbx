@@ -278,7 +278,9 @@ describe("QueryEditor component split integration", () => {
     props.catalog = "catalog";
     props.schema = "public";
     await nextTick();
-    expect(prefetch).toHaveBeenLastCalledWith("prefetch-test", "updated", "", expect.any(Number), undefined, false, "public", "catalog", { activateConnection: false });
+    // The prefetch listing is scoped to the tab schema so schema-aware backends
+    // index the results under the schema scope the editor's local lookup reads.
+    expect(prefetch).toHaveBeenLastCalledWith("prefetch-test", "updated", "", expect.any(Number), "public", false, "public", "catalog", { activateConnection: false });
     view.dispatch({ changes: { from: view.state.doc.length, insert: "\nSELECT 3;" } });
     await vi.waitFor(() => expect(props.modelValue).toContain("SELECT 3;"));
     expect(host.querySelector(".cm-editor")).toBe(view.dom);

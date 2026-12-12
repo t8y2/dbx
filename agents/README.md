@@ -102,6 +102,12 @@ For new agents, prefer a **native (Go or Rust) driver** over a Java/JDBC agent w
 
 Native agents implement the same JSON-RPC contract and `versions.json` registration as Java agents; they ship an `agent` executable instead of `agent.jar`. If both native and Java source implementations exist for the same database, publish only the native artifact unless the Java variant has a separately registered compatibility profile, such as `oracle-legacy` / `oracle-10g`.
 
+### Windows 7 compatibility
+
+Windows 7 / Server 2008 R2 can only run binaries produced by Go 1.20 or older; Go 1.21 and later require Windows 10 / Server 2016. Native Go agents published for Windows x64 (`hive`, which also serves Impala and Kyuubi, plus `oracle`, `kingbase`, `xugu`, and `rabbitmq`) are therefore built with Go 1.20.14, and the release workflow asserts the artifact with `go version -m`.
+
+When extending a Go agent, avoid Go 1.21+ language and standard-library features (`min`/`max` builtins, `clear`, `slices`/`maps`/`cmp`, `math/rand/v2`, `log/slog`) and keep third-party dependencies at versions whose `go` directive is 1.20 or lower. `hive-go` therefore uses the HiveServer2 Thrift bindings from `github.com/beltran/gohive v1.8.0`, which still declares go 1.19, instead of the v2 module that declares go 1.23.
+
 ## Build
 
 Requires JDK 21 (Gradle toolchain auto-downloads if needed).

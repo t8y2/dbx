@@ -6065,3 +6065,69 @@ func TestBuildDSNPreservesUserConnectTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestListIndexesRetriesWithoutVisibilityColumnOnOracle10g(t *testing.T) {
+	indexColumns := []string{
+		"INDEX_NAME", "COLUMN_NAME", "UNIQUENESS", "IS_PRIMARY", "INDEX_TYPE",
+		"PARTITIONED", "VISIBILITY", "DESCEND", "COLUMN_EXPRESSION", "COLUMN_POSITION", "OWNER",
+	}
+	indexRows := [][]driver.Value{{
+		"IDX_ORDERS_DATE", "ORDER_DATE", "NONUNIQUE", int64(0), "NORMAL",
+		"NO", "VISIBLE", "ASC", nil, int64(1), "HR",
+	}}
+	steps := []oracleViewSourceQueryStep{
+		{
+			queryContains: "ALL_INDEXES",
+			args:          []driver.Value{"HR", "T_ORDERS"},
+			err:           errors.New(`ORA-00904: "I"."VISIBILITY": invalid identifier`),
+		},
+		{queryContains: "ALL_INDEXES", args: []driver.Value{"HR", "T_ORDERS"}, columns: indexColumns, rows: indexRows},
+	}
+	db, scripted := openGuardedOracleViewSourceTestDB(t, steps)
+	s := newServer()
+	s.db = db
+
+	indexes, err := s.listIndexesWithIdentity("HR", "T_ORDERS", true)
+	if err != nil {
+		t.Fatalf("expected the index list to load after the visible-only retry, got %v", err)
+	}
+	if len(indexes) != 1 {
+		t.Fatalf("expected one index, got %#v", indexes)
+	}
+	if indexes[0].Visibility == nil || *indexes[0].Visibility != "VISIBLE" {
+		t.Fatalf("expected the retried index to be visible, got %#v", indexes[0].Visibility)
+	}
+	if scripted.next != len(steps) {
+		t.Fatalf("expected both scripted queries, ran %d", scripted.next)
+	}
+
+	// The dictionary rejection is remembered, so the next table does not pay for it again.
+	db2, scripted2 := openGuardedOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{{
+		queryContains: "ALL_INDEXES",
+		args:          []driver.Value{"HR", "T_CUSTOMERS"},
+		columns:       indexColumns,
+		rows:          indexRows,
+	}})
+	s.db = db2
+	if _, err := s.listIndexesWithIdentity("HR", "T_CUSTOMERS", true); err != nil {
+		t.Fatalf("expected the cached fallback to load, got %v", err)
+	}
+	if scripted2.next != 1 {
+		t.Fatalf("expected a single query once the fallback is cached, ran %d", scripted2.next)
+	}
+}
+
+func TestIndexVisibilityFallbackIsResetForTheNextConnection(t *testing.T) {
+	s := newServer()
+	if column := s.indexVisibilityColumn(); column != "i.VISIBILITY" {
+		t.Fatalf("expected the modern column by default, got %q", column)
+	}
+	s.markIndexVisibilityUnsupported()
+	if column := s.indexVisibilityColumn(); column != "'VISIBLE' AS VISIBILITY" {
+		t.Fatalf("expected the 10g fallback after the dictionary rejection, got %q", column)
+	}
+	s.resetIndexVisibility()
+	if column := s.indexVisibilityColumn(); column != "i.VISIBILITY" {
+		t.Fatalf("expected the modern column after reconnecting, got %q", column)
+	}
+}

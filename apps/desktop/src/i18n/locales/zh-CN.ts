@@ -1647,6 +1647,7 @@ export default withEnglishFallback({
     promptPasswordCancel: "取消",
     promptRememberPassword: "记住密码",
     rememberPasswordSaveFailed: "连接成功，但 DBX 无法记住密码：{message}",
+    oceanbaseLoginUsernameHint: "本次登录用户名：{username}",
     mysqlMissingPasswordHint: "本次连接没有携带数据库密码，请填写密码后重试。",
     mysqlPasswordExpiredHint: "该 MySQL 账号密码已过期，请在弹窗中设置新密码或在服务端重置密码后重试。",
     expiredPasswordTitle: "密码已过期",

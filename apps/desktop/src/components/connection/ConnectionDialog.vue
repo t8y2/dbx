@@ -4142,14 +4142,6 @@ function toggleFavoriteDb(value: string) {
   if (fallback) onDbTypeChange(fallback.value);
 }
 
-// Clearing behaves like removing the last favorite: the selection stays, but the
-// now-invisible option disables "Next" and the empty state explains how to re-add.
-function clearFavoriteDbs() {
-  if (favoriteDbValues.value.length === 0) return;
-  favoriteDbValues.value = [];
-  saveConnectionPickerFavorites([]);
-}
-
 // Prefer "favorites" on open when it has visible entries. Plugin favorites only
 // become visible after the installed plugin list loads, hence the second call.
 function applyFavoritesCategoryDefault() {
@@ -8108,13 +8100,6 @@ function openExternalUrl(url: string) {
             </nav>
 
             <div class="connection-db-picker-results min-w-0 flex-1 space-y-5 overflow-y-auto p-0.5 pr-2">
-              <div v-if="isFavoritesCategorySelected && favoriteDbOptions.length > 0" class="flex items-center justify-between gap-3">
-                <p class="min-w-0 text-xs text-muted-foreground">{{ t("connection.favoriteDatabasesHint") }}</p>
-                <Button type="button" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="favoriteDbValues.length === 0" @click="clearFavoriteDbs">
-                  {{ t("connection.clearFavorites") }}
-                </Button>
-              </div>
-
               <div v-if="isDbSearchActive" class="text-sm font-medium">{{ t("connection.searchResults") }}</div>
 
               <section v-for="category in visibleDbCategories" :key="category.key" class="space-y-2">

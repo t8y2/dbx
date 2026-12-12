@@ -2777,6 +2777,21 @@ export const useConnectionStore = defineStore("connection", () => {
     return node.type === "group-database-indexes" && supportsSchemaIndexManagement(effectiveDatabaseTypeForConnection(node.connectionId ? getConfig(node.connectionId) : undefined));
   }
 
+  /**
+   * Root-schema engines (Oracle, Dameng, OceanBase Oracle) expose schemas as the connection's
+   * children and those names come straight from the dictionary, so a quoted lowercase or
+   * mixed-case owner ("app", "Dbxt") is a different schema from its uppercase sibling. A
+   * non-exact metadata read treats the schema as an SQL identifier and uppercases it, which
+   * made the tree list the sibling owner's objects and poisoned both the completion index and
+   * the editor right-click (#16504).
+   */
+  function schemaNeedsExactIdentity(connectionId: string | undefined, schema: string | undefined): boolean {
+    if (!connectionId || !schema) return false;
+    if (!connectionUsesConnectionRootSchemaMode(getConfig(connectionId))) return false;
+    const trimmed = schema.trim();
+    return !!trimmed && trimmed !== trimmed.toUpperCase();
+  }
+
   function objectGroupCacheKey(node: TreeNode): string {
     const config = node.connectionId ? getConfig(node.connectionId) : undefined;
     const objectTreeProfileCacheKey = driverProfileObjectTreeProfileForConnection(config)?.cacheKey;
@@ -2790,7 +2805,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const defaultCacheVersion = config?.db_type === "tdengine" && node.type === "group-tables" ? "objects-tdengine-v2" : config?.db_type === "oracle" ? "objects-v8" : "objects-v9";
     const baseCacheVersion = objectTreeCacheVersion(config, node.database, node.schema, defaultCacheVersion);
     const cacheVersion = objectTreeProfileCacheKey ? `${baseCacheVersion}:${objectTreeProfileCacheKey}` : baseCacheVersion;
-    return schemaCacheKey(node.connectionId || "", node.database || "", node.schema || "", node.type, isSchemaIndexGroup(node) ? `${cacheVersion}:exact-index-v1` : cacheVersion);
+    return schemaCacheKey(node.connectionId || "", node.database || "", node.schema || "", node.type, exactIdentityCacheVariant(node, cacheVersion));
+  }
+
+  /** Snapshots saved before the exact-identity change hold the uppercase sibling's objects. */
+  function exactIdentityCacheVariant(node: TreeNode, cacheVersion: string): string {
+    if (isSchemaIndexGroup(node)) return `${cacheVersion}:exact-index-v1`;
+    return schemaNeedsExactIdentity(node.connectionId, node.schema) ? `${cacheVersion}:exact-v1` : cacheVersion;
   }
 
   function tableNameFilterScopeKey(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): string {
@@ -2872,18 +2893,27 @@ export const useConnectionStore = defineStore("connection", () => {
     return (sidebarTableNameFilterRevisions.get(options.tableNameFilterScopeKey) ?? 0) === options.expectedTableNameFilterRevision;
   }
 
-  function listTablesWithOptionalTableNameFilter(connectionId: string, database: string, schema: string, filter?: string, limit?: number, offset?: number, objectTypes?: DatabaseObjectTreeKind[], catalog?: string, tableNameFilter?: TableNameFilter, pageTableRoots?: boolean) {
-    // Only append the root-paging flag when the caller opts in so every other
+  function listTablesWithOptionalTableNameFilter(connectionId: string, database: string, schema: string, filter?: string, limit?: number, offset?: number, objectTypes?: DatabaseObjectTreeKind[], catalog?: string, tableNameFilter?: TableNameFilter, pageTableRoots?: boolean, exactIdentity?: boolean) {
+    const exact = exactIdentity || undefined;
+    // Only append the trailing flags when the caller opts in so every other
     // caller keeps the exact argument list its backend contract already had.
-    if (tableNameFilter) return pageTableRoots ? api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter, undefined, true) : api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter);
-    if (pageTableRoots) {
-      if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, undefined, undefined, true);
-      if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, undefined, undefined, undefined, true);
-      return api.listTables(connectionId, database, schema, filter, limit, offset, undefined, undefined, undefined, undefined, true);
+    if (tableNameFilter) {
+      if (pageTableRoots) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter, exact, true);
+      return exact ? api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter, exact) : api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter);
     }
-    if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog);
-    if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes);
-    return api.listTables(connectionId, database, schema, filter, limit, offset);
+    if (pageTableRoots) {
+      if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, undefined, exact, true);
+      if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, undefined, undefined, exact, true);
+      return api.listTables(connectionId, database, schema, filter, limit, offset, undefined, undefined, undefined, exact, true);
+    }
+    if (!exact) {
+      if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog);
+      if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes);
+      return api.listTables(connectionId, database, schema, filter, limit, offset);
+    }
+    if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, undefined, exact);
+    if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, undefined, undefined, exact);
+    return api.listTables(connectionId, database, schema, filter, limit, offset, undefined, undefined, undefined, exact);
   }
 
   function metadataListDriverProfile(connectionId?: string): string | undefined {
@@ -3495,6 +3525,9 @@ export const useConnectionStore = defineStore("connection", () => {
     const rootPaged = paginate && !searchFilter && tableNameFilterIsEmpty(tableNameFilter) && pagesTablePartitionsWithRootPage(getConfig(options.node.connectionId));
     // TDengine: list super tables and ordinary tables only; child tables load when their super table is expanded.
     const rootsOnly = paginate && !searchFilter && tableNameFilterIsEmpty(tableNameFilter) && loadsChildTablesOnDemand(getConfig(options.node.connectionId));
+    // A quoted lowercase / mixed-case owner is a distinct schema from its uppercase sibling,
+    // so its object list has to be read with the dictionary spelling (#16504).
+    const exactIdentity = schemaNeedsExactIdentity(options.node.connectionId, options.querySchema);
     const fetchLimit = paginate ? options.pageSize + 1 : SIDEBAR_TABLE_SEARCH_RESULT_BUDGET;
     const fetchOffset = paginate ? options.offset : undefined;
     const tables = await loadCachedMetadataListPage<TableInfo[]>(
@@ -3509,16 +3542,16 @@ export const useConnectionStore = defineStore("connection", () => {
         limit: fetchLimit,
         offset: fetchOffset,
         sidebarDisplayMode: "grouped",
-        extra: tableNameFilterMetadataExtra(tableNameFilter, sourceRevision),
+        extra: { ...tableNameFilterMetadataExtra(tableNameFilter, sourceRevision), ...(exactIdentity ? { exactIdentity: true } : {}) },
       }),
-      () => listTablesWithOptionalTableNameFilter(options.node.connectionId!, options.node.database!, options.querySchema, searchFilter, fetchLimit, fetchOffset, options.objectTypes, options.node.catalog, tableNameFilter, rootPaged || rootsOnly),
+      () => listTablesWithOptionalTableNameFilter(options.node.connectionId!, options.node.database!, options.querySchema, searchFilter, fetchLimit, fetchOffset, options.objectTypes, options.node.catalog, tableNameFilter, rootPaged || rootsOnly, exactIdentity),
       { force: options.force },
     );
     const anchorTables = rootPaged ? tables.filter((table) => !table.parent_name) : tables;
     const hasMore = paginate ? anchorTables.length > options.pageSize : false;
     const pageTables = rootPaged ? partitionPageTables(tables, options.pageSize) : hasMore ? tables.slice(0, options.pageSize) : tables;
     if (tableListSourceRevision(options.node.connectionId) === sourceRevision) {
-      indexCompletionTables(options.node.connectionId, options.node.database, options.effectiveSchema, tableInfosToCompletionTables(pageTables, options.effectiveSchema));
+      indexCompletionTables(options.node.connectionId, options.node.database, options.effectiveSchema, tableInfosToCompletionTables(pageTables, options.effectiveSchema), undefined, { replaceScope: options.offset === 0 });
     }
     const objects = mergeTableInfosIntoObjects([], pageTables, options.effectiveSchema);
     const children = objectGroupChildrenFromObjects({
@@ -3555,7 +3588,7 @@ export const useConnectionStore = defineStore("connection", () => {
       return { children: [], objectCount: 0, hasMore: false, nextOffset: options.offset };
     }
     const searchFilter = options.searchFilter || undefined;
-    const exactIdentity = options.simpleIndexes || isSchemaIndexGroup(options.node);
+    const exactIdentity = options.simpleIndexes || isSchemaIndexGroup(options.node) || schemaNeedsExactIdentity(options.node.connectionId, options.querySchema);
     const querySchema = exactIdentity ? (options.node.schema ?? options.node.database) : options.querySchema;
     const userTableNameFilter = activeTableNameFilterForScope({
       connectionId: options.node.connectionId,
@@ -10812,7 +10845,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return tableMatchScore(tableLike, filter, preferredSchema);
   }
 
-  function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string) {
+  function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string, options?: { replaceScope?: boolean }) {
     const groups = new Map<string, SqlCompletionTable[]>();
     for (const table of tables) {
       const tableSchema = table.schema ?? schema;
@@ -10823,9 +10856,13 @@ export const useConnectionStore = defineStore("connection", () => {
       groups.set(key, list);
     }
     for (const [key, group] of groups) {
-      const previous = completionTableIndex.get(key)?.tables ?? [];
+      const exactSchemas = group.some((table) => schemaNeedsExactIdentity(connectionId, table.schema));
+      // The first page of a reload replaces the scope: an entry cached by an older, non-exact
+      // read (the uppercase sibling's view) must not survive and shadow the dictionary objects
+      // this load just returned (#16504).
+      const previous = options?.replaceScope ? [] : (completionTableIndex.get(key)?.tables ?? []);
       touchCompletionIndex(completionTableIndex, key, {
-        tables: dedupeCompletionTables([...previous, ...group]),
+        tables: dedupeCompletionTables([...group, ...previous], { preserveSchemaCase: exactSchemas }),
       });
     }
   }
@@ -10842,7 +10879,7 @@ export const useConnectionStore = defineStore("connection", () => {
     for (const [key, group] of groups) {
       const previous = completionObjectIndex.get(key)?.objects ?? [];
       touchCompletionIndex(completionObjectIndex, key, {
-        objects: dedupeCompletionObjects([...previous, ...group]),
+        objects: dedupeCompletionObjects([...group, ...previous]),
       });
     }
   }
@@ -10896,7 +10933,14 @@ export const useConnectionStore = defineStore("connection", () => {
       indexedTables = scopes.flatMap((entry) => entry.tables);
     }
     const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog, { matchAnyDatabase });
-    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, schema);
+    // Scopes fold the schema case, so a quoted lowercase / mixed-case owner shares its scope with
+    // the uppercase sibling. Keep the exact spelling and drop the sibling's objects (#16504).
+    const candidates = indexedTables.concat(treeTables);
+    const exactSchema = schema && schemaNeedsExactIdentity(connectionId, schema) ? schema : undefined;
+    const exactCandidates = exactSchema ? candidates.filter((table) => table.schema === undefined || table.schema === exactSchema) : candidates;
+    // Fall back when nothing matches the exact spelling: an unquoted lowercase qualifier names the
+    // uppercase schema, so the case-insensitive match is still the right object (#16504).
+    return rankCompletionTables(exactCandidates.length ? exactCandidates : candidates, filter, limit ?? 200, schema);
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
@@ -10911,9 +10955,10 @@ export const useConnectionStore = defineStore("connection", () => {
     const allScopes = [...completionObjectIndex.entries()].filter(([key]) => key.startsWith(`${connectionId}:${database}:`)).map(([, entry]) => entry);
     const preferred = schema ? completionObjectIndex.get(completionScopeKey(connectionId, database, schema)) : undefined;
     const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
-    const ranked = scopes
-      .flatMap((entry) => entry?.objects ?? [])
-      .filter((object) => getConfig(connectionId)?.db_type !== "oceanbase-oracle" || !schema || object.schema === schema)
+    const exactSchema = schema && (getConfig(connectionId)?.db_type === "oceanbase-oracle" || schemaNeedsExactIdentity(connectionId, schema)) ? schema : undefined;
+    const objects = scopes.flatMap((entry) => entry?.objects ?? []);
+    const exactObjects = exactSchema ? objects.filter((object) => object.schema === exactSchema) : objects;
+    const ranked = (exactObjects.length ? exactObjects : objects)
       .map((object) => ({ object, score: objectMatchScore(object, filter, schema) }))
       .filter((entry) => entry.score >= 0)
       .sort((a, b) => b.score - a.score || a.object.name.localeCompare(b.object.name));
@@ -11521,11 +11566,14 @@ export const useConnectionStore = defineStore("connection", () => {
     return Math.min(Math.max(limit * 3, limit), 1000);
   }
 
-  function dedupeCompletionTables(tables: SqlCompletionTable[]): SqlCompletionTable[] {
+  function dedupeCompletionTables(tables: SqlCompletionTable[], options?: { preserveSchemaCase?: boolean }): SqlCompletionTable[] {
     const indexByKey = new Map<string, number>();
     const deduped: SqlCompletionTable[] = [];
     for (const table of tables) {
-      const key = `${table.catalog ?? ""}.${table.schema ?? ""}.${table.name}`.toLowerCase();
+      // Folding the schema merges a quoted lowercase owner with its uppercase sibling. They are
+      // different Oracle schemas, so case-sensitive callers keep the spelling in the key (#16504).
+      const schemaPart = table.schema ?? "";
+      const key = `${(table.catalog ?? "").toLowerCase()}.${options?.preserveSchemaCase ? schemaPart : schemaPart.toLowerCase()}.${table.name.toLowerCase()}`;
       const existingIndex = indexByKey.get(key);
       if (existingIndex != null) {
         const existing = deduped[existingIndex];

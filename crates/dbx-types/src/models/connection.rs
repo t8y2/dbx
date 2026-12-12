@@ -200,6 +200,8 @@ pub struct ConnectionConfig {
     pub visible_database_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_schemas: Option<HashMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_schemas: Option<HashMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_system_schemas: bool,
     /// Frontend navigation preference: exhaust the paginated Tables group when opened.
@@ -806,6 +808,8 @@ struct ConnectionConfigData {
     #[serde(default)]
     pub visible_schemas: Option<HashMap<String, Vec<String>>>,
     #[serde(default)]
+    pub excluded_schemas: Option<HashMap<String, Vec<String>>>,
+    #[serde(default)]
     pub show_system_schemas: bool,
     #[serde(default)]
     pub sidebar_auto_load_all_tables: bool,
@@ -941,6 +945,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             visible_databases: data.visible_databases,
             visible_database_patterns: data.visible_database_patterns,
             visible_schemas: data.visible_schemas,
+            excluded_schemas: data.excluded_schemas,
             show_system_schemas: data.show_system_schemas,
             sidebar_auto_load_all_tables: data.sidebar_auto_load_all_tables,
             show_database_links: data.show_database_links,
@@ -3651,6 +3656,7 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            excluded_schemas: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,

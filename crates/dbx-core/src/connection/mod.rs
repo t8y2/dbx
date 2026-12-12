@@ -9252,6 +9252,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.default_schema = None;
         config.visible_databases = None;
         config.visible_schemas = None;
+        config.excluded_schemas = None;
         config.show_system_schemas = false;
         config.sidebar_auto_load_all_tables = false;
         config.show_database_links = None;
@@ -10103,6 +10104,7 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            excluded_schemas: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
@@ -14312,6 +14314,7 @@ sleep 30
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            excluded_schemas: None,
             attached_databases: Vec::new(),
             init_script: None,
             color: None,

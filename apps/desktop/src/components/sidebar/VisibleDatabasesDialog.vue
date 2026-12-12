@@ -43,6 +43,7 @@ const selectedNames = shallowRef<Set<string>>(new Set());
 const patternInput = ref("");
 const searchText = ref("");
 const showSystemDatabases = ref(false);
+const excludeSelected = ref(false);
 const isLoading = ref(false);
 const errorMessage = ref("");
 
@@ -75,14 +76,14 @@ const patternMatchCount = computed(() => {
 const userPatterns = computed(() => visibleDatabasePatternsWithoutMatchAll(parsedPatterns.value));
 // 通配符与勾选取并集：命中的库无论是否勾选都会显示，列表里画成锁定的勾选，避免看起来"填了通配符没效果"（#14221）。
 const patternMatchedNames = computed(() => visibleDatabasePatternMatches(objectNames.value, userPatterns.value));
-const showsNothing = computed(() => visibleDatabaseFilterShowsNothing(selectedNames.value, userPatterns.value, patternMatchedNames.value));
+const showsNothing = computed(() => !excludeSelected.value && visibleDatabaseFilterShowsNothing(selectedNames.value, userPatterns.value, patternMatchedNames.value));
 const selectedCount = computed(() => listedObjectNames.value.filter((name) => selectedNames.value.has(name) || patternMatchedNames.value.has(name)).length);
 const totalCount = computed(() => listedObjectNames.value.length);
-const canSaveSelection = computed(() => canSaveVisibleDatabaseSelection([...selectedNames.value], userPatterns.value));
+const canSaveSelection = computed(() => excludeSelected.value || canSaveVisibleDatabaseSelection([...selectedNames.value], userPatterns.value));
 const hasSystemObjects = computed(() => defaultObjectNames.value.length < objectNames.value.length);
 const showAllDisabled = computed(() => {
   if (isSchemaFilterMode.value) {
-    return !connection.value?.visible_schemas?.[databaseKey.value];
+    return !connection.value?.visible_schemas?.[databaseKey.value] && !connection.value?.excluded_schemas?.[databaseKey.value];
   }
   return !Array.isArray(connection.value?.visible_databases) && parsedPatterns.value.length === 0;
 });
@@ -112,7 +113,9 @@ async function loadDatabases() {
     connectionStore.recordPrimaryVisibleObjectNames(props.connectionId, names);
     objectNames.value = names;
     showSystemDatabases.value = false;
-    const configured = isSchemaFilterMode.value ? connection.value?.visible_schemas?.[databaseKey.value] : connection.value?.visible_databases;
+    const exclusions = isSchemaFilterMode.value ? connection.value?.excluded_schemas?.[databaseKey.value] : undefined;
+    excludeSelected.value = !!exclusions?.length;
+    const configured = isSchemaFilterMode.value ? (excludeSelected.value ? exclusions : connection.value?.visible_schemas?.[databaseKey.value]) : connection.value?.visible_databases;
     patternInput.value = isSchemaFilterMode.value ? "" : (connection.value?.visible_database_patterns?.join(", ") ?? "");
     const initialSelection = isSchemaFilterMode.value ? (Array.isArray(configured) ? normalizeVisibleDatabaseSelection(configured, names) : listedObjectNames.value) : initialVisibleDatabaseDialogSelection(names, connection.value);
     selectedNames.value = new Set(initialSelection);
@@ -142,6 +145,11 @@ async function loadObjectNames(): Promise<string[]> {
     return api.mongoListDatabases(props.connectionId);
   }
   return (await api.listDatabases(props.connectionId)).map((database) => database.name);
+}
+
+function toggleExclusionMode() {
+  excludeSelected.value = !excludeSelected.value;
+  selectedNames.value = new Set(listedObjectNames.value.filter((name) => !selectedNames.value.has(name)));
 }
 
 function toggleObject(name: string) {
@@ -182,7 +190,14 @@ async function showAllDatabases() {
 async function saveSelection() {
   if (!canSaveSelection.value) return;
   if (isSchemaFilterMode.value) {
-    await connectionStore.setVisibleSchemas(props.connectionId, databaseKey.value, normalizeVisibleDatabaseSelection([...selectedNames.value], objectNames.value));
+    const names = normalizeVisibleDatabaseSelection([...selectedNames.value], objectNames.value);
+    if (!excludeSelected.value) {
+      await connectionStore.setVisibleSchemas(props.connectionId, databaseKey.value, names);
+    } else if (names.length) {
+      await connectionStore.setVisibleSchemas(props.connectionId, databaseKey.value, names, true);
+    } else {
+      await connectionStore.clearVisibleSchemas(props.connectionId, databaseKey.value);
+    }
     emit("update:open", false);
     return;
   }
@@ -214,10 +229,15 @@ async function saveSelection() {
     <DialogContent class="sm:max-w-[460px]">
       <DialogHeader>
         <DialogTitle>{{ t(titleKey) }}</DialogTitle>
-        <p class="text-sm text-muted-foreground">
+        <p v-if="!excludeSelected" class="text-sm text-muted-foreground">
           {{ t(descriptionKey, { connection: connectionName }) }}
         </p>
       </DialogHeader>
+
+      <label v-if="isSchemaFilterMode" class="flex items-center gap-2 text-sm">
+        <input type="checkbox" class="h-3.5 w-3.5 accent-primary" :checked="excludeSelected" :disabled="isLoading || !!errorMessage" @change="toggleExclusionMode" />
+        {{ t("visibleSchemas.excludeSelected") }}
+      </label>
 
       <div class="flex items-center gap-2 rounded-md border bg-background px-2">
         <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -239,7 +259,7 @@ async function saveSelection() {
       </div>
 
       <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{{ t("visibleDatabases.selectedCount", { selected: selectedCount, total: totalCount }) }}</span>
+        <span>{{ excludeSelected ? t("visibleSchemas.excludedCount", { count: selectedCount }) : t("visibleDatabases.selectedCount", { selected: selectedCount, total: totalCount }) }}</span>
         <div class="flex items-center gap-2">
           <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading" @click="selectAll">
             {{ t("visibleDatabases.selectAll") }}

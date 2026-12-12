@@ -163,6 +163,7 @@ export interface ConnectionConfig {
   visible_databases?: string[];
   visible_database_patterns?: string[];
   visible_schemas?: Record<string, string[]>;
+  excluded_schemas?: Record<string, string[]>;
   show_system_schemas?: boolean;
   /** Connection-level sidebar display preferences. Absent means shown. */
   show_database_links?: boolean;

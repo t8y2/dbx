@@ -24,13 +24,14 @@ const props = defineProps<{
   draftMode?: boolean;
   draftSchemaNames?: string[];
   draftInitialSelection?: string[];
+  draftInitialExclusions?: string[];
   draftLoading?: boolean;
   draftError?: string;
 }>();
 
 const emit = defineEmits<{
   "update:open": [value: boolean];
-  "draft:save": [selectedNames: string[]];
+  "draft:save": [selectedNames: string[], exclude?: boolean];
   "draft:showAll": [];
 }>();
 
@@ -44,6 +45,7 @@ const isLoading = ref(false);
 const isSaving = ref(false);
 const errorMessage = ref("");
 const showSystemSchemas = ref(false);
+const excludeSelected = ref(false);
 const applyToOtherDatabases = ref(false);
 const batchSaveError = ref("");
 const databaseScopeHintId = useId();
@@ -66,7 +68,7 @@ const selectedCount = computed(() => selectedNames.value.size);
 const totalCount = computed(() => {
   return listedSchemaNames.value.length;
 });
-const canSaveSelection = computed(() => selectedNames.value.size > 0);
+const canSaveSelection = computed(() => excludeSelected.value || selectedNames.value.size > 0);
 
 watch(
   () => props.open,
@@ -87,7 +89,8 @@ watch(
 function initDraftMode() {
   searchText.value = "";
   const names = props.draftSchemaNames || [];
-  initializeSelection(names, props.draftInitialSelection, true);
+  excludeSelected.value = !!props.draftInitialExclusions?.length;
+  initializeSelection(names, excludeSelected.value ? props.draftInitialExclusions : props.draftInitialSelection, !excludeSelected.value);
 }
 
 async function loadSchemas() {
@@ -100,8 +103,9 @@ async function loadSchemas() {
     await connectionStore.ensureConnected(props.connectionId);
     const names = await api.listSchemas(props.connectionId, database);
     schemaNames.value = names;
-    const configured = config?.visible_schemas?.[database || ""];
-    initializeSelection(names, configured);
+    const exclusions = config?.excluded_schemas?.[database];
+    excludeSelected.value = !!exclusions?.length;
+    initializeSelection(names, excludeSelected.value ? exclusions : config?.visible_schemas?.[database]);
   } catch (e: any) {
     schemaNames.value = [];
     selectedNames.value = new Set();
@@ -125,6 +129,11 @@ watch(showSystemSchemas, (show) => {
   const visible = new Set(listedSchemaNames.value);
   selectedNames.value = new Set([...selectedNames.value].filter((name) => visible.has(name)));
 });
+
+function toggleExclusionMode() {
+  excludeSelected.value = !excludeSelected.value;
+  selectedNames.value = new Set(listedSchemaNames.value.filter((name) => !selectedNames.value.has(name)));
+}
 
 function toggleSchema(schema: string) {
   const next = new Set(selectedNames.value);
@@ -163,7 +172,7 @@ async function showAllSchemas() {
   selectedNames.value = selectVisibleSchemas(schemaNames.value);
   emit("update:open", false);
   try {
-    if (config?.visible_schemas?.[database || ""]) {
+    if (config?.visible_schemas?.[database] || config?.excluded_schemas?.[database]) {
       // Match DBeaver's filter dialog: close first, then refresh the navigator asynchronously.
       await connectionStore.clearVisibleSchemas(props.connectionId, database);
     }
@@ -177,18 +186,27 @@ async function saveSelection() {
   const names = listedSchemaNames.value;
   const normalized = normalizeVisibleSchemaSelection([...selectedNames.value], names);
   if (isDraftMode.value) {
-    emit("draft:save", normalized);
+    if (excludeSelected.value) {
+      emit("draft:save", normalized, true);
+    } else {
+      emit("draft:save", normalized);
+    }
     emit("update:open", false);
     return;
   }
   const config = connectionStore.getConfig(props.connectionId);
   const database = props.database || config?.database || "";
-  const action = resolveVisibleSchemaSaveAction(selectedNames.value, names, config?.visible_schemas?.[database || ""]);
+  const exclusions = config?.excluded_schemas?.[database];
+  const action = excludeSelected.value ? (normalized.length ? { type: "set" as const, schemaNames: normalized } : { type: "clear" as const }) : resolveVisibleSchemaSaveAction(selectedNames.value, names, exclusions ? [] : config?.visible_schemas?.[database]);
   if (showDatabaseScope.value && applyToOtherDatabases.value) {
     isSaving.value = true;
     batchSaveError.value = "";
     try {
-      await connectionStore.applyVisibleSchemasToDatabases(props.connectionId, database, normalized, action.type);
+      if (excludeSelected.value) {
+        await connectionStore.applyVisibleSchemasToDatabases(props.connectionId, database, normalized, action.type, true);
+      } else {
+        await connectionStore.applyVisibleSchemasToDatabases(props.connectionId, database, normalized, action.type);
+      }
       emit("update:open", false);
     } catch (error) {
       batchSaveError.value = error instanceof Error ? error.message : String(error);
@@ -206,7 +224,11 @@ async function saveSelection() {
     if (action.type === "clear") {
       await connectionStore.clearVisibleSchemas(props.connectionId, database);
     } else {
-      await connectionStore.setVisibleSchemas(props.connectionId, database, action.schemaNames);
+      if (excludeSelected.value) {
+        await connectionStore.setVisibleSchemas(props.connectionId, database, action.schemaNames, true);
+      } else {
+        await connectionStore.setVisibleSchemas(props.connectionId, database, action.schemaNames);
+      }
     }
   } finally {
     isSaving.value = false;
@@ -226,10 +248,15 @@ async function saveSelection() {
     <DialogContent class="flex flex-col overflow-y-auto sm:max-w-[460px]">
       <DialogHeader>
         <DialogTitle>{{ t("visibleSchemas.title") }}</DialogTitle>
-        <p class="text-sm text-muted-foreground">
+        <p v-if="!excludeSelected" class="text-sm text-muted-foreground">
           {{ t("visibleSchemas.description", { connection: connectionName }) }}
         </p>
       </DialogHeader>
+
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" class="h-3.5 w-3.5 accent-primary" :checked="excludeSelected" :disabled="isLoadingState || isSaving || !!errorMessageState" @change="toggleExclusionMode" />
+        {{ t("visibleSchemas.excludeSelected") }}
+      </label>
 
       <div class="flex items-center gap-2 rounded-md border bg-background px-2">
         <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -240,7 +267,7 @@ async function saveSelection() {
       </p>
 
       <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{{ t("visibleSchemas.selectedCount", { selected: selectedCount, total: totalCount }) }}</span>
+        <span>{{ excludeSelected ? t("visibleSchemas.excludedCount", { count: selectedCount }) : t("visibleSchemas.selectedCount", { selected: selectedCount, total: totalCount }) }}</span>
         <div class="flex items-center gap-2">
           <button type="button" class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingState || isSaving" @click="selectAll">
             {{ t("visibleSchemas.selectAll") }}

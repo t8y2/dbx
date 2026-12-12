@@ -3218,12 +3218,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn update_instance(&self, req: NacosInstanceUpdateRequest) -> Result<(), String> {
-        if req.target.service_name.trim().is_empty()
-            || req.target.ip.parse::<std::net::IpAddr>().is_err()
-            || req.target.port == 0
-        {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req.target)?;
         if req.patch.enabled.is_none()
             && req.patch.healthy.is_none()
             && req.patch.weight.is_none()
@@ -3281,9 +3276,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn deregister_instance(&self, req: NacosInstanceRef) -> Result<(), String> {
-        if req.service_name.trim().is_empty() || req.ip.parse::<std::net::IpAddr>().is_err() || req.port == 0 {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req)?;
         let namespace = self.namespace(req.namespace.as_deref());
         let mut params = vec![
             ("namespaceId".to_string(), namespace),
@@ -4327,6 +4320,17 @@ fn instance_ref_form(namespace: String, target: NacosInstanceRef) -> Vec<(String
         form.push(("ephemeral".to_string(), value.to_string()));
     }
     form
+}
+
+fn validate_existing_instance_ref(target: &NacosInstanceRef) -> Result<(), String> {
+    // Nacos identifies existing instances by their advertised address. Keep a
+    // registered hostname as-is so lookups never target a different instance.
+    let valid_address = target.ip.parse::<std::net::IpAddr>().is_ok()
+        || (target.ip.len() <= 128 && rustls::pki_types::DnsName::try_from(target.ip.as_str()).is_ok());
+    if target.service_name.trim().is_empty() || !valid_address || target.port == 0 {
+        return Err("Nacos instance service name, valid IP or hostname, and port are required".to_string());
+    }
+    Ok(())
 }
 
 fn instance_update_form(namespace: String, req: NacosInstanceUpdateRequest) -> Vec<(String, String)> {

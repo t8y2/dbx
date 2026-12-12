@@ -3,10 +3,14 @@ package com.dbx.agent.gbase8a;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
+import com.dbx.agent.QueryPageOptions;
+import com.dbx.agent.QueryPageResult;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.test.TestSupport;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -15,11 +19,43 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
-import java.sql.Statement;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
 class Gbase8aAgentTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void appliesPageByteBudgetWithoutSettingFetchSize(boolean tableRead) {
+        Gbase8aAgent agent = new Gbase8aAgent();
+        TestSupport.setPrivateConnection(agent, statementConnection(new ArrayList<>(), resultSet(
+            new String[]{"name"},
+            new Object[][]{{"first"}, {"second"}}
+        )));
+        String sql = "SELECT name FROM orders";
+        QueryPageOptions options = new QueryPageOptions(10, 64, 10);
+        options.setMaxPageBytes(100);
+
+        QueryPageResult first = tableRead
+            ? agent.startTableRead(sql, null, options)
+            : agent.executeQueryPage(sql, null, options);
+        String sessionId = first.getSession_id();
+        try {
+            Assertions.assertEquals(List.of(List.of("first")), first.getRows());
+            Assertions.assertTrue(first.getHas_more());
+            QueryPageResult second = tableRead
+                ? agent.fetchTableReadPage(sessionId, 10)
+                : agent.fetchQueryPage(sessionId, 10);
+            Assertions.assertEquals(List.of(List.of("second")), second.getRows());
+            Assertions.assertFalse(second.getHas_more());
+        } finally {
+            if (sessionId != null) {
+                if (tableRead) agent.closeTableReadSession(sessionId);
+                else agent.closeQuerySession(sessionId);
+            }
+        }
+    }
+
     @Test
     void listObjectsIncludesRoutinesFromInformationSchema() {
         List<String> sql = new ArrayList<>();
@@ -194,24 +230,32 @@ class Gbase8aAgentTest {
     }
 
     private static Connection statementConnection(List<String> sql, ResultSet resultSet) {
-        Statement statement = proxy(Statement.class, (method, args) -> {
-            if ("executeQuery".equals(method.getName())) {
-                sql.add(String.valueOf(args[0]));
-                return resultSet;
+        PreparedStatement statement = proxy(PreparedStatement.class, (method, args) -> {
+            switch (method.getName()) {
+                case "executeQuery":
+                    sql.add(String.valueOf(args[0]));
+                    return resultSet;
+                case "execute":
+                    if (args.length > 0) sql.add(String.valueOf(args[0]));
+                    return true;
+                case "getResultSet":
+                    return resultSet;
+                case "setFetchSize":
+                    throw new SQLException("GBase 8a fixture rejects setFetchSize");
+                default:
+                    return defaultValue(method.getReturnType());
             }
-            if ("close".equals(method.getName())) {
-                return null;
-            }
-            return defaultValue(method.getReturnType());
         });
         return proxy(Connection.class, (method, args) -> {
-            if ("createStatement".equals(method.getName())) {
-                return statement;
+            switch (method.getName()) {
+                case "prepareStatement":
+                    sql.add(String.valueOf(args[0]));
+                    return statement;
+                case "createStatement":
+                    return statement;
+                default:
+                    return defaultValue(method.getReturnType());
             }
-            if ("isClosed".equals(method.getName())) {
-                return false;
-            }
-            return defaultValue(method.getReturnType());
         });
     }
 

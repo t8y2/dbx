@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { exportDatabaseSql, exportMongodbQuery, exportSnapshotResult, readLargeValueChunk, startTableExport, startQueryResultExport } from "../tauri";
+import { cancelTableExport, exportDatabaseSql, exportMongodbQuery, exportSnapshotResult, readLargeValueChunk, startTableExport, startQueryResultExport } from "../tauri";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ label: "test-window" }) }));
 
 const context = { connectionId: "original", database: "APP", valueRef: "captured" };
 const request = { context, format: "json" as const, columns: ["C"], rows: [["preview"]], cells: [{ rowIndex: 0, columnIndex: 0, valueRef: "captured" }] };
@@ -44,6 +45,83 @@ it("keeps native cleanup-unknown progress from becoming a releasable table termi
   receive({ payload: { exportId: "cleanup-unknown", tableName: "T", rowsExported: 0, totalRows: null, status: "Unknown", errorMessage: "session close unknown" } });
   await expect(pending).rejects.toThrow("session close unknown");
   expect(progress).toHaveBeenCalledWith(expect.objectContaining({ status: "Unknown" }));
+  expect(unlisten).toHaveBeenCalledOnce();
+});
+
+it("cancels a table export locally while its native listener is still registering", async () => {
+  let finishListening!: (unlisten: () => void) => void;
+  mocks.listen.mockImplementationOnce(() => new Promise((resolve) => (finishListening = resolve)));
+  const request = { exportId: "pre-invoke-cancel", tableName: "T" } as never;
+  const reportProgress = vi.fn();
+  const pending = startTableExport(request, reportProgress, true);
+  const cancellation = cancelTableExport("pre-invoke-cancel");
+  const unlisten = vi.fn();
+  finishListening(unlisten);
+
+  await expect(pending).resolves.toMatchObject({ status: "Cancelled" });
+  await cancellation;
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(reportProgress).toHaveBeenCalledWith(expect.objectContaining({ status: "Cancelled" }));
+  expect(unlisten).toHaveBeenCalledOnce();
+});
+
+it("forwards a cancellation during table export startup to the accepted native task", async () => {
+  let receive!: (event: { payload: unknown }) => void;
+  let acceptStart!: () => void;
+  mocks.listen.mockImplementationOnce(async (_name, callback) => {
+    receive = callback;
+    return vi.fn();
+  });
+  mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => (acceptStart = resolve))).mockResolvedValueOnce(undefined);
+  const request = { exportId: "during-invoke-cancel", tableName: "T" } as never;
+  const pending = startTableExport(request, vi.fn(), true);
+  await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("start_table_export", { request }));
+  const cancellation = cancelTableExport("during-invoke-cancel");
+  expect(mocks.invoke).toHaveBeenCalledOnce();
+  acceptStart();
+  await cancellation;
+  expect(mocks.invoke).toHaveBeenLastCalledWith("cancel_table_export", { exportId: "during-invoke-cancel" });
+  receive({ payload: { exportId: "during-invoke-cancel", tableName: "T", rowsExported: 0, totalRows: null, status: "Cancelled" } });
+  await expect(pending).resolves.toMatchObject({ status: "Cancelled" });
+});
+
+it("does not forward a cancellation for a native table export that was refused", async () => {
+  const unlisten = vi.fn();
+  mocks.listen.mockResolvedValueOnce(unlisten);
+  let refuseStart!: (error: Error) => void;
+  mocks.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuseStart = reject)));
+  const request = { exportId: "denied", tableName: "T" } as never;
+  const pending = startTableExport(request, vi.fn(), true);
+  await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("start_table_export", { request }));
+  const cancellation = cancelTableExport("denied");
+  refuseStart(new Error("A table export with this ID is already running"));
+
+  await expect(pending).rejects.toThrow("already running");
+  await cancellation;
+  expect(mocks.invoke).toHaveBeenCalledOnce();
+  expect(unlisten).toHaveBeenCalledOnce();
+});
+
+it("keeps one window-targeted listener for an accepted table export until its terminal event", async () => {
+  let receive!: (event: { payload: unknown }) => void;
+  const unlisten = vi.fn();
+  mocks.listen.mockImplementationOnce(async (_name, callback) => {
+    receive = callback;
+    return unlisten;
+  });
+  mocks.invoke.mockResolvedValueOnce(undefined);
+  const request = { exportId: "duplicate", tableName: "T" } as never;
+  const reportProgress = vi.fn();
+  const pending = startTableExport(request, reportProgress, true);
+  await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+  const deniedProgress = vi.fn();
+  await expect(startTableExport(request, deniedProgress, true)).rejects.toThrow("already running");
+  expect(mocks.listen).toHaveBeenCalledExactlyOnceWith("table-export-progress", expect.any(Function), { target: { kind: "WebviewWindow", label: "test-window" } });
+
+  receive({ payload: { exportId: "duplicate", tableName: "T", rowsExported: 1, totalRows: 1, status: "Done" } });
+  await expect(pending).resolves.toMatchObject({ status: "Done" });
+  expect(reportProgress).toHaveBeenCalledOnce();
+  expect(deniedProgress).not.toHaveBeenCalled();
   expect(unlisten).toHaveBeenCalledOnce();
 });
 

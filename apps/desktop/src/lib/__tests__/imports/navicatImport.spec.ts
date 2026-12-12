@@ -1,3 +1,4 @@
+import { XMLValidator } from "fast-xml-parser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseNavicatConnections } from "@/lib/imports/navicatImport";
 
@@ -15,13 +16,15 @@ class TestElement {
 
 class TestDocument {
   private readonly elements: TestElement[];
+  private readonly parseError: ReturnType<typeof XMLValidator.validate>;
 
   constructor(xml: string) {
-    this.elements = flattenTestElements(parseTestConnections(xml));
+    this.parseError = XMLValidator.validate(xml);
+    this.elements = this.parseError === true ? flattenTestElements(parseTestConnections(xml)) : [];
   }
 
   querySelector(selector: string) {
-    return selector === "parsererror" ? null : null;
+    return selector === "parsererror" && this.parseError !== true ? this.parseError : null;
   }
 
   querySelectorAll(selector: string) {
@@ -80,6 +83,23 @@ afterEach(() => {
 });
 
 describe("parseNavicatConnections", () => {
+  it("imports Navicat 17 MongoDB replica sets with repeated retry flags", async () => {
+    const [connection] = await parseNavicatConnections(`<?xml version="1.0" encoding="UTF-8"?>
+<Connections Ver="1.5">
+  <Connection ConnectionName="mongo-example" ConnType="MONGODB" Host="localhost" Port="27017" ConnMethod="ReplicaSet" AuthSource="admin" RetryReads="true" RetryWrites="false" ReplicaSetName="mdb-redacted"
+     RetryReads="true" RetryWrites="false" RetryReads="true" RetryWrites="false">
+    <Member Hostname="mongo.example.test" Port="30301"/>
+    <Member Hostname="mongo.example.test" Port="30302"/>
+    <Profile ProfileName="" ConnType="MONGODB" Host="localhost" Port="30301"/>
+  </Connection>
+</Connections>`);
+    expect(connection?.connection_string).toBe("mongodb://mongo.example.test:30301,mongo.example.test:30302?replicaSet=mdb-redacted&authSource=admin&retryWrites=false&retryReads=true");
+  });
+
+  it.each(['ConnType="MONGODB" RetryReads="true" RetryReads="false"', 'ConnType="MONGODB" Host="localhost" Host="elsewhere"', 'ConnType="MYSQL" RetryReads="true" RetryReads="true"'])("rejects other malformed XML attributes (%s)", async (attributes) => {
+    await expect(parseNavicatConnections(`<Connections><Connection ConnectionName="invalid" ${attributes} /></Connections>`)).rejects.toThrow("Invalid Navicat connection file");
+  });
+
   it("imports SQLite DatabaseFile as the host without treating it as a schema", async () => {
     const [connection] = await parseNavicatConnections(`<Connections>
   <Connection ConnType="SQLite" Name="local-sqlite" DatabaseFile="C:\\Users\\Yang\\demo.db" />

@@ -424,6 +424,38 @@ describe("useSqlExecution", () => {
     expect(execute).toHaveBeenCalledWith(sql, { tabId: "tab-1" });
   });
 
+  it("shows DBMS_OUTPUT after executing an Oracle block with an affected-row count", async () => {
+    const sql = "BEGIN process_order(42); END;";
+    const activeTab = ref<QueryTab>({ ...queryTab("APP"), sql });
+    const config = connection("oracle");
+    const activeOutputView = ref<"result" | "summary" | "messages">("result");
+    const queryStore = useQueryStore();
+    queryStore.tabs.push(activeTab.value);
+    vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    vi.spyOn(queryStore, "executeCurrentSql").mockImplementation(async () => {
+      activeTab.value.result = {
+        columns: [],
+        rows: [],
+        affected_rows: 1,
+        execution_time_ms: 1,
+        messages: [{ severity: "INFO", message: "Order processed" }],
+      };
+    });
+
+    const execution = useSqlExecution({
+      activeTab: computed(() => activeTab.value),
+      activeConnection: computed(() => config),
+      executableSql: computed(() => sql),
+      activeOutputView,
+    });
+
+    await execution.tryExecute();
+
+    expect(activeOutputView.value).toBe("messages");
+    expect(activeTab.value.result?.messages?.[0]?.message).toBe("Order processed");
+  });
+
   it("executes Neo4j graph patterns without a SQL parameter dialog", async () => {
     const sql = 'MATCH (p:Person)-[:WORK_IN]->(c:Company{name:"星云科技"})\nRETURN p.name, p.job, c.name';
     const activeTab = ref<QueryTab | undefined>({ ...queryTab("neo4j"), sql });

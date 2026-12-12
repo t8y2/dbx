@@ -510,6 +510,11 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     await mountNewDialog(`dbx://connection/new?${params}`);
     expect([...document.querySelectorAll("input")].some((input) => input.value === brokers)).toBe(true);
     if (sasl) expect([...document.querySelectorAll("input")].some((input) => input.value === " secret+& ")).toBe(true);
+    const clientId = document.querySelector<HTMLInputElement>("#kafka-client-id");
+    expect(clientId?.value).toBe("");
+    clientId!.value = sasl ? "  ranger-client  " : "  ";
+    clientId!.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
     expect(backend.testConnectionWithInfo).not.toHaveBeenCalled();
@@ -530,11 +535,12 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
           systemKind: "kafka",
           adminUrl: "",
           auth: sasl ? { kind: "basic", username: "app", password: " secret+& " } : { kind: "none" },
-          extra: expect.objectContaining({ bootstrapServers: brokers, securityProtocol: sasl ? "SASL_SSL" : "PLAINTEXT", ...(sasl ? { saslMechanism: "SCRAM-SHA-512" } : {}) }),
+          extra: expect.objectContaining({ bootstrapServers: brokers, securityProtocol: sasl ? "SASL_SSL" : "PLAINTEXT", ...(sasl ? { saslMechanism: "SCRAM-SHA-512", properties: { "client.id": "ranger-client" } } : {}) }),
         }),
       }),
       null,
     );
+    if (!sasl) expect(store.addConnection.mock.calls[0]?.[0].external_config.extra).not.toHaveProperty("properties");
   });
 
   it("replaces a Kafka prefill when only the later broker changes", async () => {

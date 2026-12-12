@@ -233,7 +233,7 @@ describe("Oracle family foreign key editing entry", () => {
     app.mount(container);
     await vi.waitFor(() => expect(container.querySelector<HTMLInputElement>('input[placeholder="' + i18n.global.t("structureEditor.foreignKeyName") + '"]')?.value).toBe("FK_SOURCE"));
     const name = container.querySelector<HTMLInputElement>('input[placeholder="' + i18n.global.t("structureEditor.foreignKeyName") + '"]')!;
-    expect(container.textContent).toContain("PARENT_OWNER.PARENT");
+    expect(container.textContent).toContain("A, B → PARENT_OWNER.PARENT.ID, V");
     expect(name.disabled).toBe(true);
     const edit = container.querySelector<HTMLButtonElement>("[data-oracle-foreign-key-edit]");
     expect(edit).not.toBeNull();
@@ -270,6 +270,7 @@ describe("Oracle family foreign key editing entry", () => {
     const rows = container.querySelectorAll("[data-oracle-foreign-key-pair]");
     expect(rows[0]!.textContent).toContain("B");
     expect(rows[1]!.textContent).toContain("A");
+    expect(container.textContent).toContain("B, A → PARENT_OWNER.PARENT.V, ID");
     const parentTable = container.querySelector<HTMLInputElement>('input[placeholder="' + i18n.global.t("structureEditor.referencedTable") + '"]')!;
     parentTable.value = "OtherParent";
     parentTable.dispatchEvent(new Event("input", { bubbles: true }));

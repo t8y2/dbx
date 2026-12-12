@@ -58,6 +58,8 @@ export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyVal
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
 const toggleLeafNodeTypes = new Set<TreeNodeType>([
+  "oracle-db-link",
+  "native-job",
   "redis-db",
   "mq-tenant",
   "mqtt-topic",
@@ -82,6 +84,8 @@ const toggleLeafNodeTypes = new Set<TreeNodeType>([
   "dameng-job-admin",
   "database-job-admin",
   "postgres-aggregate-functions",
+  "process-list",
+  "server-dashboard",
 ]);
 // These are application entry points rather than database objects. They should
 // always navigate on a single click, even when the user prefers double-click

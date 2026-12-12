@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import QueryEditor from "../QueryEditor.vue";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { executableStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import type { SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 
@@ -24,7 +23,6 @@ afterEach(() => {
 
 async function executeFromContext(sql: string, rightClick: number): Promise<SqlExecutionSnapshot> {
   const pinia = createPinia();
-  useSettingsStore(pinia).editorSettings.sidebarMenuLayout = "full";
   const request = vi.fn<(snapshot: SqlExecutionSnapshot) => void>();
   host = document.createElement("div");
   document.body.append(host);
@@ -46,6 +44,12 @@ async function executeFromContext(sql: string, rightClick: number): Promise<SqlE
   // replacing only the pointer-to-document coordinate calculation.
   vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(rightClick);
   host.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const execute = await vi.waitFor(() => {
+    const button = document.querySelector<HTMLButtonElement>('[data-menu-action="menu.editor.execute"]');
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  execute.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   const action = await vi.waitFor(() => {
     const button = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((item) => item.textContent?.includes("editor.contextMenu.executeScriptFromHere"));
     expect(button).toBeDefined();

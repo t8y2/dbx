@@ -27,6 +27,7 @@ export function createRenameDuplicateTabItems(options: { tab: QueryTab; t: (key:
 
 export function createLocateTabMenuItem(options: { t: (key: string) => string; visible: boolean; onLocate: () => void }): ContextMenuItem {
   return {
+    sidebarActionId: "sidebar.locateActiveTab",
     label: options.t("sidebar.locateActiveTab"),
     action: options.onLocate,
     icon: Crosshair,

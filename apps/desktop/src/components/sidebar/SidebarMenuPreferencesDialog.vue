@@ -1,133 +1,123 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowDown, ArrowUp, GripVertical } from "@lucide/vue";
+import { ArrowDown, ArrowUp, GripVertical, LockKeyhole, RotateCcw } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ContextMenuItem } from "@/components/ui/customContextMenuRegistry";
-import { buildSidebarMenuLayout, reorderSidebarMenuEntries, sidebarMenuActionGroup, sidebarMenuActions, sidebarMenuEntryKey, sidebarMenuPrimaryActionIds, sidebarMenuRecommendedPrimaryActionIds, type SidebarMenuScope } from "@/lib/sidebar/sidebarMenuLayout";
+import type { SidebarMenuScope, SidebarMenuTargetType } from "@/lib/sidebar/sidebarMenuLayout";
+import { customizedMenuOrder, emptyMenuCustomizationProfile, menuCustomizationProfile, menuDomains, MENU_CUSTOMIZATION_SETTING, type MenuCustomizationProfile, type MenuRegion } from "@/lib/sidebar/menuCustomization";
+import { buildCustomizedSidebarMenu } from "@/lib/sidebar/customizedSidebarMenu";
 
-const props = defineProps<{ open: boolean; scope: SidebarMenuScope; items: ContextMenuItem[] }>();
+const props = defineProps<{ open: boolean; scope: SidebarMenuScope; items: ContextMenuItem[]; targetType?: SidebarMenuTargetType }>();
 const emit = defineEmits<{ "update:open": [open: boolean] }>();
 const { t } = useI18n();
 const settings = useSettingsStore();
-const pinnedIds = ref<string[]>([]);
-const hiddenIds = ref<string[]>([]);
-const order = ref<string[]>([]);
-const activeTab = ref("primary");
+const partition = computed(() => (props.scope === "sql-editor" ? "editor" : "navigation"));
+const draft = ref<MenuCustomizationProfile>(emptyMenuCustomizationProfile());
+const initialProfile = ref("");
+const resetLegacy = ref(false);
+const draftProfile = computed(() => ({ ...draft.value, legacy: resetLegacy.value ? undefined : menuCustomizationProfile(settings.editorSettings, partition.value).legacy }));
 const saving = ref(false);
 const error = ref("");
-type Section = "primary" | "groups";
-const dragging = ref<{ section: Section; key: string } | null>(null);
-const dropTarget = ref<string | null>(null);
-const primaryIds = computed(() => new Set(sidebarMenuPrimaryActionIds(props.scope)));
-const recommendedIds = computed(() => new Set(sidebarMenuRecommendedPrimaryActionIds(props.scope)));
-const choices = computed(() => {
-  const seen = new Set<string>();
-  return sidebarMenuActions(props.items).filter((item) => {
-    const id = item.sidebarActionId;
-    if (!id || seen.has(id) || sidebarMenuActionGroup(item) === "danger") return false;
-    seen.add(id);
-    return true;
-  });
-});
-const groupedPreview = computed(() => buildSidebarMenuLayout(props.items, props.scope, "grouped", pinnedIds.value, t, { hiddenPrimaryIds: hiddenIds.value, order: order.value }));
-const selectedChoices = computed(() => {
-  const visible = new Set(choices.value.map((item) => item.sidebarActionId));
-  return groupedPreview.value.filter((item) => item.sidebarActionId && visible.has(item.sidebarActionId));
-});
-const otherChoices = computed(() => choices.value.filter((item) => !isSelected(item.sidebarActionId!)));
-const groupChoices = computed(() => groupedPreview.value.filter((item) => item.sidebarActionId?.startsWith("group.") && item.variant !== "destructive"));
-const dangerGroup = computed(() => groupedPreview.value.find((item) => item.sidebarActionId === "group.danger"));
+const dragging = ref<{ domain: MenuRegion; id: string } | null>(null);
+const dropTarget = ref("");
+const groups = computed(() =>
+  (Object.keys(menuDomains(partition.value)) as MenuRegion[])
+    .filter((domain) => (menuDomains(partition.value)[domain]?.length ?? 0) > 0)
+    .map((domain) => ({
+      id: domain,
+      name: t("menuCustomization.domains." + partition.value + "." + domain),
+      items: customizedMenuOrder(domain, draft.value, partition.value),
+    })),
+);
+const preview = computed(() => buildCustomizedSidebarMenu(props.items, props.targetType ?? props.scope, t, draftProfile.value));
 
 watch(
   () => props.open,
   (open) => {
     if (!open) return;
-    pinnedIds.value = [...(settings.editorSettings.sidebarMenuPinnedActions?.[props.scope] ?? [])];
-    hiddenIds.value = [...(settings.editorSettings.sidebarMenuHiddenPrimaryActions?.[props.scope] ?? [])];
-    order.value = [...(settings.editorSettings.sidebarMenuOrder?.[props.scope] ?? [])];
-    activeTab.value = "primary";
+    draft.value = copyProfile(menuCustomizationProfile(settings.editorSettings, partition.value));
+    initialProfile.value = JSON.stringify(draft.value);
+    resetLegacy.value = false;
     error.value = "";
-    endDrag();
+    dragging.value = null;
   },
   { immediate: true },
 );
 
-function isSelected(id: string) {
-  return primaryIds.value.has(id) || pinnedIds.value.includes(id) || (recommendedIds.value.has(id) && !hiddenIds.value.includes(id));
+function copyProfile(profile: MenuCustomizationProfile): MenuCustomizationProfile {
+  return { hidden: [...profile.hidden], order: Object.fromEntries(Object.entries(profile.order).map(([key, ids]) => [key, [...(ids ?? [])]])) };
 }
 
-function toggle(id: string, checked: boolean) {
-  pinnedIds.value = checked ? [...new Set([...pinnedIds.value, id])] : pinnedIds.value.filter((entry) => entry !== id);
-  // Unchecking any non-built-in action hides it outright; leaving it in its group
-  // made the checkbox look inert for grouped entries (#12791).
-  hiddenIds.value = checked ? hiddenIds.value.filter((entry) => entry !== id) : [...new Set([...hiddenIds.value, id])];
+function actionLabel(id: string) {
+  const editorLabels: Record<string, string> = { execute: "execute", debug: "debugEditor", copyInfo: "copyInfo", transfer: "exportResults" };
+  return t(partition.value === "editor" && editorLabels[id] ? "menuCustomization." + editorLabels[id] : "menuCustomization.actions." + id);
 }
 
-function sectionItems(section: Section) {
-  return section === "primary" ? selectedChoices.value : groupChoices.value;
+function toggle(id: string, event: Event) {
+  const checked = (event.target as HTMLInputElement).checked;
+  draft.value.hidden = checked ? draft.value.hidden.filter((value) => value !== id) : [...new Set([...draft.value.hidden, id])];
 }
-
-function move(section: Section, from: number, to: number) {
-  if (saving.value) return;
-  const keys = sectionItems(section).map((item) => sidebarMenuEntryKey(item)!);
-  order.value = reorderSidebarMenuEntries(order.value, keys, from, to);
+function canMove(domain: MenuRegion, id: string, delta: number) {
+  const order = customizedMenuOrder(domain, draft.value, partition.value);
+  const target = order[order.indexOf(id) + delta];
+  return id !== "pin" && !!target && target !== "pin";
 }
-
-function startDrag(event: DragEvent, section: Section, item: ContextMenuItem) {
-  if (saving.value) {
+function move(domain: MenuRegion, id: string, to: number) {
+  const order = customizedMenuOrder(domain, draft.value, partition.value);
+  if (id === "pin" || !order[to] || order[to] === "pin") return;
+  order.splice(order.indexOf(id), 1);
+  order.splice(to, 0, id);
+  draft.value.order[domain] = order;
+}
+function shift(domain: MenuRegion, id: string, delta: number) {
+  const order = customizedMenuOrder(domain, draft.value, partition.value);
+  move(domain, id, order.indexOf(id) + delta);
+}
+function startDrag(event: DragEvent, domain: MenuRegion, id: string) {
+  if (id === "pin" || saving.value) {
     event.preventDefault();
     return;
   }
-  const key = sidebarMenuEntryKey(item)!;
-  dragging.value = { section, key };
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", key);
-  }
+  dragging.value = { domain, id };
+  event.dataTransfer?.setData("text/plain", id);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
 }
-
-function allowDrop(event: DragEvent, section: Section, item: ContextMenuItem) {
-  if (!dragging.value || dragging.value.section !== section || saving.value) return;
+function allowDrop(event: DragEvent, domain: MenuRegion, id: string) {
+  if (!dragging.value || dragging.value.domain !== domain || id === "pin" || saving.value) return;
   event.preventDefault();
-  dropTarget.value = sidebarMenuEntryKey(item)!;
+  dropTarget.value = id;
 }
-
-function drop(event: DragEvent, section: Section, item: ContextMenuItem) {
-  if (!dragging.value || dragging.value.section !== section || saving.value) return;
-  event.preventDefault();
-  const keys = sectionItems(section).map((entry) => sidebarMenuEntryKey(entry));
-  move(section, keys.indexOf(dragging.value.key), keys.indexOf(sidebarMenuEntryKey(item)));
-  endDrag();
-}
-
 function endDrag() {
   dragging.value = null;
-  dropTarget.value = null;
+  dropTarget.value = "";
+}
+function drop(event: DragEvent, domain: MenuRegion, id: string) {
+  if (!dragging.value || dragging.value.domain !== domain || id === "pin" || saving.value) return;
+  event.preventDefault();
+  move(domain, dragging.value.id, customizedMenuOrder(domain, draft.value, partition.value).indexOf(id));
+  endDrag();
 }
 function reset() {
-  pinnedIds.value = [];
-  hiddenIds.value = [];
-  order.value = [];
+  draft.value = emptyMenuCustomizationProfile();
+  resetLegacy.value = true;
   endDrag();
 }
 
 async function save() {
+  if (!resetLegacy.value && JSON.stringify(draft.value) === initialProfile.value) {
+    emit("update:open", false);
+    return;
+  }
   saving.value = true;
   error.value = "";
   try {
-    await settings.updateEditorSettingsAndPersist({
-      sidebarMenuPinnedActions: { ...settings.editorSettings.sidebarMenuPinnedActions, [props.scope]: pinnedIds.value },
-      sidebarMenuHiddenPrimaryActions: { ...settings.editorSettings.sidebarMenuHiddenPrimaryActions, [props.scope]: hiddenIds.value },
-      sidebarMenuOrder: { ...settings.editorSettings.sidebarMenuOrder, [props.scope]: order.value },
-    });
+    await settings.updateEditorSettingsAndPersist({ [MENU_CUSTOMIZATION_SETTING[partition.value]]: draftProfile.value });
     emit("update:open", false);
-  } catch (e) {
-    error.value = t("sidebarMenu.saveFailed", { message: String(e) });
+  } catch (cause) {
+    error.value = t("sidebarMenu.saveFailed", { message: String(cause) });
   } finally {
     saving.value = false;
   }
@@ -136,89 +126,76 @@ async function save() {
 
 <template>
   <Dialog :open="open" @update:open="(value) => !saving && emit('update:open', value)">
-    <DialogContent class="flex max-h-[90vh] flex-col sm:max-w-xl">
-      <DialogHeader class="shrink-0">
-        <DialogTitle>{{ t("sidebarMenu.customizeTitle", { scope: t(`sidebarMenu.scopes.${scope}`) }) }}</DialogTitle>
-        <DialogDescription>{{ t("sidebarMenu.scopedDescription", { scope: t(`sidebarMenu.scopes.${scope}`) }) }}</DialogDescription>
+    <DialogContent class="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
+      <DialogHeader class="shrink-0 border-b px-6 py-5">
+        <DialogTitle>{{ t(`menuCustomization.${partition}Title`) }}</DialogTitle>
+        <DialogDescription>{{ t(`menuCustomization.${partition}Description`) }}</DialogDescription>
       </DialogHeader>
-      <div class="flex shrink-0 items-center justify-between gap-2">
-        <Label>{{ t("sidebarMenu.primaryActions", { scope: t(`sidebarMenu.scopes.${scope}`) }) }}</Label>
-        <Button variant="ghost" size="sm" :disabled="saving" @click="reset">{{ t("sidebarMenu.reset") }}</Button>
-      </div>
-      <Tabs v-model="activeTab" class="flex min-h-0 flex-1 flex-col">
-        <TabsList class="shrink-0">
-          <TabsTrigger value="primary">{{ t("sidebarMenu.primaryTab") }}</TabsTrigger>
-          <TabsTrigger value="groups">{{ t("sidebarMenu.groupOrder") }}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="primary" class="min-h-0 overflow-y-auto">
-          <p class="mb-3 text-sm text-muted-foreground">{{ t("sidebarMenu.primaryHint") }}</p>
-          <div class="max-h-[min(45vh,360px)] overflow-y-auto space-y-1 pr-2">
+      <div class="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[minmax(0,1fr)_280px]">
+        <div class="min-h-0 overflow-y-auto px-5 py-4">
+          <p class="mb-4 text-xs text-muted-foreground">{{ t("menuCustomization.orderHint") }}</p>
+          <section v-for="group in groups" :key="group.id" class="mb-5">
+            <h3 class="settings-group-header settings-group-title mb-1">{{ group.name }}</h3>
             <div
-              v-for="(item, index) in selectedChoices"
-              :key="item.sidebarActionId"
-              :data-menu-entry="sidebarMenuEntryKey(item)"
-              class="flex items-center gap-2 rounded-md px-1 py-1"
-              :class="dropTarget === sidebarMenuEntryKey(item) ? 'bg-accent' : ''"
-              @dragover="allowDrop($event, 'primary', item)"
-              @drop="drop($event, 'primary', item)"
+              v-for="id in group.items"
+              :key="id"
+              :data-menu-customization-id="id"
+              class="group flex min-h-9 items-center gap-2 rounded-md border-t-2 border-transparent px-1 py-1"
+              :class="dropTarget === id ? 'border-t-primary bg-accent' : 'hover:bg-accent/60'"
+              @dragover="allowDrop($event, group.id, id)"
+              @dragleave="dropTarget = ''"
+              @drop="drop($event, group.id, id)"
             >
-              <Button type="button" variant="ghost" size="icon" class="size-7 shrink-0 cursor-grab" :disabled="saving" draggable="true" :aria-label="t('sidebarMenu.dragAction', { name: item.label })" @dragstart="startDrag($event, 'primary', item)" @dragend="endDrag"
-                ><GripVertical class="size-4"
-              /></Button>
-              <Label class="flex min-w-0 flex-1 items-center gap-3 py-1">
-                <input type="checkbox" class="size-4 shrink-0 accent-primary" checked :aria-label="item.label" :disabled="saving || primaryIds.has(item.sidebarActionId!)" @change="toggle(item.sidebarActionId!, ($event.target as HTMLInputElement).checked)" />
-                <component :is="item.icon" v-if="item.icon" class="size-4 shrink-0 text-muted-foreground" />
-                <span class="min-w-0 flex-1">{{ item.label }}</span>
-              </Label>
-              <span v-if="primaryIds.has(item.sidebarActionId!)" class="shrink-0 text-xs text-muted-foreground">{{ t("sidebarMenu.builtIn") }}</span>
-              <span v-else-if="recommendedIds.has(item.sidebarActionId!)" class="shrink-0 text-xs text-muted-foreground">{{ t("sidebarMenu.recommended") }}</span>
-              <div class="flex shrink-0">
-                <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="saving || index === 0" :aria-label="t('sidebarMenu.moveUp', { name: item.label })" @click="move('primary', index, index - 1)"><ArrowUp class="size-3.5" /></Button>
-                <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="saving || index === selectedChoices.length - 1" :aria-label="t('sidebarMenu.moveDown', { name: item.label })" @click="move('primary', index, index + 1)"><ArrowDown class="size-3.5" /></Button>
+              <span v-if="id === 'pin'" class="flex size-7 shrink-0 items-center justify-center text-muted-foreground"><LockKeyhole class="size-3.5" /></span>
+              <button
+                v-else
+                type="button"
+                :disabled="saving"
+                draggable="true"
+                class="flex size-7 shrink-0 cursor-grab items-center justify-center text-muted-foreground"
+                :aria-label="t('sidebarMenu.dragAction', { name: actionLabel(id) })"
+                @dragstart="startDrag($event, group.id, id)"
+                @dragend="endDrag"
+              >
+                <GripVertical class="size-3.5" />
+              </button>
+              <label class="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                <input type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="saving" :checked="!draft.hidden.includes(id)" @change="toggle(id, $event)" />
+                <span :class="draft.hidden.includes(id) ? 'text-muted-foreground line-through' : ''">{{ actionLabel(id) }}</span>
+              </label>
+              <span v-if="id === 'pin'" class="text-px-10 text-muted-foreground">{{ t("menuCustomization.fixedLast") }}</span>
+              <div class="flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                <Button variant="ghost" size="icon" class="size-6" :disabled="saving || !canMove(group.id, id, -1)" :aria-label="t('sidebarMenu.moveUp', { name: actionLabel(id) })" @click="shift(group.id, id, -1)"><ArrowUp class="size-3" /></Button>
+                <Button variant="ghost" size="icon" class="size-6" :disabled="saving || !canMove(group.id, id, 1)" :aria-label="t('sidebarMenu.moveDown', { name: actionLabel(id) })" @click="shift(group.id, id, 1)"><ArrowDown class="size-3" /></Button>
               </div>
             </div>
-            <template v-if="otherChoices.length">
-              <p class="px-2 pt-3 pb-1 text-xs text-muted-foreground">{{ t("sidebarMenu.otherActions") }}</p>
-              <Label v-for="item in otherChoices" :key="item.sidebarActionId" class="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-accent">
-                <input type="checkbox" class="size-4 shrink-0 accent-primary" :aria-label="item.label" :disabled="saving" @change="toggle(item.sidebarActionId!, ($event.target as HTMLInputElement).checked)" />
-                <component :is="item.icon" v-if="item.icon" class="size-4 shrink-0 text-muted-foreground" />
-                <span class="flex-1">{{ item.label }}</span>
-                <span v-if="recommendedIds.has(item.sidebarActionId!)" class="text-xs text-muted-foreground">{{ t("sidebarMenu.recommended") }}</span>
-              </Label>
+          </section>
+        </div>
+        <aside class="hidden min-h-0 overflow-y-auto border-l bg-muted/30 p-4 md:block">
+          <h3 class="settings-group-title settings-group-header">{{ t("menuCustomization.preview") }}</h3>
+          <p class="mb-3 text-px-11 text-muted-foreground">{{ t("menuCustomization.previewHint") }}</p>
+          <div class="rounded-md bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-border">
+            <template v-for="(item, index) in preview" :key="index">
+              <div v-if="item.separator" class="my-1 h-px bg-border" />
+              <details v-else-if="item.children?.length" class="text-xs">
+                <summary class="cursor-pointer rounded px-2 py-1.5">{{ item.label }}</summary>
+                <div class="border-l border-border pl-2">
+                  <div v-for="(child, childIndex) in item.children" :key="childIndex" class="px-2 py-1 text-muted-foreground">{{ child.label }}</div>
+                </div>
+              </details>
+              <div v-else class="rounded px-2 py-1.5 text-xs">{{ item.label }}</div>
             </template>
+            <p v-if="!preview.length" class="p-3 text-xs text-muted-foreground">{{ t("menuCustomization.emptyPreview") }}</p>
           </div>
-        </TabsContent>
-        <TabsContent value="groups" class="min-h-0 overflow-y-auto">
-          <p class="mb-3 text-sm text-muted-foreground">{{ t("sidebarMenu.orderHint") }}</p>
-          <div class="max-h-[min(45vh,360px)] overflow-y-auto space-y-1 pr-2">
-            <div
-              v-for="(item, index) in groupChoices"
-              :key="item.sidebarActionId"
-              :data-menu-entry="sidebarMenuEntryKey(item)"
-              class="flex items-center gap-2 rounded-md px-1 py-1"
-              :class="dropTarget === sidebarMenuEntryKey(item) ? 'bg-accent' : ''"
-              @dragover="allowDrop($event, 'groups', item)"
-              @drop="drop($event, 'groups', item)"
-            >
-              <Button type="button" variant="ghost" size="icon" class="size-7 shrink-0 cursor-grab" :disabled="saving" draggable="true" :aria-label="t('sidebarMenu.dragAction', { name: item.label })" @dragstart="startDrag($event, 'groups', item)" @dragend="endDrag"
-                ><GripVertical class="size-4"
-              /></Button>
-              <component :is="item.icon" v-if="item.icon" class="size-4 shrink-0 text-muted-foreground" />
-              <span class="min-w-0 flex-1">{{ item.label }}</span>
-              <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="saving || index === 0" :aria-label="t('sidebarMenu.moveUp', { name: item.label })" @click="move('groups', index, index - 1)"><ArrowUp class="size-3.5" /></Button>
-              <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="saving || index === groupChoices.length - 1" :aria-label="t('sidebarMenu.moveDown', { name: item.label })" @click="move('groups', index, index + 1)"><ArrowDown class="size-3.5" /></Button>
-            </div>
-            <div v-if="dangerGroup" class="flex items-center gap-2 px-2 py-2 text-destructive">
-              <component :is="dangerGroup.icon" class="size-4" /><span class="flex-1">{{ dangerGroup.label }}</span
-              ><span class="text-xs">{{ t("sidebarMenu.fixedLast") }}</span>
-            </div>
-          </div>
-        </TabsContent>
-      </Tabs>
-      <p v-if="error" role="alert" class="shrink-0 text-sm text-destructive">{{ error }}</p>
-      <DialogFooter class="shrink-0">
-        <Button variant="outline" :disabled="saving" @click="emit('update:open', false)">{{ t("common.cancel") }}</Button>
-        <Button :disabled="saving" @click="save">{{ saving ? t("common.processing") : t("common.save") }}</Button>
+        </aside>
+      </div>
+      <p v-if="error" role="alert" class="px-6 py-2 text-sm text-destructive">{{ error }}</p>
+      <DialogFooter class="mx-0 mb-0 shrink-0 rounded-none border-t px-6 py-4 sm:justify-between">
+        <Button variant="ghost" :disabled="saving" @click="reset"><RotateCcw class="mr-1 size-3.5" />{{ t("menuCustomization.reset") }}</Button>
+        <div class="flex gap-2">
+          <Button variant="outline" :disabled="saving" @click="emit('update:open', false)">{{ t("common.cancel") }}</Button>
+          <Button :disabled="saving" @click="save">{{ saving ? t("common.processing") : t("common.save") }}</Button>
+        </div>
       </DialogFooter>
     </DialogContent>
   </Dialog>

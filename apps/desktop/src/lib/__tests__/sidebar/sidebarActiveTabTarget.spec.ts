@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTabSidebarTarget, matchesTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
+import { activeTabSidebarTarget, findNodePathForTarget, matchesTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { findLoadedTableTargetForCandidate, normalizeLocateCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { QueryTab, TreeNode } from "@/types/database";
 
@@ -60,6 +60,12 @@ describe("locating workspace tabs", () => {
     expect(matchesTarget({ type: "schema", connectionId: "conn", database: "db", schema: "public", label: "public", catalog: "external" } as TreeNode, target!)).toBe(true);
   });
 
+  it("locates a saved query by its execution context without changing its saved-file association", () => {
+    const tab = { mode: "query", connectionId: "conn", database: "DB", schema: "A", catalog: "catalog", savedSqlId: "retained-file", sql: "SELECT 'draft'" } as QueryTab;
+    expect(activeTabSidebarTarget(tab)).toEqual({ type: "query-context", connectionId: "conn", database: "DB", schema: "A", catalog: "catalog" });
+    expect(tab).toMatchObject({ savedSqlId: "retained-file", sql: "SELECT 'draft'" });
+  });
+
   it.each(["database", "mongo-db", "vector-database"] as const)("locates an object browser in a %s tree", (type) => {
     const target = activeTabSidebarTarget({ mode: "objects", connectionId: "conn", database: "db" } as QueryTab);
     expect(matchesTarget({ type, connectionId: "conn", database: "db", label: "db" } as TreeNode, target!)).toBe(true);
@@ -78,7 +84,15 @@ describe("locating workspace tabs", () => {
     expect(matchesTarget({ ...node, catalog: "other" }, target!)).toBe(false);
   });
 
-  it.each(["mq", "redis-dashboard", "nacos-dashboard", "plugin-workbench"] as const)("locates the connection for %s without an object target", (mode) => {
+  it.each(["mysql-dashboard", "postgres-dashboard", "xugu-dashboard", "nacos-dashboard", "solr-admin", "processlist"] as const)("locates the connection for %s", (mode) => {
+    const target = activeTabSidebarTarget({ mode, connectionId: "conn" } as QueryTab);
+    expect(target).toEqual({ type: "connection", connectionId: "conn" });
+    expect(matchesTarget({ id: "conn", label: "renamed", type: "connection", connectionId: "conn" }, target!)).toBe(true);
+    expect(matchesTarget({ id: "other", label: "renamed", type: "connection", connectionId: "other" }, target!)).toBe(false);
+    expect(activeTabSidebarTarget({ mode, connectionId: "" } as QueryTab)).toBeNull();
+  });
+
+  it.each(["mq", "redis-dashboard", "plugin-workbench"] as const)("locates the connection for %s without an object target", (mode) => {
     expect(activeTabSidebarTarget({ mode, connectionId: "conn" } as QueryTab)).toEqual({ type: "connection", connectionId: "conn" });
     expect(activeTabSidebarTarget({ mode, connectionId: "" } as QueryTab)).toBeNull();
   });
@@ -161,13 +175,21 @@ describe("management page sidebar targets", () => {
     ["dameng-roles", "dameng-roles"],
     ["dameng-jobs", "dameng-job-admin"],
     ["database-jobs", "database-job-admin"],
-  ] as const)("locates %s at its dedicated %s node", (mode, nodeType) => {
+  ] as const)("locates %s at the %s node", (mode, nodeType) => {
     const target = activeTabSidebarTarget({ mode, connectionId: "conn" } as QueryTab);
     expect(target).toEqual({ type: "management", connectionId: "conn", nodeType });
-    const node = { id: "management", type: nodeType, connectionId: "conn", label: "translated label" } as TreeNode;
-    expect(matchesTarget(node, target!)).toBe(true);
-    expect(matchesTarget({ ...node, type: "connection" }, target!)).toBe(false);
+    const node: TreeNode = { id: "management", type: nodeType, connectionId: "conn", label: "translated label" };
+    const connection: TreeNode = { id: "conn", type: "connection", connectionId: "conn", label: "Connection", children: [node] };
+    expect(findNodePathForTarget(target!, [connection])).toEqual([connection, node]);
+    expect(matchesTarget(connection, target!)).toBe(false);
     expect(matchesTarget({ ...node, connectionId: "other" }, target!)).toBe(false);
     expect(activeTabSidebarTarget({ mode, connectionId: "" } as QueryTab)).toBeNull();
+  });
+
+  it.each(["processlist", "mysql-dashboard", "postgres-dashboard", "xugu-dashboard", "nacos-dashboard", "solr-admin"] as const)("locates %s at its connection when there is no dedicated tree node", (mode) => {
+    const target = activeTabSidebarTarget({ mode, connectionId: "conn" } as QueryTab);
+    const connection: TreeNode = { id: "conn", type: "connection", connectionId: "conn", label: "Connection" };
+    expect(target).toEqual({ type: "connection", connectionId: "conn" });
+    expect(findNodePathForTarget(target!, [connection])).toEqual([connection]);
   });
 });

@@ -5,6 +5,10 @@ export interface NativeJobScope {
   contextId: string;
 }
 
+export function sameNativeJobScope(left: NativeJobScope, right: NativeJobScope | undefined): boolean {
+  return !!right && left.connectionId === right.connectionId && left.database === right.database && left.contextId === right.contextId;
+}
+
 export type NativeJobRef = { scope: NativeJobScope; kind: "scheduler"; owner: string; name: string } | { scope: NativeJobScope; kind: "legacy"; jobId: string } | { scope: NativeJobScope; kind: "dameng-native"; jobId: string; name: string };
 
 export type NativeJobValue = string | number | boolean | null | NativeJobValue[] | { [key: string]: NativeJobValue };
@@ -57,6 +61,7 @@ export interface NativeJobSummary {
   owner: string | null;
   enabled: boolean | null;
   jobType: string | null;
+  jobStyle?: string | null;
   state: string | null;
   nextRun: NativeJobValue;
   comments: string | null;
@@ -70,6 +75,7 @@ export interface NativeJobListRequest {
   scope: NativeJobScope;
   kind: NativeJobKind;
   schema?: string | null;
+  schedulerCategory?: "regular" | "lightweight" | "in-memory";
   filter?: string;
   offset?: number;
   limit?: number;

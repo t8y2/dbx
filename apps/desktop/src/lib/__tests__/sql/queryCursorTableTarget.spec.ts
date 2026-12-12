@@ -64,11 +64,13 @@ describe("resolveQueryContextObjectTarget", () => {
     expect(queryContextObjectActions("table")).not.toContain("edit-view");
   });
 
-  it("includes import-data only for resolved table targets when import capability is enabled", () => {
+  it("includes import-data for table and uncached candidates when import capability is enabled, excluding known non-table types", () => {
     expect(queryContextObjectActions("table", { canImportData: true })).toEqual(["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+    expect(queryContextObjectActions(undefined, { canImportData: true })).toEqual(["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
     expect(queryContextObjectActions("table", { canImportData: false })).not.toContain("import-data");
     expect(queryContextObjectActions("table")).not.toContain("import-data");
-    for (const nonTableType of [undefined, "view", "materialized_view", "function", "procedure", "package", "sequence", "synonym", "trigger", "index"] as const) {
+    expect(queryContextObjectActions(undefined)).not.toContain("import-data");
+    for (const nonTableType of ["view", "materialized_view", "function", "procedure", "package", "sequence", "synonym", "trigger", "index"] as const) {
       expect(queryContextObjectActions(nonTableType, { canImportData: true }), String(nonTableType)).not.toContain("import-data");
     }
     const tableTarget = { name: "orders", database: "APP", schema: "PUBLIC", type: "table" as const };

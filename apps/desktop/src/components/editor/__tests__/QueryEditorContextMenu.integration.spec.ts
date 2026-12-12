@@ -451,7 +451,7 @@ describe("QueryEditor extracted context menu", () => {
     expect(actions.unfoldAllFromContextMenu).toHaveBeenCalledTimes(1);
   });
 
-  it("shows Import Data only for resolved table targets when writable import capability is enabled", async () => {
+  it("shows Import Data for table and uncached targets when writable import capability is enabled, hiding known non-table types", async () => {
     const { state, actions, open } = mountMenu("full");
     const hasImportButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"));
 
@@ -464,9 +464,16 @@ describe("QueryEditor extracted context menu", () => {
     button("contextMenu.importData").click();
     expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
 
+    // Uncached candidates keep the menu entry so clicking Import Data can verify live metadata.
+    await open(() => {
+      state.canImportTableData = true;
+      state.contextObjectTarget = { name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(true);
+    expect(button("contextMenu.importData").disabled).toBe(false);
+
     for (const target of [
       null,
-      { name: "orders", database: "demo" },
       { type: "view" as const, name: "v_orders", database: "demo" },
       { type: "materialized_view" as const, name: "mv_orders", database: "demo" },
       { type: "function" as const, name: "calc_total", database: "demo" },

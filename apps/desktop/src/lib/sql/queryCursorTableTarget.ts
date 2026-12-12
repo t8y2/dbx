@@ -136,9 +136,11 @@ export function queryContextObjectActions(type?: SqlObjectNavigationType, option
   if (type === "view" || type === "materialized_view") {
     return ["view-data", "peek-table-structure", "edit-view", "view-source", "view-ddl"];
   }
-  // Unknown metadata preserves the historical table actions instead of disabling existing entry points,
-  // while Data Import requires a confirmed table target and writable import capability.
-  return ["view-data", "peek-table-structure", "edit-table-structure", ...(type === "table" && options?.canImportData ? (["import-data"] as const) : []), "view-ddl"];
+  // Unknown metadata preserves the historical table actions so cold caches still expose entry points;
+  // Data Import shares that menu entry for table and uncached candidates, then verifies the target against
+  // live connection metadata when invoked before opening the write wizard.
+  const canOfferImport = (type === undefined || type === "table") && Boolean(options?.canImportData);
+  return ["view-data", "peek-table-structure", "edit-table-structure", ...(canOfferImport ? (["import-data"] as const) : []), "view-ddl"];
 }
 
 export function queryContextObjectRoute(action: QueryContextObjectAction, target: SqlObjectNavigationTarget): QueryContextObjectRoute {

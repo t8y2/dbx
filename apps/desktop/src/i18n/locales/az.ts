@@ -7089,6 +7089,12 @@ export default withEnglishFallback({
     status_done: "İdxal tamamlandı",
     status_error: "İdxal uğursuz oldu",
     status_cancelled: "İdxal ləğv edildi",
+    editorTargetContextChanged: "Mənbə sorğu vərəqi bağlandı və ya bağlantısı/verilənlər bazası dəyişdi. Məlumat idxal etmək üçün cədvəldən kontekst menyusunu yenidən açın.",
+    editorTargetNotWritableTable: '"{name}" yazıla bilən cədvəl deyil və ora məlumat idxal edilə bilməz.',
+    editorTargetNotFound: 'Hədəf verilənlər bazasında yazıla bilən "{name}" cədvəli təsdiqlənə bilmədi.',
+    editorTargetReadOnly: "Bu bağlantı yalnız oxumaq üçündür. Məlumat idxal etməzdən əvvəl yazma icazəsini açın.",
+    editorTargetUnsupported: "Bu bağlantı üçün məlumat idxalı dəstəklənmir.",
+    editorTargetVerifyFailed: "Hədəf cədvəl təsdiqlənmədi: {message}",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

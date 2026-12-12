@@ -149,7 +149,7 @@ function contextObjectMenuItem(action: QueryContextObjectAction, target: SqlObje
         sidebarActionId: `editor.object.${action}`,
         label: t("contextMenu.importData"),
         action: () => props.actions.emitContextObjectAction(action),
-        disabled: disabled || target?.type !== "table",
+        disabled: disabled || (target?.type != null && target.type !== "table"),
         icon: Download,
       };
     case "edit-view":
@@ -186,7 +186,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   const canCopySelectedSql = state.selectedSql.length > 0;
   const canExecuteContextSql = state.executableSql.trim().length > 0;
   const executeContextMenuLabel = t((state.hasExecutionSelection ?? state.selectedSql.trim().length > 0) ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
-  const canImportTableData = Boolean(state.canImportTableData && !state.readOnly && !state.hideExecutionControls && state.contextObjectTarget?.type === "table" && state.contextObjectTarget.name);
+  const canImportTableData = Boolean(state.canImportTableData && !state.readOnly && !state.hideExecutionControls && state.contextObjectTarget?.name && (state.contextObjectTarget.type == null || state.contextObjectTarget.type === "table"));
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;

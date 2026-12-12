@@ -247,8 +247,8 @@ import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTargets";
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
-import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, supportsTableImport, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
-import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -3975,21 +3975,26 @@ function onEditTableStructure(table: SqlObjectNavigationTarget) {
   queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, undefined, undefined, target.catalog);
 }
 
-function onImportTableData(table: SqlObjectNavigationTarget, tabId?: string) {
-  // Keep non-table targets and read-only/unsupported connections out of Data Import even if a stale menu dispatches this event.
-  if (table.type !== "table") return;
-  const origin = tabId ? (queryStore.tabs.find((candidate) => candidate.id === tabId) ?? activeTab.value) : activeTab.value;
-  const target = tableTargetFromActiveTab(table, origin);
-  if (!target?.connectionId || !target.database || !target.tableName) return;
-  const connection = connectionStore.getConfig(target.connectionId);
-  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
-  if (!supportsTableImport(databaseType) || connectionIsEffectivelyReadOnly(connection)) return;
-  connectionStore.tableImportSource = {
-    connectionId: target.connectionId,
-    database: target.database,
-    schema: target.schema,
-    tableName: target.tableName,
-  };
+let importTableDataRequestSeq = 0;
+
+async function onImportTableData(table: SqlObjectNavigationTarget, tabId?: string, origin?: SqlImportTableOriginContext) {
+  const requestId = ++importTableDataRequestSeq;
+  await runQueryTabTableImport({
+    table,
+    tabId,
+    origin,
+    findTab: (candidateTabId) => queryStore.tabs.find((candidate) => candidate.id === candidateTabId),
+    getConnection: (connectionId) => connectionStore.getConfig(connectionId),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+    listTables: (connectionId, database, schema, filter, catalog) => (catalog ? api.listTables(connectionId, database, schema, filter, undefined, undefined, undefined, catalog) : api.listTables(connectionId, database, schema, filter)),
+    isCurrentRequest: () => requestId === importTableDataRequestSeq,
+    onVerified: (verifiedTarget) => {
+      connectionStore.tableImportSource = verifiedTarget;
+    },
+    onRejected: (failure) => {
+      toast(editorTableImportFailureMessage(failure, t, table.name), 4000);
+    },
+  });
 }
 
 function onOpenDependencyObject(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) {
@@ -6280,7 +6285,7 @@ onUnmounted(() => {
                     @click-table="(_tabId: string, target: SqlObjectNavigationTarget) => onClickTable(target)"
                     @view-table-data="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableData(target)"
                     @edit-table-structure="(_tabId: string, target: SqlObjectNavigationTarget) => onEditTableStructure(target)"
-                    @import-table-data="(tabId: string, target: SqlObjectNavigationTarget) => onImportTableData(target, tabId)"
+                    @import-table-data="(tabId: string, target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) => void onImportTableData(target, tabId, origin)"
                     @view-table-ddl="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableDdl(target)"
                     @open-object-source="(_tabId: string, target: SqlObjectNavigationTarget, initialEditing: boolean) => onOpenObjectSource(target, initialEditing)"
                     @open-dependency-object="onOpenDependencyObject"

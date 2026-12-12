@@ -6,11 +6,13 @@ import { createI18n } from "vue-i18n";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
+import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
-import type { ConnectionConfig, TreeNode } from "@/types/database";
+import type { ConnectionConfig, TableInfo, TreeNode } from "@/types/database";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
 vi.mock("@/lib/common/clipboard", async (importOriginal) => ({
@@ -65,30 +67,60 @@ function demoTreeNodes(connectionId: string): TreeNode[] {
   ];
 }
 
-async function mountEditor(options: { sql: string; connection?: ConnectionConfig; treeNodes?: TreeNode[]; props?: Partial<QueryEditorProps> }) {
+async function mountEditor(options: {
+  sql: string;
+  connection?: ConnectionConfig;
+  extraConnections?: ConnectionConfig[];
+  treeNodes?: TreeNode[];
+  props?: Partial<QueryEditorProps>;
+  listTables?: (connectionId: string, database: string, schema: string, filter?: string, catalog?: string) => Promise<TableInfo[]>;
+}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settingsStore = useSettingsStore();
   settingsStore.editorSettings.sidebarMenuLayout = "full";
   const connectionStore = useConnectionStore();
+  const queryStore = useQueryStore();
   const readOnlyUnlockStore = useReadOnlyUnlockStore();
   const connection = options.connection ?? connectionConfig();
-  connectionStore.connections = [connection];
+  connectionStore.connections = [connection, ...(options.extraConnections ?? [])];
   connectionStore.treeNodes = options.treeNodes ?? demoTreeNodes(connection.id);
+  const ensureConnected = vi.fn(async () => undefined);
+  const listTables = vi.fn(options.listTables ?? (async () => []));
+
+  const tabId = options.props?.tabId ?? "context-menu-import-data";
+  const initialDatabase = options.props?.database ?? "shop";
+  const initialSchema = options.props?.schema ?? "public";
+  queryStore.tabs = [
+    {
+      id: tabId,
+      title: "Query 1",
+      connectionId: connection.id,
+      database: initialDatabase,
+      schema: initialSchema,
+      sql: options.sql,
+      isExecuting: false,
+      mode: "query",
+    },
+  ];
+  queryStore.activeTabId = tabId;
 
   const props = reactive<QueryEditorProps>({
     modelValue: options.sql,
-    tabId: "context-menu-import-data",
+    tabId,
     connectionId: connection.id,
-    database: "shop",
-    schema: "public",
+    database: initialDatabase,
+    schema: initialSchema,
     databaseType: connection.db_type,
     dialect: "postgres",
     autoFocus: false,
     ...options.props,
   });
   const editor = shallowRef<InstanceType<typeof QueryEditor>>();
-  const emitted: SqlObjectNavigationTarget[] = [];
+  const emitted: Array<{ target: SqlObjectNavigationTarget; origin?: SqlImportTableOriginContext }> = [];
+  const notices: string[] = [];
+  let importRequestSeq = 0;
+  let pendingImport: Promise<unknown> = Promise.resolve();
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -96,7 +128,26 @@ async function mountEditor(options: { sql: string; connection?: ConnectionConfig
       h(QueryEditor, {
         ...props,
         ref: editor,
-        onImportTableData: (target: SqlObjectNavigationTarget) => emitted.push(target),
+        onImportTableData: (target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) => {
+          emitted.push({ target, origin });
+          const requestId = ++importRequestSeq;
+          pendingImport = runQueryTabTableImport({
+            table: target,
+            tabId: origin?.tabId ?? props.tabId,
+            origin,
+            findTab: (candidateTabId) => queryStore.tabs.find((candidate) => candidate.id === candidateTabId),
+            getConnection: (connectionId) => connectionStore.getConfig(connectionId),
+            ensureConnected,
+            listTables,
+            isCurrentRequest: () => requestId === importRequestSeq,
+            onVerified: (verifiedTarget) => {
+              connectionStore.tableImportSource = verifiedTarget;
+            },
+            onRejected: (failure) => {
+              notices.push(editorTableImportFailureMessage(failure, (key, params) => `${key}${params?.name ? `:${String(params.name)}` : ""}`, target.name));
+            },
+          });
+        },
       }),
   });
   app.use(pinia);
@@ -115,7 +166,12 @@ async function mountEditor(options: { sql: string; connection?: ConnectionConfig
     await nextTick();
   };
 
-  return { host, props, emitted, connectionStore, readOnlyUnlockStore, openMenuAt };
+  const flushImport = async () => {
+    await pendingImport;
+    await nextTick();
+  };
+
+  return { host, props, emitted, notices, connectionStore, queryStore, readOnlyUnlockStore, ensureConnected, listTables, openMenuAt, flushImport };
 }
 
 function findImportButton() {
@@ -123,43 +179,172 @@ function findImportButton() {
 }
 
 describe("QueryEditor context-menu Import Data (#16610)", () => {
-  it("offers Import Data on a resolved table and emits its full database/schema/table target", async () => {
+  it("offers Import Data on a resolved table and emits its full target and captured origin context", async () => {
     const sql = "SELECT id FROM orders JOIN reporting.orders r ON r.id = orders.id";
-    const { emitted, openMenuAt } = await mountEditor({ sql });
+    const { emitted, connectionStore, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      listTables: async (_connId, _db, schema) => [{ name: "orders", table_type: "BASE TABLE", schema }],
+    });
 
     await openMenuAt(sql.indexOf("orders") + 2);
     const importButton = findImportButton();
     expect(importButton).toBeDefined();
     expect(importButton!.disabled).toBe(false);
     importButton!.click();
-    await nextTick();
+    await flushImport();
 
-    expect(emitted).toEqual([{ name: "orders", database: "shop", schema: "public", type: "table" }]);
+    expect(emitted[0]).toEqual({
+      target: { name: "orders", database: "shop", schema: "public", type: "table" },
+      origin: { tabId: "context-menu-import-data", connectionId: "conn-pg", database: "shop", schema: "public", catalog: undefined },
+    });
+    expect(connectionStore.tableImportSource).toEqual({ connectionId: "conn-pg", database: "shop", schema: "public", tableName: "orders" });
 
     await openMenuAt(sql.indexOf("reporting.orders") + "reporting.".length + 2);
     const crossSchemaButton = findImportButton();
     expect(crossSchemaButton).toBeDefined();
     crossSchemaButton!.click();
-    await nextTick();
+    await flushImport();
 
-    expect(emitted[1]).toEqual({ name: "orders", database: "shop", schema: "reporting", type: "table" });
+    expect(emitted[1]?.target).toEqual({ name: "orders", database: "shop", schema: "reporting", type: "table" });
+    expect(connectionStore.tableImportSource).toEqual({ connectionId: "conn-pg", database: "shop", schema: "reporting", tableName: "orders" });
   });
 
-  it("keeps Import Data for INSERT INTO table(cols) while hiding it for routine calls, views, columns, keywords, and whitespace", async () => {
+  it("verifies a cache-miss view via live metadata, notifies, and refuses to open the import wizard", async () => {
+    const sql = "SELECT * FROM v_orders";
+    const { connectionStore, notices, listTables, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      treeNodes: [],
+      listTables: async () => [{ name: "v_orders", table_type: "VIEW", schema: "public" }],
+    });
+
+    await openMenuAt(sql.indexOf("v_orders") + 2);
+    const importButton = findImportButton();
+    expect(importButton).toBeDefined();
+    importButton!.click();
+    await flushImport();
+
+    expect(listTables).toHaveBeenCalledWith("conn-pg", "shop", "public", "v_orders", undefined);
+    expect(connectionStore.tableImportSource).toBeNull();
+    expect(notices).toEqual(["tableImport.editorTargetNotWritableTable:v_orders"]);
+  });
+
+  it("verifies a cache-miss real table via live metadata and opens the import wizard with exact coordinates", async () => {
+    const sql = "SELECT * FROM orders";
+    const { connectionStore, notices, listTables, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      treeNodes: [],
+      listTables: async () => [{ name: "orders", table_type: "BASE TABLE", schema: "public" }],
+    });
+
+    await openMenuAt(sql.indexOf("orders") + 2);
+    const importButton = findImportButton();
+    expect(importButton).toBeDefined();
+    importButton!.click();
+    await flushImport();
+
+    expect(listTables).toHaveBeenCalledWith("conn-pg", "shop", "public", "orders", undefined);
+    expect(notices).toEqual([]);
+    expect(connectionStore.tableImportSource).toEqual({
+      connectionId: "conn-pg",
+      database: "shop",
+      schema: "public",
+      tableName: "orders",
+    });
+  });
+
+  it("aborts with a notice and never falls back to activeTab when the source tab is closed or changes connection/database", async () => {
+    const prodConnection = connectionConfig({ id: "conn-prod", name: "Production", database: "prod_db" });
+    const sql = "SELECT * FROM orders";
+    let resolveTables!: (rows: TableInfo[]) => void;
+    const { connectionStore, queryStore, notices, listTables, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      extraConnections: [prodConnection],
+      treeNodes: [],
+      listTables: () =>
+        new Promise<TableInfo[]>((resolve) => {
+          resolveTables = resolve;
+        }),
+    });
+
+    // Case 1: source tab closes before the action runs while another tab on a different connection becomes active.
+    await openMenuAt(sql.indexOf("orders") + 2);
+    const closedTabButton = findImportButton();
+    expect(closedTabButton).toBeDefined();
+    queryStore.tabs = [
+      {
+        id: "tab-prod",
+        title: "Prod Query",
+        connectionId: prodConnection.id,
+        database: "prod_db",
+        schema: "public",
+        sql: "SELECT * FROM orders",
+        isExecuting: false,
+        mode: "query",
+      },
+    ];
+    queryStore.activeTabId = "tab-prod";
+    closedTabButton!.click();
+    await flushImport();
+
+    expect(listTables).not.toHaveBeenCalled();
+    expect(connectionStore.tableImportSource).toBeNull();
+    expect(notices).toEqual(["tableImport.editorTargetContextChanged"]);
+
+    // Case 2: source tab switches connection/database while live metadata verification is in flight.
+    queryStore.tabs = [
+      {
+        id: "context-menu-import-data",
+        title: "Query 1",
+        connectionId: "conn-pg",
+        database: "shop",
+        schema: "public",
+        sql,
+        isExecuting: false,
+        mode: "query",
+      },
+    ];
+    queryStore.activeTabId = "context-menu-import-data";
+    await openMenuAt(sql.indexOf("orders") + 2);
+    const inFlightButton = findImportButton();
+    expect(inFlightButton).toBeDefined();
+    inFlightButton!.click();
+    await vi.waitFor(() => expect(listTables).toHaveBeenCalledTimes(1));
+
+    queryStore.tabs[0]!.connectionId = prodConnection.id;
+    queryStore.tabs[0]!.database = "prod_db";
+    resolveTables([{ name: "orders", table_type: "BASE TABLE", schema: "public" }]);
+    await flushImport();
+
+    expect(connectionStore.tableImportSource).toBeNull();
+    expect(notices).toEqual(["tableImport.editorTargetContextChanged", "tableImport.editorTargetContextChanged"]);
+  });
+
+  it("keeps Import Data for INSERT INTO table(cols), hides it for routine calls, cached views, keywords, and whitespace, and rejects unresolved column identifiers on verification", async () => {
     const sql = "INSERT INTO orders(id) SELECT orders(1), id FROM v_orders   ";
-    const { emitted, openMenuAt } = await mountEditor({ sql });
+    const { connectionStore, notices, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      listTables: async (_connId, _db, _schema, filter) => (filter === "orders" ? [{ name: "orders", table_type: "BASE TABLE", schema: "public" }] : []),
+    });
 
     await openMenuAt(sql.indexOf("orders(id)") + 2);
     const insertTargetButton = findImportButton();
     expect(insertTargetButton).toBeDefined();
     insertTargetButton!.click();
-    await nextTick();
-    expect(emitted).toEqual([{ name: "orders", database: "shop", schema: "public", type: "table" }]);
+    await flushImport();
+    expect(connectionStore.tableImportSource).toEqual({ connectionId: "conn-pg", database: "shop", schema: "public", tableName: "orders" });
+    connectionStore.tableImportSource = null;
+
+    await openMenuAt(sql.indexOf(", id") + 3);
+    const columnButton = findImportButton();
+    expect(columnButton).toBeDefined();
+    columnButton!.click();
+    await flushImport();
+    expect(connectionStore.tableImportSource).toBeNull();
+    expect(notices).toEqual(["tableImport.editorTargetNotFound:id"]);
 
     for (const [label, position] of [
       ["routine call with same name as table", sql.indexOf("orders(1)") + 2],
-      ["view target", sql.indexOf("v_orders") + 2],
-      ["unresolved column identifier", sql.indexOf(", id") + 3],
+      ["cached view target", sql.indexOf("v_orders") + 2],
       ["SQL keyword", sql.indexOf("SELECT") + 2],
       ["plain whitespace", sql.length - 1],
     ] as const) {
@@ -171,7 +356,11 @@ describe("QueryEditor context-menu Import Data (#16610)", () => {
   it("hides Import Data on read-only connections until write access is temporarily unlocked", async () => {
     const sql = "SELECT * FROM orders";
     const connection = connectionConfig({ id: "conn-ro", read_only: true });
-    const { emitted, readOnlyUnlockStore, openMenuAt } = await mountEditor({ sql, connection });
+    const { connectionStore, readOnlyUnlockStore, openMenuAt, flushImport } = await mountEditor({
+      sql,
+      connection,
+      listTables: async () => [{ name: "orders", table_type: "BASE TABLE", schema: "public" }],
+    });
 
     await openMenuAt(sql.indexOf("orders") + 2);
     expect(findImportButton()).toBeUndefined();
@@ -181,9 +370,9 @@ describe("QueryEditor context-menu Import Data (#16610)", () => {
     const unlockedButton = findImportButton();
     expect(unlockedButton).toBeDefined();
     unlockedButton!.click();
-    await nextTick();
+    await flushImport();
 
-    expect(emitted).toEqual([{ name: "orders", database: "shop", schema: "public", type: "table" }]);
+    expect(connectionStore.tableImportSource).toEqual({ connectionId: "conn-ro", database: "shop", schema: "public", tableName: "orders" });
   });
 
   it("hides Import Data for database engines that do not advertise table import capability", async () => {

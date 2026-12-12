@@ -7779,6 +7779,12 @@ export default withEnglishFallback({
     status_done: "Impor selesai",
     status_error: "Impor gagal",
     status_cancelled: "Impor dibatalkan",
+    editorTargetContextChanged: "Tab kueri sumber ditutup atau koneksi atau basis datanya berubah. Buka kembali menu konteks dari tabel untuk mengimpor data.",
+    editorTargetNotWritableTable: '"{name}" bukan tabel yang dapat ditulis dan tidak dapat diimpor.',
+    editorTargetNotFound: 'Tidak dapat memverifikasi tabel yang dapat ditulis "{name}" di basis data target.',
+    editorTargetReadOnly: "Koneksi ini bersifat hanya-baca. Buka kunci akses tulis sebelum mengimpor data.",
+    editorTargetUnsupported: "Impor data tidak didukung untuk koneksi ini.",
+    editorTargetVerifyFailed: "Gagal memverifikasi tabel target: {message}",
   },
   dataGenerate: {
     title: "Pembuatan Data",

@@ -164,11 +164,12 @@ import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/query
 import { createQueryEditorSelectionCaseShortcutBindings } from "@/lib/editor/queryEditorSelectionCaseShortcut";
 import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionShortcutHandler, createQueryEditorPostCompositionKeyGuard } from "@/lib/editor/queryEditorExecutionShortcut";
 import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
-import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
+import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
-import { normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
+import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
+import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isMacOS } from "@/lib/backend/platform";
@@ -237,7 +238,7 @@ const emit = defineEmits<{
   viewTableData: [target: SqlObjectNavigationTarget];
   viewTableDdl: [target: SqlObjectNavigationTarget];
   editTableStructure: [target: SqlObjectNavigationTarget];
-  importTableData: [target: SqlObjectNavigationTarget];
+  importTableData: [target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext];
   openObjectSource: [target: SqlObjectNavigationTarget, initialEditing: boolean];
   clickColumn: [columns: Array<{ name: string; table: string; schema?: string }>, error?: string | undefined];
   closeColumnPanel: [];
@@ -582,6 +583,7 @@ function insertStructurePeekValue(panel: StructurePeekPanelState, value: string,
 }
 
 const contextObjectTarget = ref<SqlObjectNavigationTarget | null>(null);
+const contextObjectOrigin = ref<SqlImportTableOriginContext | null>(null);
 const contextObjectIsRoutineCall = ref(false);
 
 interface SelectStarExpansionTarget {
@@ -1061,6 +1063,7 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   clearScheduledPreviewContextRefresh();
   // 预览按“右键点击处”解析当前语句（执行按光标处），右键处与光标一致时才直觉一致。
   syncContextMenuState(currentView, pos ?? undefined, pos ?? undefined);
+  contextObjectOrigin.value = null;
   contextObjectIsRoutineCall.value = false;
   if (pos == null) {
     contextObjectTarget.value = null;
@@ -1105,6 +1108,10 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   const routineWindowTo = Math.min(sql.length, pos + 512);
   contextObjectIsRoutineCall.value = isSqlRoutineCallNavigationCandidate(sql.slice(routineWindowFrom, routineWindowTo), pos - routineWindowFrom, resolveSqlDialectId(sqlCompletionDialectOptions()));
 
+  const rawParts = extractQualifiedIdentifierPartsAt(sql, pos);
+  const nameQuoted = rawParts[rawParts.length - 1]?.quoted === true;
+  const schemaQuoted = rawParts.length >= 3 || (rawParts.length === 2 && (!props.databaseType || isSchemaAware(props.databaseType) || isSingleDatabase(props.databaseType))) ? rawParts[rawParts.length - 2]?.quoted === true : false;
+
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
   // service name as its database, so align the candidate first or views resolve as tables (#15752).
@@ -1112,7 +1119,19 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
-  contextObjectTarget.value = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);
+  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);
+  contextObjectTarget.value = {
+    ...resolved,
+    ...(nameQuoted ? { nameQuoted: true } : {}),
+    ...(schemaQuoted ? { schemaQuoted: true } : {}),
+  };
+  contextObjectOrigin.value = {
+    tabId: props.tabId,
+    connectionId: props.connectionId,
+    database: props.database,
+    schema: props.schema,
+    catalog: props.catalog,
+  };
 }
 
 function focusEditor() {
@@ -1345,7 +1364,7 @@ function openFindReplaceFromContextMenu() {
 }
 
 function canImportTableDataForContextMenu(): boolean {
-  if (props.readOnly || props.hideExecutionControls || contextObjectIsRoutineCall.value || !props.connectionId || !props.database) return false;
+  if (props.readOnly || props.hideExecutionControls || contextObjectIsRoutineCall.value || !props.connectionId || (!props.database && !contextObjectTarget.value?.database)) return false;
   const connection = connectionStore.getConfig(props.connectionId);
   const databaseType = effectiveDatabaseTypeForConnection(connection) ?? props.databaseType;
   return supportsTableImport(databaseType) && !connectionIsEffectivelyReadOnly(connection);
@@ -1365,10 +1384,24 @@ function emitContextObjectAction(action: QueryContextObjectAction) {
     case "editTableStructure":
       emit("editTableStructure", route.payload[0]);
       break;
-    case "importTableData":
-      if (!canImportTableDataForContextMenu() || route.payload[0].type !== "table") return;
-      emit("importTableData", route.payload[0]);
+    case "importTableData": {
+      const target = route.payload[0];
+      if (contextObjectIsRoutineCall.value || (target.type != null && target.type !== "table")) return;
+      const origin =
+        contextObjectOrigin.value ??
+        (props.connectionId && props.database != null
+          ? {
+              tabId: props.tabId,
+              connectionId: props.connectionId,
+              database: props.database,
+              schema: props.schema,
+              catalog: props.catalog,
+            }
+          : undefined);
+      if (!origin) return;
+      emit("importTableData", target, origin);
       return;
+    }
     case "openObjectSource":
       emit("openObjectSource", route.payload[0], route.payload[1]);
       break;

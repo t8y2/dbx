@@ -14,6 +14,7 @@ export interface DataGridScrollbarsOptions {
 export interface DataGridScrollbarsRuntime {
   readonly active: boolean;
   readonly disposed: boolean;
+  startRightDrag(event: MouseEvent): void;
   scheduleUpdate(): void;
   scheduleHorizontalDrag(clientX: number): void;
   scheduleVerticalDrag(clientY: number): void;
@@ -40,6 +41,7 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
   let pendingClientY = 0;
   let resizeObserver: ResizeObserver | null = null;
   let observedElements: Element[] = [];
+  let rightDrag: AbortController | undefined;
 
   const cancelFrame = (frame: number | null) => {
     if (frame !== null) options.frameDriver.cancel(frame);
@@ -50,6 +52,56 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
     },
     get disposed() {
       return disposed;
+    },
+    startRightDrag(event) {
+      rightDrag?.abort();
+      if (!active || disposed || event.button !== 2 || !(event.target instanceof Element)) return;
+      const scroller = options.getScroller();
+      if (!scroller?.contains(event.target) || event.target.closest("input, textarea, select, button, a, [contenteditable=true]")) return;
+      if (scroller.scrollWidth <= scroller.clientWidth && scroller.scrollHeight <= scroller.clientHeight) return;
+
+      const drag = new AbortController();
+      rightDrag = drag;
+      const { signal } = drag;
+      const { scrollLeft, scrollTop } = scroller;
+      let moved = false;
+      let openMenu: (() => void) | undefined;
+
+      // Some platforms dispatch contextmenu on press, others on release.
+      const deferMenu = (menu: Event) => {
+        if (!(menu instanceof MouseEvent) || menu.button !== 2) return;
+        menu.preventDefault();
+        menu.stopPropagation();
+        const target = menu.target;
+        if (!moved && target instanceof Element) {
+          openMenu = () => {
+            if (scroller.contains(target)) target.dispatchEvent(new MouseEvent("contextmenu", menu));
+          };
+        }
+      };
+      const pan = (move: MouseEvent) => {
+        if (!(move.buttons & 2)) return drag.abort();
+        const dx = move.clientX - event.clientX;
+        const dy = move.clientY - event.clientY;
+        if (!moved && Math.hypot(dx, dy) < 5) return;
+        moved = true;
+        scroller.scrollLeft = scrollLeft - dx;
+        scroller.scrollTop = scrollTop - dy;
+      };
+      const finish = (up: MouseEvent) => {
+        if (up.button !== 2) return;
+        if (moved && !openMenu) {
+          // Suppress the contextmenu delivered immediately after mouseup.
+          setTimeout(() => drag.abort(), 0);
+          return;
+        }
+        drag.abort();
+        if (!moved) openMenu?.();
+      };
+      scroller.addEventListener("contextmenu", deferMenu, { capture: true, signal });
+      window.addEventListener("mousemove", pan, { capture: true, signal });
+      window.addEventListener("mouseup", finish, { capture: true, signal });
+      window.addEventListener("blur", () => drag.abort(), { signal });
     },
     scheduleUpdate() {
       if (!active || disposed || updateFrame !== null) return;
@@ -101,6 +153,7 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
       runtime.scheduleUpdate();
     },
     pause() {
+      rightDrag?.abort();
       active = false;
       resizeObserver?.disconnect();
       resizeObserver = null;

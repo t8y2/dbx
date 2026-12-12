@@ -10473,6 +10473,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Lorsque cette option est activée, les résultats de requête SQL comportant exactement une ligne et plusieurs colonnes passent automatiquement en vue transposée.",
     dataGridCellDetailButtonVisible: "Afficher le bouton de détail de cellule",
     dataGridCellDetailButtonVisibleDescription: "Affiche le bouton de détail de cellule au survol d'une cellule.",
+    dataGridSqlPreviewDialogDefault: "Prévisualiser par défaut les modifications en attente dans une boîte de dialogue",
+    dataGridSqlPreviewDialogDefaultDescription: "Affiche le SQL ou les requêtes en attente dans une boîte de dialogue sans réduire la hauteur de la grille.",
     dataGridCellDetailDialogDefault: "Ouvrir les détails de cellule dans une boîte de dialogue par défaut",
     dataGridCellDetailDialogDefaultDescription: "Ouvre par défaut les détails de cellule dans une boîte de dialogue modale plutôt que dans le panneau latéral ou inférieur.",
     dataGridCrosshairHighlight: "Surlignage en croix de la ligne et de la colonne",

@@ -8983,6 +8983,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "開啟後，SQL 查詢結果只有一行且包含多個欄位時，會自動切換為轉置檢視。",
     dataGridCellDetailButtonVisible: "顯示儲存格詳細資料按鈕",
     dataGridCellDetailButtonVisibleDescription: "游標懸停在儲存格上時顯示儲存格詳細資料按鈕。",
+    dataGridSqlPreviewDialogDefault: "預設以對話框預覽待提交的變更",
+    dataGridSqlPreviewDialogDefaultDescription: "在對話框中預覽待提交的 SQL 或查詢，保留資料網格的高度。",
     dataGridCellDetailDialogDefault: "儲存格詳情預設彈窗展示",
     dataGridCellDetailDialogDefaultDescription: "點擊儲存格詳情按鈕時，預設使用彈窗展示而非側邊或下方分屏。",
     dataGridCrosshairHighlight: "行列十字高亮",

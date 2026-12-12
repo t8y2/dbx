@@ -5546,8 +5546,18 @@ const pendingQuickEntryDraftCellFocus = ref<{
 } | null>(null);
 const batchAppendPasteRowId = ref<number | null>(null);
 
-const showSqlPreview = ref(false);
+const sqlPreviewMode = ref<"panel" | "dialog" | null>(null);
 const previewSqlText = ref("");
+const sqlPreviewPanelProps = computed(() => ({
+  sql: previewSqlText.value,
+  emptyMessage: previewValidationMessage.value || undefined,
+  loading: isPreviewLoading.value,
+  canUndo: canUndoPendingChange.value,
+  canRedo: canRedoPendingChange.value,
+  onUndo: undoGridChange,
+  onRedo: redoGridChange,
+  onClose: closeSqlPreview,
+}));
 const SQL_PREVIEW_DEFAULT_HEIGHT = 208;
 const SQL_PREVIEW_MIN_HEIGHT = 120;
 const SQL_PREVIEW_RESERVED_GRID_HEIGHT = 120;
@@ -5593,15 +5603,15 @@ function onSqlPreviewResizeEnd() {
 let previewRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function refreshPreviewSql() {
-  if (!showSqlPreview.value) return;
+  if (!sqlPreviewMode.value) return;
   const stmts = await previewChanges();
-  if (showSqlPreview.value) {
+  if (sqlPreviewMode.value) {
     previewSqlText.value = stmts.join("\n");
   }
 }
 
 function schedulePreviewRefresh() {
-  if (!showSqlPreview.value) return;
+  if (!sqlPreviewMode.value) return;
   if (pendingChangeCount.value === 0) {
     // Keep the panel visible so undo/redo results are explicit in the SQL preview area.
     previewSqlText.value = "";
@@ -5615,16 +5625,19 @@ function schedulePreviewRefresh() {
 }
 
 async function openSqlPreview() {
+  const lifecycle = gridClipboardLifecycle;
+  const operation = dataGridResultLifecycle.beginOperation();
   const stmts = await previewChanges();
+  if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return;
   previewSqlText.value = stmts.join("\n");
   if (stmts.length > 0 || previewValidationMessage.value) {
-    showSqlPreview.value = true;
+    sqlPreviewMode.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault ? "dialog" : "panel";
   }
 }
 
 function closeSqlPreview() {
   onSqlPreviewResizeEnd();
-  showSqlPreview.value = false;
+  sqlPreviewMode.value = null;
   if (previewRefreshTimer) {
     clearTimeout(previewRefreshTimer);
     previewRefreshTimer = null;
@@ -10574,7 +10587,7 @@ onMounted(() => {
   nextTick(() => {
     if (gridRef.value && typeof ResizeObserver !== "undefined") {
       sqlPreviewResizeObserver = new ResizeObserver(() => {
-        if (showSqlPreview.value) sqlPreviewHeight.value = clampSqlPreviewHeight(sqlPreviewHeight.value);
+        if (sqlPreviewMode.value === "panel") sqlPreviewHeight.value = clampSqlPreviewHeight(sqlPreviewHeight.value);
       });
       sqlPreviewResizeObserver.observe(gridRef.value);
     }
@@ -16078,6 +16091,7 @@ onActivated(() => {
   autoRefresh.start();
 });
 onDeactivated(() => {
+  if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
   pendingColumnOrder.value = null;
@@ -19723,7 +19737,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     </Dialog>
 
     <!-- SQL Preview panel for pending data changes -->
-    <div v-if="showSqlPreview" class="relative shrink-0 border-t" :style="{ height: `${sqlPreviewHeight}px` }">
+    <Dialog v-if="sqlPreviewMode === 'dialog'" open @update:open="(open) => !open && closeSqlPreview()">
+      <DialogContent tabindex="-1" class="h-[75vh] max-w-5xl grid-rows-[minmax(0,1fr)] gap-0 p-0" :show-close-button="false" @open-auto-focus.prevent="($event.target as HTMLElement | null)?.focus()">
+        <DialogTitle class="sr-only">{{ t(previewLabelKey) }}</DialogTitle>
+        <SqlPreviewPanel v-bind="sqlPreviewPanelProps" />
+      </DialogContent>
+    </Dialog>
+    <div v-else-if="sqlPreviewMode === 'panel'" class="relative shrink-0 border-t" :style="{ height: `${sqlPreviewHeight}px` }">
       <div
         class="absolute inset-x-0 top-0 z-10 h-2 -translate-y-1/2 cursor-row-resize touch-none hover:bg-primary/30 active:bg-primary/50"
         role="separator"
@@ -19732,7 +19752,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :title="t('grid.resizeSqlPreview')"
         @pointerdown.prevent="onSqlPreviewResizeStart"
       />
-      <SqlPreviewPanel :sql="previewSqlText" :empty-message="previewValidationMessage || undefined" :loading="isPreviewLoading" :can-undo="canUndoPendingChange" :can-redo="canRedoPendingChange" @undo="undoGridChange" @redo="redoGridChange" @close="closeSqlPreview" />
+      <SqlPreviewPanel v-bind="sqlPreviewPanelProps" />
     </div>
 
     <DangerConfirmDialog

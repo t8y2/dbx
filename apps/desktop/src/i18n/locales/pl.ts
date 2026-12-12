@@ -9579,6 +9579,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Gdy włączone, wyniki zapytań SQL z dokładnie jednym wierszem i wieloma kolumnami automatycznie przełączają się do widoku transpozycji.",
     dataGridCellDetailButtonVisible: "Pokaż przycisk szczegółów komórki",
     dataGridCellDetailButtonVisibleDescription: "Pokazuj przycisk szczegółów komórki po najechaniu na nią kursorem.",
+    dataGridSqlPreviewDialogDefault: "Domyślnie wyświetlaj podgląd oczekujących zmian w oknie dialogowym",
+    dataGridSqlPreviewDialogDefaultDescription: "Wyświetla kod SQL lub oczekujące zapytania w oknie dialogowym bez zmiany wysokości siatki danych.",
     dataGridCellDetailDialogDefault: "Domyślnie otwieraj szczegóły komórki w oknie dialogowym",
     dataGridCellDetailDialogDefaultDescription: "Domyślnie otwieraj szczegóły komórki w oknie modalnym zamiast w panelu bocznym lub dolnym.",
     dataGridCrosshairHighlight: "Krzyżowe podświetlanie wiersza i kolumny",

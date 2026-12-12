@@ -9878,6 +9878,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Quando è attivata, i risultati delle query SQL con esattamente una riga e più colonne passano automaticamente alla vista trasposta.",
     dataGridCellDetailButtonVisible: "Mostra il pulsante dei dettagli della cella",
     dataGridCellDetailButtonVisibleDescription: "Mostra il pulsante dei dettagli della cella al passaggio del mouse su una cella.",
+    dataGridSqlPreviewDialogDefault: "Anteprima predefinita delle modifiche in sospeso in una finestra di dialogo",
+    dataGridSqlPreviewDialogDefaultDescription: "Mostra SQL o query in sospeso in una finestra di dialogo senza ridurre l’altezza della griglia.",
     dataGridCellDetailDialogDefault: "Apri dettagli cella in finestra di dialogo per impostazione predefinita",
     dataGridCellDetailDialogDefaultDescription: "Apre i dettagli della cella in una finestra di dialogo modale per impostazione predefinita anziché nel pannello laterale o inferiore.",
     dataGridCrosshairHighlight: "Evidenzia riga e colonna a croce",

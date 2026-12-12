@@ -540,6 +540,31 @@ impl SqlParsingOptions {
         Self::from_profile(SqlDialectProfile::mysql_compatible())
     }
 
+    pub fn supports_slash_line_block_delimiter(self) -> bool {
+        self.profile.supports_slash_line_block_delimiter
+    }
+
+    pub fn supports_custom_delimiter_commands(self) -> bool {
+        self.profile.supports_custom_delimiter_commands
+    }
+
+    /// Whether a statement belongs to an Oracle-style PL/SQL block that should
+    /// carry a standalone `/` block delimiter when exported as standalone SQL
+    /// (excluding PostgreSQL dollar-quoted routines on GaussDB/openGauss).
+    pub fn requires_slash_block_terminator(self, sql: &str) -> bool {
+        self.profile.supports_slash_line_block_delimiter
+            && keeps_oracle_style_block_together(self, sql)
+            && !is_postgres_dollar_quoted_routine(sql, self.profile)
+    }
+
+    /// Whether a statement is a MySQL routine block (`BEGIN ... END`) whose
+    /// internal semicolons require a `DELIMITER` wrapper for standard clients.
+    pub fn requires_mysql_delimiter_wrapper(self, sql: &str) -> bool {
+        self.profile.supports_mysql_routine_blocks
+            && self.profile.supports_custom_delimiter_commands
+            && starts_with_mysql_routine_block(sql)
+    }
+
     fn from_profile(profile: SqlDialectProfile) -> Self {
         Self { profile }
     }
@@ -576,6 +601,11 @@ pub struct SqlFileProgress {
     #[serde(skip)]
     #[serde(default)]
     pub failure_sql: Option<String>,
+    /// Runtime SQL compatibility mode (for Kingbase/openGauss) active when the
+    /// failed statement was split, forwarded only to the backend failure log.
+    #[serde(skip)]
+    #[serde(default)]
+    pub failure_sql_compatibility_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -810,6 +840,13 @@ impl SqlStatementSplitter {
 
     pub fn is_at_file_directive_boundary(&self) -> bool {
         self.can_start_file_directive() && !has_executable_sql_with_options(&self.buffer, self.options)
+    }
+
+    /// Whether the splitter is currently inside an unterminated single-line
+    /// comment (`--`, `#`, `//`), including a trailing MySQL `--` waiting for
+    /// whitespace.
+    pub fn is_in_line_comment(&self) -> bool {
+        self.in_line_comment || self.pending_mysql_line_comment_dashes
     }
 
     pub fn push_chunk(&mut self, chunk: &str) -> Vec<String> {
@@ -4409,6 +4446,23 @@ fn starts_with_postgres_dollar_quoted_routine_prefix(sql: &str) -> bool {
     let tokens = OraclePlSqlBlock::skip_create_modifiers(&block.tokens[1..]);
     tokens.first().is_some_and(|token| token.is_any_word(&["FUNCTION", "PROCEDURE"]))
         && block.tokens.iter().rev().find_map(OraclePlSqlToken::as_word) == Some("AS")
+}
+
+fn is_postgres_dollar_quoted_routine(sql: &str, profile: SqlDialectProfile) -> bool {
+    if !profile.supports_postgres_dollar_quoted_routines || !profile.supports_dollar_quoted_strings {
+        return false;
+    }
+    let mut scanner = SqlScanner::with_profile(profile);
+    for (idx, ch) in sql.char_indices() {
+        if !scanner.is_masked()
+            && dollar_quote_tag_at_str(sql, idx).is_some()
+            && starts_with_postgres_dollar_quoted_routine_prefix(&sql[..idx])
+        {
+            return true;
+        }
+        scanner.step(sql, idx, ch);
+    }
+    false
 }
 
 pub(crate) fn oracle_plsql_block_is_complete(sql: &str) -> bool {

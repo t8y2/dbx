@@ -343,6 +343,7 @@ async fn iris_transfer_agent_preserves_errors_count_fallback_and_cancellation() 
             &mut Vec::new(),
             None,
             false,
+            None,
             |progress| {
                 totals.push(progress.total_rows);
                 if failure == "cancel" {

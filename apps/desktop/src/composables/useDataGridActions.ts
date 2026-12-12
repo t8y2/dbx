@@ -24,6 +24,7 @@ import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColu
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
+import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
@@ -571,12 +572,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       return;
     }
     if (tab.resultSortedSql) {
+      const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
-      await queryStore.executeTabSql(tab.id, rebuildHiddenKeySort ? (tab.resultBaseSql ?? tab.sql) : tab.resultSortedSql, {
+      const activeBaseSql = hasMultiResults ? queryResultBaseSql(tab) : (tab.resultBaseSql ?? tab.sql);
+      await queryStore.executeTabSql(tab.id, rebuildHiddenKeySort ? activeBaseSql : tab.resultSortedSql, {
         ...activeQueryTargetOptions(tab),
         ...refreshOptions,
-        resultBaseSql: tab.resultBaseSql ?? tab.sql,
+        resultBaseSql: activeBaseSql,
         ...(rebuildHiddenKeySort
           ? {
               querySort: {
@@ -589,15 +592,17 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           : { resultSortedSql: tab.resultSortedSql }),
         preserveResultDuringExecution: true,
         preserveTotalRowCountDuringExecution: true,
+        ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
       return;
     }
     if (sql?.trim()) {
       const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
-      await queryStore.executeTabSql(tab.id, sql, {
+      const reloadSql = tab.mode === "query" && tab.result?.sourcePreamble && sql.trim() === tab.result.sourceStatement?.trim() ? prependSqlServerBatchPreamble(tab.result.sourcePreamble, sql) : sql;
+      await queryStore.executeTabSql(tab.id, reloadSql, {
         ...(tab.mode === "query" ? activeQueryTargetOptions(tab) : {}),
         ...refreshOptions,
-        resultBaseSql: sql,
+        resultBaseSql: reloadSql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),

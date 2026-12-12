@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 
 const apiMocks = vi.hoisted(() => ({
@@ -120,6 +120,11 @@ function queryAnalysis(sql: string) {
 }
 
 describe("queryStore hidden primary key editing", () => {
+  beforeAll(async () => {
+    // Cold module loading on a busy CI worker should not count toward the first test's timeout.
+    await import("@/stores/queryStore");
+  }, 30_000);
+
   beforeEach(async () => {
     vi.clearAllMocks();
     closeQuerySession.mockResolvedValue(false);

@@ -36,7 +36,7 @@ import type { InspectorTarget } from "@/types/diagram";
 import DiagramInspector from "./DiagramInspector.vue";
 import DiagramSyncDialog from "./DiagramSyncDialog.vue";
 import CreateDraftTableDialog from "./CreateDraftTableDialog.vue";
-import { applyEngineeringDiagramPositions, buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
+import { applyEngineeringDiagramOffsets, buildEngineeringDiagram, buildEngineeringDiagramConnections, engineeringOffsetAfterDrag, ENGINEERING_POSITION_PREFIX, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
 import { buildEngineeringDiagramSvg, buildTableDiagramRelationshipGeometry, buildTableDiagramSvg, computeTableDiagramCanvas, fitExpandedTableDiagramPositions } from "@/lib/export/diagramSvgExport";
 import { pointsToSvgPath } from "@/lib/diagram/edge-obstacle-router";
 import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportFileName, svgToPngBlob, type DiagramExportFormat } from "@/lib/export/diagramFormats";
@@ -252,7 +252,7 @@ function fitAllFreeLayers() {
   const heights = tableHeightsMap();
   for (const layer of layerStore.layers) {
     if (canLayoutLayer(layer) && (layer.layoutMode ?? "auto") === "free") {
-      sizeLayerToFit(layer, positions.value, heights);
+      sizeLayerToFit(layer, tablePositions.value, heights);
     }
   }
 }
@@ -261,7 +261,7 @@ function fitAllFreeLayers() {
 function fitAllLayers() {
   const heights = tableHeightsMap();
   for (const layer of layerStore.layers) {
-    if (canLayoutLayer(layer)) sizeLayerToFit(layer, positions.value, heights);
+    if (canLayoutLayer(layer)) sizeLayerToFit(layer, tablePositions.value, heights);
   }
 }
 
@@ -298,10 +298,10 @@ async function handleNodeDragStop(event: NodeDragEvent) {
   fitAllFreeLayers();
   const membership = layerStore.getLayerByTable(node.id);
   if (membership) {
-    sizeLayerToFit(membership, positions.value, tableHeightsMap());
+    sizeLayerToFit(membership, tablePositions.value, tableHeightsMap());
   }
   if (currentLayer && currentLayer.id !== membership?.id) {
-    sizeLayerToFit(currentLayer, positions.value, tableHeightsMap());
+    sizeLayerToFit(currentLayer, tablePositions.value, tableHeightsMap());
   }
 
   clearWaypointsForTables([node.id]);
@@ -366,6 +366,8 @@ const loadedTableCount = ref(0);
 const totalTableCount = ref(0);
 const failedTableCount = ref(0);
 const positions = ref<Record<string, DiagramPosition>>({});
+// `positions` also stores engineering-view drag offsets under a prefixed key; table layout code must only see table positions.
+const tablePositions = computed<Record<string, DiagramPosition>>(() => Object.fromEntries(Object.entries(positions.value).filter(([key]) => !key.startsWith(ENGINEERING_POSITION_PREFIX))));
 const showAllTables = ref(false);
 type DiagramLoadMode = "focused" | "full";
 const loadedDiagramScope = ref<DiagramLoadMode>("full");
@@ -609,20 +611,13 @@ const canvasSize = computed(() => {
   return { width, height };
 });
 
-const ENGINEERING_POSITION_PREFIX = "__engineering_position__:";
 const engineeringDiagram = computed(() => {
   const diagram = buildEngineeringDiagram(
     visibleTables.value.map((table) => ({ ...table, name: getTableKey(table) })),
     visibleRelationships.value,
     positions.value,
   );
-  const overrides = Object.fromEntries(
-    visibleTables.value.flatMap((table) => {
-      const position = positions.value[`${ENGINEERING_POSITION_PREFIX}${getTableKey(table)}`];
-      return position ? [[getTableKey(table), position] as const] : [];
-    }),
-  );
-  return applyEngineeringDiagramPositions(diagram, overrides);
+  return applyEngineeringDiagramOffsets(diagram, positions.value);
 });
 const engineeringConnections = computed(() => buildEngineeringDiagramConnections(engineeringDiagram.value));
 const engineeringRelationshipById = computed(() => new Map(engineeringDiagram.value.relationships.map((relationship) => [relationship.id, relationship])));
@@ -645,6 +640,7 @@ const engineeringDrag = ref<{
   minOffsetY: number;
   deltaX: number;
   deltaY: number;
+  historyRecorded: boolean;
 } | null>(null);
 const engineeringBaseRenderSlice = computed(() => {
   const diagram = engineeringDiagram.value;
@@ -696,10 +692,7 @@ const engineeringRenderSlice = computed(() => {
 });
 
 function canMoveEngineeringEntity(tableName: string): boolean {
-  const table = visibleTables.value.find((item) => item.name === tableName);
-  if (!table) return false;
-  const layer = layerStore.getLayerByTable(getTableKey(table)) || layerStore.getLayerByTable(table.name);
-  return !layer || (layer.layoutMode ?? "auto") !== "free";
+  return engineeringDiagram.value.entities.some((entity) => entity.name === tableName);
 }
 
 function startEngineeringDrag(event: PointerEvent, tableName: string) {
@@ -714,7 +707,6 @@ function startEngineeringDrag(event: PointerEvent, tableName: string) {
   } catch {
     return;
   }
-  recordHistory();
   engineeringDrag.value = {
     pointerId: event.pointerId,
     tableName,
@@ -726,6 +718,7 @@ function startEngineeringDrag(event: PointerEvent, tableName: string) {
     minOffsetY: entity.y - minY,
     deltaX: 0,
     deltaY: 0,
+    historyRecorded: false,
   };
 }
 
@@ -735,11 +728,11 @@ let pendingEngineeringPointer: PointerEvent | null = null;
 function updateEngineeringDrag(event: PointerEvent) {
   const drag = engineeringDrag.value;
   if (!drag || drag.pointerId !== event.pointerId) return;
-  engineeringDrag.value = {
-    ...drag,
-    deltaX: event.clientX - drag.startClientX,
-    deltaY: event.clientY - drag.startClientY,
-  };
+  const deltaX = event.clientX - drag.startClientX;
+  const deltaY = event.clientY - drag.startClientY;
+  // A plain click is not an edit: only the first real movement becomes an undo step.
+  if (!drag.historyRecorded && (deltaX || deltaY)) recordHistory();
+  engineeringDrag.value = { ...drag, deltaX, deltaY, historyRecorded: true };
 }
 
 function moveEngineeringDrag(event: PointerEvent) {
@@ -762,14 +755,13 @@ function finishEngineeringDrag(event: PointerEvent) {
   pendingEngineeringPointer = null;
   updateEngineeringDrag(event);
   const finalDrag = engineeringDrag.value ?? drag;
-  const table = visibleTables.value.find((item) => item.name === drag.tableName);
-  if (table && (finalDrag.deltaX || finalDrag.deltaY)) {
+  if (finalDrag.deltaX || finalDrag.deltaY) {
+    const key = `${ENGINEERING_POSITION_PREFIX}${drag.tableName}`;
+    const previous = positions.value[key];
+    const base = { x: drag.startX - (previous?.x ?? 0), y: drag.startY - (previous?.y ?? 0) };
     positions.value = {
       ...positions.value,
-      [`${ENGINEERING_POSITION_PREFIX}${getTableKey(table)}`]: {
-        x: Math.max(24 + drag.minOffsetX, drag.startX + finalDrag.deltaX),
-        y: Math.max(24 + drag.minOffsetY, drag.startY + finalDrag.deltaY),
-      },
+      [key]: engineeringOffsetAfterDrag(base, previous, { x: finalDrag.deltaX, y: finalDrag.deltaY }, { x: drag.minOffsetX, y: drag.minOffsetY }),
     };
   }
   engineeringDrag.value = null;
@@ -812,7 +804,7 @@ function scheduleEngineeringViewportSync() {
 
 function handleAddLayer() {
   recordHistory();
-  const placement = placeNewLayer(layerStore.layers, positions.value, tableHeightsMap());
+  const placement = placeNewLayer(layerStore.layers, tablePositions.value, tableHeightsMap());
   layerStore.addLayer(undefined, placement.position, {
     width: placement.width,
     height: placement.height,
@@ -921,7 +913,15 @@ async function handleFocusLayer(layerId: string) {
 async function handleLayerLayoutModeChanged(payload: { layerId: string; layoutMode: LayerLayoutMode }) {
   recordHistory();
   layerStore.setLayoutMode(payload.layerId, payload.layoutMode);
-  syncVueFlowNodes();
+  if (payload.layoutMode === "auto") {
+    await applyAutoLayout({ skipHistory: true });
+  } else {
+    const layer = layerStore.layers.find((l) => l.id === payload.layerId);
+    if (layer) {
+      sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
+    }
+    syncVueFlowNodes();
+  }
   persistDraftAndLayers();
 }
 
@@ -1002,8 +1002,8 @@ function handleCreateDraftTable(payload: { name: string; layerId: string | null;
       y = maxBottom + GAP_Y / 2;
     }
   } else {
-    x = MARGIN + (Object.keys(positions.value).length % 3) * (CARD_WIDTH + GAP_X);
-    y = MARGIN + Math.floor(Object.keys(positions.value).length / 3) * 200;
+    x = MARGIN + (Object.keys(tablePositions.value).length % 3) * (CARD_WIDTH + GAP_X);
+    y = MARGIN + Math.floor(Object.keys(tablePositions.value).length / 3) * 200;
   }
 
   const draftKey = getTableKey(draft);
@@ -1011,15 +1011,15 @@ function handleCreateDraftTable(payload: { name: string; layerId: string | null;
   if (targetLayerId) {
     layerStore.addTableToLayer(targetLayerId, draftKey);
     const layer = layerStore.layers.find((l) => l.id === targetLayerId);
-    if (layer) sizeLayerToFit(layer, positions.value, tableHeightsMap());
+    if (layer) sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
   }
   persistDraftAndLayers();
   syncVueFlowNodes();
   openInspectorForTable(draftKey);
-  void focusDiagramTable(draftKey, draft.name);
+  void focusDiagramTable(draftKey);
 }
 
-async function focusDiagramTable(tableId: string, tableName: string) {
+async function focusDiagramTable(tableId: string) {
   await nextTick();
 
   if (diagramMode.value === "table") {
@@ -1028,7 +1028,7 @@ async function focusDiagramTable(tableId: string, tableName: string) {
   }
 
   const viewport = engineeringViewportRef.value;
-  const entity = engineeringDiagram.value.entities.find((item) => item.name === tableName);
+  const entity = engineeringDiagram.value.entities.find((item) => item.name === tableId);
   if (!viewport || !entity) return;
 
   viewport.scrollTo({
@@ -1080,7 +1080,7 @@ function handleInspectorUpdateTable(next: DiagramTable) {
         }
       }
       if (modified) {
-        sizeLayerToFit(layer, positions.value, tableHeightsMap());
+        sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
       }
     }
     const oldCandidateNames = new Set([oldName, oldKey]);
@@ -1094,7 +1094,7 @@ function handleInspectorUpdateTable(next: DiagramTable) {
   }
   persistDraftAndLayers();
   const layer = layerStore.getLayerByTable(next.name) || layerStore.getLayerByTable(getTableKey(next));
-  if (layer) sizeLayerToFit(layer, positions.value, tableHeightsMap());
+  if (layer) sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
   syncVueFlowNodes();
 }
 
@@ -1130,7 +1130,7 @@ function handleDeleteDraftTable(tableName: string) {
       }
     }
     if (modified) {
-      sizeLayerToFit(layer, positions.value, tableHeightsMap());
+      sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
     }
   }
 
@@ -1176,7 +1176,7 @@ function handleDeleteLiveTable(tableName: string) {
       }
     }
     if (modified) {
-      sizeLayerToFit(layer, positions.value, tableHeightsMap());
+      sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
     }
   }
 
@@ -1275,7 +1275,7 @@ function syncVueFlowNodes() {
               else expandedFields.value.add(key);
               clearWaypointsForTables([node.id]);
               const layer = layerStore.getLayerByTable(node.id);
-              if (layer && canLayoutLayer(layer)) sizeLayerToFit(layer, positions.value, tableHeightsMap());
+              if (layer && canLayoutLayer(layer)) sizeLayerToFit(layer, tablePositions.value, tableHeightsMap());
               syncVueFlowNodes();
             }
           : undefined,
@@ -1838,7 +1838,7 @@ async function appendSelectedTables() {
     }
     const additions = applyLiveTablePatches(loaded, loadLiveTablePatches(id, db, effectiveSchemaKey.value), selectedSchemas.value[0]);
     let right = MARGIN;
-    for (const position of Object.values(positions.value)) right = Math.max(right, position.x + CARD_WIDTH + GAP_X);
+    for (const position of Object.values(tablePositions.value)) right = Math.max(right, position.x + CARD_WIDTH + GAP_X);
     for (const layer of layerStore.layers) {
       if (layer.position && layer.width !== undefined) right = Math.max(right, layer.position.x + layer.width + GAP_X);
     }
@@ -2010,6 +2010,8 @@ async function restoreOrInitializeLayout(active: () => boolean = () => true) {
       const key = getTableKey(table);
       const pos = savedPositions[key] || (canUseUnqualifiedTableName(table) ? savedPositions[table.name] : undefined);
       if (pos) next[key] = { ...pos };
+      const offset = savedPositions[`${ENGINEERING_POSITION_PREFIX}${key}`];
+      if (offset) next[`${ENGINEERING_POSITION_PREFIX}${key}`] = { ...offset };
     }
     positions.value = next;
     fillMissingTablePositions();
@@ -2058,7 +2060,7 @@ function fillMissingTablePositions() {
         };
       }
     } else {
-      const count = Object.keys(positions.value).length;
+      const count = Object.keys(tablePositions.value).length;
       positions.value = {
         ...positions.value,
         [key]: {
@@ -2380,7 +2382,7 @@ function exportSvgLayers(exportPositions: Record<string, DiagramPosition>, heigh
 
 /** Read live Vue Flow positions in absolute canvas coordinates. */
 function tableDiagramExportPositions() {
-  const nextPositions: Record<string, DiagramPosition> = { ...positions.value };
+  const nextPositions: Record<string, DiagramPosition> = { ...tablePositions.value };
   for (const node of nodes.value) {
     if (node.type === "layer") continue;
     nextPositions[node.id] = toAbsolutePosition(node.id, node.position, layerStore.layers);
@@ -2500,7 +2502,7 @@ async function exportDiagram(format: DiagramExportFormat) {
           })),
         })),
         relationships: visibleRelationships.value,
-        positions: positions.value,
+        positions: tablePositions.value,
         layers: layerStore.toJSON(),
         customRelationships: customRelationships.value,
         matchConfirms: matchConfirms.value,
@@ -2667,7 +2669,7 @@ onUnmounted(() => {
 <template>
   <Dialog v-model:open="open">
     <DialogContent class="gap-0 p-0 overflow-hidden flex flex-col min-w-0" :class="isFullscreen ? 'dbx-diagram-fullscreen' : 'sm:max-w-[94vw] md:max-w-[94vw] lg:max-w-[94vw] xl:max-w-[94vw]'" :style="dialogStyle" :portal-class="isFullscreen ? 'p-0' : undefined">
-      <DialogHeader class="px-4 py-3 border-b flex flex-row flex-start w-full">
+      <DialogHeader class="px-4 py-3 border-b flex w-full flex-row items-center">
         <DialogTitle class="flex flex-1 items-center gap-2">
           <Network class="w-4 h-4" />
           {{ t("diagram.title") }}

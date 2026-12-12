@@ -8042,6 +8042,7 @@ export default withEnglishFallback({
     noMatches: "没有匹配的表",
     tablesCount: "{count} 张表",
     relationshipsCount: "{count} 条关系",
+    display: "显示方式",
     tableMode: "表结构图",
     engineeringMode: "工程 ER 图",
     modelRelationships: "建模关系",

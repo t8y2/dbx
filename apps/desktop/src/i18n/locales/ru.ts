@@ -7671,6 +7671,7 @@ export default withEnglishFallback({
     noMatches: "Нет подходящих таблиц",
     tablesCount: "Таблиц: {count}",
     relationshipsCount: "Связей: {count}",
+    display: "Отображение",
     tableMode: "Вид таблиц",
     engineeringMode: "Инженерная ER",
     modelRelationships: "Моделировать связи",

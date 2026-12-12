@@ -6411,6 +6411,7 @@ export default withEnglishFallback({
     noMatches: "沒有相符的資料表",
     tablesCount: "{count} 張資料表",
     relationshipsCount: "{count} 條關係",
+    display: "顯示方式",
     tableMode: "資料表結構圖",
     engineeringMode: "工程 ER 圖",
     allTables: "全部資料表",

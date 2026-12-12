@@ -23,7 +23,7 @@ const BASE = "fixed z-(--dbx-floating-layer-z-index) w-fit max-w-xs rounded-md b
 const ARROW = "absolute size-2.5 -translate-x-1/2 rotate-45 rounded-[2px] bg-foreground";
 
 const instances = new WeakMap<HTMLElement, Instance>();
-let active: Active | undefined; // un seul tooltip à la fois
+let active: Active | undefined; // only one tooltip at a time
 let uid = 0;
 
 function close(target?: HTMLElement) {
@@ -77,6 +77,16 @@ function render(current: Active) {
   return el;
 }
 
+/** Legacy engines reject the `:focus-visible` selector; same guard as LightTooltip.hasFocusVisible. */
+function matchesFocusVisible(node: EventTarget | null): boolean {
+  if (!(node instanceof Element)) return false;
+  try {
+    return node.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
 function open(target: HTMLElement) {
   close();
   const options = instances.get(target)?.options;
@@ -90,10 +100,18 @@ function open(target: HTMLElement) {
   addEventListener("scroll", () => close(), { capture: true, passive: true, signal });
   addEventListener("resize", () => close(), { signal });
   addEventListener("keydown", (e) => e.key === "Escape" && close(), { signal });
+  addEventListener("blur", () => close(), { signal });
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "hidden") close();
+    },
+    { signal },
+  );
 
   current.timer = setTimeout(() => {
     const el = render(current);
-    if (el && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (el && typeof el.animate === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       el.animate(
         [
           { opacity: 0, scale: "0.96" },
@@ -119,7 +137,7 @@ export function createTooltipDirective(defaults: Omit<TooltipOptions, "text"> = 
       target.addEventListener(
         "focusin",
         (e) => {
-          if ((e.target as HTMLElement).matches(":focus-visible")) open(target);
+          if (matchesFocusVisible(e.target)) open(target);
         },
         { signal },
       );

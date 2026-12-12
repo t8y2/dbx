@@ -7108,6 +7108,7 @@ export default withEnglishFallback({
     noMatches: "No hay tablas coincidentes",
     tablesCount: "{count} tablas",
     relationshipsCount: "{count} relaciones",
+    display: "Visualización",
     tableMode: "Vista de tabla",
     engineeringMode: "ER de ingeniería",
     allTables: "Todas las tablas",

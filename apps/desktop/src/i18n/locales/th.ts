@@ -7929,6 +7929,7 @@ export default withEnglishFallback({
     noMatches: "ไม่พบ Table ที่ตรงกัน",
     tablesCount: "Tables {count} รายการ",
     relationshipsCount: "Relationships {count} รายการ",
+    display: "การแสดงผล",
     tableMode: "มุมมอง Table",
     engineeringMode: "Engineering ER",
     modelRelationships: "Model Relationships",

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLiveTablePatches, loadDraftTables, loadLiveTablePatches, loadPersistedLayers, loadPersistedPositions, saveDraftTables, saveFocusedDiagramState, saveLiveTablePatches, savePersistedLayers, savePersistedPositions } from "../draft-storage";
 import type { DiagramTable } from "../erDiagram";
+import { ENGINEERING_POSITION_PREFIX } from "../engineeringDiagram";
 
 const context = ["c", "db", "public"] as const;
 const live = (name: string, schema = "public"): DiagramTable => ({ name, schema, columns: [], foreignKeys: [] });
@@ -24,6 +25,15 @@ describe("focused persistence", () => {
     expect(loadLiveTablePatches(...context)[0].tableName).toBe("unrelated");
     expect(loadPersistedPositions(...context)).toEqual({ unrelated: { x: 100, y: 200 }, root: { x: 12, y: 34 } });
     expect(loadPersistedLayers(...context)[0].tableNames).toEqual(["root", "unrelated"]);
+  });
+
+  it("stores engineering-view offsets only for loaded tables", () => {
+    const root = live("root");
+    const positions = { [`${ENGINEERING_POSITION_PREFIX}root`]: { x: 30, y: 40 }, [`${ENGINEERING_POSITION_PREFIX}unrelated`]: { x: 100, y: 200 } };
+
+    saveFocusedDiagramState([root], [root], positions, [], ...context);
+
+    expect(loadPersistedPositions(...context)).toEqual({ [`${ENGINEERING_POSITION_PREFIX}root`]: { x: 30, y: 40 } });
   });
 
   it("upserts and removes only the edited live patch, keeping same-name patches in other schemas", () => {

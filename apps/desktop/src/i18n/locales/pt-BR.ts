@@ -7200,6 +7200,7 @@ export default withEnglishFallback({
     noMatches: "Nenhuma tabela correspondente",
     tablesCount: "{count} tabelas",
     relationshipsCount: "{count} relacionamentos",
+    display: "Exibição",
     tableMode: "Visão de tabelas",
     engineeringMode: "ER de engenharia",
     modelRelationships: "Relacionamentos Modelados",

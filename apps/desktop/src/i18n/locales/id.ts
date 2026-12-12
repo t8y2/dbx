@@ -6155,6 +6155,7 @@ export default withEnglishFallback({
     noMatches: "Tidak ada tabel yang cocok",
     tablesCount: "{count} tabel",
     relationshipsCount: "{count} relasi",
+    display: "Tampilan",
     tableMode: "Tampilan Tabel",
     engineeringMode: "ER Rekayasa",
     modelRelationships: "Model Relasi",

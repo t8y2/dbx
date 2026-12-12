@@ -7177,6 +7177,7 @@ export default withEnglishFallback({
     noMatches: "일치하는 테이블이 없습니다",
     tablesCount: "테이블 {count}개",
     relationshipsCount: "관계 {count}개",
+    display: "표시",
     tableMode: "테이블 보기",
     engineeringMode: "엔지니어링 ER",
     modelRelationships: "관계 모델링",

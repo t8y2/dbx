@@ -57,7 +57,7 @@ function layerTables(layerId: string): DiagramTable[] {
   return tablesByLayer.value.get(layerId) ?? [];
 }
 
-/* ---------- Cochage des tables ---------- */
+/* ---------- Layer table selection ---------- */
 
 const queries = reactive<Record<string, string>>({});
 
@@ -66,12 +66,12 @@ function visibleTables(layerId: string): DiagramTable[] {
   return assignableTables.value.filter((tbl) => !q || tbl.name.toLowerCase().includes(q) || tableKey(tbl).toLowerCase().includes(q));
 }
 
-// une table prise par un autre calque est désactivée dans celui-ci
+// A table owned by another layer is disabled in this one.
 function takenBy(layer: DiagramLayer, table: DiagramTable): DiagramLayer | undefined {
   return isInLayer(layer, table) ? undefined : findLayerForTable(table);
 }
 
-// coché = dans ce calque ; une table n'appartient qu'à un seul calque
+// Checked = in this layer; a table belongs to a single layer.
 function toggleTable(layer: DiagramLayer, table: DiagramTable) {
   if (takenBy(layer, table)) return;
   const checked = isInLayer(layer, table);
@@ -105,7 +105,7 @@ async function startRename(layer: DiagramLayer) {
     renameInput?.select();
   };
   focus();
-  // le click précédant le dblclick déclenche focus-layer → fitView : on refocus à la frame suivante
+  // The click before the dblclick triggers focus-layer -> fitView: refocus on the next frame.
   requestAnimationFrame(focus);
 }
 
@@ -218,8 +218,8 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
 
           <template v-if="editingLayerId === layer.id">
             <input :ref="setRenameInput" v-model="editingName" maxlength="50" class="min-w-0 flex-1 rounded border border-primary bg-background px-1.5 py-0.5 text-xs outline-none" @click.stop @keydown.enter="commitRename(layer)" @keydown.escape="cancelRename" />
-            <button type="button" :class="iconBtn" :aria-label="t('diagram.confirm')" @click.stop="commitRename(layer)"><Check class="h-3.5 w-3.5" /></button>
-            <button type="button" :class="iconBtn" :aria-label="t('diagram.cancel')" @click.stop="cancelRename"><X class="h-3.5 w-3.5" /></button>
+            <button type="button" :class="iconBtn" :aria-label="t('common.confirm')" @click.stop="commitRename(layer)"><Check class="h-3.5 w-3.5" /></button>
+            <button type="button" :class="iconBtn" :aria-label="t('common.cancel')" @click.stop="cancelRename"><X class="h-3.5 w-3.5" /></button>
           </template>
 
           <template v-else>

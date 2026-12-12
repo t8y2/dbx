@@ -6906,6 +6906,7 @@ export default withEnglishFallback({
     noMatches: "Nessuna tabella corrispondente",
     tablesCount: "{count} tabelle",
     relationshipsCount: "{count} relazioni",
+    display: "Visualizzazione",
     tableMode: "Visualizzazione Tabella",
     engineeringMode: "ER Ingegneristico",
     modelRelationships: "Relazioni Modello",

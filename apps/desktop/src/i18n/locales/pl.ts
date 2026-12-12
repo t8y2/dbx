@@ -6175,6 +6175,7 @@ export default withEnglishFallback({
     noMatches: "Brak pasujących tabel",
     tablesCount: "Tabele: {count}",
     relationshipsCount: "Relacje: {count}",
+    display: "Wyświetlanie",
     tableMode: "Widok tabeli",
     engineeringMode: "Diagram ER",
     modelRelationships: "Relacje modelu",

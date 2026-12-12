@@ -7305,6 +7305,7 @@ export default withEnglishFallback({
     noMatches: "一致するテーブルがありません",
     tablesCount: "{count}テーブル",
     relationshipsCount: "{count}リレーション",
+    display: "表示",
     tableMode: "テーブルビュー",
     engineeringMode: "エンジニアリングER",
     modelRelationships: "モデル関係",

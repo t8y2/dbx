@@ -111,4 +111,30 @@ describe("vAppTooltip directive", () => {
     await vi.runAllTimersAsync();
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
+
+  it("closes when the window loses focus", async () => {
+    const target = mountTooltip({ text: "Hover hint", delay: 0 });
+    hover(target);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+
+    window.dispatchEvent(new Event("blur"));
+
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it("ignores focus when the engine rejects the :focus-visible selector", async () => {
+    const target = mountTooltip({ text: "Keyboard hint", delay: 0 });
+    vi.spyOn(target, "matches").mockImplementation(() => {
+      throw new SyntaxError("':focus-visible' is not a valid selector");
+    });
+    const errors: unknown[] = [];
+    window.addEventListener("error", (event) => errors.push(event.error));
+
+    expect(() => target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))).not.toThrow();
+    await vi.runAllTimersAsync();
+
+    expect(errors).toEqual([]);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
 });

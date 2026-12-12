@@ -5485,6 +5485,7 @@ export default withEnglishFallback({
     noMatches: "Uyğun cədvəl yoxdur",
     tablesCount: "{count} cədvəl",
     relationshipsCount: "{count} əlaqə",
+    display: "Görünüş",
     tableMode: "Cədvəl görünüşü",
     engineeringMode: "Mühəndislik ER diaqramı",
     modelRelationships: "Əlaqələri modelləşdir",

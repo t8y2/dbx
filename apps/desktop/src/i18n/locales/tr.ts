@@ -5385,6 +5385,7 @@ export default withEnglishFallback({
     noMatches: "Eşleşen tablo yok",
     tablesCount: "{count} tablo",
     relationshipsCount: "{count} ilişki",
+    display: "Görünüm",
     tableMode: "Tablo Görünümü",
     engineeringMode: "Mühendislik ER",
     modelRelationships: "İlişkileri Modelle",

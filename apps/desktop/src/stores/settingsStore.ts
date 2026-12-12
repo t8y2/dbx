@@ -949,6 +949,8 @@ export interface CustomThemeColors {
   number: string;
   comment: string;
   table: string;
+  schema?: string;
+  alias?: string;
   operator: string;
   type: string;
   builtin: string;

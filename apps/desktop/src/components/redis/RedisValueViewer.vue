@@ -570,6 +570,14 @@ interface RedisDecodedDetail {
   value: unknown;
 }
 
+// A PHP string may wrap a JSON container. Keep the original string for other views and editing.
+function phpDetailForView(detail: RedisDecodedDetail, view: RedisValueFormat): RedisDecodedDetail {
+  if (view !== "json" || typeof detail.value !== "string") return detail;
+  const text = detail.value.trimStart();
+  if (!text.startsWith("{") && !text.startsWith("[")) return detail;
+  return parseRedisJsonDetail(text) ?? detail;
+}
+
 /** Structured codec results are pre-computed by formatRedisMemberDetail; just route by codec. */
 const activeStructuredStringDetail = computed<RedisDecodedDetail | null>(() => {
   const detail = stringValueDetail.value;
@@ -577,7 +585,7 @@ const activeStructuredStringDetail = computed<RedisDecodedDetail | null>(() => {
   if (!detail || !isStructuredCodec(codec)) return null;
   if (codec === "pickle" && stringBlob.value) return detail.pickle ?? decodePickle(decodeRedisBlob(stringBlob.value));
   if (codec === "msgpack" && detail.msgpack) return detail.msgpack;
-  if (codec === "phpserialize" && detail.phpSerialized) return detail.phpSerialized;
+  if (codec === "phpserialize" && detail.phpSerialized) return phpDetailForView(detail.phpSerialized, stringValueView.value);
   if (codec === "javaserialize" && detail.javaSerialized) return detail.javaSerialized;
   // Protobuf is schema-less and false-positives on arbitrary bytes, so it is
   // decoded lazily here instead of being pre-computed by formatRedisMemberDetail.
@@ -591,7 +599,7 @@ const activeStructuredMemberDetail = computed<RedisDecodedDetail | null>(() => {
   if (!isStructuredCodec(codec)) return null;
   if (codec === "pickle" && isRedisBlob(selectedMemberRaw.value)) return detail.pickle ?? decodePickle(decodeRedisBlob(selectedMemberRaw.value));
   if (codec === "msgpack" && detail.msgpack) return detail.msgpack;
-  if (codec === "phpserialize" && detail.phpSerialized) return detail.phpSerialized;
+  if (codec === "phpserialize" && detail.phpSerialized) return phpDetailForView(detail.phpSerialized, memberValueView.value);
   if (codec === "javaserialize" && detail.javaSerialized) return detail.javaSerialized;
   if (codec === "protobuf" && isRedisBlob(selectedMemberRaw.value)) return decodeProtobuf(decodeRedisBlob(selectedMemberRaw.value));
   return null;

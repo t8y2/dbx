@@ -60,6 +60,14 @@ pub async fn preview_table_import_file(
 }
 
 #[tauri::command]
+pub async fn preview_table_import_create_sql(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::table_import::TableImportCreateTablePreviewRequest,
+) -> Result<String, String> {
+    dbx_core::table_import::preview_table_import_create_sql(&state, request).await
+}
+
+#[tauri::command]
 pub async fn import_table_file(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

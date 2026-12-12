@@ -139,7 +139,18 @@ import { buildTableSelectSql, normalizeWhereInput, qualifyTableReferencesInSql, 
 import { dataGridExecutedQueryConditions } from "@/lib/dataGrid/dataGridExecutedQuery";
 import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
-import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue, mongoDocumentGridInputValue, mongoDocumentGridNumericValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
+import {
+  formatMongoPageJson,
+  MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH,
+  MONGO_DOCUMENT_GRID_NULL,
+  mongoDocumentGridClipboardText,
+  mongoDocumentGridDisplayText,
+  mongoDocumentGridEditorText,
+  mongoDocumentGridExternalValue,
+  mongoDocumentGridInputValue,
+  mongoDocumentGridNumericValue,
+  mongoDocumentRelaxedExtendedJson,
+} from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
@@ -539,7 +550,6 @@ const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
 const FORMATTED_JSON_EDIT_WARNING_MAX_COUNT = 3;
-const MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH = 256 * 1024;
 let largeValueRuntime: ReturnType<typeof useDataGridLargeValues> | undefined;
 
 function scheduleVisibleLargeValuePreviewHydration(delay = 150) {
@@ -8517,6 +8527,13 @@ const activeMongoJsonDocument = computed(() => {
   const item = displayItemAt(selectedCell.rowIndex);
   return item?.sourceIndex === undefined ? undefined : props.result.mongo_documents?.[item.sourceIndex];
 });
+function* visibleMongoDocuments() {
+  const documents = props.result.mongo_documents ?? [];
+  for (const row of displayRowRefs.value) {
+    if ("sourceIndex" in row) yield mongoDocumentRelaxedExtendedJson(documents[row.sourceIndex]);
+  }
+}
+
 function formatMongoJsonPreview(limit = Infinity): string {
   if (!mongoJsonPreviewOpen.value) return "";
   try {
@@ -8524,20 +8541,7 @@ function formatMongoJsonPreview(limit = Infinity): string {
       const document = activeMongoJsonDocument.value;
       return document === undefined ? "" : (JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2) ?? "").slice(0, limit);
     }
-    const documents = props.result.mongo_documents ?? [];
-    const parts = ["["];
-    let length = 1;
-    // Reuse the table's visible row order and stop formatting once the preview is full.
-    for (const row of displayRowRefs.value) {
-      if (!("sourceIndex" in row)) continue;
-      const json = JSON.stringify(mongoDocumentRelaxedExtendedJson(documents[row.sourceIndex]), null, 2);
-      if (json === undefined) continue;
-      const part = `${parts.length > 1 ? ",\n" : "\n"}${json.replace(/^/gm, "  ")}`;
-      parts.push(part.slice(0, limit - length));
-      length += part.length;
-      if (length >= limit) return parts.join("");
-    }
-    return parts.length > 1 ? `${parts.join("")}\n]`.slice(0, limit) : "[]";
+    return formatMongoPageJson(visibleMongoDocuments(), limit);
   } catch {
     return "";
   }
@@ -16283,6 +16287,7 @@ function focusGrid(): boolean {
 }
 
 defineExpose({
+  visibleSourceIndexes: () => displayRowRefs.value.flatMap((row) => ("sourceIndex" in row ? [row.sourceIndex] : [])),
   focusGrid,
   copyActiveResult,
   exportMenuItems,
@@ -16318,6 +16323,7 @@ defineExpose({
   hasRowSelection,
   displayItems,
   hasPendingChanges,
+  hasPendingDataEditorDraft,
   showDeleteRowConfirm,
   pendingDeleteRowIds,
   openGoToColumn,

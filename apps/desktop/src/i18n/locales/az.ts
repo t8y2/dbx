@@ -9078,6 +9078,8 @@ export default withEnglishFallback({
     customThemeNumber: "Ədəd",
     customThemeComment: "Şərh",
     customThemeTable: "Cədvəl",
+    customThemeSchema: "Sxem",
+    customThemeAlias: "Cədvəlin ləqəbi",
     customThemeOperator: "Operator",
     customThemeType: "Növ",
     customThemeBuiltin: "Daxili",

@@ -1,9 +1,9 @@
-import { sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
-import type { SqlSemanticBuildOptions, SqlSemanticSpan } from "@/lib/sql/semantic/types";
+import { sqlSemanticHighlightSpans, sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
+import type { SqlSemanticBuildOptions, SqlSemanticHighlightSpan, SqlSemanticSpan } from "@/lib/sql/semantic/types";
 
 type SqlSyntaxTree = ReturnType<typeof import("@codemirror/language").syntaxTree>;
 
-const SUPPRESSED_NODE_NAMES = new Set(["String", "LineComment", "BlockComment"]);
+const SUPPRESSED_NODE_NAMES = new Set(["String", "LineComment", "BlockComment", "SqlParameter"]);
 
 export interface SqlSemanticHighlightWindow {
   from: number;
@@ -36,4 +36,13 @@ function maskSuppressedSyntax(sql: string, window: SqlSemanticHighlightWindow, t
 export function sqlSemanticTableNameSpansForSyntaxTree(sql: string, window: SqlSemanticHighlightWindow, tree: SqlSyntaxTree, options: SqlSemanticBuildOptions = {}): SqlSemanticSpan[] {
   const maskedSql = maskSuppressedSyntax(sql, window, tree);
   return sqlSemanticTableNameSpans(maskedSql, options).map((span) => ({ start: span.start + window.from, end: span.end + window.from }));
+}
+
+export function sqlSemanticHighlightSpansForSyntaxTree(sql: string, window: SqlSemanticHighlightWindow, tree: SqlSyntaxTree, options: SqlSemanticBuildOptions = {}): SqlSemanticHighlightSpan[] {
+  const maskedSql = maskSuppressedSyntax(sql, window, tree);
+  return sqlSemanticHighlightSpans(maskedSql, options).map((span) => ({
+    start: span.start + window.from,
+    end: span.end + window.from,
+    kind: span.kind,
+  }));
 }

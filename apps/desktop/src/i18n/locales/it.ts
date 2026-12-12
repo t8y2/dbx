@@ -10581,6 +10581,8 @@ export default withEnglishFallback({
     customThemeNumber: "Numero",
     customThemeComment: "Commento",
     customThemeTable: "Tabella",
+    customThemeSchema: "Schema",
+    customThemeAlias: "Alias della tabella",
     customThemeOperator: "Operatore",
     customThemeType: "Tipo",
     customThemeBuiltin: "Integrato",

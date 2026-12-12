@@ -12226,6 +12226,8 @@ export default withEnglishFallback({
     customThemeNumber: "Число",
     customThemeComment: "Комментарий",
     customThemeTable: "Таблица",
+    customThemeSchema: "Схема",
+    customThemeAlias: "Псевдоним таблицы",
     customThemeOperator: "Оператор",
     customThemeType: "Тип",
     customThemeBuiltin: "Встроенный",

@@ -12162,6 +12162,8 @@ export default {
     customThemeNumber: "Number",
     customThemeComment: "Comment",
     customThemeTable: "Table",
+    customThemeSchema: "Schema",
+    customThemeAlias: "Table Alias",
     customThemeOperator: "Operator",
     customThemeType: "Type",
     customThemeBuiltin: "Builtin",

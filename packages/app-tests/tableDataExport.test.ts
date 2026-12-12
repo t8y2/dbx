@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { fetchTableDataForExport, TABLE_DATA_EXPORT_PAGE_SIZE } from "../../apps/desktop/src/lib/table/tableDataExport.ts";
+import { fetchTableDataForExport, TABLE_DATA_EXPORT_MAX_ROWS, TABLE_DATA_EXPORT_PAGE_SIZE } from "../../apps/desktop/src/lib/table/tableDataExport.ts";
 import type { QueryResult } from "../../apps/desktop/src/types/database.ts";
 
 function result(rows: QueryResult["rows"]): QueryResult {
@@ -47,6 +47,60 @@ test("fetchTableDataForExport executes a VictoriaMetrics range query once", asyn
 
   assert.deepEqual(sqls, ['{__name__="flag"}[1h]']);
   assert.equal(exported.rows.length, 2);
+});
+
+test("fetchTableDataForExport reads only the rest of the configured limit on the final page", async () => {
+  const sqls: string[] = [];
+  const rows = Array.from({ length: 120 }, (_, index) => [index + 1]);
+  const pages = [result(rows.slice(0, 60)), result(rows.slice(60))];
+  const exported = await fetchTableDataForExport({
+    databaseType: "mysql",
+    tableName: "users",
+    pageSize: 60,
+    rowLimit: 100,
+    buildPageSql: ({ limit, offset }) => `LIMIT ${limit} OFFSET ${offset}`,
+    executePage: async (sql) => {
+      sqls.push(sql);
+      return pages.shift() ?? result([]);
+    },
+  });
+
+  assert.deepEqual(sqls, ["LIMIT 60 OFFSET 0", "LIMIT 40 OFFSET 60"]);
+  assert.deepEqual(exported.rows, rows.slice(0, 100));
+});
+
+test("fetchTableDataForExport closes the live Cassandra cursor after collecting the configured limit", async () => {
+  const rows = Array.from({ length: 120 }, (_, index) => [index + 1]);
+  const pages = [rows.slice(0, 60), rows.slice(60)];
+  const requests: unknown[] = [];
+  const closed: Array<string | undefined> = [];
+  const exported = await fetchTableDataForExport({
+    databaseType: "cassandra",
+    tableName: "events",
+    pageSize: 60,
+    rowLimit: 100,
+    useAgentCursor: true,
+    buildPageSql: ({ limit }) => {
+      assert.equal(limit, 60);
+      return 'SELECT * FROM "events";';
+    },
+    executePage: async (_sql, options) => {
+      requests.push(options);
+      const page = pages.shift();
+      assert.ok(page);
+      return { ...result(page), session_id: `cursor-${requests.length}`, has_more: true };
+    },
+    closeCursor: async (sessionId) => {
+      closed.push(sessionId);
+    },
+  });
+
+  assert.deepEqual(requests, [
+    { maxRows: TABLE_DATA_EXPORT_MAX_ROWS, fetchSize: 60, pageSize: 60, resultSessionId: undefined },
+    { maxRows: TABLE_DATA_EXPORT_MAX_ROWS, fetchSize: 60, pageSize: 60, resultSessionId: "cursor-1" },
+  ]);
+  assert.deepEqual(exported.rows, rows.slice(0, 100));
+  assert.deepEqual(closed, ["cursor-2"]);
 });
 
 test("fetchTableDataForExport advances a Cassandra cursor past 10000 rows exactly once", async () => {

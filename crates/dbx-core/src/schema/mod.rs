@@ -12146,6 +12146,8 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
+    object_type: Option<db::ObjectSourceKind>,
+    portable_oracle: bool,
     client_session_id: Option<&str>,
     separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
@@ -12170,8 +12172,8 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
         database,
         schema,
         table,
-        None,
-        TableDdlOptions::RELATION_EXPORT,
+        object_type,
+        TableDdlOptions { portable_oracle, ..TableDdlOptions::RELATION_EXPORT },
         client_session_id,
     )
     .await?;
@@ -12294,6 +12296,7 @@ async fn get_table_ddl_core_with_options(
                 connection_id,
                 database,
                 schema,
+                schema,
                 table,
                 &sanitize_ddl_string(ddl),
                 client_session_id,
@@ -12321,6 +12324,7 @@ async fn get_table_ddl_core_with_options(
                 state,
                 connection_id,
                 database,
+                schema,
                 schema,
                 table,
                 &ddl,

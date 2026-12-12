@@ -155,7 +155,7 @@ import { clearDataGridStructuredFilterStatesForTab, copyDataGridStructuredFilter
 import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
 import { estimateQueryResultsBytes, selectInactiveResultEvictions } from "@/lib/tabs/queryResultSize";
-import { queryResultBaseSql, queryResultExecutionSql, resultGridInstanceKey, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
+import { queryResultBaseSql, queryResultExecutionSql, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, encodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
@@ -7701,7 +7701,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!executionTabId) return;
     const tab = tabs.value.find((item) => item.id === executionTabId);
     if (tab && (tab.isExecuting || pendingResultRunPreparations.has(tab))) return false;
-    const previousGridKeys = tab ? (tab.results?.length ? Array.from({ length: tab.results.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex })) : [resultGridInstanceKey(tab)]) : [];
+    const previousGridKeys = tab ? resultGroupGridInstanceKeys(tab) : [];
     if (tab?.mode === "query") {
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
@@ -9048,10 +9048,7 @@ export const useQueryStore = defineStore("query", () => {
     if (pendingResultRunPreparations.has(tab)) return false;
 
     const previousMultiResults = tab.results;
-    const replacedMultiResultGridKeys =
-      tab.mode === "query" && options?.refreshActiveResultRun === true && options?.replaceActiveResultInGroup !== true && (previousMultiResults?.length ?? 0) > 1
-        ? Array.from({ length: previousMultiResults!.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }))
-        : [];
+    const replacedMultiResultGridKeys = tab.mode === "query" && options?.refreshActiveResultRun === true && options?.replaceActiveResultInGroup !== true && (previousMultiResults?.length ?? 0) > 1 ? resultGroupGridInstanceKeys(tab) : [];
 
     const openInNewResultTab = tab.mode === "query" && options?.openInNewResultTab === true;
     // Auto-saved results need two independent decisions: keep the currently

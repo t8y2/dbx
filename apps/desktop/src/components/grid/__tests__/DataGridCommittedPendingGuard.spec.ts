@@ -13,6 +13,12 @@ const apiMocks = vi.hoisted(() => ({
   executeInTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
   executeQuery: vi.fn(),
+  executeMultiWithProgress: vi.fn(),
+  analyzeEditableQueryEditability: vi.fn(),
+  prepareQueryPaginationExecutionPlan: vi.fn(),
+  cancelQuery: vi.fn(),
+  closeQuerySession: vi.fn(),
+  closeClientConnectionSession: vi.fn(),
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
@@ -24,6 +30,12 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     executeInTransaction: apiMocks.executeInTransaction,
     executeInManualTransaction: apiMocks.executeInManualTransaction,
     executeQuery: apiMocks.executeQuery,
+    executeMultiWithProgress: apiMocks.executeMultiWithProgress,
+    analyzeEditableQueryEditability: apiMocks.analyzeEditableQueryEditability,
+    prepareQueryPaginationExecutionPlan: apiMocks.prepareQueryPaginationExecutionPlan,
+    cancelQuery: apiMocks.cancelQuery,
+    closeQuerySession: apiMocks.closeQuerySession,
+    closeClientConnectionSession: apiMocks.closeClientConnectionSession,
     saveEditorSettings: vi.fn().mockResolvedValue(undefined),
     saveOpenTabsState: vi.fn().mockResolvedValue(undefined),
     saveHistory: vi.fn().mockResolvedValue(undefined),
@@ -80,8 +92,10 @@ vi.mock("@/composables/useDataGridColumnResize", async (importOriginal) => {
 
 import DataGrid from "../DataGrid.vue";
 import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { useDataGridActions } from "@/composables/useDataGridActions";
 import { useSqlExecution } from "@/composables/useSqlExecution";
-import { resultGridInstanceKey } from "@/lib/tabs/tabPresentation";
+import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
+import { resultGridCacheKey, resultGridInstanceKey, resultSqlForGrid } from "@/lib/tabs/tabPresentation";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -259,6 +273,19 @@ describe("DataGrid committed changes and query execution guard (#16677)", () => 
     });
     apiMocks.executeBatch.mockReset().mockResolvedValue({ affected_rows: 1 });
     apiMocks.executeInTransaction.mockReset().mockResolvedValue({ affected_rows: 1 });
+    apiMocks.executeMultiWithProgress.mockReset();
+    apiMocks.analyzeEditableQueryEditability.mockReset().mockResolvedValue({ editable: false, reason: "multiple-statements" });
+    apiMocks.prepareQueryPaginationExecutionPlan.mockReset().mockImplementation(async (options: { sql: string }) => ({
+      sqlToExecute: options.sql,
+      pageSql: undefined,
+      pageLimit: undefined,
+      pageOffset: undefined,
+      countSql: undefined,
+      useAgentResultSession: false,
+    }));
+    apiMocks.cancelQuery.mockReset().mockResolvedValue(true);
+    apiMocks.closeQuerySession.mockReset().mockResolvedValue(undefined);
+    apiMocks.closeClientConnectionSession.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -410,5 +437,305 @@ describe("DataGrid committed changes and query execution guard (#16677)", () => 
     await execution.tryExecute();
     expect(execution.showResultChangesDialog.value).toBe(false);
     expect(executeCurrentSql).toHaveBeenCalledOnce();
+  });
+
+  function mountMultiResultGridWithReloadActions(tabId: string) {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const settingsStore = useSettingsStore();
+    settingsStore.updateEditorSettings({
+      dataGridRenderMode: "canvas",
+      dataGridMultiRowTranspose: false,
+      dataGridHideNullColumns: false,
+      dataGridStripedRows: true,
+      dataGridQuickEntry: false,
+      dataGridCellDetailDialogDefault: false,
+      cellDetailPanelLayout: "right",
+    });
+
+    const firstResult = createResult([
+      [1, "Alice"],
+      [2, "Bob"],
+    ]);
+    const secondResult = createResult([[10, "Order-1"]]);
+    const multiSql = "SELECT id, name FROM users; SELECT id, name FROM orders";
+    const connection: ConnectionConfig = {
+      id: "conn-1",
+      name: "MySQL",
+      db_type: "mysql",
+      host: "127.0.0.1",
+      port: 3306,
+      database: "app",
+    };
+    const queryStore = useQueryStore();
+    const tab = ref<QueryTab>({
+      id: tabId,
+      title: "Query Multi",
+      connectionId: "conn-1",
+      database: "app",
+      sql: multiSql,
+      lastExecutedSql: multiSql,
+      resultBaseSql: multiSql,
+      mode: "query",
+      result: firstResult,
+      results: [firstResult, secondResult],
+      activeResultIndex: 0,
+      resultGridRevision: "rev-1",
+      resultViewGeneration: "gen-1",
+      isExecuting: false,
+      isExplaining: false,
+    });
+    queryStore.tabs.push(tab.value);
+    const connectionStore = useConnectionStore();
+    vi.spyOn(connectionStore, "getConfig").mockReturnValue(connection);
+    vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+
+    const columns: ColumnInfo[] = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "name", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+
+    const grid = ref<{
+      hasPendingChanges: boolean;
+      isSaving: boolean;
+      onToolbarRefresh: () => Promise<void>;
+      onToolbarCommit: () => Promise<void>;
+    }>();
+    let execution!: ReturnType<typeof useSqlExecution>;
+    let actions!: ReturnType<typeof useDataGridActions>;
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const Root = defineComponent({
+      setup() {
+        const activeTab = computed(() => queryStore.tabs.find((candidate) => candidate.id === tabId));
+        execution = useSqlExecution({
+          activeTab,
+          activeConnection: computed(() => connection),
+          executableSql: computed(() => activeTab.value?.sql ?? ""),
+          activeOutputView: ref("result"),
+        });
+        actions = useDataGridActions(activeTab, {
+          confirmReplacePendingResultChanges: execution.confirmReplaceResultGroupChanges,
+        });
+        return () => {
+          const current = activeTab.value;
+          if (!current?.result) return null;
+          const instanceKey = resultGridInstanceKey(current);
+          return h(
+            TooltipProvider,
+            { delayDuration: 0 },
+            {
+              default: () =>
+                h(DataGrid, {
+                  key: instanceKey,
+                  ref: grid,
+                  result: current.result!,
+                  sql: resultSqlForGrid(current),
+                  loading: current.isExecuting,
+                  databaseType: "mysql",
+                  context: "results",
+                  editable: true,
+                  sourceColumns: ["id", "name"],
+                  connectionId: "conn-1",
+                  database: "app",
+                  tabId,
+                  cacheKey: resultGridCacheKey(current),
+                  pendingStateKey: instanceKey,
+                  viewGeneration: current.resultViewGeneration,
+                  tableMeta: { tableName: current.activeResultIndex === 1 ? "orders" : "users", columns, primaryKeys: ["id"] },
+                  onReload: (sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) => actions.onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent),
+                }),
+            },
+          );
+        };
+      },
+    });
+
+    const app = createApp(Root);
+    app.use(pinia);
+    app.use(i18n);
+    app.mount(host);
+    settingsStore.updateEditorSettings({ dataGridRenderMode: "dom" });
+    mountedApps.push({ app, host, tabId });
+    const currentTab = () => queryStore.tabs.find((candidate) => candidate.id === tabId)!;
+    return { host, queryStore, currentTab, grid, execution, actions };
+  }
+
+  async function enableToolbarAutoRefresh(host: HTMLElement, intervalText = "5s") {
+    const trigger = host.querySelector<HTMLButtonElement>('[data-toolbar-action="autoRefresh"]');
+    expect(trigger).not.toBeNull();
+    trigger!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    trigger!.click();
+    await vi.advanceTimersByTimeAsync(20);
+    await settle();
+    const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(intervalText));
+    expect(option).toBeDefined();
+    option!.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
+    option!.click();
+    await vi.advanceTimersByTimeAsync(20);
+    await settle();
+    expect(trigger!.getAttribute("aria-pressed")).toBe("true");
+  }
+
+  it("guards multi-result manual refresh when a non-active result holds a real uncommitted draft", async () => {
+    const tabId = "query-tab-multi-manual-refresh-guard";
+    apiMocks.executeMultiWithProgress.mockImplementation(async () => [
+      createResult([
+        [1, "Alice-Refreshed"],
+        [2, "Bob"],
+      ]),
+      createResult([[10, "Order-1-Refreshed"]]),
+    ]);
+    const { host, queryStore, currentTab, grid, execution } = mountMultiResultGridWithReloadActions(tabId);
+    await settle();
+
+    // Edit a real cell in Result 0 without committing.
+    const input = await openInlineEditor(host, 0, 1);
+    input.value = "Alice-Draft";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(grid.value?.hasPendingChanges).toBe(true);
+
+    const firstResultKey = resultGridInstanceKey({ ...currentTab(), activeResultIndex: 0 });
+    const secondResultKey = resultGridInstanceKey({ ...currentTab(), activeResultIndex: 1 });
+
+    // Switch to Result 1; Result 0's real draft is cached in the pending snapshot.
+    queryStore.setActiveResultIndex(tabId, 1);
+    await settle();
+    expect(grid.value?.hasPendingChanges).toBe(false);
+    expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBe("pending");
+
+    // Manual refresh from Result 1 must prompt via the whole-group guard instead of replacing immediately.
+    void grid.value?.onToolbarRefresh();
+    await vi.waitFor(() => expect(execution.showResultChangesDialog.value).toBe(true));
+    expect(apiMocks.executeMultiWithProgress).not.toHaveBeenCalled();
+    expect(host.querySelector(".animate-spin")).toBeNull();
+
+    // Cancelling preserves Result 0's real draft and leaves Result 1 interactive without a stuck overlay.
+    execution.onResultChangesConfirm(false);
+    await settle();
+    expect(apiMocks.executeMultiWithProgress).not.toHaveBeenCalled();
+    expect(host.querySelector(".animate-spin")).toBeNull();
+    expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBe("pending");
+
+    queryStore.setActiveResultIndex(tabId, 0);
+    await settle();
+    expect(grid.value?.hasPendingChanges).toBe(true);
+    expect(cellElement(host, 0, 1).textContent).toContain("Alice-Draft");
+
+    // Switch back to Result 1 and confirm the discard prompt: whole-group refresh runs and clears stale drafts.
+    queryStore.setActiveResultIndex(tabId, 1);
+    await settle();
+    void grid.value?.onToolbarRefresh();
+    await vi.waitFor(() => expect(execution.showResultChangesDialog.value).toBe(true));
+    execution.onResultChangesConfirm(true);
+    await vi.waitFor(() => expect(apiMocks.executeMultiWithProgress).toHaveBeenCalledTimes(1));
+    await settle();
+
+    expect(cellElement(host, 0, 1).textContent).toContain("Order-1-Refreshed");
+    expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBeUndefined();
+    expect(dataGridPendingChangesState(secondResultKey, tabId, currentTab().resultViewGeneration)).toBeUndefined();
+
+    queryStore.setActiveResultIndex(tabId, 0);
+    await settle();
+    expect(grid.value?.hasPendingChanges).toBe(false);
+    expect(cellElement(host, 0, 1).textContent).toContain("Alice-Refreshed");
+  });
+
+  it("skips multi-result auto-refresh when a non-active result has a draft or active save, and refreshes cleanly after commit", async () => {
+    vi.useFakeTimers();
+    try {
+      const tabId = "query-tab-multi-auto-refresh-guard";
+      let refreshCount = 0;
+      apiMocks.executeMultiWithProgress.mockImplementation(async () => {
+        refreshCount += 1;
+        return [
+          createResult([
+            [1, `Alice-Server-${refreshCount}`],
+            [2, "Bob"],
+          ]),
+          createResult([[10, `Order-Server-${refreshCount}`]]),
+        ];
+      });
+      const { host, queryStore, currentTab, grid, execution, actions } = mountMultiResultGridWithReloadActions(tabId);
+      await settle();
+
+      // Create a real uncommitted draft in Result 0 and switch to Result 1.
+      const input = await openInlineEditor(host, 0, 1);
+      input.value = "Alice-Draft";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settle();
+
+      const firstResultKey = resultGridInstanceKey({ ...currentTab(), activeResultIndex: 0 });
+      queryStore.setActiveResultIndex(tabId, 1);
+      await settle();
+
+      // Enable real toolbar auto-refresh on Result 1 and let multiple ticks fire.
+      await enableToolbarAutoRefresh(host, "5s");
+      await vi.advanceTimersByTimeAsync(15_000);
+      await settle();
+      // Also exercise the direct onReloadData("auto-refresh") path.
+      await actions.onReloadData(tabId, resultSqlForGrid(currentTab()), "", "", "", undefined, undefined, "auto-refresh");
+      await settle();
+
+      expect(apiMocks.executeMultiWithProgress).not.toHaveBeenCalled();
+      expect(execution.showResultChangesDialog.value).toBe(false);
+      expect(host.querySelector(".animate-spin")).toBeNull();
+      expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBe("pending");
+
+      // Switch back to Result 0: draft must remain intact, then start an in-flight save.
+      queryStore.setActiveResultIndex(tabId, 0);
+      await settle();
+      expect(grid.value?.hasPendingChanges).toBe(true);
+      expect(cellElement(host, 0, 1).textContent).toContain("Alice-Draft");
+
+      let finishSave!: (result: { affected_rows: number }) => void;
+      apiMocks.executeBatch.mockImplementationOnce(
+        () =>
+          new Promise<{ affected_rows: number }>((resolve) => {
+            finishSave = resolve;
+          }),
+      );
+      const commitPromise = grid.value!.onToolbarCommit();
+      await vi.waitFor(() => expect(apiMocks.executeBatch).toHaveBeenCalledTimes(1));
+
+      // Switch to Result 1 while Result 0's save is still in flight.
+      queryStore.setActiveResultIndex(tabId, 1);
+      await settle();
+      expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBe("saving");
+
+      await actions.onReloadData(tabId, resultSqlForGrid(currentTab()), "", "", "", undefined, undefined, "auto-refresh");
+      await actions.onReloadData(tabId, resultSqlForGrid(currentTab()), "", "", "", undefined, undefined, "refresh");
+      await settle();
+      expect(apiMocks.executeMultiWithProgress).not.toHaveBeenCalled();
+      expect(execution.showResultChangesDialog.value).toBe(false);
+
+      // Finish the save; once committed, switching to Result 1 refreshes without a false prompt.
+      finishSave({ affected_rows: 1 });
+      await commitPromise;
+      await settle();
+      apiMocks.executeMultiWithProgress.mockClear();
+
+      expect(dataGridPendingChangesState(firstResultKey, tabId, currentTab().resultViewGeneration)).toBeUndefined();
+      expect(grid.value?.isSaving).toBe(false);
+      await grid.value?.onToolbarRefresh();
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      expect(apiMocks.executeMultiWithProgress).toHaveBeenCalledTimes(1);
+      expect(execution.showResultChangesDialog.value).toBe(false);
+
+      // Auto-refresh on Result 1 also runs cleanly once Result 0 has no pending draft.
+      await enableToolbarAutoRefresh(host, "5s");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(apiMocks.executeMultiWithProgress).toHaveBeenCalledTimes(2);
+      expect(execution.showResultChangesDialog.value).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

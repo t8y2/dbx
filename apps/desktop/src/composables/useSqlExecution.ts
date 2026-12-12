@@ -6,7 +6,7 @@ import { useHistoryStore } from "@/stores/historyStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
-import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { resultGridInstanceKey } from "@/lib/tabs/tabPresentation";
 import { isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseFeatureSupport";
@@ -587,6 +587,32 @@ export function useSqlExecution(deps: {
     queryStore.setActiveResultIndex(executionTabId, sqlServerDataResultIndex !== undefined && sqlServerDataResultIndex >= 0 ? sqlServerDataResultIndex : sqlServerMessageResultIndex);
   }
 
+  async function confirmReplaceResultGroupChanges(tab: QueryTab, options: { allowPrompt?: boolean } = {}): Promise<"proceed" | "cancelled" | "busy"> {
+    if (showResultChangesDialog.value) return "busy";
+    const gridKey = resultGridInstanceKey(tab);
+    const previousResult = tab.result;
+    const previousResults = tab.results;
+    const state = tabResultGroupPendingChangesState(tab);
+    if (options.allowPrompt === false) return state ? "busy" : "proceed";
+    if (state === "saving") {
+      toast(t("grid.queryWhileSaving"), 5000);
+      return "busy";
+    }
+    if (state === "pending") {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        resolveResultChanges = resolve;
+        showResultChangesDialog.value = true;
+      });
+      if (!confirmed || resolveExecutionTab(tab.id) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult || tab.results !== previousResults) {
+        return "cancelled";
+      }
+      if (tab.isExecuting || tabResultGroupPendingChangesState(tab) === "saving") {
+        return "busy";
+      }
+    }
+    return "proceed";
+  }
+
   async function doExecute(sql?: string, sourceOffset?: number, options: SqlExecutionOptions = {}): Promise<SqlExecutionOutcome> {
     if (sql === undefined) {
       const context = captureExecutionContext(options.tabId);
@@ -619,35 +645,10 @@ export function useSqlExecution(deps: {
       return notStarted("missing-database", executionTabId);
     }
     if (options.openInNewResultTab !== true) {
-      const gridKey = resultGridInstanceKey(tab);
-      const previousResult = tab.result;
-      const gridKeys = Array.from({ length: Math.max(tab.results?.length ?? 0, 1) }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }));
-      const pendingState = () => {
-        const states = gridKeys.map((key) => dataGridPendingChangesState(key, tab.id, tab.resultViewGeneration));
-        return states.includes("saving") ? "saving" : states.includes("pending") ? "pending" : undefined;
-      };
-      if (showResultChangesDialog.value) {
+      const guardOutcome = await confirmReplaceResultGroupChanges(tab);
+      if (guardOutcome !== "proceed") {
         cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "saving") {
-        toast(t("grid.queryWhileSaving"), 5000);
-        cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "pending") {
-        const confirmed = await new Promise<boolean>((resolve) => {
-          resolveResultChanges = resolve;
-          showResultChangesDialog.value = true;
-        });
-        if (!confirmed || resolveExecutionTab(executionTabId) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult) {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("cancelled", executionTabId);
-        }
-        if (tab.isExecuting || pendingState() === "saving") {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("busy", executionTabId);
-        }
+        return notStarted(guardOutcome, executionTabId);
       }
     }
     const sqlStatementParameterOptions = {
@@ -1318,6 +1319,7 @@ export function useSqlExecution(deps: {
     dangerSql,
     showResultChangesDialog,
     onResultChangesConfirm,
+    confirmReplaceResultGroupChanges,
     pendingDangerSql,
     showDangerDialog,
     suppressDangerConfirm,

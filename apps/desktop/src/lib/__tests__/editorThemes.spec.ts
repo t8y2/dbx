@@ -9,8 +9,10 @@ import {
   loadEditorTheme,
   resolveCustomThemeBackgrounds,
   resolveEditorTheme,
+  SQL_ALIAS_COLOR_CSS_VAR,
   SQL_BUILTIN_HIGHLIGHT_TAG,
   SQL_QUOTED_IDENTIFIER_HIGHLIGHT_TAG,
+  SQL_SCHEMA_COLOR_CSS_VAR,
 } from "@/lib/editor/editorThemes";
 import { DEFAULT_APP_CUSTOM_UI_COLORS, wcagContrastRatio, type AppThemePalette } from "@/lib/app/appTheme";
 import { DEFAULT_CUSTOM_THEME_COLORS, type CustomThemeColors, type EditorTheme } from "@/stores/settingsStore";
@@ -96,6 +98,33 @@ describe("custom editor theme backgrounds", () => {
     };
     const extension = await loadEditorTheme("custom", "dark", customColors);
     expect(extension).toBeDefined();
+  });
+
+  it("emits schema and alias CSS variables and rules only when explicitly configured (#16599)", async () => {
+    const rulesFor = async (colors: CustomThemeColors): Promise<string[]> => {
+      const extension = (await loadEditorTheme("custom", "dark", colors)) as any;
+      const themeFacet = extension[0]?.find((ext: any) => ext?.value?.rules);
+      expect(themeFacet).toBeDefined();
+      return themeFacet.value.rules as string[];
+    };
+
+    const unsetRules = await rulesFor({ ...DEFAULT_CUSTOM_THEME_COLORS });
+    expect(unsetRules.join("\n")).not.toContain(SQL_SCHEMA_COLOR_CSS_VAR);
+    expect(unsetRules.join("\n")).not.toContain(SQL_ALIAS_COLOR_CSS_VAR);
+    expect(unsetRules.join("\n")).not.toContain(".cm-sql-schema-name");
+    expect(unsetRules.join("\n")).not.toContain(".cm-sql-table-alias");
+
+    const blankRules = await rulesFor({ ...DEFAULT_CUSTOM_THEME_COLORS, schema: "   ", alias: "" });
+    expect(blankRules.join("\n")).not.toContain(".cm-sql-schema-name");
+    expect(blankRules.join("\n")).not.toContain(".cm-sql-table-alias");
+
+    const configuredRules = (await rulesFor({ ...DEFAULT_CUSTOM_THEME_COLORS, schema: "#89b4fa", alias: "#f5c2e7" })).join("\n");
+    expect(configuredRules).toContain(`${SQL_SCHEMA_COLOR_CSS_VAR}: #89b4fa`);
+    expect(configuredRules).toContain(`${SQL_ALIAS_COLOR_CSS_VAR}: #f5c2e7`);
+    expect(configuredRules).toContain(".cm-sql-schema-name");
+    expect(configuredRules).toContain(`var(${SQL_SCHEMA_COLOR_CSS_VAR}) !important`);
+    expect(configuredRules).toContain(".cm-sql-table-alias");
+    expect(configuredRules).toContain(`var(${SQL_ALIAS_COLOR_CSS_VAR}) !important`);
   });
 
   it("keeps the existing custom defaults when background is omitted", () => {

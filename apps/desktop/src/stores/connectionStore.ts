@@ -144,9 +144,11 @@ import {
   connectionObjectTreeQuerySchema,
   connectionShouldDiscoverJdbcSchemas,
   connectionShouldLoadIdentifierQuote,
+  connectionUsesConnectionRootSchemaMode,
   connectionUsesDatabaseObjectTreeMode,
   effectiveDatabaseTypeForConnection,
   gaussdbIdentifierQuoteOverride,
+  objectListSchemaForConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
@@ -207,6 +209,7 @@ import { decodeSchemaTreeCache, decodeTableSearchIndexManifest, encodeSchemaTree
 import { invalidateQuickOpenMetadataCache, quickOpenMetadataCacheKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
+import { supportsMysqlTablePartitions } from "@/lib/database/mysqlBrowserLoading";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
@@ -9375,9 +9378,7 @@ export const useConnectionStore = defineStore("connection", () => {
           }
         }
         const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
-        const mysqlProfile = config?.driver_profile?.trim().toLowerCase();
-        const supportsMysqlPartitions = config?.db_type === "mysql" && (!mysqlProfile || mysqlProfile === "mysql") && !usesProxyLogicalTables(config.database_info);
-        if (supportsLegacyPartitionGroups || supportsMysqlPartitions) {
+        if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
             label: "tree.partitions",
@@ -10875,12 +10876,27 @@ export const useConnectionStore = defineStore("connection", () => {
   function lookupLocalCompletionTables(connectionId: string, database: string, filter = "", limit?: number, schema?: string, catalog?: string): SqlCompletionTable[] {
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
-    const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
-    const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
-    const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
-    const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
-    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog);
-    return rankCompletionTables(scopes.flatMap((entry) => entry.tables).concat(treeTables), filter, limit ?? 200, schema);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    let indexedTables: SqlCompletionTable[];
+    if (matchAnyDatabase) {
+      // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
+      // even when tabs and sidebar tree nodes carry different database labels ("" vs schema vs service).
+      const connectionPrefix = `${connectionId}:`;
+      const preferredCatalog = catalog?.toLowerCase() ?? "";
+      const preferredSchema = schema?.toLowerCase();
+      indexedTables = [...completionTableIndex.entries()]
+        .filter(([key]) => key.startsWith(connectionPrefix))
+        .flatMap(([, entry]) => entry.tables)
+        .filter((table) => (table.catalog?.toLowerCase() ?? "") === preferredCatalog && (!preferredSchema || table.schema?.toLowerCase() === preferredSchema));
+    } else {
+      const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
+      const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
+      const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
+      const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
+      indexedTables = scopes.flatMap((entry) => entry.tables);
+    }
+    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog, { matchAnyDatabase });
+    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, schema);
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
@@ -10905,7 +10921,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function lookupLocalCompletionSchemas(connectionId: string, database: string, filter = "", limit = 50): string[] {
-    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database)]);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase })]);
     const normalized = filter.trim().toLowerCase();
     return schemas
       .filter((schema) => fuzzyTextMatch(schema, normalized))
@@ -11406,7 +11423,7 @@ export const useConnectionStore = defineStore("connection", () => {
               }
             } catch (error) {
               if (options.requireComplete) throw error;
-              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() : undefined);
+              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);

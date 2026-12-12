@@ -7,6 +7,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 mod assets;
+mod endpoint;
 mod filesystem;
 mod host;
 mod installer;

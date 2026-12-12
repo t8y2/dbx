@@ -42,6 +42,15 @@ const maxAgentSessions = 256
 const oracleLegacyLOBMaxMajorVersion = 10
 const oracleDatabaseVersionProbeTimeout = 3 * time.Second
 
+// Oracle 自身的默认值，仅在旧客户端未下发 connect_timeout_secs 时兜底。
+// 配置值只受 maxOracleConnectTimeoutSecs 约束（与 Rust 侧
+// ConnectionConfig::effective_connect_timeout_secs 的 1..300 保持一致）。
+const (
+	defaultOracleConnectTimeout = 15 * time.Second
+	defaultOracleTestTimeout    = 5 * time.Second
+	maxOracleConnectTimeoutSecs = 300
+)
+
 const oracleDatabaseVersionSQL = `
 SELECT VERSION
 FROM PRODUCT_COMPONENT_VERSION
@@ -327,6 +336,23 @@ type connectParams struct {
 	ConnectionString string `json:"connection_string"`
 	// DriverProfile 由 DBX 下传；"oci" 走 OCI（thick）驱动，其余走内置的 thin 驱动。
 	DriverProfile string `json:"driver_profile"`
+	// ConnectTimeoutSecs 是 DBX 下发的有效连接超时（秒）。旧客户端不下发，
+	// 因此各建连入口仍保留自己的默认值作为兜底。
+	ConnectTimeoutSecs int `json:"connect_timeout_secs"`
+}
+
+// effectiveConnectTimeout 返回本次建连预算。传入的 fallback 只用于
+// ConnectTimeoutSecs 缺省/非法的旧客户端；配置值不会被 fallback 压低，
+// 只按 maxOracleConnectTimeoutSecs 截断。
+func (p connectParams) effectiveConnectTimeout(fallback time.Duration) time.Duration {
+	if p.ConnectTimeoutSecs <= 0 {
+		return fallback
+	}
+	secs := p.ConnectTimeoutSecs
+	if secs > maxOracleConnectTimeoutSecs {
+		secs = maxOracleConnectTimeoutSecs
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // usesOCIProfile 判断本次连接是否选择了 OCI（thick）驱动。
@@ -680,44 +706,46 @@ type server struct {
 	legacyLOBFetchDeferred bool
 	// manualConn + manualTx pin one physical Oracle session for interactive
 	// commit/rollback control across multiple execute_query RPCs.
-	manualConn             *sql.Conn
-	manualTx               manualTransaction
-	legacyJob              *legacyJobSession
-	datapumpMu             sync.Mutex
-	datapumps              map[string]*datapumpEntry
-	sessions               map[string]*querySession
-	tableReadSessions      map[string]*querySession
-	nextSessionID          int64
-	nextTableReadSessionID int64
-	activeCancelMu         sync.Mutex
-	activeCancel           context.CancelFunc
-	activeRows             map[*sql.Rows]context.CancelFunc
-	activeTimer            *time.Timer
-	activeTimedOut         bool
-	dbmsOutput             dbmsOutputTracker
-	dbmsOutputBinding      dbmsOutputBinding
-	statementCtx           context.Context
-	statementCancel        context.CancelFunc
-	statementConn          *sql.Conn
-	statementSchema        string
-	repinnedStatementConn  *sql.Conn
-	plDebugMu              sync.Mutex
-	plDebugSessions        map[string]*plDebugSession
-	plAllocation           *plDebugAllocation
-	plConnection           *sql.Conn
-	plConnector            func(connectParams) (driver.Connector, error)
-	plDebuggeeAllocation   *plDebugAllocation
-	plDebuggeeConnection   *sql.Conn
-	plDebuggeeDB           *sql.DB
-	plDebuggeeOpenDone     chan struct{}
-	plDebuggeeOpenErr      error
-	plRetiring             bool
-	plCleanupDeadline      time.Time
-	plDebuggeeTx           *sql.Tx
-	plTxBeginDone          chan struct{}
-	plTxBeginErr           error
-	plTxRollbackDone       chan struct{}
-	plTxRollbackErr        error
+	manualConn                 *sql.Conn
+	manualTx                   *sql.Tx
+	legacyJob                  *legacyJobSession
+	datapumpMu                 sync.Mutex
+	datapumps                  map[string]*datapumpEntry
+	sessions                   map[string]*querySession
+	tableReadSessions          map[string]*querySession
+	nextSessionID              int64
+	nextTableReadSessionID     int64
+	activeCancelMu             sync.Mutex
+	activeCancel               context.CancelFunc
+	activeRows                 map[*sql.Rows]context.CancelFunc
+	activeTimer                *time.Timer
+	activeTimedOut             bool
+	indexVisibilityMu          sync.Mutex
+	indexVisibilityUnsupported bool
+	dbmsOutput                 dbmsOutputTracker
+	dbmsOutputBinding          dbmsOutputBinding
+	statementCtx               context.Context
+	statementCancel            context.CancelFunc
+	statementConn              *sql.Conn
+	statementSchema            string
+	repinnedStatementConn      *sql.Conn
+	plDebugMu                  sync.Mutex
+	plDebugSessions            map[string]*plDebugSession
+	plAllocation               *plDebugAllocation
+	plConnection               *sql.Conn
+	plConnector                func(connectParams) (driver.Connector, error)
+	plDebuggeeAllocation       *plDebugAllocation
+	plDebuggeeConnection       *sql.Conn
+	plDebuggeeDB               *sql.DB
+	plDebuggeeOpenDone         chan struct{}
+	plDebuggeeOpenErr          error
+	plRetiring                 bool
+	plCleanupDeadline          time.Time
+	plDebuggeeTx               *sql.Tx
+	plTxBeginDone              chan struct{}
+	plTxBeginErr               error
+	plTxRollbackDone           chan struct{}
+	plTxRollbackErr            error
 
 	// sessionSchemas lets consecutive internal queries skip an identical
 	// CURRENT_SCHEMA switch; see internal_query.go.
@@ -737,7 +765,6 @@ type runtimeServer struct {
 	plNativeEntries  map[string]*plDebugNativeEntry
 	plMetadataBusy   bool
 	plCompileEntries map[string]*plDebugNativeCompileEntry
-	routineCalls     ordinaryRoutineCalls
 }
 
 func main() {
@@ -777,25 +804,9 @@ func runOracleAgent(input io.Reader, output, diagnostics io.Writer, runtime *run
 			}
 			return
 		}
-		finishRoutine := func() {}
-		if requestEnvelope.Method == "pl_routine_execute" && !runtime.plDebugRuntime {
-			var registrationErr error
-			finishRoutine, registrationErr = runtime.routineCalls.accept(requestEnvelope.Params)
-			if registrationErr != nil {
-				encoderMu.Lock()
-				err := encoder.Encode(errorResponse(requestEnvelope.ID, registrationErr, requestEnvelope.Method, stringParam(requestEnvelope.Params, "agentSessionId")))
-				encoderMu.Unlock()
-				if err != nil {
-					fmt.Fprintf(diagnostics, "failed to write response: %v\n", err)
-					return
-				}
-				continue
-			}
-		}
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
-			defer finishRoutine()
 			resp, shouldShutdown := runtime.handleLine(line)
 			encoderMu.Lock()
 			err := encoder.Encode(resp)
@@ -879,9 +890,6 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		value, err := r.dispatchNativeDebug(method, params)
 		return value, false, err
 	}
-	if r.plDebugRuntime && (method == "pl_routine_inspect" || method == "pl_routine_execute" || method == "pl_routine_cancel") {
-		return nil, false, errors.New("ordinary routine inspection requires a workload session")
-	}
 	switch method {
 	case "handshake":
 		if r.plDebugRuntime {
@@ -895,7 +903,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -929,14 +937,6 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		return map[string]bool{"ok": true}, false, nil
-	case "pl_routine_execute":
-		return r.runOrdinaryRoutine(params)
-	case "pl_routine_cancel":
-		key, err := parseOrdinaryRoutineKey(params)
-		if err != nil {
-			return nil, false, err
-		}
-		return map[string]any{"routineExecutionId": key.operation, "requested": r.routineCalls.cancel(key)}, false, nil
 	case "cancel_session":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("use the original PL/SQL operation cancellation")
@@ -945,8 +945,8 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		if err != nil {
 			return nil, false, err
 		}
-		active := session.server.cancelActiveQuery()
-		return map[string]bool{"ok": true, "active": active}, false, nil
+		session.server.cancelActiveQuery()
+		return map[string]bool{"ok": true}, false, nil
 	case "test_connection":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("dedicated PL/SQL runtime cannot open test connections")
@@ -1049,7 +1049,7 @@ func (r *runtimeServer) session(agentSessionID string) (*agentSession, error) {
 	session := r.sessions[agentSessionID]
 	r.mu.RUnlock()
 	if session == nil {
-		return nil, fmt.Errorf("%w: %s", errAgentSessionNotFound, agentSessionID)
+		return nil, fmt.Errorf("agent session not found: %s", agentSessionID)
 	}
 	return session, nil
 }
@@ -1169,23 +1169,7 @@ func (s *server) handleLine(line string) (response, bool) {
 	return response{JSONRPC: "2.0", ID: req.ID, Result: result}, shutdown
 }
 
-func (s *server) dispatch(method string, params map[string]json.RawMessage) (_ any, _ bool, failure error) {
-	if s.hasManualTransaction() {
-		switch method {
-		case "execute_query", "execute_query_page", "fetch_query_page", "start_table_read", "fetch_table_read_page", "execute_transaction":
-			defer func() {
-				if oracleSessionConnectionLost(failure) {
-					s.releaseFailedManualSession()
-				}
-			}()
-		}
-	}
-	if tx, ok := s.manualTx.(*oracleManualTransaction); ok && tx.writeRollbackFailed {
-		switch method {
-		case "execute_query", "execute_query_page", "fetch_query_page", "start_table_read", "fetch_table_read_page", "execute_transaction":
-			return nil, false, errManualWriteRollbackUnconfirmed
-		}
-	}
+func (s *server) dispatch(method string, params map[string]json.RawMessage) (any, bool, error) {
 	if !keepsSessionSchemas(method, params) {
 		s.sessionSchemas.clear()
 	}
@@ -1199,7 +1183,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (_ a
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1212,7 +1196,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (_ a
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		db, err := openAndPingDB(cp, 5*time.Second)
+		db, err := openAndPingDB(cp, cp.effectiveConnectTimeout(defaultOracleTestTimeout))
 		if err != nil {
 			return nil, false, err
 		}
@@ -1296,9 +1280,6 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (_ a
 		return result, false, err
 	case "pl_debug_resolve_target":
 		preview, err := s.previewNativeTarget(params)
-		return preview, false, err
-	case "pl_routine_inspect":
-		preview, err := s.plRoutineInspect(params)
 		return preview, false, err
 	case "execute_query":
 		var opts queryOptions
@@ -1411,6 +1392,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (_ a
 }
 
 func (s *server) connect(params connectParams) error {
+	s.resetIndexVisibility()
 	if s.plAllocation != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), plDebugOpenTimeout)
 		defer cancel()
@@ -1423,14 +1405,19 @@ func (s *server) connect(params connectParams) error {
 		return nil
 	}
 	_ = s.disconnect()
-	db, err := openConfiguredSessionDB(params, 15*time.Second)
+	timeout := params.effectiveConnectTimeout(defaultOracleConnectTimeout)
+	db, err := openConfiguredSessionDB(params, timeout)
 	if err != nil {
 		return err
 	}
-	majorVersion, versionKnown := oracleServerMajorVersion(db, 15*time.Second)
+	majorVersion, versionKnown := oracleServerMajorVersion(db, timeout)
 	s.db = db
 	s.params = params
 	s.legacyLOBFetchDeferred = shouldUseLegacyOracleLOBFetch(params, majorVersion, versionKnown)
+	// Invisible indexes arrived in 11g; skip the doomed query on 10g altogether.
+	if versionKnown && majorVersion < 11 {
+		s.markIndexVisibilityUnsupported()
+	}
 	return nil
 }
 
@@ -1557,7 +1544,10 @@ func (s *server) ensureLegacyOracleLOBFetch() error {
 		s.legacyLOBFetchDeferred = false
 		return nil
 	}
-	db, err := openConfiguredSessionDB(effectiveParams, 15*time.Second)
+	db, err := openConfiguredSessionDB(
+		effectiveParams,
+		effectiveParams.effectiveConnectTimeout(defaultOracleConnectTimeout),
+	)
 	if err != nil {
 		return err
 	}
@@ -1613,6 +1603,7 @@ func withOracleLOBFetchPost(params connectParams) connectParams {
 }
 
 func (s *server) disconnect() error {
+	s.resetIndexVisibility()
 	if s.plDebuggeeConnection != nil {
 		_ = s.plDebuggeeConnection.Close()
 		s.plDebuggeeConnection = nil
@@ -1627,12 +1618,7 @@ func (s *server) disconnect() error {
 		s.plConnection = nil
 	}
 	s.closeAllQuerySessions()
-	if transaction, ok := s.manualTx.(*oracleManualTransaction); ok && transaction.settlementAttempted {
-		// Release the session without repeating or reversing an attempted settlement.
-		s.discardManualTransactionConnection()
-	} else {
-		_ = s.rollbackManualTransactionQuiet()
-	}
+	_ = s.rollbackManualTransactionQuiet()
 	s.closeDatapump()
 	jobErr := s.closeLegacyJob()
 	s.dbmsOutput.reset()
@@ -1668,12 +1654,7 @@ func (s *server) beginManualTransaction(schema string) error {
 			return err
 		}
 	}
-	var tx manualTransaction
-	if usesOCIProfile(s.params) {
-		tx, err = conn.BeginTx(context.Background(), nil)
-	} else {
-		tx, err = beginOracleManualTransaction(conn)
-	}
+	tx, err := conn.BeginTx(context.Background(), nil)
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("begin manual transaction: %w", err)
@@ -1685,35 +1666,19 @@ func (s *server) beginManualTransaction(schema string) error {
 
 func (s *server) commitManualTransaction() error {
 	if s.manualTx == nil {
-		return errManualTransactionNotOpen
-	}
-	_, thin := s.manualTx.(*oracleManualTransaction)
-	if thin {
-		s.closeAllQuerySessions()
+		return errors.New("no manual transaction open")
 	}
 	err := s.manualTx.Commit()
-	if (err != nil && usesOCIProfile(s.params)) || oracleSessionConnectionLost(err) {
-		s.releaseFailedManualSession()
-	} else if err == nil || !thin {
-		s.clearManualTransaction()
-	}
+	s.clearManualTransaction()
 	return err
 }
 
 func (s *server) rollbackManualTransaction() error {
 	if s.manualTx == nil {
-		return errManualTransactionNotOpen
-	}
-	_, thin := s.manualTx.(*oracleManualTransaction)
-	if thin {
-		s.closeAllQuerySessions()
+		return errors.New("no manual transaction open")
 	}
 	err := s.manualTx.Rollback()
-	if (err != nil && usesOCIProfile(s.params)) || oracleSessionConnectionLost(err) {
-		s.releaseFailedManualSession()
-	} else if err == nil || !thin {
-		s.clearManualTransaction()
-	}
+	s.clearManualTransaction()
 	return err
 }
 
@@ -1721,15 +1686,8 @@ func (s *server) rollbackManualTransactionQuiet() error {
 	if s.manualTx == nil {
 		return nil
 	}
-	if _, thin := s.manualTx.(*oracleManualTransaction); thin {
-		s.closeAllQuerySessions()
-	}
 	err := s.manualTx.Rollback()
-	if err != nil && usesOCIProfile(s.params) {
-		s.releaseFailedManualSession()
-	} else {
-		s.clearManualTransaction()
-	}
+	s.clearManualTransaction()
 	return err
 }
 
@@ -1767,6 +1725,12 @@ func openDBWithStringConverter(params connectParams, stringConverter converters.
 }
 
 func openAndPingDB(params connectParams, timeout time.Duration) (*sql.DB, error) {
+	// OCI（godror）的 Ping 只认连接串里的 connect_timeout，不认 context
+	// deadline（godror README），因此把本次实际预算写回参数，供
+	// buildOCIDSN 注入。thin 路径由 pingDB 的 ctx 约束，不读取该值。
+	if secs := int(timeout / time.Second); secs > 0 {
+		params.ConnectTimeoutSecs = secs
+	}
 	db, err := openDB(params)
 	if err != nil {
 		return nil, err
@@ -1860,12 +1824,14 @@ func buildDSN(params connectParams) string {
 		}
 		values := parsed.Query()
 		setOracleDefaultPrefetchRows(values)
+		setOracleDefaultConnectTimeoutValues(values, params.ConnectTimeoutSecs)
 		parsed.RawQuery = values.Encode()
 		return parsed.String()
 	}
 	username := params.Username
 	options := parseURLParams(params.URLParams)
 	setOracleDefaultPrefetchRowsMap(options)
+	setOracleDefaultConnectTimeoutMap(options, params.ConnectTimeoutSecs)
 	if params.SysDBA {
 		options["AUTH TYPE"] = "SYSDBA"
 	}
@@ -1908,6 +1874,82 @@ func setOracleDefaultPrefetchRowsMap(options map[string]string) {
 		}
 	}
 	options["PREFETCH_ROWS"] = oracleDefaultPrefetchRows
+}
+
+// go-ora 的 Dialer 默认只给 60s 建连超时（configurations.ParseConfig），
+// 用户配置更大的预算必须在 DSN 里显式下发，否则 TCP 建连会先被截断。
+const oracleConnectTimeoutOption = "CONNECTION TIMEOUT"
+
+type oracleConnectTimeoutKeyKind int
+
+const (
+	oracleTimeoutKeyNone oracleConnectTimeoutKeyKind = iota
+	oracleTimeoutKeyCanonical
+	// go-ora 只解析带空格的 CONNECT/CONNECTION TIMEOUT；下划线写法是常见
+	// 笔误，识别后按原值改写成驱动可读的键，避免既忽略用户意图又覆盖配置。
+	oracleTimeoutKeyAlias
+)
+
+func setOracleDefaultConnectTimeoutValues(values url.Values, secs int) {
+	var aliasValue []string
+	hasAlias, hasCanonical := false, false
+	for key, entries := range values {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = entries
+			}
+			hasAlias = true
+			// go-ora 会把不认识的键当成致命错误，必须先移除再改写。
+			delete(values, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		values[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		values.Set(oracleConnectTimeoutOption, strconv.Itoa(secs))
+	}
+}
+
+func setOracleDefaultConnectTimeoutMap(options map[string]string, secs int) {
+	var aliasValue string
+	hasAlias, hasCanonical := false, false
+	for key, value := range options {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = value
+			}
+			hasAlias = true
+			delete(options, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		options[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		options[oracleConnectTimeoutOption] = strconv.Itoa(secs)
+	}
+}
+
+func classifyOracleConnectTimeoutKey(key string) oracleConnectTimeoutKeyKind {
+	normalized := strings.ToUpper(strings.TrimSpace(key))
+	switch normalized {
+	case "CONNECT TIMEOUT", "CONNECTION TIMEOUT":
+		return oracleTimeoutKeyCanonical
+	}
+	normalized = strings.ReplaceAll(normalized, "_", " ")
+	if normalized == "CONNECT TIMEOUT" || normalized == "CONNECTION TIMEOUT" {
+		return oracleTimeoutKeyAlias
+	}
+	return oracleTimeoutKeyNone
 }
 
 func oracleConnectionDatabaseName(database string) string {
@@ -3362,6 +3404,54 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	return s.listIndexesWithIdentity(schema, table, false)
 }
 
+// ALL_INDEXES.VISIBILITY only exists from Oracle 11g onwards, because invisible indexes
+// are an 11g feature; on 10g any reference to the column fails the whole Index tab with
+// ORA-00904 (t8y2/dbx#16742). Rather than parsing version strings or paying an extra
+// dictionary round trip on every server, run the modern query and retry once with a
+// literal when the dictionary rejects the column.
+func (s *server) indexVisibilityColumn() string {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	if s.indexVisibilityUnsupported {
+		return "'VISIBLE' AS VISIBILITY"
+	}
+	return "i.VISIBILITY"
+}
+
+func (s *server) markIndexVisibilityUnsupported() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = true
+}
+
+// resetIndexVisibility forgets the cached negative answer: the same handle can be
+// reconnected (validate_session, an upgraded server), and 10g->11g must regain
+// invisible-index reporting.
+func (s *server) resetIndexVisibility() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = false
+}
+
+func indexVisibilityMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToUpper(err.Error())
+	return strings.Contains(message, "ORA-00904") && strings.Contains(message, "VISIBILITY")
+}
+
+func (s *server) queryIndexMetadata(queryTemplate string, args []any) (*sql.Rows, error) {
+	query := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", s.indexVisibilityColumn(), 1)
+	rows, err := s.queryRows(query, args)
+	if !indexVisibilityMissing(err) {
+		return rows, err
+	}
+	s.markIndexVisibilityUnsupported()
+	fallback := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", "'VISIBLE' AS VISIBILITY", 1)
+	return s.queryRows(fallback, args)
+}
+
 func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity bool) ([]indexInfo, error) {
 	schema, err := s.metadataSchema(schema, exactIdentity)
 	if err != nil {
@@ -3370,14 +3460,14 @@ func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity boo
 	if !exactIdentity {
 		table = strings.TrimSpace(table)
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.INDEX_NAME,
        ic.COLUMN_NAME,
        i.UNIQUENESS,
        CASE WHEN pk.CONSTRAINT_NAME IS NULL THEN 0 ELSE 1 END AS IS_PRIMARY,
        i.INDEX_TYPE,
 	       i.PARTITIONED,
-       i.VISIBILITY,
+       __DBX_INDEX_VISIBILITY__,
        ic.DESCEND,
        ie.COLUMN_EXPRESSION,
        ic.COLUMN_POSITION, i.OWNER
@@ -3669,9 +3759,9 @@ func (s *server) oracleUniqueIndexMetadata(tableOwner, tableName string, indexOw
 	if !indexOwner.Valid || !indexName.Valid || indexOwner.String == "" || indexName.String == "" {
 		return nil, nil
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.OWNER, i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_TYPE, i.UNIQUENESS,
-	   i.STATUS, i.PARTITIONED, i.VISIBILITY, i.SECONDARY,
+	   i.STATUS, i.PARTITIONED, __DBX_INDEX_VISIBILITY__, i.SECONDARY,
 	   ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION, ic.COLUMN_POSITION
 FROM ALL_INDEXES i
 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
@@ -5250,7 +5340,7 @@ func (s *server) executeQueryWithoutOutput(opts queryOptions) (queryResult, erro
 		}
 		s.activeCancelMu.Unlock()
 	}()
-	execResult, err := s.executeStatement(ctx, sqlText)
+	execResult, err := s.execContext(ctx, sqlText)
 	if err != nil {
 		return queryResult{}, err
 	}
@@ -6592,11 +6682,8 @@ func (s *server) queryRowsWithTimeout(sqlText string, args []any, timeoutSecs in
 	return rows, queryErr
 }
 
-func (s *server) cancelActiveQuery() bool {
+func (s *server) cancelActiveQuery() {
 	s.activeCancelMu.Lock()
-	// Retained rows can belong to an earlier page. They do not prove the
-	// incoming statement registered its cancellation context.
-	statementActive := s.statementCancel != nil || s.activeCancel != nil
 	cancels := make([]context.CancelFunc, 0, len(s.activeRows)+1)
 	if s.statementCancel != nil {
 		cancels = append(cancels, s.statementCancel)
@@ -6611,7 +6698,6 @@ func (s *server) cancelActiveQuery() bool {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	return statementActive
 }
 
 func (s *server) closeRows(rows *sql.Rows) error {

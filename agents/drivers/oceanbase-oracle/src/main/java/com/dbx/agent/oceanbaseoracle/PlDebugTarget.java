@@ -42,8 +42,6 @@ final class PlDebugTarget {
         boolean input() { return !"OUT".equals(mode); }
         boolean output() { return !"IN".equals(mode); }
         boolean scalar() { return level == 0 && typeOwner == null && typeName == null && typeSubname == null; }
-        boolean refCursor() { return level == 0 && "REF CURSOR".equals(type) && typeSubname == null
-            && (typeName == null || "SYS_REFCURSOR".equals(typeName)); }
         boolean adapted() { return scalar() && ("NUMBER".equals(type) || "VARCHAR2".equals(type)); }
         boolean typedAdapted() { return adapted() || scalar() && (Set.of("INT", "BINARY_INTEGER", "PL/SQL BOOLEAN", "CHAR", "NCHAR", "NVARCHAR2", "DATE", "TIMESTAMP", TZ, LTZ, "CLOB", "BLOB", "RAW", "BINARY_FLOAT", "BINARY_DOUBLE").contains(type)||intervalKind(type)!=null); }
 
@@ -192,8 +190,7 @@ final class PlDebugTarget {
         }
         return false;
     }
-    record Results(List<Map<String, Object>> outParams, Map<String, Object> returnValue, String state, String error,
-                   String inputSessionTimeZone, String connectionSafety, String locatorReleaseState) {}
+    record Results(List<Map<String, Object>> outParams, Map<String, Object> returnValue, String state, String error, String inputSessionTimeZone) {}
     record Slots(int inputs, int outputs, boolean context, boolean inputLobs, List<Integer> outputIndices) {
         int phase() { return inputs + outputs + (context ? 1 : 0) + (inputLobs ? 1 : 0) + 1; }
         int capture() { return phase() + 1 + outputIndices.size(); }
@@ -208,7 +205,7 @@ final class PlDebugTarget {
             if (!typeBindings.isEmpty()) {
                 Objects.requireNonNull(graph);
                 new PlDebugCompositeOutput(graph, "DBX_VALIDATE_", "DBX_LEFT",outputTypes(target,typeBindings));
-                for (Argument argument : target.rows()) if (!argument.scalar() && !argument.refCursor()) {
+                for (Argument argument : target.rows()) if (!argument.scalar()) {
                     PlDebugTypeGraph.Ref ref = typeBindings.get(argument.sequence());
                     if (ref == null || graph.nodes().stream().noneMatch(node -> node.reference().equals(ref))) throw new IllegalArgumentException("Incomplete composite formal type binding");
                     if(argument.input())PlDebugCompositeInput.requireInputAdapter(graph,ref);
@@ -224,7 +221,6 @@ final class PlDebugTarget {
             }
         }
         boolean composite(Argument argument) { return typeBindings.containsKey(argument.sequence()); }
-        boolean cursorOutputs() { return outputs().stream().anyMatch(Argument::refCursor); }
         boolean jsonEncoded(Argument argument) { return composite(argument)||national(argument); }
         boolean initializesTypes() { return !typeBindings.isEmpty()||target.rows().stream().anyMatch(PlDebugTarget::national)||inputs().stream().anyMatch(input -> integer(input.argument())||binaryFloat(input.argument())||intervalKind(input.argument().type())!=null); }
         private static List<PlDebugTypeGraph.Ref> outputTypes(Candidate target,Map<Integer,PlDebugTypeGraph.Ref> bindings) {
@@ -264,20 +260,6 @@ final class PlDebugTarget {
         }
 
         private PlDebugOutput.Body render(String prefix) {
-            return render(prefix, true);
-        }
-
-        String ordinarySql() {
-            String prefix = "DBX_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT) + "_";
-            var body = render(prefix, false);
-            // Let the database unwind a failed statement without changing the caller's transaction.
-            String sql = "DECLARE\n" + body.declarations() + "BEGIN\n" + body.sql() + body.footer()
-                + "  ? := 0;\n  ? := NULL;\nEND;";
-            if (sql.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1_048_576) throw new IllegalArgumentException("Named target SQL byte budget exceeded");
-            return sql;
-        }
-
-        private PlDebugOutput.Body render(String prefix, boolean debug) {
             String phase = prefix + "PHASE";
             Set<String> privateNames = new HashSet<>(Set.of(phase));
             StringBuilder declarations = new StringBuilder("  " + phase + " INTEGER := 0;\n");
@@ -387,10 +369,7 @@ final class PlDebugTarget {
                 .map(input -> quote(input.argument().name()) + " => " + local(prefix, input.argument()))
                 .collect(Collectors.joining(", "))).append(");\n");
             body.append("    ").append(phase).append(" := 2;\n");
-            if (encoder != null) {
-                if (debug) body.append("    SYS.DBMS_DEBUG.DEBUG_OFF;\n");
-                body.append(encoder.beginExport());
-            }
+            if (encoder != null) body.append("    SYS.DBMS_DEBUG.DEBUG_OFF;\n").append(encoder.beginExport());
             for (int index = 0; index < outputs.size(); index++) {
                 String value = local(prefix, outputs.get(index));
                 body.append("    BEGIN\n");
@@ -398,7 +377,7 @@ final class PlDebugTarget {
                     body.append(national(outputs.get(index))?encoder.encodeNational(value):encoder.encode(typeBindings.get(outputs.get(index).sequence()), value))
                         .append("      ? := ").append(encoder.valueVariable()).append(";\n      IF ").append(encoder.completeExpression()).append(" THEN ").append(prefix).append("DONE_").append(index).append(" := 1; ELSE ").append(prefix).append("DONE_").append(index).append(" := 3; END IF;\n")
                         .append("      BEGIN SYS.DBMS_LOB.FREETEMPORARY(").append(encoder.valueVariable()).append("); EXCEPTION WHEN OTHERS THEN ").append(prefix).append("DONE_").append(index).append(" := ").append(prefix).append("DONE_").append(index).append(" + 1; END;\n")
-                        .append("    EXCEPTION WHEN OTHERS THEN\n      BEGIN IF SYS.DBMS_LOB.ISTEMPORARY(").append(encoder.valueVariable()).append(")=1 THEN SYS.DBMS_LOB.FREETEMPORARY(").append(encoder.valueVariable()).append("); END IF; EXCEPTION WHEN OTHERS THEN ").append(prefix).append("DONE_").append(index).append(" := -1; END;\n    END;\n");
+                        .append("    EXCEPTION WHEN OTHERS THEN\n      BEGIN IF SYS.DBMS_LOB.ISTEMPORARY(").append(encoder.valueVariable()).append(")=1 THEN SYS.DBMS_LOB.FREETEMPORARY(").append(encoder.valueVariable()).append("); END IF; EXCEPTION WHEN OTHERS THEN NULL; END;\n    END;\n");
                     continue;
                 }
                 if (lob(outputs.get(index))) {
@@ -521,7 +500,7 @@ final class PlDebugTarget {
 
         Results unread(String state) {
             return new Results(outputs().stream().filter(a -> a.position() > 0).map(a -> result(a, null, state)).toList(),
-                target.returns() == null ? null : result(target.returns(), null, state), state, null, null, null, null);
+                target.returns() == null ? null : result(target.returns(), null, state), state, null, null);
         }
 
         Results read(CallableStatement call, int phase) {
@@ -529,47 +508,24 @@ final class PlDebugTarget {
         }
 
         Results read(CallableStatement call, int phase, PlDebugResultCache cache) {
-            return read(call, phase, cache, null);
-        }
-
-        List<Integer> cursorOutputIndices() {
-            Slots layout = slots();
-            List<Argument> arguments = outputs();
-            List<Integer> indices = new ArrayList<>();
-            for (int index = 0; index < arguments.size(); index++) {
-                if (arguments.get(index).refCursor()) indices.add(layout.outputIndices().get(index));
-            }
-            return List.copyOf(indices);
-        }
-
-        Results read(CallableStatement call, int phase, PlDebugResultCache cache, PlDebugCursorOutputs cursors) {
-            return read(call, phase, cache, cursors, 1000);
-        }
-
-        Results read(CallableStatement call, int phase, PlDebugResultCache cache, PlDebugCursorOutputs cursors, int maxRows) {
             Slots slots = slots();
             String inputZone = null;
             boolean contextError = false;
-            boolean connectionUnsafe = false;
             String cleanupError = null;
             if (slots.inputLobs()) {
                 try {
                     if (call.getInt(slots.inputCleanupIndex()) != 0 || call.wasNull()) cleanupError = "Temporary input LOB cleanup could not be confirmed";
-                } catch (SQLException error) {
-                    cleanupError = "Temporary input LOB cleanup could not be read";
-                    connectionUnsafe = PlConnectionErrors.connectionFailure(error);
-                }
+                } catch (SQLException error) { cleanupError = "Temporary input LOB cleanup could not be read"; }
             }
             if (slots.context()) {
                 try {
                     inputZone = call.getString(slots.contextIndex());
                     if (phase >= 1 && (inputZone == null || inputZone.isEmpty())) throw new SQLException("No input session timezone was returned");
-                } catch (SQLException error) { contextError = true; connectionUnsafe |= PlConnectionErrors.connectionFailure(error); }
+                } catch (SQLException error) { contextError = true; }
             }
             if (phase < 2) {
                 Results result = unread("unavailable");
-                return new Results(result.outParams(), result.returnValue(), result.state(), cleanupError != null ? cleanupError : contextError ? "Input session timezone could not be read" : null,
-                    inputZone, connectionUnsafe ? "unverified" : null, cleanupError != null ? "unknown" : null);
+                return new Results(result.outParams(), result.returnValue(), result.state(), cleanupError != null ? cleanupError : contextError ? "Input session timezone could not be read" : null, inputZone);
             }
             List<Map<String, Object>> params = new ArrayList<>();
             Map<String, Object> returns = null;
@@ -584,10 +540,7 @@ final class PlDebugTarget {
                         int copied = call.getInt(slots.phase() + 1 + index);
                         if (jsonEncoded(argument)) {
                             boolean present = !call.wasNull();
-                            if (present && copied == -1) result.put("locatorReleaseState", "unknown");
                             if (!present || copied < 1 || copied > 4) throw new SQLException("This composite result was not exported");
-                            boolean releaseUnknown = copied == 2 || copied == 4;
-                            if (releaseUnknown) result.put("locatorReleaseState", "unknown");
                             var clob = call.getClob(slots.outputIndices().get(index));
                             if (clob == null) throw new SQLException("No composite export was returned");
                             try (var reader = clob.getCharacterStream()) {
@@ -598,17 +551,16 @@ final class PlDebugTarget {
                                     var normalized=PlDebugTemporalJson.normalize(reader,cache.remaining(),transferDeadline);
                                     manifest=cache.text(new java.io.StringReader(normalized.text()),path,copied<=2&&normalized.complete(),normalized.error());
                                 }else manifest=cache.text(reader,path,copied<=2);
+                                boolean releaseUnknown = copied == 2 || copied == 4;
                                 result.put("state", Boolean.TRUE.equals(manifest.get("complete")) && !releaseUnknown ? "value" : "partial");
+                                if (releaseUnknown) result.put("locatorReleaseState", "unknown");
                                 result.put("resultRef", manifest);
                                 result.put("typedValue", Map.of("kind", "composite", "format", "json"));
                                 if (!Boolean.TRUE.equals(manifest.get("complete")) || releaseUnknown) partial = true;
                             } catch (java.io.IOException | RuntimeException error) { throw new SQLException("Composite export transfer failed", error); }
                             finally {
                                 try { clob.free(); }
-                                catch (SQLException error) {
-                                    result.put("locatorReleaseState", "unknown"); result.put("state", "partial"); partial = true;
-                                    if (PlConnectionErrors.connectionFailure(error)) result.put("connectionSafety", "unverified");
-                                }
+                                catch (SQLException error) { result.put("locatorReleaseState", "unknown"); result.put("state", "partial"); partial = true; }
                             }
                             if (argument.position() == 0) returns = result; else params.add(result);
                             continue;
@@ -628,20 +580,6 @@ final class PlDebugTarget {
                         }
                         if (call.wasNull() || copied != 1) throw new SQLException("This result field was not exported after the target returned");
                         int outputIndex = slots.outputIndices().get(index);
-                        if (argument.refCursor()) {
-                            Object cursor = cursors == null ? call.getObject(outputIndex) : cursors.take(outputIndex);
-                            result = result(argument, null, cursor == null ? "null" : "value");
-                            if (cursor != null) {
-                                if (!(cursor instanceof ResultSet rows)) throw new SQLException("Cursor output is not a JDBC result set");
-                                Map<String,Object> reference;
-                                try { reference = cache.rows(rows, maxRows, argument.position() == 0 ? "$return" : argument.name()); }
-                                catch (RuntimeException failure) { throw new SQLException("Cursor result could not be retained", failure); }
-                                result.put("resultRef", reference);
-                                if (!Boolean.TRUE.equals(reference.get("complete"))) { result.put("state", "partial"); partial = true; }
-                            }
-                            if (argument.position() == 0) returns = result; else params.add(result);
-                            continue;
-                        }
                         if ("RAW".equals(argument.type())) {
                             byte[] bytes = call.getBytes(outputIndex);
                             result = result(argument, null, bytes == null ? "null" : "value");
@@ -680,7 +618,6 @@ final class PlDebugTarget {
                         result.put("error", "The returned result field could not be read");
                         result.put("sqlState", error.getSQLState());
                         result.put("vendorCode", error.getErrorCode());
-                        if (PlConnectionErrors.connectionFailure(error)) result.put("connectionSafety", "unverified");
                         partial = true;
                     }
                 }
@@ -688,8 +625,7 @@ final class PlDebugTarget {
                 else params.add(result);
             }
             return new Results(List.copyOf(params), returns, partial ? "partial" : "available",
-                partial ? cleanupError != null ? cleanupError : contextError ? "Some returned result fields or context could not be read" : "Some returned result fields could not be read" : null,
-                inputZone, connectionUnsafe ? "unverified" : null, cleanupError != null ? "unknown" : null);
+                partial ? cleanupError != null ? cleanupError : contextError ? "Some returned result fields or context could not be read" : "Some returned result fields could not be read" : null, inputZone);
         }
     }
 
@@ -710,10 +646,6 @@ final class PlDebugTarget {
     }
 
     static Map<String, Object> preview(Connection connection, PlDebugStartRequest request) throws SQLException {
-        return preview(connection, request, 0);
-    }
-
-    static Map<String, Object> preview(Connection connection, PlDebugStartRequest request, long parameterDefaultsDeadlineUnixMs) throws SQLException {
         String owner = owner(connection, request.getSchema());
         List<Candidate> candidates = load(connection, owner, request);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -721,22 +653,6 @@ final class PlDebugTarget {
         result.put("state", candidates.isEmpty() ? "not_visible" : "available");
         result.put("candidates", candidates.stream().map(Candidate::preview).toList());
         if (candidates.isEmpty()) result.put("message", "The current connection returned no visible matching signature; refresh metadata or check the target");
-        if (parameterDefaultsDeadlineUnixMs >= System.currentTimeMillis() + 2_000
-                && candidates.stream().flatMap(candidate -> candidate.parameters().stream())
-                .anyMatch(argument -> "IN".equals(argument.mode()) && "Y".equals(argument.defaulted()))) {
-            Candidate candidate = candidates.getFirst();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-            try {
-                Map<String, Object> before = targetVersion(connection, candidate, deadline);
-                if (candidates.equals(load(connection, owner, request, deadline)) && before.equals(targetVersion(connection, candidate, deadline))) {
-                    String name = candidate.packageName() == null ? candidate.name() : candidate.packageName();
-                    String kind = candidate.packageName() == null ? candidate.objectType() : "PACKAGE";
-                    result.put("_parameterDefaultSource", Map.of("owner", owner, "name", name, "kind", kind, "targetVersion", before));
-                }
-            } catch (SQLException unavailable) {
-                // The legacy preview remains valid when the declaration cannot be verified for display.
-            }
-        }
         return result;
     }
 
@@ -746,23 +662,15 @@ final class PlDebugTarget {
     }
 
     static Map<String, Object> previewTypes(Connection connection, PlDebugStartRequest request, long deadlineNanos) throws SQLException {
-        return previewTypes(connection, request, deadlineNanos, false);
-    }
-
-    static Map<String, Object> prepareOrdinary(Connection connection, PlDebugStartRequest request, long deadlineNanos) throws SQLException {
-        return previewTypes(connection, request, deadlineNanos, true);
-    }
-
-    private static Map<String, Object> previewTypes(Connection connection, PlDebugStartRequest request, long deadlineNanos, boolean ordinary) throws SQLException {
         String owner = owner(connection, request.getSchema(), deadlineNanos);
         List<Candidate> candidates = load(connection, owner, request, deadlineNanos);
         Map<String, String> typeOwners = new LinkedHashMap<>();
         List<Map<String, Object>> previews = new ArrayList<>();
         for (Candidate candidate : candidates) {
             Map<String, Object> preview = candidate.preview();
-            var signature = typedSignature(connection, candidate, typeOwners, deadlineNanos, ordinary);
+            var signature = typedSignature(connection, candidate, typeOwners, deadlineNanos);
             preview.put("signature", signature);
-            String problem=typedTransportProblem(candidate,signature,ordinary);
+            String problem=typedTransportProblem(candidate,signature);
             if (problem==null) {
                 preview.put("parameterTransport", "implemented");
                 preview.remove("message");
@@ -781,19 +689,13 @@ final class PlDebugTarget {
 
     private static Map<String, Object> typedSignature(Connection connection, Candidate candidate,
                                                      Map<String, String> typeOwners, long deadlineNanos) throws SQLException {
-        return typedSignature(connection, candidate, typeOwners, deadlineNanos, false);
-    }
-
-    private static Map<String, Object> typedSignature(Connection connection, Candidate candidate,
-                                                     Map<String, String> typeOwners, long deadlineNanos, boolean ordinary) throws SQLException {
         if (!"VALID".equals(candidate.status())) throw new SQLException("The selected debug object is not confirmed VALID; inspect its compilation errors");
         Map<String, Object> targetVersion = targetVersion(connection, candidate, deadlineNanos);
         List<PlDebugTypeGraph.Ref> roots = new ArrayList<>();
         List<TypeBinding> bindings = new ArrayList<>();
         for (Argument argument : candidate.rows()) {
-            if (argument.scalar() || ordinary && argument.refCursor()) continue;
-            boolean sqlObject = ordinary && "OBJECT".equals(argument.type()) && argument.typeSubname() == null;
-            if ((!"EXT".equals(argument.type()) && !sqlObject) || argument.typeOwner() == null || argument.typeName() == null) {
+            if (argument.scalar()) continue;
+            if (!"EXT".equals(argument.type()) || argument.typeOwner() == null || argument.typeName() == null) {
                 throw new SQLException("This declared type identity does not yet have a verified OceanBase metadata adapter");
             }
             boolean sqlType = argument.typeSubname() == null;
@@ -824,7 +726,7 @@ final class PlDebugTarget {
         }
         Map<String, Object> signature = candidate.signature();
         signature.put("signatureVersion", 2);
-        signature.put("metadataPreparation", ordinary ? "ordinary" : "type_only");
+        signature.put("metadataPreparation", "type_only");
         signature.put("argumentDetails", List.copyOf(details));
         signature.put("typeGraph", graph);
         if (!bindings.isEmpty()) signature.put("typeBindings", List.copyOf(bindings));
@@ -842,11 +744,8 @@ final class PlDebugTarget {
         return Map.copyOf(result);
     }
 
-    private static String typedTransportProblem(Candidate candidate, Map<String, Object> signature, boolean ordinary) {
-        if (ordinary && candidate.rows().stream().anyMatch(argument -> argument.refCursor() && argument.input())) {
-            return "IN and IN OUT REF CURSOR parameters are not supported";
-        }
-        var missing=candidate.rows().stream().filter(argument -> argument.scalar() && !(ordinary && argument.refCursor()) && !argument.typedAdapted()).findFirst();
+    private static String typedTransportProblem(Candidate candidate, Map<String, Object> signature) {
+        var missing=candidate.rows().stream().filter(argument -> argument.scalar() && !argument.typedAdapted()).findFirst();
         if(missing.isPresent())return "Debugger parameter transport is not yet implemented for "+(missing.get().position()==0?"the return value":"parameter "+missing.get().name())+" ("+missing.get().type()+")";
         try {
             new Plan(candidate, List.of(), (PlDebugTypeGraph.Graph) signature.get("typeGraph"), bindings(signature));
@@ -902,17 +801,6 @@ final class PlDebugTarget {
     }
 
     static Plan resolve(Connection connection, String owner, PlDebugStartRequest request) throws SQLException {
-        return resolve(connection, owner, request, false);
-    }
-
-    static Plan resolveOrdinary(Connection connection, String owner, PlDebugStartRequest request) throws SQLException {
-        if (request.getTargetSignature() == null || !request.getTargetSignature().containsKey("signatureVersion")) {
-            throw new IllegalArgumentException("Select a prepared ordinary signature before executing");
-        }
-        return resolve(connection, owner, request, true);
-    }
-
-    private static Plan resolve(Connection connection, String owner, PlDebugStartRequest request, boolean ordinary) throws SQLException {
         Map<String, Object> selectedSignature = request.getTargetSignature();
         boolean typed = selectedSignature != null && selectedSignature.containsKey("signatureVersion");
         long deadlineNanos = typed ? System.nanoTime() + TimeUnit.SECONDS.toNanos(PlDebugNative.CALL_TIMEOUT_SECONDS) : 0;
@@ -933,7 +821,7 @@ final class PlDebugTarget {
             var graph = JSON.toJsonTree(selectedSignature.get("typeGraph"));
             var details = JSON.toJsonTree(selectedSignature.get("argumentDetails"));
             var source = JSON.toJsonTree(selectedSignature.get("targetVersion"));
-            if (!(ordinary ? "ordinary" : "type_only").equals(selectedSignature.get("metadataPreparation")) || !details.isJsonArray()
+            if (!"type_only".equals(selectedSignature.get("metadataPreparation")) || !details.isJsonArray()
                 || !graph.isJsonObject() || !graph.getAsJsonObject().has("nodes") || !graph.getAsJsonObject().get("nodes").isJsonArray()
                 || !graph.getAsJsonObject().has("versions") || !graph.getAsJsonObject().get("versions").isJsonArray()
                 || !source.isJsonObject() || !source.getAsJsonObject().has("objects") || !source.getAsJsonObject().get("objects").isJsonArray()
@@ -953,14 +841,14 @@ final class PlDebugTarget {
                 : "Debug parameter descriptions do not identify one signature; select a complete signature from refreshed metadata");
         }
         Candidate target = matches.getFirst();
-        Map<String, Object> currentTyped = typed ? typedSignature(connection, target, new LinkedHashMap<>(), deadlineNanos, ordinary) : null;
+        Map<String, Object> currentTyped = typed ? typedSignature(connection, target, new LinkedHashMap<>(), deadlineNanos) : null;
         if (typed && !JSON.toJsonTree(selectedSignature).equals(JSON.toJsonTree(currentTyped))) {
             throw new IllegalArgumentException("The selected debug type graph changed; refresh metadata and confirm again");
         }
         if (!"VALID".equals(target.status())) throw new IllegalArgumentException("The selected debug object is not confirmed VALID; inspect its source and compilation errors");
         if (!describes(target, supplied)) throw new IllegalArgumentException("Parameter names, directions or types do not match the selected signature; refresh metadata");
         if(typed) {
-            String problem=typedTransportProblem(target,currentTyped,ordinary);
+            String problem=typedTransportProblem(target,currentTyped);
             if(problem!=null)throw new IllegalArgumentException(problem);
         } else if (target.rows().stream().anyMatch(a -> !a.adapted())) {
             Argument argument = target.rows().stream().filter(a -> !a.adapted()).findFirst().orElseThrow();
@@ -1478,11 +1366,6 @@ final class PlDebugTarget {
                             checkMetadataBudget(deadlineNanos, args.size());
                             Argument argument = new Argument(rows.getString(1), requiredInt(rows, 2), requiredInt(rows, 3), requiredInt(rows, 4),
                                 mode(rows.getString(5)), token(rows.getString(6)), rows.getString(7), rows.getString(8), rows.getString(9), rows.getString(10));
-                            // OB uses a padded -1 owner for the built-in weak cursor, not a schema identity.
-                            if (argument.level() == 0 && "REF CURSOR".equals(argument.type()) && argument.typeSubname() == null
-                                && "SYS_REFCURSOR".equals(argument.typeName()) && argument.typeOwner() != null && "-1".equals(argument.typeOwner().strip())) {
-                                argument = new Argument(argument.name(), argument.position(), argument.sequence(), argument.level(), argument.mode(), argument.type(), null, null, null, argument.defaulted());
-                            }
                             if (argument.type().isEmpty() || !Set.of("IN", "OUT", "IN OUT").contains(argument.mode()) || argument.position() < 0 || argument.level() < 0
                                 || argument.level() == 0 && argument.position() > 0 && argument.name() == null) {
                                 throw new SQLException("Incomplete debug parameter signature in metadata");
@@ -1543,7 +1426,6 @@ final class PlDebugTarget {
             case "NCHAR", "NVARCHAR2" -> "NVARCHAR2(32767)";
             case "CLOB", "BLOB" -> argument.type();
             case "RAW" -> "RAW(32767)";
-            case "REF CURSOR" -> "SYS_REFCURSOR";
             case "BINARY_FLOAT", "BINARY_DOUBLE" -> argument.type();
             default -> throw new IllegalArgumentException("No verified debug local declaration for this type");
         };
@@ -1560,7 +1442,6 @@ final class PlDebugTarget {
             case "CLOB" -> Types.CLOB;
             case "BLOB" -> Types.BLOB;
             case "RAW" -> Types.VARBINARY;
-            case "REF CURSOR" -> Types.REF_CURSOR;
             default -> integer(argument) || Set.of("NUMBER", "PL/SQL BOOLEAN", "DATE", "TIMESTAMP", LTZ).contains(argument.type()) ? Types.NUMERIC : Types.VARCHAR;
         };
     }
@@ -1594,13 +1475,11 @@ final class PlDebugTarget {
             .append("      EXCEPTION WHEN OTHERS THEN ").append(done).append(" := -1;\n      END;\n    END;\n");
     }
 
-    private static Map<String, Object> readLob(CallableStatement call, int index, Argument argument, boolean exported, boolean sourceComplete, PlDebugResultCache cache) {
+    private static Map<String, Object> readLob(CallableStatement call, int index, Argument argument, boolean exported, boolean sourceComplete, PlDebugResultCache cache) throws SQLException {
         Map<String, Object> result = result(argument, null, exported ? "null" : "error");
-        java.sql.Clob clob = null;
-        java.sql.Blob blob = null;
+        java.sql.Clob clob = "CLOB".equals(argument.type()) ? call.getClob(index) : null;
+        java.sql.Blob blob = "BLOB".equals(argument.type()) ? call.getBlob(index) : null;
         try {
-            clob = "CLOB".equals(argument.type()) ? call.getClob(index) : null;
-            blob = "BLOB".equals(argument.type()) ? call.getBlob(index) : null;
             if (!exported) {
                 result.put("error", "This LOB result field was not completely exported");
             } else if (clob != null || blob != null) {
@@ -1610,11 +1489,9 @@ final class PlDebugTarget {
                 else try (var stream = blob.getBinaryStream()) { reference = cache.binary(stream, path, sourceComplete); result.put("resultRef", reference); }
                 result.put("state", Boolean.TRUE.equals(reference.get("complete")) ? ((int) reference.get("length") == 0 ? "empty" : "value") : "partial");
             }
-        } catch (SQLException | java.io.IOException | RuntimeException error) {
-            result.put("state", result.containsKey("resultRef") ? "partial" : "error");
+        } catch (java.io.IOException | RuntimeException error) {
+            result.put("state", "error");
             result.put("error", "The LOB result could not be retained completely");
-            if (PlConnectionErrors.connectionFailure(error)) result.put("connectionSafety", "unverified");
-            if (error instanceof SQLException sql) { result.put("sqlState", sql.getSQLState()); result.put("vendorCode", sql.getErrorCode()); }
         } finally {
             try {
                 if (clob != null) clob.free();
@@ -1623,7 +1500,6 @@ final class PlDebugTarget {
                 result.put("locatorReleaseState", "unknown");
                 result.put("state", "partial");
                 result.put("releaseError", "The private result locator release could not be confirmed");
-                if (PlConnectionErrors.connectionFailure(error)) result.put("connectionSafety", "unverified");
             }
         }
         return result;

@@ -9,26 +9,21 @@ import (
 	"strings"
 )
 
-var errPLDebugNativeSourceStale = errors.New("native source snapshot is stale")
-
 type plDebugNativeSourceRef struct {
-	ID                string  `json:"id"`
-	SourceRevision    int64   `json:"sourceRevision"`
-	StopRevision      int64   `json:"stopRevision"`
-	NativeFrameID     int64   `json:"nativeFrameId"`
-	LineBasis         string  `json:"lineBasis"`
-	IdentityState     string  `json:"identityState"`
-	EvidenceKind      string  `json:"evidenceKind"`
-	ObjectType        string  `json:"objectType"`
-	Source            string  `json:"source"`
-	LineOffset        int     `json:"lineOffset"`
-	Owner             *string `json:"owner"`
-	Name              *string `json:"name"`
-	ObjectID          *string `json:"objectId"`
-	Namespace         *int64  `json:"namespace"`
-	snapshot          *plDebugNativeSource
-	stale             *bool
-	signatureSnapshot *plDebugNativeSource
+	ID             string  `json:"id"`
+	SourceRevision int64   `json:"sourceRevision"`
+	StopRevision   int64   `json:"stopRevision"`
+	NativeFrameID  int64   `json:"nativeFrameId"`
+	LineBasis      string  `json:"lineBasis"`
+	IdentityState  string  `json:"identityState"`
+	EvidenceKind   string  `json:"evidenceKind"`
+	ObjectType     string  `json:"objectType"`
+	Source         string  `json:"source"`
+	LineOffset     int     `json:"lineOffset"`
+	Owner          *string `json:"owner"`
+	Name           *string `json:"name"`
+	ObjectID       *string `json:"objectId"`
+	Namespace      *int64  `json:"namespace"`
 }
 
 type plDebugNativeSourceLine struct {
@@ -81,7 +76,7 @@ ORDER BY s.LINE`, []interface{}{source.Owner, source.Name, source.ObjectType}, f
 			return errors.New("source metadata did not include an object identity")
 		}
 		if target.PackageName == nil && id.String != target.ObjectID {
-			return fmt.Errorf("%w: debug target object changed before its source was read", errPLDebugNativeSourceStale)
+			return errors.New("debug target object changed before its source was read")
 		}
 		if source.State == "not_visible" {
 			source.ObjectID, source.Status, source.LastDDL = id.String, plDebugNativeOptional(status), plDebugNativeOptional(lastDDL)
@@ -119,17 +114,6 @@ func plDebugNativeSourceUnchanged(before, after plDebugNativeSource) bool {
 	return reflect.DeepEqual(before, after)
 }
 
-func plDebugNativeFrameSourceCompatible(frame plDebugNativeStackFrame, source plDebugNativeSource) bool {
-	if frame.Namespace == nil || frame.LibUnitType == nil || frame.Owner == nil || frame.Program == nil || frame.DBLink != nil || source.Owner != *frame.Owner || source.Name != *frame.Program {
-		return false
-	}
-	want := map[string]int64{"PROCEDURE": 7, "FUNCTION": 8, "PACKAGE": 9, "PACKAGE BODY": 11}
-	if want[source.ObjectType] != *frame.LibUnitType {
-		return false
-	}
-	return (*frame.Namespace == plDebugNativeNamespacePackageBody && source.ObjectType == "PACKAGE BODY") || (*frame.Namespace == plDebugNativeNamespaceTopLevel && (source.ObjectType == "PROCEDURE" || source.ObjectType == "FUNCTION" || source.ObjectType == "PACKAGE"))
-}
-
 func plDebugLoadNativeSignatureSource(ctx context.Context, conn *sql.Conn, target plDebugNativeCandidate) (*plDebugNativeSource, error) {
 	if target.PackageName == nil {
 		return nil, nil
@@ -140,7 +124,7 @@ func plDebugLoadNativeSignatureSource(ctx context.Context, conn *sql.Conn, targe
 }
 
 func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stack *plDebugNativeStack) {
-	if stack.MappingState != "verified" {
+	if e.namedPlan == nil || stack.MappingState != "verified" {
 		return
 	}
 	e.mu.Lock()
@@ -148,12 +132,6 @@ func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stac
 	if e.programProbe != nil {
 		copy := *e.programProbe
 		probe = &copy
-	}
-	var previous *plDebugNativeStack
-	if e.nativeStack != nil {
-		copy := *e.nativeStack
-		copy.Frames = append([]plDebugNativeStackFrame{}, copy.Frames...)
-		previous = &copy
 	}
 	e.mu.Unlock()
 	validated := false
@@ -186,15 +164,7 @@ func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stac
 		} else if e.targetSignatureSource != nil && *owner == e.targetSignatureSource.Owner && *program == e.targetSignatureSource.Name && kind == "toplevel_or_spec" {
 			source, suffix = e.targetSignatureSource, "spec"
 		}
-		if source == nil && previous != nil && previous.StopRevision == stack.StopRevision {
-			for _, old := range previous.Frames {
-				if old.NativeFrameID == frame.NativeFrameID && old.SourceRef != nil {
-					frame.SourceRef = old.SourceRef
-				}
-			}
-		}
-		if source == nil && (frame.Namespace == nil || frame.LibUnitType == nil || (*frame.Namespace != plDebugNativeNamespaceTopLevel && *frame.Namespace != plDebugNativeNamespacePackageBody)) {
-			frame.SourceRef = nil
+		if source == nil || source.State != "candidate" {
 			continue
 		}
 		if !validated {
@@ -203,10 +173,7 @@ func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stac
 				stack.SourceError, frame.SourceError = err.Error(), err.Error()
 				return
 			}
-			changed, err := false, error(nil)
-			if e.namedPlan != nil {
-				changed, err = e.checkNativeTargetVersion(ctx, "source mapping")
-			}
+			changed, err := e.checkNativeTargetVersion(ctx, "source mapping")
 			if err != nil {
 				frame.SourceState = "error"
 				if changed {
@@ -217,56 +184,12 @@ func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stac
 			}
 			validated = true
 		}
-		if source == nil {
-			if frame.Namespace == nil || frame.LibUnitType == nil {
-				continue
-			}
-			loaded, err := plDebugLoadNativeFrameSource(ctx, e.server.plConnection, *owner, *program, *frame.Namespace)
-			if err != nil {
-				frame.SourceState, frame.SourceError = "error", err.Error()
-				continue
-			}
-			if !plDebugNativeFrameSourceCompatible(*frame, loaded) {
-				frame.SourceRef = nil
-				continue
-			}
-			source, suffix = &loaded, fmt.Sprintf("frame:%d:%d", stack.StopRevision, frame.NativeFrameID)
-			evidence = "dictionary_snapshot"
-		}
-		if source.State != "candidate" {
-			continue
-		}
-		if frame.LibUnitType != nil && !proved && !plDebugNativeFrameSourceCompatible(*frame, *source) {
-			frame.SourceRef = nil
-			continue
-		}
-		if previous != nil && previous.StopRevision == stack.StopRevision {
-			for _, old := range previous.Frames {
-				if old.NativeFrameID == frame.NativeFrameID && old.SourceRef != nil && old.SourceRef.snapshot != nil && plDebugNativeSourceUnchanged(*old.SourceRef.snapshot, *source) {
-					frame.SourceRef = old.SourceRef
-				}
-				if old.NativeFrameID == frame.NativeFrameID && old.SourceRef != nil && old.SourceRef.snapshot != nil && (old.SourceState == "stale" || (old.SourceRef.stale != nil && *old.SourceRef.stale) || !plDebugNativeSourceUnchanged(*old.SourceRef.snapshot, *source)) {
-					frame.SourceState, frame.SourceError = "stale", "native frame source changed during the original stop"
-					frame.SourceRef = old.SourceRef
-					if frame.SourceRef.stale != nil {
-						*frame.SourceRef.stale = true
-					}
-					source = nil
-					break
-				}
-			}
-			if source == nil {
-				continue
-			}
-		}
 		var text strings.Builder
 		for _, line := range source.Lines {
 			text.WriteString(line.Text)
 		}
 		sourceOwner, name, id := source.Owner, source.Name, source.ObjectID
-		if frame.SourceRef == nil {
-			frame.SourceRef = &plDebugNativeSourceRef{ID: e.request.OperationID + ":" + suffix, SourceRevision: 1, StopRevision: stack.StopRevision, NativeFrameID: frame.NativeFrameID, LineBasis: "all_source", IdentityState: "native", EvidenceKind: evidence, ObjectType: source.ObjectType, Source: text.String(), Owner: &sourceOwner, Name: &name, ObjectID: &id, Namespace: frame.Namespace, snapshot: source, stale: new(bool)}
-		}
+		frame.SourceRef = &plDebugNativeSourceRef{ID: e.request.OperationID + ":" + suffix, SourceRevision: 1, StopRevision: stack.StopRevision, NativeFrameID: frame.NativeFrameID, LineBasis: "all_source", IdentityState: "native", EvidenceKind: evidence, ObjectType: source.ObjectType, Source: text.String(), Owner: &sourceOwner, Name: &name, ObjectID: &id, Namespace: frame.Namespace}
 		frame.SourceState, frame.SourceLine = "source_only", nil
 		if frame.Line != nil && *frame.Line >= 1 && *frame.Line <= int64(len(source.Lines)) {
 			frame.SourceState, frame.SourceLine = "resolved", frame.Line
@@ -275,69 +198,10 @@ func (e *plDebugNativeEntry) resolveNativeNamedSources(ctx context.Context, stac
 				scan = plDebugScanNativeRoutines(*source)
 				scans[suffix] = scan
 			}
-			if suffix == "target" && e.namedPlan != nil {
-				identity := scan.identify(e.namedPlan.target, int(*frame.Line))
-				frame.RoutineIdentity = &identity
-			} else if source.ObjectType == "PROCEDURE" || source.ObjectType == "FUNCTION" {
-				if index, unique := scan.ownerAtLine(int(*frame.Line)); unique && index >= 0 {
-					node := scan.Ranges[index]
-					if node.Parent == -1 && node.Name == source.Name && node.Kind == source.ObjectType {
-						frame.RoutineIdentity = &plDebugNativeRoutineIdentity{State: "verified", Name: &node.Name, FirstLine: node.First, LastLine: node.Last, EvidenceKind: "source_declaration"}
-					}
-				}
-			}
+			identity := scan.identify(e.namedPlan.target, int(*frame.Line))
+			frame.RoutineIdentity = &identity
 		}
 	}
-}
-
-func (e *plDebugNativeEntry) checkNativeSourceRefVersion(ctx context.Context, ref *plDebugNativeSourceRef) error {
-	if ref == nil {
-		return errors.New("original breakpoint source is unavailable")
-	}
-	if ref.stale != nil && *ref.stale {
-		return errPLDebugNativeSourceStale
-	}
-	if ref.ObjectType == "ANONYMOUS" && ref.LineBasis == "submitted_wrapper" {
-		return nil
-	}
-	if ref.snapshot == nil {
-		return errors.New("original native source snapshot is unavailable")
-	}
-	if err := e.nativeEntryCallAllowed(ctx); err != nil {
-		return err
-	}
-	snapshot := ref.snapshot
-	budget := &plDebugNativeSourceBudget{bytes: 1048576, lines: 8192}
-	current, err := plDebugLoadNativeSourceBounded(ctx, e.server.plConnection, plDebugNativeCandidate{Schema: snapshot.Owner, ObjectName: snapshot.Name, ObjectType: snapshot.ObjectType, ObjectID: snapshot.ObjectID}, budget)
-	if err != nil {
-		if errors.Is(err, errPLDebugNativeSourceStale) && ref.stale != nil {
-			*ref.stale = true
-		}
-		return err
-	}
-	if current.State != "candidate" {
-		return errors.New("native source snapshot cannot be confirmed")
-	}
-	if !plDebugNativeSourceUnchanged(*snapshot, current) {
-		if ref.stale != nil {
-			*ref.stale = true
-		}
-		return fmt.Errorf("%w: native source changed from the original source snapshot", errPLDebugNativeSourceStale)
-	}
-	if ref.signatureSnapshot != nil {
-		spec := ref.signatureSnapshot
-		actual, err := plDebugLoadNativeSourceBounded(ctx, e.server.plConnection, plDebugNativeCandidate{Schema: spec.Owner, ObjectName: spec.Name, ObjectType: spec.ObjectType, ObjectID: spec.ObjectID}, budget)
-		if err != nil {
-			return err
-		}
-		if !plDebugNativeSourceUnchanged(*spec, actual) {
-			if ref.stale != nil {
-				*ref.stale = true
-			}
-			return fmt.Errorf("%w: package specification changed from the original source snapshot", errPLDebugNativeSourceStale)
-		}
-	}
-	return nil
 }
 
 func (e *plDebugNativeEntry) checkNativeTargetVersion(ctx context.Context, stage string) (bool, error) {

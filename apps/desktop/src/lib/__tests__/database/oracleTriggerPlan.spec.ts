@@ -276,7 +276,7 @@ describe("Oracle-family trigger action plans", () => {
     const plan = await prepareOracleTriggerPlan({ target, action: "enable" });
     expect(plan.steps.map((step) => step.sql)).toEqual(['ALTER TRIGGER " Trigger Owner "." Tr""ig " ENABLE;']);
     const result = await executeOracleTriggerPlan(plan, { confirmed: true });
-    expect(mocks.query).toHaveBeenCalledWith(target.connectionId, "service", 'ALTER TRIGGER " Trigger Owner "." Tr""ig " ENABLE;', " Execution Owner ", undefined, { catalog: "container", timeoutSecs: 0 });
+    expect(mocks.query).toHaveBeenCalledWith(target.connectionId, "service", 'ALTER TRIGGER " Trigger Owner "." Tr""ig " ENABLE;', " Execution Owner ", undefined, { catalog: "container", timeoutSecs: 60 });
     expect(result.steps[0]).toMatchObject({ state: "committed", verification: "applied" });
     expect(result.snapshot?.raw.trigger).toMatchObject({ enabled: true, valid: false });
     expect(result.snapshot?.metadata.parent).toEqual({ owner: " Parent Owner ", name: " View ", objectType: "VIEW" });

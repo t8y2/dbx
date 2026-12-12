@@ -5,13 +5,8 @@ pub mod parameters;
 pub mod runtime_config;
 pub mod session_credentials;
 pub mod task_supervisor;
-mod transaction_admission;
 mod zookeeper_transport;
-use transaction_admission::DatabasePoolRelease;
-pub use transaction_admission::TransactionAdmissionGuard;
 pub use zookeeper_transport::ZooKeeperTransportCancellation;
-
-pub const SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE: &str = "Connection attempt was superseded by a newer attempt";
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -435,14 +430,8 @@ pub enum TxnConnection {
 }
 
 pub struct TransactionSession {
-    /// Identity used by the cancellation registry for a dedicated Agent transaction.
-    pub agent_client_session_id: Option<String>,
-    /// A pending or unconfirmed settlement owns the transaction until its outcome is known.
-    pub settlement_requested: bool,
     /// Immutable interpretation from the pool that owns the pinned connection.
     pub mysql_data_charset: Option<db::mysql::MySqlDataCharset>,
-    /// Editor workspace that started a named routine transaction.
-    pub workspace_client_session_id: Option<String>,
     pub sqlserver: Option<crate::query::sqlserver_manual_transaction::SessionMetadata>,
     pub connection: Arc<Mutex<TxnConnection>>,
     pub pool_key: String,
@@ -582,7 +571,6 @@ pub struct AppState {
     pub host_observations: crate::observability::HostObservationBus,
     pub agent_manager: crate::agent_manager::AgentManager,
     pub pl_debug: Arc<crate::query::pl_debug::PlDebugRegistry>,
-    pub pl_routine: crate::query::pl_routine::PlRoutineRegistry,
     pub nacos_registry: crate::nacos::NacosAdminRegistry,
     desktop_process_identity_authentication: AtomicBool,
     duckdb_worker_process_isolation: AtomicBool,
@@ -610,7 +598,6 @@ pub struct AppState {
     /// COMMIT or other SQL on behalf of a session whose state was lost.
     mysql_client_sessions: RwLock<HashMap<String, MysqlClientSession>>,
     pub transaction_sessions: Arc<RwLock<HashMap<String, TransactionSession>>>,
-    transaction_admission: transaction_admission::TransactionAdmission,
     pub sqlserver_transaction_ends: Arc<std::sync::Mutex<crate::query::sqlserver_manual_transaction::EndedSessions>>,
     /// `save_password=false` 连接本次运行期的临时密码（内存，进程退出即丢，
     /// 绝不落盘）。键为 `(owner_scope, connection_id)`：桌面端 owner 为空串，
@@ -2326,7 +2313,6 @@ impl AppState {
                 app_version,
             ),
             pl_debug: Arc::new(crate::query::pl_debug::PlDebugRegistry::default()),
-            pl_routine: crate::query::pl_routine::PlRoutineRegistry::default(),
             nacos_registry: crate::nacos::NacosAdminRegistry::new(),
             desktop_process_identity_authentication: AtomicBool::new(false),
             duckdb_worker_process_isolation: AtomicBool::new(false),
@@ -2337,7 +2323,6 @@ impl AppState {
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
-            transaction_admission: transaction_admission::TransactionAdmission::default(),
             sqlserver_transaction_ends: Arc::new(std::sync::Mutex::new(Default::default())),
             session_credentials: SessionCredentialStore::new(),
             write_unlock_windows: crate::write_unlock::WriteUnlockWindows::default(),
@@ -2852,7 +2837,7 @@ impl AppState {
                 drop(connections);
                 drop(transport_guard);
                 routing.close_pool_with_timeout(pool_key, pool).await;
-                return Err(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE.into());
+                return Err("Connection attempt was superseded by a newer attempt".into());
             }
             let same_transport = transport.is_none_or(|stamp| {
                 connections
@@ -3058,7 +3043,7 @@ impl AppState {
         if self.connection_attempt_is_current(connection_id, attempt).await {
             Ok(())
         } else {
-            Err(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE.into())
+            Err("Connection attempt was superseded by a newer attempt".to_string())
         }
     }
 
@@ -4457,10 +4442,7 @@ impl AppState {
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
                     } else {
-                        PoolKind::Agent(Arc::new(
-                            db::agent_driver::PooledAgentClient::new(client)
-                                .with_driver_profile(db_config.driver_profile.clone()),
-                        ))
+                        PoolKind::agent(client)
                     }
                 } else {
                     // ZooKeeper JVM properties are connection-scoped; shared agent daemons must not inherit them.
@@ -4529,10 +4511,7 @@ impl AppState {
                             return Err(oracle_error_with_driver_hint(&db_config, &err));
                         }
                     }
-                    PoolKind::Agent(Arc::new(
-                        db::agent_driver::PooledAgentClient::new(client)
-                            .with_driver_profile(db_config.driver_profile.clone()),
-                    ))
+                    PoolKind::agent(client)
                 }
             }
             DatabaseType::PrestoSql => {
@@ -5196,14 +5175,18 @@ impl AppState {
             }
         }
 
-        let (remote_host, remote_port) = connection_remote_endpoint(config);
+        let (remote_host, remote_port) = if config.db_type == DatabaseType::Plugin {
+            self.plugin_host.resolve_remote_endpoint(config)?.unwrap_or_else(|| (String::new(), 0))
+        } else {
+            connection_remote_endpoint(config)
+        };
         // Plugin providers commonly declare no host/port binding (Kafka keeps
         // its endpoints in provider fields instead), so a static tunnel would
         // silently forward to an empty target and every downstream dial would
         // time out with no actionable hint. Fail here instead.
-        if config.db_type == DatabaseType::Plugin && remote_host.is_empty() {
+        if config.db_type == DatabaseType::Plugin && (remote_host.is_empty() || remote_port == 0) {
             return Err(
-                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
+                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields, an endpoint URL/host field, or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
                     .to_string(),
             );
         }
@@ -7130,29 +7113,6 @@ impl AppState {
     }
 
     pub async fn close_database_pool(&self, connection_id: &str, database: Option<&str>) -> Result<bool, String> {
-        self.close_database_pool_impl(connection_id, database, DatabasePoolRelease::Unprotected).await
-    }
-
-    pub async fn close_database_pool_guarded(
-        &self,
-        connection_id: &str,
-        database: Option<&str>,
-        check_transactions_only: bool,
-    ) -> Result<bool, String> {
-        let release = if check_transactions_only {
-            DatabasePoolRelease::CheckTransactionsOnly
-        } else {
-            DatabasePoolRelease::Protected
-        };
-        self.close_database_pool_impl(connection_id, database, release).await
-    }
-
-    async fn close_database_pool_impl(
-        &self,
-        connection_id: &str,
-        database: Option<&str>,
-        release: DatabasePoolRelease,
-    ) -> Result<bool, String> {
         let config = {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
@@ -7175,20 +7135,18 @@ impl AppState {
                 base_pool_keys.push(connection_pool_key);
             }
         }
-        let _transaction_guard = if release != DatabasePoolRelease::Unprotected {
-            Some(self.claim_transaction_release(connection_id, Some(base_pool_keys.clone())).await?)
-        } else {
-            None
-        };
-        if release == DatabasePoolRelease::CheckTransactionsOnly {
-            return Ok(false);
-        }
+        let session_prefixes: Vec<String> = base_pool_keys.iter().map(|key| format!("{key}:session:")).collect();
+        let metadata_role_keys: Vec<String> = base_pool_keys.iter().map(|key| format!("{key}:role:metadata")).collect();
         let keys_to_remove: Vec<String> = self
             .connections
             .read()
             .await
             .keys()
-            .filter(|key| transaction_admission::database_release_matches_pool_key(&base_pool_keys, key))
+            .filter(|key| {
+                base_pool_keys.iter().any(|base_key| *key == base_key)
+                    || metadata_role_keys.iter().any(|metadata_key| *key == metadata_key)
+                    || session_prefixes.iter().any(|prefix| key.starts_with(prefix))
+            })
             .cloned()
             .collect();
         self.stop_keepalive_tasks(&keys_to_remove).await;
@@ -8130,15 +8088,6 @@ impl AppState {
         }
     }
 
-    /// Check the shared transaction registry before an interactive disconnect cancels queries,
-    /// retires credentials or removes pools. Hold the permit until that teardown finishes.
-    pub async fn protect_connection_disconnect(
-        &self,
-        connection_id: &str,
-    ) -> Result<TransactionAdmissionGuard<'_>, String> {
-        self.claim_transaction_release(connection_id, None).await
-    }
-
     pub async fn remove_connection_pools_checked(&self, connection_id: &str) -> Result<(), String> {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
@@ -8339,10 +8288,6 @@ impl AppState {
                 continue;
             }
             let mut conn = session.connection.lock().await;
-            if session.settlement_requested {
-                // Closing the session must not issue a second, possibly opposite settlement.
-                continue;
-            }
             let outcome = crate::query::rollback_manual_txn_connection(&mut conn).await;
             if let Err(error) = outcome {
                 log::warn!("[connection:manual-txn:rollback-on-disconnect] session={} error={}", session_id, error);
@@ -8920,6 +8865,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8947,6 +8896,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -9936,9 +9894,8 @@ mod tests {
         sqlserver_legacy_agent_config, sqlserver_legacy_driver_error, sqlserver_uses_legacy_driver,
         ssh_local_port_config_error, task_client_session_id, transport_layers_through_last_ssh,
         upsert_connection_url_param, uses_bare_mysql_pool, uses_tcp_probe, validate_connection_url_params,
-        validate_h2_database_path, AppState, MysqlMode, PoolKind, TransactionSession, TxnConnection,
-        CLOUDFLARE_D1_LOCAL_PORT_ERROR, GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE,
-        PRESTOSQL_JDBC_DRIVER_CLASS,
+        validate_h2_database_path, AppState, MysqlMode, PoolKind, TxnConnection, CLOUDFLARE_D1_LOCAL_PORT_ERROR,
+        GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE, PRESTOSQL_JDBC_DRIVER_CLASS,
     };
     use crate::agent_connection::{
         agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver,
@@ -17008,74 +16965,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn guarded_database_close_protects_transaction_activity_in_its_own_database() {
-        let (state, dir) = test_app_state().await;
-        let mut config = mysql_config(None);
-        config.id = "conn".into();
-        config.database = Some("analytics".into());
-        state.configs.write().await.insert(config.id.clone(), config);
-        let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
-        state
-            .update_connection_pools(|pools| {
-                pools.insert("conn:session:tab".into(), PoolKind::Sqlite(pool.clone()));
-                pools.insert("conn:analytics:session:starting".into(), PoolKind::Sqlite(pool.clone()));
-                pools.insert("conn:billing".into(), PoolKind::Sqlite(pool));
-            })
-            .await;
-
-        let starting = state.claim_transaction_start("conn", Some("analytics")).await.unwrap();
-        assert!(state.close_database_pool_guarded("conn", Some("analytics"), true).await.is_err());
-        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
-        assert!(state.pool_handle("conn:analytics:session:starting").await.is_some());
-        assert!(!state.close_database_pool_guarded("conn", Some("billing"), true).await.unwrap());
-        assert!(state.pool_handle("conn:billing").await.is_some());
-        assert!(state.close_database_pool_guarded("conn", Some("billing"), false).await.unwrap());
-        let unrelated = state.protect_connection_disconnect("conn-other").await.unwrap();
-        drop(unrelated);
-        drop(starting);
-
-        state.mark_preserved_explicit_transaction("conn:session:tab").await;
-        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
-        assert!(state.pool_handle("conn:session:tab").await.is_some());
-        state.clear_preserved_explicit_transaction("conn:session:tab").await;
-
-        state.transaction_sessions.write().await.insert(
-            "window-b-session".into(),
-            TransactionSession {
-                workspace_client_session_id: None,
-                agent_client_session_id: None,
-                settlement_requested: false,
-                mysql_data_charset: None,
-                sqlserver: None,
-                connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
-                pool_key: "conn:analytics".into(),
-                last_activity: std::time::Instant::now(),
-                idle_timeout: std::time::Duration::from_secs(60),
-                busy: false,
-                snapshot_rotation_safe: false,
-                connection_id: "conn".into(),
-                database: "analytics".into(),
-                schema: None,
-            },
-        );
-        let settling = state.claim_transaction_settlement("window-b-session").await.unwrap().unwrap();
-        // Settlement owns the session while it is outside the registry during commit or rollback.
-        state.transaction_sessions.write().await.remove("window-b-session");
-        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
-        assert!(state.protect_connection_disconnect("conn").await.is_err());
-        drop(settling);
-
-        let closing = state.claim_transaction_release("conn", Some(vec!["conn:analytics".into()])).await.unwrap();
-        assert!(state.claim_transaction_start("conn", Some("analytics")).await.is_err());
-        assert!(state.claim_transaction_start("conn", Some("billing")).await.is_ok());
-        assert!(state.protect_connection_disconnect("conn").await.is_err());
-        drop(closing);
-        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.unwrap());
-        assert!(state.pool_handle("conn:analytics:session:starting").await.is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
     async fn close_database_pool_removes_database_and_session_scoped_pools_only() {
         let (state, dir) = test_app_state().await;
         let mut config = mysql_config(None);
@@ -17624,6 +17513,108 @@ for line in sys.stdin:
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
     }
 
+    #[tokio::test]
+    async fn s3_plugin_transport_plan_targets_endpoint_and_rejects_missing_or_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.bin"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "plugin.bin"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "label": "S3 connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+
+        let mut config = config_of_type(DatabaseType::Plugin);
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.transport_layers = vec![TransportLayerConfig::Ssh(ssh_layer("ssh", ""))];
+
+        // Explicit host:port with HTTP protocol targets the exact S3 endpoint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        let plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 9000, .. } if host == "minio.internal"
+        ));
+
+        // Schemeless HTTPS endpoint defaults to port 443.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "https",
+            "endpoint": "s3.internal"
+        }));
+        let https_plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            https_plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 443, .. } if host == "s3.internal"
+        ));
+
+        // Invalid scheme fails with a clear endpoint error rather than dialing garbage.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": "ftp://s3.internal:21"
+        }));
+        let invalid_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(invalid_err.contains("unsupported URL scheme"), "err={invalid_err}");
+
+        // Explicitly blank endpoint still fails with the actionable transport-layer hint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": ""
+        }));
+        let missing_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(
+            missing_err.contains("Transport layers for this plugin connection need a remote host and port"),
+            "err={missing_err}"
+        );
+    }
+
     #[test]
     fn sqlserver_connection_remote_endpoint_parses_comma_and_colon_port() {
         let mut config = mysql_config(None);
@@ -17926,6 +17917,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

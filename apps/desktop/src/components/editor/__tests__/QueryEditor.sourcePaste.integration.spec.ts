@@ -119,19 +119,4 @@ describe("QueryEditor source-code SQL paste", () => {
     await pasteInto(view, PLAIN_SQL);
     expect(view.state.doc.toString()).not.toBe(RESTORED_SQL);
   });
-
-  it("keeps a short pasted script in view when the old tab viewport is still restoring", async () => {
-    const { view } = await mountEditor({ modelValue: "SELECT 0;\n".repeat(100), initialViewport: { scrollTop: 1800, scrollLeft: 0 } });
-    vi.spyOn(view.scrollDOM, "clientHeight", "get").mockReturnValue(240);
-    view.scrollDOM.scrollTop = 1800;
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length }, selection: { anchor: 0 }, userEvent: "delete.forward" });
-
-    const sql = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;";
-    await pasteInto(view, sql);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-
-    expect(view.state.doc.toString()).toBe(sql);
-    expect(view.state.selection.main.head).toBe(sql.length);
-    expect(view.scrollDOM.scrollTop).toBe(0);
-  });
 });

@@ -195,7 +195,7 @@ describe("connectionStore save_password opt-out", () => {
     expect(store.getConfig(config.id)?.password).toBe("");
   });
 
-  it("ordinary close retires the Redis transient password before disconnect", async () => {
+  it.each(["postgres", "mysql", "redis"] as const)("ordinary close retires the %s transient password before disconnect", async (db_type) => {
     const calls: string[] = [];
     installApiMocks({
       sessionCredentialStatus: vi.fn().mockResolvedValue(true),
@@ -208,20 +208,9 @@ describe("connectionStore save_password opt-out", () => {
     });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    store.connections = [postgresConnection({ db_type: "redis", save_password: false })];
-    await store.disconnect("pg-1");
-    expect(calls).toEqual(["forget", "disconnect"]);
-  });
-
-  it.each(["postgres", "mysql"] as const)("ordinary close retires the %s password inside its protected disconnect", async (db_type) => {
-    installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValue(true) });
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
     store.connections = [postgresConnection({ db_type, save_password: false })];
     await store.disconnect("pg-1");
-    const api = await import("@/lib/backend/api");
-    expect(api.disconnectDb).toHaveBeenCalledExactlyOnceWith("pg-1", undefined, { protectTransactions: true, forgetSessionPassword: true });
-    expect(api.forgetSessionCredential).not.toHaveBeenCalled();
+    expect(calls).toEqual(["forget", "disconnect"]);
   });
 
   it.each([true, undefined])("preserves ordinary-close behavior for save_password=%s", async (save_password) => {
@@ -260,18 +249,21 @@ describe("connectionStore save_password opt-out", () => {
   });
 
   it("coalesces concurrent closes so an old forget cannot erase a newly entered password", async () => {
-    const finished = deferred<void>();
-    installApiMocks({ disconnectDb: vi.fn(() => finished.promise) });
+    const forget = deferred<void>();
+    installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValue(true), forgetSessionCredential: vi.fn(() => forget.promise) });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     store.connections = [postgresConnection({ save_password: false })];
     const closes = [store.disconnect("pg-1"), store.disconnectAndForgetConnectionPassword("pg-1")];
-    const api = await import("@/lib/backend/api");
-    await vi.waitFor(() => expect(api.disconnectDb).toHaveBeenCalledTimes(1));
-    finished.resolve();
+    await vi.waitFor(async () => {
+      const api = await import("@/lib/backend/api");
+      expect(api.forgetSessionCredential).toHaveBeenCalledTimes(1);
+    });
+    forget.resolve();
     await Promise.all(closes);
-    expect(api.disconnectDb).toHaveBeenCalledExactlyOnceWith("pg-1", undefined, { protectTransactions: true, forgetSessionPassword: true });
-    expect(api.forgetSessionCredential).not.toHaveBeenCalled();
+    const api = await import("@/lib/backend/api");
+    expect(api.forgetSessionCredential).toHaveBeenCalledTimes(1);
+    expect(api.disconnectDb).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])("accepts exact already-gone error only if absence is confirmed: remaining=%s", async (remaining) => {
@@ -279,7 +271,7 @@ describe("connectionStore save_password opt-out", () => {
     installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(remaining), forgetSessionCredential: vi.fn().mockRejectedValue(error) });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    store.connections = [postgresConnection({ db_type: "redis", save_password: false })];
+    store.connections = [postgresConnection({ save_password: false })];
     const closing = store.disconnect("pg-1");
     if (remaining) await expect(closing).rejects.toThrow(error.message);
     else await closing;
@@ -297,7 +289,7 @@ describe("connectionStore save_password opt-out", () => {
     requestPassword.mockResolvedValue({ password: "fresh", rememberPassword: false });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const config = postgresConnection({ db_type: "redis", save_password: false });
+    const config = postgresConnection({ save_password: false });
     store.connections = [config];
     await expect(store.disconnect(config.id)).rejects.toThrow("transport failed");
     const api = await import("@/lib/backend/api");
@@ -311,7 +303,7 @@ describe("connectionStore save_password opt-out", () => {
     installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValue(true), disconnectDb: vi.fn(() => new Promise<void>(() => {})) });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    store.connections = [postgresConnection({ db_type: "redis", save_password: false })];
+    store.connections = [postgresConnection({ save_password: false })];
     const closing = store.disconnect("pg-1");
     await vi.advanceTimersByTimeAsync(6_000);
     await closing;
@@ -329,7 +321,7 @@ describe("connectionStore save_password opt-out", () => {
     requestPassword.mockResolvedValue({ password: "new-input", rememberPassword: false });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const config = postgresConnection({ db_type: "redis", save_password: false });
+    const config = postgresConnection({ save_password: false });
     store.connections = [config];
     await store.connect(config);
     const api = await import("@/lib/backend/api");
@@ -543,7 +535,7 @@ describe("connectionStore save_password opt-out", () => {
     installPasswordPromptMock();
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const connection = postgresConnection({ db_type: "redis", id: "pg-1", save_password: false, password: "" });
+    const connection = postgresConnection({ id: "pg-1", save_password: false, password: "" });
     store.connections = [connection];
     store.connectedIds.add("pg-1");
 
@@ -562,7 +554,7 @@ describe("connectionStore save_password opt-out", () => {
     installPasswordPromptMock();
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const connection = postgresConnection({ db_type: "redis", id: "pg-1", save_password: false, password: "" });
+    const connection = postgresConnection({ id: "pg-1", save_password: false, password: "" });
     store.connections = [connection];
     store.connectedIds.add("pg-1");
 

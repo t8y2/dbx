@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { cancelSchemaDiffTasksForConnection, hasSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
+import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -9,7 +9,7 @@ import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
-import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
+import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import type {
   ColumnInfo,
@@ -207,6 +207,7 @@ import { decodeSchemaTreeCache, decodeTableSearchIndexManifest, encodeSchemaTree
 import { invalidateQuickOpenMetadataCache, quickOpenMetadataCacheKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
+import { supportsMysqlTablePartitions } from "@/lib/database/mysqlBrowserLoading";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
@@ -1348,8 +1349,8 @@ export const useConnectionStore = defineStore("connection", () => {
     if (pending) await pending;
   }
 
-  function trackDisconnectRequest(connectionId: string, request: Promise<void>, scoped: boolean, requireReceipt = false): Promise<void> {
-    const bounded = withDisconnectRequestTimeout(connectionId, request, requireReceipt);
+  function trackDisconnectRequest(connectionId: string, request: Promise<void>, scoped: boolean): Promise<void> {
+    const bounded = withDisconnectRequestTimeout(connectionId, request);
     const tracked = bounded
       .catch((error) => {
         console.warn("[DBX][connection:disconnect-error]", { connectionId, error });
@@ -1365,17 +1366,13 @@ export const useConnectionStore = defineStore("connection", () => {
     return bounded;
   }
 
-  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>, protectedRelease?: { canRelease: () => boolean; forgetSessionPassword: boolean }): Promise<void> {
+  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>): Promise<void> {
     const pendingCredentialClose = credentialCloseInFlight.get(connectionId);
-    if (pendingCredentialClose) return protectedRelease ? withDisconnectRequestTimeout(connectionId, pendingCredentialClose, true) : pendingCredentialClose;
+    if (pendingCredentialClose) return pendingCredentialClose;
     const clientAttempt = activeLocalConnectionAttempts.get(connectionId) ?? successfulLocalConnectionAttempts.get(connectionId);
     const disconnectIfCurrent = () => {
       const config = getConfig(connectionId);
       if (expectedConfigFingerprint && (!config || connectionConfigFingerprint(config) !== expectedConfigFingerprint)) return;
-      if (protectedRelease) {
-        if (!protectedRelease.canRelease()) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-        return api.disconnectDb(connectionId, clientAttempt, { protectTransactions: true, forgetSessionPassword: protectedRelease.forgetSessionPassword });
-      }
       return api.disconnectDb(connectionId, clientAttempt);
     };
     if (beforeDisconnect) {
@@ -1412,22 +1409,7 @@ export const useConnectionStore = defineStore("connection", () => {
     } catch (error) {
       request = Promise.reject(error);
     }
-    if (protectedRelease && clientAttempt != null) {
-      request = request.catch((error: unknown) => {
-        if (isSupersededConnectionAttempt(error) && successfulLocalConnectionAttempts.get(connectionId) === clientAttempt) {
-          forgetSuccessfulLocalConnectionAttempt(connectionId);
-        }
-        throw error;
-      });
-    }
-    if (protectedRelease?.forgetSessionPassword) {
-      const tracked = request.finally(() => {
-        if (credentialCloseInFlight.get(connectionId) === tracked) credentialCloseInFlight.delete(connectionId);
-      });
-      credentialCloseInFlight.set(connectionId, tracked);
-      request = tracked;
-    }
-    return trackDisconnectRequest(connectionId, request, clientAttempt != null, !!protectedRelease);
+    return trackDisconnectRequest(connectionId, request, clientAttempt != null);
   }
 
   /**
@@ -1745,7 +1727,7 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function withDisconnectRequestTimeout(connectionId: string, promise: Promise<unknown>, requireReceipt = false): Promise<void> {
+  async function withDisconnectRequestTimeout(connectionId: string, promise: Promise<void>): Promise<void> {
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     void promise.catch((error) => {
@@ -1754,12 +1736,11 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       await Promise.race([
         promise,
-        new Promise<void>((resolve, reject) => {
+        new Promise<void>((resolve) => {
           timer = setTimeout(() => {
             timedOut = true;
             console.warn("[DBX][connection:disconnect-timeout]", { connectionId, timeoutMs: DISCONNECT_REQUEST_TIMEOUT_MS });
-            if (requireReceipt) reject(new Error(i18n.global.t("connection.disconnectUnconfirmed")));
-            else resolve();
+            resolve();
           }, DISCONNECT_REQUEST_TIMEOUT_MS);
         }),
       ]);
@@ -6445,76 +6426,30 @@ export const useConnectionStore = defineStore("connection", () => {
    * 「关闭连接」。系统侧释放（插件页签关闭后回收连接、改密码后的退役、删除连接）必须
    * 传 false，否则后续用户重新打开那个页签时会因为标记而连不上（见 `userClosedConnectionIds`）。
    */
-  async function transactionReleaseGuard(connectionId: string, database?: string) {
-    const revision = connectionStateRevision(connectionId);
-    const config = getConfig(connectionId);
-    const fingerprint = config && connectionConfigFingerprint(config);
-    const isCurrent = () => {
-      const current = getConfig(connectionId);
-      return isCurrentConnectionStateRevision(connectionId, revision) && (current && connectionConfigFingerprint(current)) === fingerprint;
-    };
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const query = useQueryStore();
-    return {
-      queryStore: query,
-      prepare: () => isCurrent() && query.settleConnectionTransactions(connectionId, isCurrent, database),
-      canRelease: () => isCurrent() && !query.hasUnsettledConnectionTransactions(connectionId, database, { includeUnbound: true }),
-    };
-  }
-
   async function disconnect(connectionId: string, options: { skipTabHandling?: boolean; markClosedByUser?: boolean; expectedConfigFingerprint?: string } = {}) {
     const isExpectedConfigCurrent = () => {
       const config = getConfig(connectionId);
       return !options.expectedConfigFingerprint || (!!config && connectionConfigFingerprint(config) === options.expectedConfigFingerprint);
     };
     if (!isExpectedConfigCurrent()) return;
-    const config = getConfig(connectionId);
-    const shouldProtectTransactions = config?.db_type === "mysql" || supportsTransaction(effectiveDatabaseTypeForConnection(config));
-    const guard = options.markClosedByUser !== false && !options.skipTabHandling && shouldProtectTransactions ? await transactionReleaseGuard(connectionId) : undefined;
-    const initialSettlement = guard?.prepare() ?? true;
-    if (initialSettlement === false || (initialSettlement !== true && !(await initialSettlement))) return false;
-    if (guard && !guard.canRelease()) return false;
+    const metadataDrain = cancelSchemaDiffTasksForConnection(connectionId, new Error(i18n.global.t("schemaDiff.connectionDisconnected")));
+    const stateRevision = bumpConnectionStateRevision(connectionId);
+    // 先写标记再清理：清理过程中存活下来的页签（未保存草稿、keep-tabs 模式）一旦被
+    // 重新挂载，也不该在这一刻把连接连回来。
+    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
     const shouldRemoveOneTimeConnection = getConfig(connectionId)?.one_time === true;
     const shouldRetireCredential = options.markClosedByUser !== false && getConfig(connectionId)?.save_password === false;
-    const protectedRelease = guard ? { canRelease: guard.canRelease, forgetSessionPassword: shouldRetireCredential } : undefined;
-    const hasTrace = hasSqlServerActivityTraceForConnection(connectionId);
-    // These cleanups need the live pools. Check before starting them and let the actual close
-    // check again under the backend guard, since another window may start a transaction meanwhile.
-    if (protectedRelease && (hasTrace || hasSchemaDiffTasksForConnection(connectionId))) {
-      await withDisconnectRequestTimeout(connectionId, api.disconnectDb(connectionId, undefined, { checkTransactionsOnly: true }), true);
-      if (!isExpectedConfigCurrent() || !protectedRelease.canRelease()) return false;
-    }
-    if ((protectedRelease || !shouldRetireCredential) && hasTrace) {
+    if (!shouldRetireCredential && hasSqlServerActivityTraceForConnection(connectionId)) {
       await disposeSqlServerActivityTracesForConnection(connectionId);
       if (!isExpectedConfigCurrent()) return;
-      const afterTrace = guard?.prepare() ?? true;
-      if (afterTrace === false || (afterTrace !== true && !(await afterTrace)) || (guard && !guard.canRelease())) return false;
     }
-    const metadataDrain = cancelSchemaDiffTasksForConnection(connectionId, new Error(i18n.global.t("schemaDiff.connectionDisconnected")));
-    const protectedDisconnect = protectedRelease ? startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, undefined, protectedRelease) : undefined;
-    if (protectedDisconnect) {
-      try {
-        await protectedDisconnect;
-      } catch (error) {
-        if (isCancelledConnectionAttempt(error)) return false;
-        throw error;
-      }
-      if (!protectedRelease?.canRelease()) {
-        await disconnectInFlight.get(connectionId);
-        if (isExpectedConfigCurrent()) await syncSharedConnectionState(connectionId, true);
-        return false;
-      }
-    }
-    const stateRevision = bumpConnectionStateRevision(connectionId);
-    // Mark the connection before tab cleanup, which can remount a surviving tab.
-    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
     const beforeDisconnect = shouldRetireCredential
       ? async () => {
           await retireSessionCredentialIfPresent(connectionId);
           if (hasSqlServerActivityTraceForConnection(connectionId)) await disposeSqlServerActivityTracesForConnection(connectionId);
         }
       : undefined;
-    const disconnectRequest = protectedDisconnect ?? startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect);
+    const disconnectRequest = startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect);
     cancelLocalConnectionAttempt(connectionId);
 
     connectedIds.value.delete(connectionId);
@@ -6546,12 +6481,9 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateObjectBrowserRowsCache({ connectionId });
     await invalidateSidebarTableSearchIndexesForConnection(connectionId, { preservePersisted: true });
     if (!isExpectedConfigCurrent()) return;
-    let queryStore = guard?.queryStore;
-    if (!queryStore) {
-      const { useQueryStore } = await import("@/stores/queryStore");
-      if (!isExpectedConfigCurrent()) return;
-      queryStore = useQueryStore();
-    }
+    const { useQueryStore } = await import("@/stores/queryStore");
+    if (!isExpectedConfigCurrent()) return;
+    const queryStore = useQueryStore();
     // 断开连接是明确的元数据新鲜度边界：数据标签页保留展示/编辑状态，但
     // 其 tableMeta 不得再被视为 warm cache（issue #6623——reconnect 后重开
     // 同表必须重新拉取结构）。completion/object-browser 缓存上面已清；
@@ -6592,7 +6524,7 @@ export const useConnectionStore = defineStore("connection", () => {
    * 普通关闭已清除凭据时可安全重复；真实 API 错误仍向调用方传播。
    */
   async function disconnectAndForgetConnectionPassword(connectionId: string) {
-    if ((await disconnect(connectionId)) === false) return false;
+    await disconnect(connectionId);
     if (getConfig(connectionId)?.save_password !== false) await retireSessionCredentialIfPresent(connectionId);
   }
 
@@ -6633,25 +6565,16 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function closeDatabaseConnection(connectionId: string, database: string) {
-    const guard = await transactionReleaseGuard(connectionId, database);
-    const initialSettlement = guard.prepare();
-    if (initialSettlement === false || (initialSettlement !== true && !(await initialSettlement)) || !guard.canRelease()) return false;
-    if (hasSqlServerActivityTraceForConnection(connectionId, database)) {
-      await withDisconnectRequestTimeout(connectionId, api.closeDatabaseConnection(connectionId, database, { checkTransactionsOnly: true }), true);
-      if (!guard.canRelease()) return false;
-      await disposeSqlServerActivityTracesForConnection(connectionId, database);
-      const afterTrace = guard.prepare();
-      if (afterTrace === false || (afterTrace !== true && !(await afterTrace)) || !guard.canRelease()) return false;
-    }
-    await withDisconnectRequestTimeout(connectionId, api.closeDatabaseConnection(connectionId, database), true);
-    if (!guard.canRelease()) return false;
+    if (hasSqlServerActivityTraceForConnection(connectionId, database)) await disposeSqlServerActivityTracesForConnection(connectionId, database);
     cancelObjectDdlLoadsForDatabase(connectionId, database);
     cancelObjectMetadataLoadsForDatabase(connectionId, database);
+    await api.closeDatabaseConnection(connectionId, database);
     const quoteKey = identifierQuoteKey(connectionId, database);
     identifierQuotes.value.delete(quoteKey);
     identifierQuoteLoads.delete(quoteKey);
     clearMetadataRuntimeCacheForDatabase(connectionId, database);
-    const queryStore = guard.queryStore;
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const queryStore = useQueryStore();
     switch (settingsStore.editorSettings.disconnectTabHandlingMode) {
       case "close-tabs":
         queryStore.closeDatabaseTabs(connectionId, database);
@@ -9453,9 +9376,7 @@ export const useConnectionStore = defineStore("connection", () => {
           }
         }
         const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
-        const mysqlProfile = config?.driver_profile?.trim().toLowerCase();
-        const supportsMysqlPartitions = config?.db_type === "mysql" && (!mysqlProfile || mysqlProfile === "mysql") && !usesProxyLogicalTables(config.database_info);
-        if (supportsLegacyPartitionGroups || supportsMysqlPartitions) {
+        if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
             label: "tree.partitions",
@@ -10715,7 +10636,7 @@ export const useConnectionStore = defineStore("connection", () => {
     currentSchema?: string,
     requestRevision = completionCacheRevision(connectionId, database),
     matchMode: CompletionAssistantMatchMode = "prefix",
-    options: { activateConnection?: boolean; allowConnection?: boolean } = {},
+    options: { activateConnection?: boolean; allowConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
     const oracleAssistant = isOracleCompletionDatabase(getConfig(connectionId)?.db_type);
     const effectiveSchema = globalSearch ? undefined : schema?.trim() || currentSchema?.trim() || undefined;
@@ -10736,6 +10657,7 @@ export const useConnectionStore = defineStore("connection", () => {
       requestRevision,
       options,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     const tables = completionAssistantTables(response.candidates, preferredSchema, oracleAssistant);
     if (requestRevision === completionCacheRevision(connectionId, database)) indexCompletionTables(connectionId, database, schema, tables);
     return tables;
@@ -10754,6 +10676,7 @@ export const useConnectionStore = defineStore("connection", () => {
     caseSensitive: boolean,
     matchMode: CompletionAssistantMatchMode = "prefix",
     requestRevision = completionCacheRevision(connectionId, database),
+    options: { requireComplete?: boolean } = {},
   ): Promise<SqlCompletionObject[]> {
     const databaseType = getConfig(connectionId)?.db_type;
     const oracleAssistant = isOracleCompletionDatabase(databaseType);
@@ -10776,6 +10699,7 @@ export const useConnectionStore = defineStore("connection", () => {
       },
       requestRevision,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     if (databaseType === "oceanbase-oracle" && response.fallback_used) throw new Error("OceanBase agent does not support filtered routine completion");
     const objects = completionAssistantObjects(response.candidates, preferredSchema, oracleAssistant).map((object) => ({
       ...object,
@@ -10792,7 +10716,7 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string,
     context?: { tableQuoted?: boolean; schemaQuoted?: boolean },
     requestRevision = completionCacheRevision(connectionId, database),
-    options: { activateConnection?: boolean } = {},
+    options: { activateConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
     const response = await completionAssistantSearch(
       {
@@ -10810,6 +10734,7 @@ export const useConnectionStore = defineStore("connection", () => {
       requestRevision,
       options,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     const columns = completionAssistantColumns(response.candidates, table, schema, context);
     if (columns.length > 0 && requestRevision === completionCacheRevision(connectionId, database)) indexCompletionColumns(connectionId, database, table, schema, columns, undefined, context);
     return columns;
@@ -11429,7 +11354,7 @@ export const useConnectionStore = defineStore("connection", () => {
     globalSearch = false,
     currentSchema?: string,
     catalog?: string,
-    options: { activateConnection?: boolean; allowConnection?: boolean; verifySchemaMetadata?: boolean } = {},
+    options: { activateConnection?: boolean; allowConnection?: boolean; verifySchemaMetadata?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
     const config = getConfig(connectionId);
@@ -11442,7 +11367,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // second lookup returns the first's stale results. Local lookups below stay
     // case-insensitive because tableMatchScore normalizes internally.
     const relaxedFilter = relaxedCompletionTableFilter(trimmedFilter);
-    const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}`;
+    const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}:${options.requireComplete ? "complete" : "best-effort"}`;
     const cachedTables = completionTablesCache.value[cacheKey];
     if (cachedTables) {
       const localTables = lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
@@ -11478,7 +11403,8 @@ export const useConnectionStore = defineStore("connection", () => {
                   // Keep the prefix matches when the widened lookup is unavailable.
                 }
               }
-            } catch {
+            } catch (error) {
+              if (options.requireComplete) throw error;
               const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() : undefined);
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
@@ -11621,17 +11547,20 @@ export const useConnectionStore = defineStore("connection", () => {
     currentSchema?: string,
     objectKinds: CompletionAssistantObjectKind[] = ["routine"],
     caseSensitive = false,
+    options: { requireComplete?: boolean } = {},
   ): Promise<SqlCompletionObject[]> {
     const normalizedFilter = filter.trim().toLowerCase();
     const cacheFilter = caseSensitive ? filter.trim() : normalizedFilter;
     const databaseType = getConfig(connectionId)?.db_type;
     const filteredRoutineAssistant = !!databaseType && FILTERED_ROUTINE_COMPLETION_DATABASES.has(databaseType) && (!!normalizedFilter || typeof limit === "number" || !!parentName || globalSearch);
-    const cacheKey =
+    const cacheScope =
       databaseType === "oceanbase-oracle" && filteredRoutineAssistant
         ? `${connectionId}:${database}:${JSON.stringify([schema, parentName, cacheFilter, limit, globalSearch, currentSchema, [...objectKinds].sort(), caseSensitive])}`
         : filteredRoutineAssistant
           ? `${connectionId}:${database}:${schema ?? ""}:${parentName ?? ""}:${cacheFilter}:${limit ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${[...objectKinds].sort().join(",")}:${caseSensitive ? "case-sensitive" : "case-insensitive"}`
           : `${connectionId}:${database}:${schema ?? ""}`;
+    const cacheKey = options.requireComplete ? `${cacheScope}:complete` : cacheScope;
+    const loadMetadata = () => (isSchemaAwareDatabase(connectionId) ? listSchemaAwareCompletionObjects(connectionId, database, schema, options.requireComplete) : api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema)));
     if (!completionObjectsCache.value[cacheKey]) {
       const requestRevision = completionCacheRevision(connectionId, database);
       await withCompletionInFlight(
@@ -11641,10 +11570,10 @@ export const useConnectionStore = defineStore("connection", () => {
           let loadedObjects: SqlCompletionObject[];
           if (filteredRoutineAssistant) {
             try {
-              let assistantObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "prefix", requestRevision);
+              let assistantObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "prefix", requestRevision, options);
               if (shouldWidenCompletionMatch(filter, assistantObjects.length, limit)) {
                 try {
-                  const widenedObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "contains", requestRevision);
+                  const widenedObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "contains", requestRevision, options);
                   assistantObjects = [...assistantObjects, ...widenedObjects];
                 } catch {
                   // Keep the prefix matches when the widened lookup is unavailable.
@@ -11655,16 +11584,12 @@ export const useConnectionStore = defineStore("connection", () => {
               if (requestRevision !== completionCacheRevision(connectionId, database)) return;
               if (databaseType === "oceanbase-oracle" && parentName) throw error;
               if (databaseType === "oceanbase-oracle" && !/does not support filtered routine completion|unknown method|method not found|not supported/i.test(String(error))) throw error;
-              if (objectKinds.length === 1 && objectKinds[0] === "sequence") {
-                const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
-                loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object?.type === "sequence"));
-              } else {
-                const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
-                loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null));
-              }
+              const objects = await loadMetadata();
+              const sequencesOnly = objectKinds.length === 1 && objectKinds[0] === "sequence";
+              loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null && (!sequencesOnly || object.type === "sequence")));
             }
           } else {
-            const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
+            const objects = await loadMetadata();
             loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null));
           }
           if (requestRevision !== completionCacheRevision(connectionId, database)) return;
@@ -11692,7 +11617,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return typeof limit === "number" ? filtered.slice(0, limit) : filtered;
   }
 
-  async function listSchemaAwareCompletionObjects(connectionId: string, database: string, schema?: string): Promise<ObjectInfo[]> {
+  async function listSchemaAwareCompletionObjects(connectionId: string, database: string, schema?: string, requireComplete = false): Promise<ObjectInfo[]> {
     const schemas = schema ? [schema] : await listCompletionSchemas(connectionId, database);
     const batchSize = COMPLETION_METADATA_CONCURRENCY;
     const results: ObjectInfo[] = [];
@@ -11702,7 +11627,8 @@ export const useConnectionStore = defineStore("connection", () => {
         batch.map(async (s) => {
           try {
             return await api.listCompletionObjects(connectionId, database, s);
-          } catch {
+          } catch (error) {
+            if (requireComplete) throw error;
             return [] as ObjectInfo[];
           }
         }),
@@ -11778,9 +11704,12 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string,
     context?: { clientSessionId?: string; version?: number; tableQuoted?: boolean; schemaQuoted?: boolean; currentSchema?: string },
     catalog?: string,
-    options: { activateConnection?: boolean } = {},
+    options: { activateConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
-    if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return [];
+    if (options.activateConnection === false && !connectedIds.value.has(connectionId)) {
+      if (options.requireComplete) throw new Error("Connection closed while loading columns");
+      return [];
+    }
     const config = getConfig(connectionId);
     // Use the effective database type (e.g. a JDBC connection whose URL is
     // `jdbc:oracle:...` resolves to "oracle") rather than the raw db_type.
@@ -11801,12 +11730,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const usesCurrentSchema = usesOracleCurrentSchemaCompletion(effectiveDbType, completionSchema);
     const hasCompletionSchema = completionSchema != null && (completionSchema !== "" || effectiveDbType === "spanner");
     if (isSchemaAwareDatabase(connectionId) && !connectionUsesDatabaseObjectTreeMode(config) && !hasCompletionSchema && !usesCurrentSchema) {
+      if (options.requireComplete) throw new Error("A schema is required to load columns");
       return [];
     }
     const sessionCacheScope = usesCurrentSchema && context?.clientSessionId ? `:${context.clientSessionId}:${context.version ?? 0}` : "";
     const currentSchema = effectiveDbType === "oceanbase-oracle" && usesCurrentSchema ? context?.currentSchema : undefined;
     const contextCacheScope = currentSchema ? `:current=${JSON.stringify(currentSchema)}` : "";
-    const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}`;
+    const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}`;
     if (!completionColumnsCache.value[cacheKey]) {
       const requestRevision = completionCacheRevision(connectionId, database);
       const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped">(
@@ -11814,8 +11744,8 @@ export const useConnectionStore = defineStore("connection", () => {
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
-          // Use assistant metadata opportunistically, then fall back to canonical metadata.
-          if (!usesCurrentSchema && !catalog) {
+          // The completion assistant limits wide tables to 500 candidates.
+          if (!options.requireComplete && !usesCurrentSchema && !catalog) {
             try {
               const assistantColumns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
               if (assistantColumns.length > 0) {
@@ -11856,6 +11786,7 @@ export const useConnectionStore = defineStore("connection", () => {
         if (outcome === "stale" && options.activateConnection !== false) {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
         }
+        if (options.requireComplete) throw new Error("Connection metadata changed while loading columns");
         return [];
       }
     }

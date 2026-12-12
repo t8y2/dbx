@@ -63,7 +63,7 @@ describe("connectionStore disconnect data-tab metadata freshness", () => {
 
     await store.disconnect("conn-a");
 
-    expect(disconnectDb).toHaveBeenCalledWith("conn-a", undefined, { protectTransactions: true, forgetSessionPassword: false });
+    expect(disconnectDb).toHaveBeenCalledWith("conn-a", undefined);
     expect(store.connectedIds.has("conn-a")).toBe(false);
     expect(queryStore.showCloseConfirm).toBe(true);
     expect(queryStore.pendingCloseTabId).toBe(queryId);
@@ -115,7 +115,7 @@ describe("connectionStore disconnect data-tab metadata freshness", () => {
     expect(queryStore.tabs.find((tab) => tab.id === tabA)?.tableMetaUpdatedAt).toBeUndefined();
     // conn-b 不受影响：缓存保持 warm
     expect(queryStore.tabs.find((tab) => tab.id === tabB)?.tableMetaUpdatedAt).toBeDefined();
-    expect(disconnectDb).toHaveBeenCalledWith("conn-a", undefined, { protectTransactions: true, forgetSessionPassword: false });
+    expect(disconnectDb).toHaveBeenCalledWith("conn-a", undefined);
   }, 10_000);
 
   it("clears data-tab metadata freshness for a closed database only", async () => {

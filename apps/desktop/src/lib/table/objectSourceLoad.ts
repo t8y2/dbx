@@ -5,7 +5,6 @@ import { oracleTriggerSourceBinding, oracleTriggerSourceScopeMatches, type Oracl
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { formatSqlForDisplay, MAX_SQL_FORMAT_CHARS } from "@/lib/sql/sqlFormatter";
 import type { SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { routineDiagnosticOffset } from "@/lib/table/routineSourceDiagnosticOffset";
 
 export type GetObjectSourceFn = (connectionId: string, database: string, schema: string, name: string, objectType: ObjectSourceKind, signature?: string, relationName?: string, options?: MetadataReadOptions) => Promise<ObjectSource>;
 
@@ -42,8 +41,12 @@ export function oracleTriggerErrorEditorOffset(raw: Readonly<ObjectSource>, edit
     column = error.position;
   if (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1 || typeof column !== "number" || !Number.isSafeInteger(column) || column < 1) return;
   const source = raw.source.replace(/\r\n?/g, "\n");
-  const sourceOffset = routineDiagnosticOffset(source, { line, position: column }, metadata.engine === "dm" ? "character" : "utf8");
-  if (sourceOffset === null) return;
+  const lines = source.split("\n");
+  const sourceLine = lines[line - 1];
+  if (sourceLine === undefined) return;
+  const characters = Array.from(sourceLine);
+  if (column > characters.length + 1) return;
+  const sourceOffset = lines.slice(0, line - 1).reduce((length, value) => length + value.length + 1, 0) + characters.slice(0, column - 1).join("").length;
   const storedUnit = source.trim();
   if (!storedUnit) return;
   const unitStart = source.indexOf(storedUnit);

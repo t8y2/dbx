@@ -690,6 +690,8 @@ jobs:
           # Keep LLVM code generation within the hosted runner's memory budget.
           CARGO_BUILD_JOBS: "1"
         run: |
+          # Limit memory within the rustc process as well as across Cargo jobs.
+          $env:RUSTFLAGS += " -C debuginfo=0 -Z unstable-options --jobs-backend=1"
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `
             --config .github/fixtures/win7-host-repro-config.toml `
@@ -1027,11 +1029,10 @@ jobs:
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
       CARGO_INCREMENTAL: "0"
-      # Nextest links every workspace test binary before running any tests.
-      # Omit line tables and strip native dependency debug sections for this group.
-      RUSTFLAGS: ${{ matrix.group == 'workspace' && '-C debuginfo=0' || '-C debuginfo=line-tables-only' }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.group == 'workspace' && '0' || 'line-tables-only' }}
-      CARGO_PROFILE_TEST_STRIP: ${{ matrix.group == 'workspace' && 'debuginfo' || 'none' }}
+      # Test binaries default to full debug info; the workspace-wide test build
+      # then fills the runner disk during linking (mold: failed to write).
+      # Backtraces stay usable via the minimal line tables.
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
       # Deep async export tests exceed the Rust test harness's default thread stack on Linux.
       RUST_MIN_STACK: 8388608
       RUSTC_WRAPPER: sccache
@@ -1133,8 +1134,12 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
-          if [[ "$RUST_TEST_GROUP" == "application" ]]; then
+          if [[ "$RUST_TEST_GROUP" == "workspace" ]]; then
+            export CARGO_BUILD_JOBS=2
+          elif [[ "$RUST_TEST_GROUP" == "application" ]]; then
             export CARGO_BUILD_JOBS=3
+          fi
+          if [[ "$RUST_TEST_GROUP" == "workspace" || "$RUST_TEST_GROUP" == "application" ]]; then
             echo "Cargo build jobs: $CARGO_BUILD_JOBS"
             python3 -u .github/scripts/ci-runner-resources.py "$$" &
             monitor_pid=$!
@@ -1412,10 +1417,9 @@ jobs:
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'
               - '.github/workflows/contributors.yml'
-              - '.github/workflows/issue-claim.yml'
+              - '.github/workflows/issue-automation.yml'
               - '.github/workflows/notify.yml'
               - '.github/workflows/plugin-dev-host.yml'
-              - '.github/workflows/spam-comment-guard.yml'
               - '.github/workflows/mcp-release.yml'
               - '.github/workflows/publish-packages.yml'
               - '.github/workflows/plugin-release-reusable.yml'
@@ -1685,6 +1689,22 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
           go version -m "$output" | tee "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
           grep -q ': go1\.20\.14$' "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+      - name: Setup Hive Windows-compatible Go
+        if: matrix.driver == 'hive-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/hive-go/go.sum
+      - name: Test Hive Windows-compatible native build
+        if: matrix.driver == 'hive-go'
+        run: |
+          cd drivers/hive-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-hive-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
     strategy:
       fail-fast: false
       max-parallel: 4

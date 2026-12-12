@@ -4,9 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.LinkedHashMap;
-import java.util.HashSet;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 /** Verified record boundaries in OB's documented, unescaped breakpoint listing. */
@@ -14,8 +11,7 @@ final class PlDebugBreakpointInventory {
     static final String EMPTY = "=+=+ No breakpoint listing available +=+=";
 
     record Program(String owner, String name, int namespace, int line) {}
-    record Entry(Integer number, Program program, String text, boolean enabled) {}
-    record Resolution(PlDebugBreakpointInventory inventory, Map<Program, Integer> numbers) {}
+    record Entry(int number, Program program, String text, boolean enabled) {}
 
     private final String raw;
     private final List<Entry> entries;
@@ -38,38 +34,23 @@ final class PlDebugBreakpointInventory {
     }
 
     Entry entry(int number) {
-        return entries.stream().filter(entry -> Objects.equals(entry.number(), number)).findFirst()
+        return entries.stream().filter(entry -> entry.number() == number).findFirst()
             .orElseThrow(() -> new IllegalStateException("The native breakpoint number has no confirmed registration"));
     }
 
     PlDebugBreakpointInventory confirmSet(Program program, int number, String listing) {
         if (number <= 0) throw new IllegalStateException("The native breakpoint number was not returned");
         for (Entry entry : entries) {
-            if (Objects.equals(entry.number(), number)) {
+            if (entry.number() == number) {
                 if (!entry.program().equals(program)) throw new IllegalStateException("The native breakpoint number belongs to a different program registration");
                 requireCurrent(listing);
                 return this;
             }
         }
-        return confirmInsertion(program, number, listing, activeRecord(program, number));
-    }
-
-    boolean pending(Program program) {
-        return entries.stream().anyMatch(entry -> entry.number() == null && entry.program().equals(program));
-    }
-
-    boolean hasPending() { return entries.stream().anyMatch(entry -> entry.number() == null); }
-
-    PlDebugBreakpointInventory confirmDeferredSet(Program program, String listing) {
-        if (pending(program)) throw new IllegalStateException("The original deferred breakpoint is already queued");
-        String text = "  unused. " + program.owner() + "." + program.name() + ", Line " + program.line() + "\n";
-        return confirmInsertion(program, null, listing, Pattern.compile("\\A" + Pattern.quote(text) + "\\z"));
-    }
-
-    private PlDebugBreakpointInventory confirmInsertion(Program program, Integer number, String listing, Pattern record) {
         Objects.requireNonNull(program.owner(), "A confirmed native program owner is required");
         Objects.requireNonNull(program.name(), "A confirmed native program name is required");
         String body = body(entries);
+        Pattern record = activeRecord(program, number);
         int boundary = 0;
         int insertion = -1;
         String inserted = null;
@@ -91,34 +72,6 @@ final class PlDebugBreakpointInventory {
         List<Entry> updated = new ArrayList<>(entries);
         updated.add(insertion, new Entry(number, program, inserted, true));
         return new PlDebugBreakpointInventory(listing, updated);
-    }
-
-    Resolution resolveDeferred(String listing) {
-        if (raw.equals(listing)) return new Resolution(this, Map.of());
-        if (listing == null) throw new IllegalStateException("The native breakpoint inventory was not returned after control");
-        var numbers = new HashSet<Integer>();
-        for (Entry entry : entries) if (entry.number() != null) numbers.add(entry.number());
-        Map<Program, Integer> resolved = new LinkedHashMap<>();
-        List<Entry> updated = new ArrayList<>();
-        int offset = 0;
-        for (Entry entry : entries) {
-            if (listing.startsWith(entry.text(), offset)) {
-                updated.add(entry); offset += entry.text().length(); continue;
-            }
-            if (entry.number() != null) throw new IllegalStateException("An existing native breakpoint changed during deferred registration");
-            var prefix = Pattern.compile(" {0,2}([1-9][0-9]{0,9})\\. ").matcher(listing).region(offset, listing.length());
-            if (!prefix.lookingAt()) throw new IllegalStateException("The original deferred breakpoint is missing or changed");
-            int number;
-            try { number = Integer.parseInt(prefix.group(1)); }
-            catch (NumberFormatException error) { throw new IllegalStateException("The deferred breakpoint number is outside its supported range", error); }
-            var record = Pattern.compile(activeRecordText(entry.program(), number)).matcher(listing).region(offset, listing.length());
-            if (!record.lookingAt() || !numbers.add(number)) throw new IllegalStateException("The deferred native breakpoint identity could not be confirmed");
-            updated.add(new Entry(number, entry.program(), listing.substring(offset, record.end()), true));
-            if (resolved.put(entry.program(), number) != null) throw new IllegalStateException("The deferred native program has conflicting registrations");
-            offset = record.end();
-        }
-        if (offset != listing.length()) throw new IllegalStateException("The complete deferred breakpoint inventory contains an unexpected change");
-        return new Resolution(new PlDebugBreakpointInventory(listing, updated), Map.copyOf(resolved));
     }
 
     PlDebugBreakpointInventory confirmDelete(int number, String listing) {
@@ -152,13 +105,10 @@ final class PlDebugBreakpointInventory {
     }
 
     private static Pattern activeRecord(Program program, int number) {
-        return Pattern.compile("\\A" + activeRecordText(program, number) + "\\z");
-    }
-
-    private static String activeRecordText(Program program, int number) {
         String prefix = String.format(Locale.ROOT, "%3d. ", number) + program.owner() + "." + program.name()
             + ", Line " + program.line() + " [offset (";
         String integer = "[ \\t]*[+-]?[0-9]+";
-        return Pattern.quote(prefix) + integer + "," + integer + "\\)," + integer + "\\] \\n";
+        return Pattern.compile("\\A" + Pattern.quote(prefix) + integer + "," + integer + "\\),"
+            + integer + "\\] \\n\\z");
     }
 }

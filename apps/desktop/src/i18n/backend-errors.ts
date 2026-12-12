@@ -95,9 +95,6 @@ const exactMessageKeys: Record<string, string> = {
   "SQL folder is outside the opened root folder": "sqlFileTree.folderOutsideRoot",
   "Plugin update is in progress. Please try again after it finishes.": "pluginPlatform.updateInProgress",
   "Plugin update blocked by active operations. Please wait for them to finish.": "pluginPlatform.updateBlockedByOperations",
-  "Active transactions prevent this disconnect. Finish them in the original workspace and try again.": "connection.disconnectBlockedByTransaction",
-  "This connection or database is being disconnected. Try again after it closes.": "connection.disconnectInProgress",
-  "Connection attempt was superseded by a newer attempt": "connection.disconnectUnconfirmed",
   [PHOENIX_DRIVER_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
   [PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
 };

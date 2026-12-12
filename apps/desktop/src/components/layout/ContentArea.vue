@@ -77,11 +77,9 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import { Switch } from "@/components/ui/switch";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
-import { oracleDeclarationDiagnosticOffset } from "@/lib/table/routineSourceDiagnosticOffset";
 import ColumnInfoPanel from "@/components/editor/ColumnInfoPanel.vue";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
-const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
@@ -202,6 +200,7 @@ import {
   resultRunItems,
   resultSourceRange,
   resultSqlForGrid,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabularResultItems,
   type ExecutionSummaryItem,
@@ -325,7 +324,6 @@ const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [bu
 const { t } = useI18n();
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const queryStore = useQueryStore();
-const activeTabTransferPending = computed(() => !!props.activeTab && queryStore.isTabWindowTransferPending(props.activeTab.id));
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
 function updateStructureDraft(draft: TableStructureEditorDraft | undefined, originTabId?: string) {
@@ -456,9 +454,8 @@ const pluginFilesystemTabRef = ref<{ refresh: () => Promise<unknown> }>();
 const activeTableMeta = computed(() => props.activeTab.tableMeta);
 const activeDataTabTableMeta = computed(() => tableMetaForDataTab(props.activeTab));
 const activeResultExecutionTarget = computed(() => queryStore.activeResultExecutionTarget(props.activeTab.id));
-const activeResultLocation = computed(() => activeResultExecutionTarget.value ?? props.activeTab);
 const activeResultConnection = computed(() => (activeResultExecutionTarget.value ? connectionStore.getConfig(activeResultExecutionTarget.value.connectionId) : props.activeConnection));
-const activeResultConnectionId = computed(() => activeResultLocation.value.connectionId);
+const activeResultConnectionId = computed(() => activeResultExecutionTarget.value?.connectionId ?? props.activeTab.connectionId);
 // Row/column locate only makes sense for SQL editor tabs: data/preview tabs have
 // no user statement to map the backend position onto. Engines without a typed
 // position (Oracle) report it in the error text, so the label falls back to the
@@ -468,8 +465,8 @@ const activeResultErrorPosition = computed(() => {
   if (props.activeTab.mode !== "query") return undefined;
   return sqlErrorDisplayPosition(activeResultErrorOffsetOptions());
 });
-const activeResultDatabase = computed(() => activeResultLocation.value.database);
-const activeResultSchema = computed(() => activeResultLocation.value.schema);
+const activeResultDatabase = computed(() => activeResultExecutionTarget.value?.database ?? props.activeTab.database);
+const activeResultSchema = computed(() => activeResultExecutionTarget.value?.schema ?? props.activeTab.schema);
 const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.activeTab.resultViewGeneration, props.activeTab.activeResultRunId, props.activeTab.activeResultIndex, activeResultConnectionId.value, activeResultDatabase.value]));
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
 const debugRoutine = computed(() => {
@@ -509,30 +506,9 @@ const packageProcedureContext = computed(() => {
 const packageProcedureTarget = shallowRef<OraclePackageProcedureTarget & { catalog?: string; databaseType: "oracle" | "oceanbase-oracle" }>();
 const packageProcedureOpen = ref(false);
 
-let packageRoutineOpen: object | undefined;
-async function openPackageProcedure(member: OraclePackageMemberEntry) {
+function openPackageProcedure(member: OraclePackageMemberEntry) {
   const context = packageProcedureContext.value;
-  if (!context || queryStore.isTabDirty(props.activeTab)) return;
-  const opening = {};
-  packageRoutineOpen = opening;
-  const current = () => packageRoutineOpen === opening && packageProcedureContext.value === context && !queryStore.isTabDirty(props.activeTab);
-  if (props.activeConnection?.driver_profile?.trim().toLowerCase() !== "oci") {
-    try {
-      const supported = await api.plRoutineSupports(context.connectionId, context.database);
-      if (!current()) return;
-      if (supported) {
-        queryStore.openRoutineExecution({ connectionId: context.connectionId, database: context.database, schema: context.schema, objectName: member.databaseName, packageName: context.packageName, objectType: member.isFunction ? "FUNCTION" : "PROCEDURE" });
-        return;
-      }
-    } catch (error) {
-      if (current()) toast(String(error), 5000);
-      return;
-    }
-  }
-  if (member.isFunction) {
-    toast(t("routineExecution.signatureUnavailable"), 5000);
-    return;
-  }
+  if (!context || member.isFunction || queryStore.isTabDirty(props.activeTab)) return;
   packageProcedureTarget.value = { ...context, member };
   packageProcedureOpen.value = true;
 }
@@ -948,7 +924,7 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     connectionId: activeResultConnectionId.value,
     database: activeResultDatabase.value,
     schema: activeResultSchema.value,
-    catalog: activeResultLocation.value.catalog,
+    catalog: props.activeTab.catalog,
     clientSessionId: props.activeTab.resultClientSessionId ?? props.activeTab.id,
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
@@ -1067,6 +1043,19 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+/**
+ * Duration cell for one execution-summary row. A running statement counts live
+ * from its own start; settled statements keep the backend-reported time. The
+ * stale previous-run duration used to leak into the running row (#16762).
+ */
+function summaryItemDurationLabel(item: ExecutionSummaryItem): string {
+  if (item.status === "running") {
+    const batch = batchExecutionProgress.value;
+    if (!batch) return "—";
+    return formatQueryDuration(runningStatementElapsedMs(batch, item.statementIndex, summaryClock.value || Date.now()));
+  }
+  return item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—";
+}
 const batchRecovery = computed(() => batchSqlRecoveryState(props.activeTab));
 const batchExecutionPercent = computed(() => {
   const progress = batchExecutionProgress.value;
@@ -1294,6 +1283,9 @@ const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size"))
 // re-normalize a single pane, and shrinking it would leave a blank dead zone.
 const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.value ? 100 : 100 - resultsPaneSize.value));
 const queryRunningElapsed = ref(0);
+// Wall clock shared by the execution-summary rows so the statement that is still
+// running shows a live duration instead of the previous run's (#16762).
+const summaryClock = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
 const objectSourceSaveElapsed = ref(0);
@@ -1439,6 +1431,7 @@ function pendingDdlLoadStartedAt(): number | undefined {
 function updateRunningElapsed() {
   const startedAt = props.activeTab.queryExecutionStartedAt;
   queryRunningElapsed.value = props.activeTab.isExecuting && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  summaryClock.value = Date.now();
   const sourceStartedAt = pendingSourceLoadStartedAt();
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
@@ -1473,19 +1466,10 @@ const objectSourceCompileErrors = computed(() => {
   const reported = props.activeTab.objectSourceCompileErrors;
   const source = props.activeTab.objectSource;
   if (!reported || !source || reported.name !== source.name || reported.objectType !== source.objectType) return null;
-  if (reported.editorRevision !== undefined && reported.editorRevision !== (props.activeTab.objectSourceEditorRevision ?? 0)) return null;
   return reported;
 });
-function revealCompileError(position: { line: number; column: number; text?: string }) {
-  const tab = props.activeTab;
-  if (effectiveDatabaseTypeForConnection(props.activeConnection) === "oceanbase-oracle" && objectSourceCompileErrors.value?.editorRevision !== undefined) {
-    const offset = oracleDeclarationDiagnosticOffset(tab.sql, { line: position.line, position: position.column }, position.text ?? "");
-    if (offset === null) return;
-    const lines = tab.sql.slice(0, offset).split("\n");
-    queryStore.revealEditorPosition(tab.id, { line: lines.length, column: (lines[lines.length - 1]?.length ?? 0) + 1 });
-    return;
-  }
-  queryStore.revealEditorPosition(tab.id, position);
+function revealCompileError(position: { line: number; column: number }) {
+  queryStore.revealEditorPosition(props.activeTab.id, position);
 }
 const objectSourceSaveLabel = computed(() => {
   const stage = props.activeTab.objectSourceSave?.stage;
@@ -1929,10 +1913,6 @@ function refreshQueryEditorCompletionCache(): boolean {
 }
 
 function reloadUnavailableDataTab() {
-  if (props.activeTab.resultEvicted) {
-    void queryStore.reloadEvictedTab(props.activeTab.id, { reexecuteOnMissing: true });
-    return;
-  }
   const { whereInput, orderBy } = restoredDataTabReloadFilters(props.activeTab);
   emit("reload", props.activeTab.id, undefined, undefined, whereInput, orderBy);
 }
@@ -1941,7 +1921,7 @@ watch(
   () => props.activeTab.id,
   () => {
     if (!settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
-    if (!props.activeTab.resultEvicted && canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
+    if (canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
   },
   { immediate: true },
 );
@@ -2142,15 +2122,9 @@ async function closeCurrentQueryResult() {
   emit("update:activeOutputView", props.activeTab.id, "result");
 }
 
-let resultRunSelectionRequest = 0;
 async function selectResultRun(runId: string) {
-  const tabId = props.activeTab.id;
-  const request = ++resultRunSelectionRequest;
-  const isCurrent = () => props.activeTab.id === tabId && resultRunSelectionRequest === request;
   if (runId !== props.activeTab.activeResultRunId) dispatchBeforeResultTabSwitch();
-  const selected = await queryStore.setActiveResultRun(tabId, runId, { allowMissing: true, isCurrent });
-  if (!isCurrent()) return false;
-  if (!selected) {
+  if (!(await queryStore.setActiveResultRun(props.activeTab.id, runId))) {
     toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
@@ -2278,7 +2252,7 @@ function requestQueryEditorExecute() {
 }
 
 function requestQueryEditorExecuteAll() {
-  return queryEditorRef.value?.requestExecuteScript();
+  return queryEditorRef.value?.requestExecuteAll();
 }
 
 function captureQueryEditorExecutionSnapshot() {
@@ -2566,15 +2540,7 @@ defineExpose({
                 </Button>
               </div>
               <div v-else :class="showPackageMembers ? 'flex min-h-0 min-w-0 flex-1' : 'contents'">
-                <OraclePackageMembers
-                  v-if="showPackageMembers"
-                  :key="activeTab.id"
-                  :source="activeTab.sql"
-                  :can-execute-procedure="!!packageProcedureContext && !queryStore.isTabDirty(activeTab)"
-                  @navigate="queryEditorRef?.focusPackageMember($event)"
-                  :can-execute-function="!!packageProcedureContext && !queryStore.isTabDirty(activeTab) && props.activeConnection?.driver_profile?.trim().toLowerCase() !== 'oci'"
-                  @execute-procedure="openPackageProcedure"
-                />
+                <OraclePackageMembers v-if="showPackageMembers" :key="activeTab.id" :source="activeTab.sql" :can-execute-procedure="!!packageProcedureContext && !queryStore.isTabDirty(activeTab)" @navigate="queryEditorRef?.focusPackageMember($event)" @execute-procedure="openPackageProcedure" />
                 <ProcedureExecutionDialog
                   v-if="packageProcedureTarget"
                   v-model:open="packageProcedureOpen"
@@ -2628,7 +2594,7 @@ defineExpose({
                   :bookmark-document="activeTab.editorBookmarksDocument"
                   :reveal-request="activeTab.editorRevealRequest"
                   :force-word-wrap="activeTab.forceWordWrap"
-                  :read-only="activeTabTransferPending || !!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
+                  :read-only="!!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
                   :hide-execution-controls="!!activeTab.ddlViewer || managedTypeSource"
                   enable-explain-shortcut
                   :can-explain="!activeTab.isExecuting && !activeTab.isExplaining && hasExecutableSql"
@@ -2800,6 +2766,7 @@ defineExpose({
                   :connection-color="activeResultColor"
                   :display-mode="resultRunDisplayMode"
                   :has-sibling-run-tabs="resultRuns.length > 0"
+                  :tooltip-side="resultFullscreen ? 'bottom' : 'top'"
                   class="min-w-40"
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
@@ -3351,7 +3318,7 @@ defineExpose({
                         </span>
                       </div>
                       <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.status === "pending" || item.status === "running" || item.status === "skipped" ? "—" : item.rowCount.toLocaleString() }}</div>
-                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—" }}</div>
+                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ summaryItemDurationLabel(item) }}</div>
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
@@ -3390,7 +3357,7 @@ defineExpose({
                 :page-sql="activeTab.resultPageSql"
                 :loading="activeResultIsLoading"
                 :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-                :editable="!activeTabTransferPending && !hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
+                :editable="!hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
                 :source-columns="hasNeo4jNodes ? undefined : activeTab.querySourceColumns"
                 :joined-write-targets="hasNeo4jNodes ? undefined : activeTab.queryWriteTargets"
                 :query-multi-source="(activeTab.queryWriteTargets?.length ?? 0) > 1"
@@ -3403,7 +3370,7 @@ defineExpose({
                 :mongo-update-target="mongoQueryResultSaveHandler && activeTab.result.mongo_copy_documents?.length === activeTab.result.rows.length ? activeTab.mongoEditTarget : undefined"
                 :query-editability-reason="activeTab.queryEditabilityReason"
                 :manual-transaction-session-id="activeTab.txnSessionId"
-                :ensure-manual-transaction-session="activeTab.autoCommit === false ? () => queryStore.ensureActiveResultManualTransactionSession(activeTab.id) : undefined"
+                :ensure-manual-transaction-session="activeTab.autoCommit === false ? () => queryStore.ensureManualTransactionSession(activeTab.id, activeResultDatabase, activeResultSchema) : undefined"
                 :on-manual-transaction-mutation="() => queryStore.markManualTransactionDirty(activeTab.id)"
                 :allow-insert-rows="activeTab.queryAnalysis?.allowInsert ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 :allow-delete-rows="activeTab.queryAnalysis?.allowDelete ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
@@ -3567,13 +3534,8 @@ defineExpose({
                 @cancel="emit('cancel', activeTab.id)"
               />
               <div v-else-if="activeTab.resultEvicted && activeTab.resultCacheState === 'missing'" class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-                <div>{{ t(activeTab.resultSqlUnavailable ? "grid.originalQueryUnavailable" : "grid.cachedResultUnavailable") }}</div>
-                <Button
-                  v-if="!activeTab.resultSqlUnavailable && (activeTab.activeResultRunId || activeTab.resultSqlRecovery || (activeTab.resultExecutedSql ?? activeTab.lastExecutedSql ?? activeTab.sql)?.trim())"
-                  variant="secondary"
-                  size="sm"
-                  @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })"
-                >
+                <div>{{ t("grid.cachedResultUnavailable") }}</div>
+                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })">
                   {{ t("grid.reexecuteQuery") }}
                 </Button>
               </div>
@@ -3979,7 +3941,7 @@ defineExpose({
           :page-sql="activeTab.resultPageSql || activeTab.sql"
           :loading="activeTab.isExecuting"
           :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-          :editable="!activeTabTransferPending && !activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
+          :editable="!activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
           :custom-save-handler="influxDbV1DeleteSaveHandler"
           :tab-id="activeTab.id"
           context="table-data"
@@ -4328,10 +4290,6 @@ defineExpose({
 
     <template v-else-if="activeTab.mode === 'pl-debug'">
       <PlDebugPanel :key="activeTab.id" class="min-h-0 flex-1" />
-    </template>
-
-    <template v-else-if="activeTab.mode === 'pl-routine' && activeTab.routineExecutionTarget">
-      <RoutineExecutionPanel :key="activeTab.id" :tab-id="activeTab.id" :target="activeTab.routineExecutionTarget" />
     </template>
 
     <template v-else-if="activeTab.mode === 'users' && activeConnection">

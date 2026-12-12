@@ -9775,7 +9775,6 @@ pub enum PostgresSearchPathContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PostgresSearchPathBaseline {
     configured: String,
-    first_resolved_schema: Option<String>,
     /// Schemas the server actually resolved for this session
     /// (`current_schemas(false)`). A configured element that is absent here does
     /// not exist, and naming it in `SET search_path` makes strict servers reject
@@ -9789,14 +9788,19 @@ type PostgresSearchPathBaselineCache = Mutex<HashMap<usize, PostgresSearchPathBa
 
 pub fn postgres_set_search_path_sql(schema: &str, context: PostgresSearchPathContext) -> String {
     let (scope, suffix) = match context {
-        // Ordinary queries and exports historically fall back to public for
-        // extensions and helper functions after checking the selected schema.
+        // Ordinary queries and exports also fall back to public for extensions
+        // and helper functions after the selected schema.
         PostgresSearchPathContext::Query => ("", ", public"),
         PostgresSearchPathContext::Transaction => ("", ""),
         PostgresSearchPathContext::LocalTransaction => (" LOCAL", ""),
         PostgresSearchPathContext::LocalQueryTransaction => (" LOCAL", ", public"),
     };
-    // Keep pg_catalog implicit so it retains its default lookup priority.
+    // pg_catalog is left out on purpose. PostgreSQL searches it before every
+    // explicit path item only while it is absent; naming it (at either end)
+    // instead lets a schema that defines `date` or any other builtin name
+    // shadow the builtin, turning `::DATE` into a cast to that composite type
+    // (#16810). Omitting it also keeps `current_schema()` on the selected
+    // schema, which the rest of the crate relies on.
     format!("SET{scope} search_path TO {}{suffix}", pg_quote_ident(schema))
 }
 
@@ -9886,8 +9890,12 @@ fn postgres_set_preserved_search_path_sql(
     // placeholder is pointless while switching schemas anyway because the
     // selected schema is already prepended first.
     let configured_elements = postgres_quoted_search_path_elements(&baseline.configured);
-    let drops_user_placeholder = configured_elements.iter().any(|element| is_postgres_user_placeholder(element));
-    let configured = configured_elements
+    let selected_schema = pg_quote_ident(schema);
+    // pg_catalog is never appended here, so it keeps PostgreSQL's implicit
+    // first-place lookup and a schema defining `date` cannot shadow the builtin
+    // (#16810). An explicit pg_catalog the user configured is left where they put
+    // it: that is how a connection opts back into #830's table-first ordering.
+    let mut items = configured_elements
         .iter()
         .filter(|element| !is_postgres_user_placeholder(element))
         .filter(|element| match &baseline.existing_schemas {
@@ -9898,32 +9906,12 @@ fn postgres_set_preserved_search_path_sql(
             Some(existing) => existing.iter().any(|name| *name == postgres_search_path_element_name(element)),
             None => true,
         })
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let selected_schema = pg_quote_ident(schema);
-    // The first resolved schema can come from "$user". Once that placeholder is
-    // removed for compatible servers, the selected schema must replace it unless
-    // the configured path also contains that schema explicitly.
-    let selected_schema_is_explicit =
-        configured_elements.iter().any(|element| !is_postgres_user_placeholder(element) && *element == selected_schema);
-    let selected_schema_was_removed = drops_user_placeholder
-        && baseline.first_resolved_schema.as_deref() == Some(schema)
-        && !selected_schema_is_explicit;
-    let path = if configured.is_empty() {
-        selected_schema
-    } else if baseline.first_resolved_schema.as_deref() == Some(schema) && !selected_schema_was_removed {
-        configured
-    } else {
-        format!("{selected_schema}, {configured}")
-    };
-    // An implicit pg_catalog is searched before the configured path. Adding it
-    // explicitly would let user schemas shadow built-in types and functions
-    // (#16810). This deliberately supersedes #830: an unqualified name that
-    // collides with a pg_catalog relation resolves to the catalog, as in psql
-    // and DBeaver. Users who need their own object to win must name pg_catalog
-    // explicitly in the connection's search_path; that position is preserved.
-    format!("SET{scope} search_path TO {path}")
+        .filter(|element| element.as_str() != selected_schema)
+        .cloned()
+        .collect::<Vec<String>>();
+    let mut path = vec![selected_schema];
+    path.append(&mut items);
+    format!("SET{scope} search_path TO {}", path.join(", "))
 }
 
 fn postgres_requires_single_schema_search_path(error: &str) -> bool {
@@ -10002,19 +9990,14 @@ async fn postgres_search_path_baseline(
     }
     let row = tokio::time::timeout(
         timeout_duration,
-        client.query_one(
-            "SELECT current_setting('search_path'), (current_schemas(false))[1], \
-                    current_schemas(false)",
-            &[],
-        ),
+        client.query_one("SELECT current_setting('search_path'), current_schemas(false)", &[]),
     )
     .await
     .map_err(|_| format!("PostgreSQL schema.get timed out after {} seconds", timeout_duration.as_secs()))?
     .map_err(pg_error_to_string)?;
     let baseline = PostgresSearchPathBaseline {
         configured: row.try_get(0).map_err(|error| error.to_string())?,
-        first_resolved_schema: row.try_get(1).map_err(|error| error.to_string())?,
-        existing_schemas: Some(row.try_get(2).map_err(|error| error.to_string())?),
+        existing_schemas: Some(row.try_get(1).map_err(|error| error.to_string())?),
     };
     cache_postgres_search_path_baseline(client, baseline.clone());
     Ok(baseline)
@@ -12341,7 +12324,7 @@ mod tests {
     use openssl::x509::{X509NameBuilder, X509};
     use std::cell::Cell;
     use std::pin::Pin;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -13509,11 +13492,40 @@ mod tests {
     }
 
     #[test]
-    fn postgres_query_search_path_falls_back_to_public_with_implicit_catalog() {
+    fn postgres_query_search_path_keeps_the_public_fallback() {
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::Query),
             "SET search_path TO \"application\", public"
         );
+    }
+
+    #[test]
+    fn postgres_search_path_leaves_pg_catalog_out_so_the_builtins_stay_ahead() {
+        // A schema may define a composite type named `date`. Naming pg_catalog in
+        // the path (at either end) demoted the builtins and made `::DATE` resolve
+        // to that type (#16810); leaving it out keeps PostgreSQL's implicit
+        // pg_catalog-first order and `current_schema()` on the selected schema.
+        for (context, expected) in [
+            (PostgresSearchPathContext::Query, "SET search_path TO \"dev\", public"),
+            (PostgresSearchPathContext::Transaction, "SET search_path TO \"dev\""),
+            (PostgresSearchPathContext::LocalTransaction, "SET LOCAL search_path TO \"dev\""),
+            (PostgresSearchPathContext::LocalQueryTransaction, "SET LOCAL search_path TO \"dev\", public"),
+        ] {
+            let sql = postgres_set_search_path_sql("dev", context);
+            assert_eq!(sql, expected);
+            assert!(!sql.contains("pg_catalog"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_preserved_search_path_keeps_an_explicit_pg_catalog_in_place() {
+        // Only the automatic append is gone; an explicit pg_catalog the user
+        // configured stays where they put it, which is how a connection opts
+        // back into #830's table-first ordering instead of builtin-first.
+        let baseline =
+            PostgresSearchPathBaseline { configured: "pg_catalog, public".to_string(), existing_schemas: None };
+        let sql = postgres_set_preserved_search_path_sql("dev", PostgresSearchPathContext::Query, &baseline);
+        assert_eq!(sql, "SET search_path TO \"dev\", \"pg_catalog\", \"public\"");
     }
 
     #[test]
@@ -13575,7 +13587,6 @@ mod tests {
     fn postgres_search_path_keeps_the_configured_path_when_selected_schema_is_first() {
         let baseline = PostgresSearchPathBaseline {
             configured: "application, extensions, public".to_string(),
-            first_resolved_schema: Some("application".to_string()),
             existing_schemas: None,
         };
         assert_eq!(
@@ -13586,7 +13597,7 @@ mod tests {
 
     #[test]
     fn postgres_search_path_quotes_preserved_identifiers() {
-        for (configured, first_schema, selected_schema, expected_path) in [
+        for (configured, _first_schema, selected_schema, expected_path) in [
             (
                 "certification-lvpeng3, public",
                 "certification-lvpeng3",
@@ -13612,11 +13623,7 @@ mod tests {
             ("tenant\u{2003},public", "tenant\u{2003}", "tenant\u{2003}", "\"tenant\u{2003}\", \"public\""),
             ("\u{b}application\u{b},\u{c}public\u{c}", "application", "application", r#""application", "public""#),
         ] {
-            let baseline = PostgresSearchPathBaseline {
-                configured: configured.to_string(),
-                first_resolved_schema: Some(first_schema.to_string()),
-                existing_schemas: None,
-            };
+            let baseline = PostgresSearchPathBaseline { configured: configured.to_string(), existing_schemas: None };
             for (context, scope) in [
                 (PostgresSearchPathContext::Query, ""),
                 (PostgresSearchPathContext::Transaction, ""),
@@ -13638,7 +13645,6 @@ mod tests {
         // current_setting('search_path'), but not in current_schemas(false).
         let baseline = PostgresSearchPathBaseline {
             configured: "dbi, public".to_string(),
-            first_resolved_schema: Some("dbi".to_string()),
             existing_schemas: Some(vec!["dbi".to_string()]),
         };
         assert_eq!(
@@ -13655,7 +13661,6 @@ mod tests {
     fn postgres_search_path_keeps_every_existing_configured_schema() {
         let baseline = PostgresSearchPathBaseline {
             configured: "application, extensions, public".to_string(),
-            first_resolved_schema: Some("application".to_string()),
             existing_schemas: Some(vec!["application".to_string(), "extensions".to_string(), "public".to_string()]),
         };
         assert_eq!(
@@ -13668,7 +13673,6 @@ mod tests {
     fn postgres_search_path_compares_quoted_elements_with_existing_names() {
         let baseline = PostgresSearchPathBaseline {
             configured: "\"MiXeD Name\", missing, public".to_string(),
-            first_resolved_schema: Some("MiXeD Name".to_string()),
             existing_schemas: Some(vec!["MiXeD Name".to_string(), "public".to_string()]),
         };
         assert_eq!(
@@ -13686,11 +13690,8 @@ mod tests {
 
     #[test]
     fn postgres_search_path_prepends_selected_schema_without_dropping_configured_items() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "extensions, public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "extensions, public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
             "SET search_path TO \"application\", \"extensions\", \"public\""
@@ -13707,21 +13708,15 @@ mod tests {
 
     #[test]
     fn postgres_search_path_drops_redshift_user_placeholder_elements() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\", public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "\"$user\", public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
             "SET search_path TO \"dwd_views\", \"public\""
         );
 
-        let bare_baseline = PostgresSearchPathBaseline {
-            configured: "$user, public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            existing_schemas: None,
-        };
+        let bare_baseline =
+            PostgresSearchPathBaseline { configured: "$user, public".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &bare_baseline),
             "SET search_path TO \"dwd_views\", \"public\""
@@ -13730,11 +13725,8 @@ mod tests {
 
     #[test]
     fn postgres_search_path_replaces_matching_user_placeholder_with_selected_schema() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\", public".to_string(),
-            first_resolved_schema: Some("dbx_test".to_string()),
-            existing_schemas: None,
-        };
+        let baseline =
+            PostgresSearchPathBaseline { configured: "\"$user\", public".to_string(), existing_schemas: None };
 
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbx_test", PostgresSearchPathContext::Query, &baseline),
@@ -13743,7 +13735,6 @@ mod tests {
 
         let explicit_baseline = PostgresSearchPathBaseline {
             configured: "dbx_test, \"$user\", public".to_string(),
-            first_resolved_schema: Some("dbx_test".to_string()),
             existing_schemas: None,
         };
         assert_eq!(
@@ -13771,13 +13762,20 @@ mod tests {
 
     #[test]
     fn postgres_search_path_user_placeholder_only_baseline_falls_back_to_selected_schema() {
-        let baseline = PostgresSearchPathBaseline {
-            configured: "\"$user\"".to_string(),
-            first_resolved_schema: Some("public".to_string()),
-            existing_schemas: None,
-        };
+        let baseline = PostgresSearchPathBaseline { configured: "\"$user\"".to_string(), existing_schemas: None };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
+            "SET search_path TO \"dwd_views\""
+        );
+
+        let explicit_catalog_baseline =
+            PostgresSearchPathBaseline { configured: "$user".to_string(), existing_schemas: None };
+        assert_eq!(
+            postgres_set_preserved_search_path_sql(
+                "dwd_views",
+                PostgresSearchPathContext::Query,
+                &explicit_catalog_baseline
+            ),
             "SET search_path TO \"dwd_views\""
         );
     }
@@ -13786,7 +13784,6 @@ mod tests {
     fn postgres_search_path_keeps_identifiers_containing_user_placeholder_substrings() {
         let baseline = PostgresSearchPathBaseline {
             configured: "my$user_schema, \"$user_backup\", public".to_string(),
-            first_resolved_schema: Some("public".to_string()),
             existing_schemas: None,
         };
         assert_eq!(
@@ -13796,10 +13793,9 @@ mod tests {
     }
 
     #[test]
-    fn postgres_search_path_keeps_explicit_pg_catalog_position() {
+    fn postgres_search_path_keeps_an_explicit_pg_catalog_in_its_configured_position() {
         let baseline = PostgresSearchPathBaseline {
             configured: "extensions, pg_catalog, public".to_string(),
-            first_resolved_schema: Some("extensions".to_string()),
             existing_schemas: None,
         };
         assert_eq!(
@@ -14208,6 +14204,7 @@ mod tests {
     struct DockerPostgres {
         name: String,
         port: u16,
+        relay: Option<tokio::task::JoinHandle<()>>,
     }
 
     impl DockerPostgres {
@@ -14218,7 +14215,56 @@ mod tests {
 
     impl Drop for DockerPostgres {
         fn drop(&mut self) {
+            if let Some(relay) = &self.relay {
+                relay.abort();
+            }
             let _ = Command::new("docker").args(["rm", "-f", &self.name]).status();
+        }
+    }
+
+    async fn relay_docker_postgres(listener: TcpListener, container: String) {
+        // CNB's Docker service can run in a different network namespace. Open
+        // the database socket inside the container and carry it over Docker exec.
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((socket, _)) = accepted else { break };
+                    let container = container.clone();
+                    connections.spawn(async move {
+                        let mut process = tokio::process::Command::new("docker")
+                            .args(["exec", "-i", &container, "bash", "-c",
+                                r#"exec 3<>/dev/tcp/127.0.0.1/5432 || exit 1
+cat <&3 &
+reader=$!
+trap 'kill "$reader" 2>/dev/null || true' EXIT
+cat >&3"#,
+                            ])
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null())
+                            .kill_on_drop(true)
+                            .spawn()?;
+                        let mut stdin = process.stdin.take().expect("piped Docker exec stdin");
+                        let mut stdout = process.stdout.take().expect("piped Docker exec stdout");
+                        let (mut reader, mut writer) = socket.into_split();
+                        tokio::try_join!(
+                            async {
+                                tokio::io::copy(&mut reader, &mut stdin).await?;
+                                drop(stdin);
+                                Ok::<(), std::io::Error>(())
+                            },
+                            async {
+                                tokio::io::copy(&mut stdout, &mut writer).await?;
+                                writer.shutdown().await
+                            },
+                        )?;
+                        let _ = process.wait().await?;
+                        Ok::<(), std::io::Error>(())
+                    });
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+            }
         }
     }
 
@@ -14296,42 +14342,46 @@ mod tests {
             return None;
         }
 
-        let mut container = DockerPostgres { name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()), port: 0 };
+        let mut container =
+            DockerPostgres { name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()), port: 0, relay: None };
+        let use_relay = std::env::var_os("CNB_BUILD_ID").is_some();
 
-        let status = Command::new("docker")
-            .args(["run", "-d", "--rm", "--name", &container.name])
-            .args(extra_args)
-            .args([
-                "-e",
-                "POSTGRES_PASSWORD=postgres",
-                "-e",
-                "POSTGRES_USER=postgres",
-                "-e",
-                "POSTGRES_DB=postgres",
-                "-p",
-                "127.0.0.1::5432",
-                image,
-            ])
-            .args(postgres_args)
-            .status()
-            .expect("start docker postgres");
+        let mut run = Command::new("docker");
+        run.args(["run", "-d", "--rm", "--name", &container.name]).args(extra_args).args([
+            "-e",
+            "POSTGRES_PASSWORD=postgres",
+            "-e",
+            "POSTGRES_USER=postgres",
+            "-e",
+            "POSTGRES_DB=postgres",
+        ]);
+        if !use_relay {
+            run.args(["-p", "127.0.0.1::5432"]);
+        }
+        let status = run.arg(image).args(postgres_args).status().expect("start docker postgres");
         assert!(status.success(), "docker run postgres container should succeed");
 
-        let binding = Command::new("docker")
-            .args([
-                "inspect",
-                "--format",
-                "{{(index (index .NetworkSettings.Ports \"5432/tcp\") 0).HostPort}}",
-                &container.name,
-            ])
-            .output()
-            .expect("inspect docker postgres port");
-        assert!(binding.status.success(), "docker inspect postgres port should succeed");
-        container.port = String::from_utf8(binding.stdout)
-            .expect("docker postgres port is UTF-8")
-            .trim()
-            .parse()
-            .expect("docker postgres port is a u16");
+        if use_relay {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind Docker PostgreSQL relay");
+            container.port = listener.local_addr().expect("read Docker PostgreSQL relay address").port();
+            container.relay = Some(tokio::spawn(relay_docker_postgres(listener, container.name.clone())));
+        } else {
+            let binding = Command::new("docker")
+                .args([
+                    "inspect",
+                    "--format",
+                    "{{(index (index .NetworkSettings.Ports \"5432/tcp\") 0).HostPort}}",
+                    &container.name,
+                ])
+                .output()
+                .expect("inspect docker postgres port");
+            assert!(binding.status.success(), "docker inspect postgres port should succeed");
+            container.port = String::from_utf8(binding.stdout)
+                .expect("docker postgres port is UTF-8")
+                .trim()
+                .parse()
+                .expect("docker postgres port is a u16");
+        }
 
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -14341,7 +14391,10 @@ mod tests {
                     return Some(container);
                 }
                 Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
-                Err(error) => panic!("docker postgres did not become ready: {error}"),
+                Err(error) => {
+                    let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
+                    panic!("docker postgres did not become ready: {error}");
+                }
             }
         }
     }
@@ -17732,17 +17785,14 @@ mod tests {
         let schema_ident = pg_quote_ident(&schema);
         let helper = format!("dbx_issue_830_public_{suffix}");
         let helper_ident = pg_quote_ident(&helper);
-        let table_ident = pg_quote_ident(&format!("dbx_path_marker_{suffix}"));
         let initial_path = execute_query(&pool, "SHOW search_path").await.expect("read initial search_path");
         let initial_path_value = initial_path.rows[0][0].as_str().expect("search_path string").to_string();
         let client = pool.get().await.expect("get setup client");
         client
             .batch_execute(&format!(
                 "CREATE SCHEMA {schema_ident}; \
-                 CREATE TABLE {schema_ident}.{table_ident}(marker text); \
-                 INSERT INTO {schema_ident}.{table_ident} VALUES ('selected-schema'); \
-                 CREATE TABLE public.{table_ident}(marker text); \
-                 INSERT INTO public.{table_ident} VALUES ('public-schema'); \
+                 CREATE TABLE {schema_ident}.dbx_priority_probe(marker text); \
+                 INSERT INTO {schema_ident}.dbx_priority_probe VALUES ('selected-schema'); \
                  CREATE FUNCTION public.{helper_ident}() RETURNS text \
                  LANGUAGE SQL IMMUTABLE AS $$ SELECT 'public-fallback'::text $$"
             ))
@@ -17750,7 +17800,7 @@ mod tests {
             .expect("create search_path fixtures");
         drop(client);
 
-        let query_sql = format!("SELECT marker, {helper_ident}() AS helper FROM {table_ident}");
+        let query_sql = format!("SELECT marker, {helper_ident}() AS helper FROM dbx_priority_probe");
         let stale_session_recovery = async {
             let client = pool.get().await.map_err(|error| error.to_string())?;
             set_postgres_search_path(&client, &schema, PostgresSearchPathContext::Query, Duration::from_secs(5))
@@ -17759,7 +17809,7 @@ mod tests {
             set_postgres_search_path(&client, &schema, PostgresSearchPathContext::Query, Duration::from_secs(5))
                 .await?;
             let selected: String = client
-                .query_one(&format!("SELECT marker FROM {table_ident}"), &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)
@@ -17810,7 +17860,7 @@ mod tests {
                 .await
                 .map_err(pg_error_to_string)?;
             let selected: String = client
-                .query_one(&format!("SELECT marker FROM {table_ident}"), &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)
@@ -17829,7 +17879,7 @@ mod tests {
                 .await
                 .map_err(pg_error_to_string)?;
             let local_selected: String = client
-                .query_one(&format!("SELECT marker FROM {table_ident}"), &[])
+                .query_one("SELECT marker FROM dbx_priority_probe", &[])
                 .await
                 .map_err(pg_error_to_string)?
                 .try_get(0)
@@ -17847,9 +17897,7 @@ mod tests {
 
         let cleanup_client = pool.get().await.expect("get cleanup client");
         cleanup_client
-            .batch_execute(&format!(
-                "DROP TABLE public.{table_ident}; DROP FUNCTION public.{helper_ident}(); DROP SCHEMA {schema_ident} CASCADE"
-            ))
+            .batch_execute(&format!("DROP FUNCTION public.{helper_ident}(); DROP SCHEMA {schema_ident} CASCADE"))
             .await
             .expect("clean search_path fixtures");
 

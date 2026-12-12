@@ -11,10 +11,41 @@ import {
   quotedCompletionFilterPrefix,
   selectStarResultColumnsMatch,
   shouldAutoOpenSqlCompletion,
+  sqlWhitespaceCompletionContext,
 } from "@/lib/sql/sqlCompletion";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
+
+describe("SHOW CREATE TABLE completion", () => {
+  const tables = [{ name: "orders_2026", schema: "sales", type: "table" as const, comment: "Archived orders" }];
+  const metadata = { tables, schemas: ["sales"], columnsByTable: new Map() };
+
+  it.each([
+    ["SHOW CREATE TABLE ", "mysql", undefined],
+    ["SHOW CREATE TABLE sales.", "starrocks", "sales"],
+    ["SHOW CREATE TABLE `sales`.ord", "starrocks", "sales"],
+    ["SELECT 1;\nSHOW /* structure */ CREATE TABLE `sales`.", "mysql", "sales"],
+  ] as const)("only completes table names for %s", (sql, databaseType, qualifier) => {
+    const options = { databaseType };
+    const base = getSqlCompletionContext(sql, sql.length, options);
+    const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), base);
+    expect(context).toMatchObject({ qualifier, suggestTables: true, exclusiveTableSuggestions: true, suggestColumns: false });
+    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options, context)).toBe(true);
+    expect(buildSqlCompletionItemsFromContext(context, { ...metadata, ...options })).toEqual([expect.objectContaining({ label: "orders_2026", type: "table", comment: "Archived orders" })]);
+  });
+
+  it("opens after the TABLE space, then stops after the completed target", () => {
+    const options = { databaseType: "starrocks" as const };
+    const head = "SHOW CREATE TABLE ";
+    expect(sqlWhitespaceCompletionContext(head, head.length, options)).toBe("show-create-table");
+    const sql = "SHOW CREATE TABLE `sales`.orders_2026 ";
+    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options)).toBe(false);
+    expect(buildSqlCompletionItems(sql, sql.length, { ...metadata, ...options })).toEqual([]);
+    const ddl = "CREATE TABLE ";
+    expect(getSqlCompletionContext(ddl, ddl.length, options).showCreateTableTarget).toBeUndefined();
+  });
+});
 
 describe("OceanBase quoted routine lookup context", () => {
   it("does not trust a cached package owner when the current schema is unknown", () => {

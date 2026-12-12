@@ -2351,6 +2351,15 @@ async fn disconnect_conn_best_effort(conn: mysql_async::Conn) {
     let _ = tokio::time::timeout(MYSQL_DISCARD_POOL_DISCONNECT_TIMEOUT, conn.disconnect()).await;
 }
 
+fn mysql_connection_error_message(error: mysql_async::Error) -> String {
+    match error {
+        // Format the server error directly so the driver's outer quote pair
+        // cannot be confused with quotes in the server message (e.g. 'user'@'host').
+        mysql_async::Error::Server(server_error) => format!("MySQL connection failed: Server error: {server_error}"),
+        error => format!("MySQL connection failed: {error}"),
+    }
+}
+
 enum MySqlVerifyError {
     TransportConnect(String),
     Connect(String),
@@ -2755,10 +2764,8 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
     probe_reset: bool,
 ) -> Result<Option<u64>, MySqlVerifyError> {
     match tokio::time::timeout(timeout, async {
-        let mut conn = pool
-            .get_conn()
-            .await
-            .map_err(|error| MySqlVerifyError::Connect(format!("MySQL connection failed: {error}")))?;
+        let mut conn =
+            pool.get_conn().await.map_err(|error| MySqlVerifyError::Connect(mysql_connection_error_message(error)))?;
         if let Err(error) = conn.ping().await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {error}")));
@@ -3700,8 +3707,9 @@ async fn verify_pool_connection_for_mode_with_display(
     let mut connected = false;
     match tokio::time::timeout(timeout, async {
         let mut conn = pool.get_conn().await.map_err(|e| {
-            let message = format!("MySQL connection failed: {e}");
-            if mysql_error_is_transport_connect(&e) {
+            let is_transport = mysql_error_is_transport_connect(&e);
+            let message = mysql_connection_error_message(e);
+            if is_transport {
                 MySqlVerifyError::TransportConnect(message)
             } else {
                 MySqlVerifyError::Connect(message)
@@ -3903,9 +3911,9 @@ async fn connect_expired_password_sandbox_attempt(
     let first_err = match tokio::time::timeout(remaining, mysql_async::Conn::new(builder)).await {
         Ok(Ok(conn)) => return Ok((conn, url_password)),
         Ok(Err(error)) if !mysql_error_is_transport_connect(&error) => {
-            return Err(format!("MySQL connection failed: {error}"));
+            return Err(mysql_connection_error_message(error));
         }
-        Ok(Err(error)) => format!("MySQL connection failed: {error}"),
+        Ok(Err(error)) => mysql_connection_error_message(error),
         Err(_) => format!("MySQL connection timed out after {} seconds", timeout.as_secs()),
     };
 
@@ -3943,7 +3951,7 @@ async fn connect_expired_password_sandbox_attempt(
             if mysql_error_is_transport_connect(&error) {
                 cache.invalidate_if_matches(&fresh.host, &fresh.ips);
             }
-            Err(format!("MySQL connection failed: {error}"))
+            Err(mysql_connection_error_message(error))
         }
         Err(_) => {
             cache.invalidate_if_matches(&fresh.host, &fresh.ips);
@@ -12687,6 +12695,59 @@ mod tests {
         let length = (payload.len() as u32).to_le_bytes();
         socket.write_all(&[length[0], length[1], length[2], seq]).await.unwrap();
         socket.write_all(payload).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oceanbase_username_reaches_mysql_handshake_intact() {
+        use dbx_types::models::connection::ConnectionConfig;
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let username = "dbx_user9@tenant_2#demo_cluster_v4:12345";
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oceanbase-test",
+            "name": "OceanBase test",
+            "db_type": "mysql",
+            "driver_profile": "oceanbase",
+            "host": "127.0.0.1",
+            "port": listener.local_addr().unwrap().port(),
+            "username": username,
+            "password": "test-password",
+        }))
+        .unwrap();
+        assert!(config.needs_bare_mysql());
+        let server_message = format!("Access denied for user '{username}'@'localhost' (using password: YES)");
+        let expected_error = format!("MySQL connection failed: Server error: ERROR 1045 (42000): {server_message}");
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.25"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41 | Caps::CLIENT_SECURE_CONNECTION | Caps::CLIENT_PLUGIN_AUTH,
+                45,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+            let auth = mysql_tls_test_packet(&mut socket).await;
+            // In HandshakeResponse41 the NUL-terminated username follows the 32-byte fixed header.
+            let wire_username = auth[32..].split(|byte| *byte == 0).next().unwrap().to_vec();
+            let denied = mysql_test_err_packet(1045, "42000", &server_message);
+            mysql_tls_test_write(&mut socket, 2, &denied).await;
+            wire_username
+        });
+
+        let error = connect_bare(&config.connection_url(), Duration::from_secs(2)).await.err().unwrap();
+        assert_eq!(error, expected_error);
+        let wire_username = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+        assert_eq!(wire_username, username.as_bytes());
     }
 
     async fn mysql_tls_test_server(

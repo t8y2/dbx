@@ -39,6 +39,14 @@ describe("workspace minimum width budget", () => {
     expect(shouldApplyWorkspaceMinimums({ availableWidth: 1440, sidebarInFlow: true, rightPanelCount: 2, desktop: true })).toBe(true);
   });
 
+  it("reserves the panel gaps and rendered shortcut rail before enabling minimums", () => {
+    const panels = { sidebarInFlow: true, rightPanelCount: 1, desktop: true, columnGap: 4 };
+    expect(shouldApplyWorkspaceMinimums({ ...panels, availableWidth: 760 })).toBe(false);
+    expect(shouldApplyWorkspaceMinimums({ ...panels, availableWidth: 768 })).toBe(true);
+    expect(shouldApplyWorkspaceMinimums({ ...panels, fixedColumnWidths: [40], availableWidth: 811 })).toBe(false);
+    expect(shouldApplyWorkspaceMinimums({ ...panels, fixedColumnWidths: [40], availableWidth: 812 })).toBe(true);
+  });
+
   it("falls back as soon as one more panel would overflow the row", () => {
     // 200 + 320 + 3 * 240 = 1240 > 1200: the fourth panel used to be pushed out.
     expect(shouldApplyWorkspaceMinimums({ availableWidth: 1200, sidebarInFlow: true, rightPanelCount: 3, desktop: true })).toBe(false);

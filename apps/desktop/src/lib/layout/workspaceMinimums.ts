@@ -24,6 +24,10 @@ export interface WorkspaceRowWidths {
   sidebarInFlow: boolean;
   /** Right-hand panels visible next to the editor. */
   rightPanelCount: number;
+  /** Flex gap between columns, in CSS pixels. */
+  columnGap?: number;
+  /** Rendered widths of additional fixed columns, such as the shortcut rail. */
+  fixedColumnWidths?: readonly number[];
   /** Tauri shell, i.e. the only place the 760px floor exists. */
   desktop: boolean;
 }
@@ -34,10 +38,14 @@ export function requiredWorkspaceMinWidth(sidebarInFlow: boolean, rightPanelCoun
   return (sidebarInFlow ? WORKSPACE_SIDEBAR_MIN_WIDTH : 0) + WORKSPACE_EDITOR_MIN_WIDTH + panels * WORKSPACE_PANEL_MIN_WIDTH;
 }
 
-export function shouldApplyWorkspaceMinimums({ availableWidth, sidebarInFlow, rightPanelCount, desktop }: WorkspaceRowWidths): boolean {
+export function shouldApplyWorkspaceMinimums({ availableWidth, sidebarInFlow, rightPanelCount, columnGap = 0, fixedColumnWidths = [], desktop }: WorkspaceRowWidths): boolean {
   if (!desktop) return false;
   if (!Number.isFinite(availableWidth) || availableWidth <= 0) return false;
-  return availableWidth >= requiredWorkspaceMinWidth(sidebarInFlow, rightPanelCount);
+  const panels = Number.isFinite(rightPanelCount) ? Math.max(0, Math.trunc(rightPanelCount)) : 0;
+  const fixedColumns = fixedColumnWidths.filter((width) => Number.isFinite(width) && width > 0);
+  const gapCount = panels + fixedColumns.length + Number(sidebarInFlow);
+  const overhead = gapCount * columnGap + fixedColumns.reduce((sum, width) => sum + width, 0);
+  return availableWidth >= requiredWorkspaceMinWidth(sidebarInFlow, panels) + overhead;
 }
 
 /**

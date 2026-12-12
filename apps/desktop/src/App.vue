@@ -676,7 +676,10 @@ function updateNarrowWebLayout(event: MediaQueryListEvent) {
 // its original shrink layout instead of overflowing (see lib/layout/workspaceMinimums).
 const workspaceLayoutRef = ref<HTMLDivElement | null>(null);
 const workspaceLayoutWidth = ref(0);
+const workspaceColumnGap = ref(0);
+const workspaceShortcutWidths = ref<number[]>([]);
 let workspaceLayoutResizeObserver: ResizeObserver | undefined;
+let workspaceLayoutChildObserver: MutationObserver | undefined;
 const workspaceRightPanelCount = computed(() => {
   if (isZenMode.value || isSpecialPageActive.value) return 0;
   // A maximized right panel takes the whole row and hides the editor.
@@ -689,23 +692,32 @@ const workspaceMinimumsActive = computed(() =>
   shouldApplyWorkspaceMinimums({
     availableWidth: workspaceLayoutWidth.value,
     // Detached windows never render the sidebar in the row.
-    sidebarInFlow: !isDetachedWindowContext && sidebarOpen.value && !narrowWebLayout.value,
+    sidebarInFlow: !isDetachedWindowContext && sidebarOpen.value && !narrowWebLayout.value && !isZenMode.value,
     rightPanelCount: workspaceRightPanelCount.value,
+    columnGap: workspaceColumnGap.value,
+    fixedColumnWidths: workspaceShortcutWidths.value,
     desktop: isDesktop,
   }),
 );
 
 function observeWorkspaceLayout() {
   const element = workspaceLayoutRef.value;
-  if (!element || typeof ResizeObserver === "undefined") return;
-  workspaceLayoutResizeObserver?.disconnect();
+  if (!isDesktop || !element || typeof ResizeObserver === "undefined") return;
+  const measureRowOverhead = () => {
+    workspaceColumnGap.value = Number.parseFloat(getComputedStyle(element).columnGap) || 0;
+    workspaceShortcutWidths.value = Array.from(element.querySelectorAll<HTMLElement>(":scope > nav[data-plugin-shortcut-position]"), (bar) => bar.getBoundingClientRect().width);
+  };
   // `contentRect` already excludes the row's own padding, so the measurement is
   // the space the panels actually share. ResizeObserver callbacks run before
   // paint, so the row never paints the wrong variant after 0 has been measured.
   workspaceLayoutResizeObserver = new ResizeObserver(([entry]) => {
     workspaceLayoutWidth.value = entry?.contentRect.width ?? 0;
+    measureRowOverhead();
   });
   workspaceLayoutResizeObserver.observe(element);
+  // The shortcut rail can mount after plugins load without resizing the row.
+  workspaceLayoutChildObserver = new MutationObserver(measureRowOverhead);
+  workspaceLayoutChildObserver.observe(element, { childList: true });
 }
 const aiPanelReady = ref(false);
 void loadUiTuning();
@@ -5890,6 +5902,8 @@ onUnmounted(() => {
   narrowWebViewport?.removeEventListener("change", updateNarrowWebLayout);
   workspaceLayoutResizeObserver?.disconnect();
   workspaceLayoutResizeObserver = undefined;
+  workspaceLayoutChildObserver?.disconnect();
+  workspaceLayoutChildObserver = undefined;
   disposeUpdater();
   updatePreparation?.dispose();
   connectionLivenessUnlisten?.();

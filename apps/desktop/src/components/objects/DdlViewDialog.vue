@@ -2,6 +2,7 @@
 import { Compartment } from "@codemirror/state";
 import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -17,6 +18,7 @@ import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor
 import { loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { ddlFormatDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
@@ -63,10 +65,13 @@ const connectionStore = useConnectionStore();
 
 const originalDdlContent = ref("");
 const formattedDdlContent = ref("");
+// #16698: the dialog keeps its own copy of the three switches instead of sharing the
+// editor settings with every other DDL surface.
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings));
 const ddlDisplayMode = ref<"formatted" | "original">("formatted");
 const formatDdlOnDemand = computed(() => props.databaseType === "doris");
 const ddlFormatting = ref(false);
-const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? formattedDdlContent.value : originalDdlContent.value, props.databaseType, settingsStore.editorSettings));
+const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? formattedDdlContent.value : originalDdlContent.value, props.databaseType, ddlPreferences.value));
 const ddlWithoutAutoIncrement = computed(() => {
   const databaseType = props.databaseType ?? connectionStore.getConfig(props.connectionId)?.db_type;
   if (databaseType === "mysql" && !props.objectType) return mysqlDdlWithoutAutoIncrementValue(ddlContent.value);
@@ -310,7 +315,7 @@ async function loadDdl(force = false) {
     tableName: props.tableName,
     objectType: props.objectType,
     catalog: props.catalog,
-    separateIndexes: (props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle") && settingsStore.editorSettings.separateDdlIndexes,
+    separateIndexes: (props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle") && ddlPreferences.value.separateDdlIndexes,
   };
   ddlError.value = "";
   ddlLoading.value = true;
@@ -397,7 +402,7 @@ watch(
   { immediate: true },
 );
 
-watch([() => props.connectionId, () => props.database, () => props.schema, () => props.tableName, () => props.objectType, () => props.catalog, () => props.databaseType, () => props.dialect, () => props.formatDialect, () => settingsStore.editorSettings.separateDdlIndexes], () => {
+watch([() => props.connectionId, () => props.database, () => props.schema, () => props.tableName, () => props.objectType, () => props.catalog, () => props.databaseType, () => props.dialect, () => props.formatDialect, () => ddlPreferences.value.separateDdlIndexes], () => {
   if (props.open && settingsStore.editorSettings.ddlOpenMode !== "tab") void loadDdl();
 });
 
@@ -439,6 +444,7 @@ async function initDdlEditor(content: string) {
   if (!container || ddlEditorView.value) return;
   const initId = ++editorInitId;
   const [{ EditorView, keymap }, { EditorState, Prec }, langSql, { basicSetup }, { search: cmSearch }] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("codemirror"), import("@codemirror/search")]);
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   const editorSettings = settingsStore.editorSettings;
   const appAppearance = editorThemeAppearanceFor(isDark.value ? "dark" : "light", themePalette.value, themePalette.value === "custom" ? activeCustomUiColors.value : undefined);
   const themeExt = await loadEditorTheme(editorSettings.theme, appAppearance, resolveEditorThemeColors(editorSettings), themePalette.value);
@@ -462,6 +468,7 @@ async function initDdlEditor(content: string) {
       editorClipboardLineEndingsExtension(EditorView),
       EditorState.allowMultipleSelections.of(true),
       langSql.sql({ dialect }),
+      sqlFunctionHighlight,
       themeExt,
       fontExt,
       // Intercept Cmd+F at highest precedence so EditorSearchPanel opens
@@ -536,7 +543,8 @@ function createDdlViewerTab(ddl: string, pending: boolean) {
       tableName: props.tableName,
       objectType: props.objectType,
       formatDialect: ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect }),
-      ...(!pending ? { displaySource: ddlDisplayMode.value === "formatted" ? formattedDdlContent.value : originalDdlContent.value, separateIndexes: (props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle") && settingsStore.editorSettings.separateDdlIndexes } : {}),
+      preferences: ddlPreferences.value,
+      ...(!pending ? { displaySource: ddlDisplayMode.value === "formatted" ? formattedDdlContent.value : originalDdlContent.value, separateIndexes: (props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle") && ddlPreferences.value.separateDdlIndexes } : {}),
     };
     if (pending) {
       tab.ddlLoad = { startedAt: Date.now() };
@@ -650,7 +658,7 @@ function onClose() {
           <EditorSearchPanel v-if="ddlEditorView" ref="ddlSearchPanelRef" :view="ddlEditorView" />
         </div>
       </div>
-      <DdlStorageToggle :database-type="props.databaseType" :disabled="ddlLoading" />
+      <DdlStorageToggle :database-type="props.databaseType" :disabled="ddlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
       <DialogFooter class="shrink-0 pr-7">
         <div class="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
           <Switch id="ddl-refresh-on-open" size="sm" :model-value="settingsStore.editorSettings.refreshDdlOnOpen" @update:model-value="setRefreshDdlOnOpen" />

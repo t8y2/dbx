@@ -1675,4 +1675,38 @@ describe("restored structure snapshots after external DDL", () => {
     await settle();
     expect(root.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("local_edit");
   });
+
+  it("loads Dameng table columns and DDL when opened with an empty database context (#16649)", async () => {
+    mocks.connection.db_type = "dameng";
+    mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({
+      value: facet === "columns" ? rebuiltColumns : facet === "comment" ? "" : [],
+      cacheStatus: "remote",
+    }));
+    mocks.loadObjectDdl.mockResolvedValue({ ddl: 'CREATE TABLE "SYSDBA"."SYS_USER" ("ID" BIGINT);', cacheStatus: "remote" });
+
+    const navigation = reactive({ initialTab: "ddl" as "ddl" | "columns", initialTabRequestId: 1 });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const app = createApp({
+      setup: () => () =>
+        h(TableStructureEditor, {
+          connectionId: mocks.connection.id,
+          database: "",
+          schema: "SYSDBA",
+          tableName: "SYS_USER",
+          ...navigation,
+        }),
+    });
+    mountedApps.push(app);
+    app.mount(root);
+    await vi.waitFor(() => expect(mocks.loadObjectDdl).toHaveBeenCalled());
+    expect(mocks.loadObjectDdl).toHaveBeenCalledWith(expect.objectContaining({ database: "", schema: "SYSDBA", tableName: "SYS_USER" }), expect.any(Object));
+
+    navigation.initialTab = "columns";
+    navigation.initialTabRequestId++;
+    await vi.waitFor(() => expect(columnsFacetCalls()).toHaveLength(1));
+    await settle();
+    expect(columnsFacetCalls()[0][0]).toMatchObject({ database: "", schema: "SYSDBA", tableName: "SYS_USER" });
+    expect(Array.from(root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")).map((input) => input.value)).toContain("email");
+  });
 });

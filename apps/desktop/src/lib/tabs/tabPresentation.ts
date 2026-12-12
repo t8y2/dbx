@@ -779,6 +779,30 @@ export function nextExecutionSummaryView(currentView: OutputView, canShowResult:
   return "summary";
 }
 
+export type ExecutionSummaryStatus = "pending" | "running" | "success" | "error" | "skipped" | "cancelled";
+
+/** A statement whose duration is final: only these may report a backend time. */
+export function isSettledBatchStatement(status: ExecutionSummaryStatus): boolean {
+  return status === "success" || status === "error" || status === "cancelled";
+}
+
+/**
+ * Live elapsed time for the statement currently running inside a batch.
+ * It counts from the moment the statement itself started (`startedAt`, stamped
+ * when it switches to running). An item without one falls back to the batch
+ * start minus the durations of the settled statements before it.
+ */
+export function runningStatementElapsedMs(batch: Pick<BatchSqlExecution, "startedAt" | "items">, statementIndex: number, now: number): number {
+  const startedAt = batch.items[statementIndex]?.startedAt;
+  if (startedAt !== undefined) return Math.max(0, now - startedAt);
+  let settledMs = 0;
+  for (const item of batch.items) {
+    if (item.statementIndex >= statementIndex) break;
+    if (isSettledBatchStatement(item.status)) settledMs += item.executionTimeMs ?? 0;
+  }
+  return Math.max(0, now - batch.startedAt - settledMs);
+}
+
 export interface ExecutionSummaryItem {
   result?: QueryResult;
   index: number;
@@ -786,7 +810,7 @@ export interface ExecutionSummaryItem {
   sql?: string;
   sourceFrom?: number;
   sourceTo?: number;
-  status: "pending" | "running" | "success" | "error" | "skipped" | "cancelled";
+  status: ExecutionSummaryStatus;
   error?: string;
   /** Backend-reported error row/column, when the driver provides one. */
   errorPosition?: SqlErrorPosition;
@@ -825,7 +849,10 @@ export function executionSummaryItems(tab: Pick<QueryTab, "result" | "results" |
         returnedRows,
         affectedRows,
         rowCount: hasTabularResult ? returnedRows : affectedRows,
-        executionTimeMs: item.executionTimeMs ?? result?.execution_time_ms ?? 0,
+        // Only a settled statement may inherit the backend time: the previous run's
+        // result stays mounted while the new one executes (#10008), so a running
+        // item would otherwise report the last run's duration (issue #16762).
+        executionTimeMs: item.executionTimeMs ?? (isSettledBatchStatement(item.status) ? (result?.execution_time_ms ?? 0) : 0),
         hasTabularResult,
         isError: item.status === "error",
       };

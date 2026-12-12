@@ -26,6 +26,7 @@ vi.mock("@/lib/editor/editorThemes", () => ({
 }));
 
 vi.mock("@/lib/editor/codemirrorSqlDialect", () => ({ createDbxCodeMirrorSqlDialect: editor.dialect }));
+vi.mock("@/lib/editor/codemirrorSqlFunctionHighlight", () => ({ loadSqlFunctionHighlight: async () => [] }));
 
 // The deploy script preview is a CodeMirror view; the option under test lives in
 // the footer, so the editor is replaced with the smallest view that still accepts

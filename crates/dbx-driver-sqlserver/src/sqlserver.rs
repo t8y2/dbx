@@ -929,7 +929,8 @@ async fn try_connect(
             config.database(db);
         }
         // The TCP address is taken before `hostNameInCertificate` replaces the host used for the TLS check.
-        let addr = config.get_addr();
+        let tcp_host = if endpoint.host.is_empty() { "localhost".to_string() } else { endpoint.host.to_string() };
+        let tcp_port = current_port;
         match verification {
             Some(verification) => {
                 if let Some(ca_file) = &verification.ca_file {
@@ -966,16 +967,22 @@ async fn try_connect(
                     }
                 })?
         } else {
-            tokio::time::timeout(remaining_connect, TcpStream::connect(addr))
-                .await
-                .map_err(|_| format!("SQL Server connection timed out ({}s)", timeout.as_secs()))?
-                .map_err(|e| {
-                    if redirects > 0 {
-                        format!("SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}")
-                    } else {
-                        format!("SQL Server connection failed: {e}")
+            dbx_driver_support::dns_cache::connect_tcp_cached(&tcp_host, tcp_port, remaining_connect).await.map_err(
+                |err| match err {
+                    dbx_driver_support::dns_cache::TcpConnectError::Timeout => {
+                        format!("SQL Server connection timed out ({}s)", timeout.as_secs())
                     }
-                })?
+                    dbx_driver_support::dns_cache::TcpConnectError::Io(e) => {
+                        if redirects > 0 {
+                            format!(
+                                "SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}"
+                            )
+                        } else {
+                            format!("SQL Server connection failed: {e}")
+                        }
+                    }
+                },
+            )?
         };
         let _ = tcp.set_nodelay(true);
 
@@ -5873,9 +5880,9 @@ mod tests {
 
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
         let try_connect = try_connect.split("fn row_to_json").next().unwrap();
-        let addr = try_connect.find("let addr = config.get_addr();").unwrap();
-        assert!(addr < try_connect.find("config.host(host_name)").unwrap());
-        assert!(try_connect.contains("TcpStream::connect(addr)"));
+        let tcp_host = try_connect.find("let tcp_host =").unwrap();
+        assert!(tcp_host < try_connect.find("config.host(host_name)").unwrap());
+        assert!(try_connect.contains("connect_tcp_cached(&tcp_host, tcp_port, remaining_connect)"));
     }
 
     #[test]

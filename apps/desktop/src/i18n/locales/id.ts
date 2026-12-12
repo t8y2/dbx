@@ -4333,6 +4333,7 @@ export default withEnglishFallback({
     setDatabaseTarget: "Jadikan target",
     searchDatabases: "Cari database…",
     noDatabasesFound: "Tidak ada database yang ditemukan",
+    schemaRefreshFailed: "Gagal menyegarkan schema, hasil sebelumnya telah ditampilkan.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Ubah nama jendela: {name}",

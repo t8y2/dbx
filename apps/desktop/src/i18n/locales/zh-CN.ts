@@ -5500,6 +5500,7 @@ export default withEnglishFallback({
     setDatabaseTarget: "设为目标库",
     searchDatabases: "搜索数据库…",
     noDatabasesFound: "未找到数据库",
+    schemaRefreshFailed: "刷新 schema 失败，已显示上一次的结果。",
   },
   contextMenu: {
     splitTab: "拆分",

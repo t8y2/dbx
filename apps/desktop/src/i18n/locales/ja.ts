@@ -5453,6 +5453,7 @@ export default withEnglishFallback({
     deepLinkClipboardInvalid: "クリップボードの内容が有効な単一行の API キーではありません。手動で入力してください。",
     deepLinkClipboardReadFailed: "クリップボードの読み取りに失敗しました: {message}",
     testErrorServer: "サーバー側がエラーステータスコード（多くは 5xx）を返しました。通常、自前のゲートウェイまたはプロキシに起因します——ゲートウェイが正しく転送しているか、エラーページを返していないか、バックエンドサービスが利用可能かを確認してください。",
+    schemaRefreshFailed: "スキーマの更新に失敗しました。前回の結果を表示しています。",
   },
   contextMenu: {
     customizeCellMenu: "セルメニューをカスタマイズ…",

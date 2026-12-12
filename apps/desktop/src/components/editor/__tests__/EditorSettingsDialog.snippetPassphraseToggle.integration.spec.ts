@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import * as tauriRuntime from "@/lib/backend/tauriRuntime";
 import { writeSyncMethod } from "@/lib/webdav/webdavAutoUploadConfig";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { writeSnippetAutoUploadFields, readSnippetAutoUploadConfig, writeSnippetRemoteContentHash, readSnippetSyncSecretPreferences, writeSnippetSyncSecretPreferences } from "@/lib/cloudSync/snippetAutoUploadConfig";
@@ -60,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   app?.unmount();
+  vi.restoreAllMocks();
   host?.remove();
   document.body.innerHTML = "";
   app = undefined;
@@ -118,6 +120,7 @@ describe("EditorSettingsDialog snippet passphrase toggle", () => {
 
 describe("snippet sync preference persistence", () => {
   it("restores automatic upload across remounts", async () => {
+    vi.spyOn(tauriRuntime, "isTauriRuntime").mockReturnValue(true);
     backend.hasSavedToken = true;
     backend.hasSavedPassphrase = true;
     writeSnippetAutoUploadFields("github", undefined, { enabled: false, intervalMinutes: 30 });

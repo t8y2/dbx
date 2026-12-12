@@ -131,7 +131,7 @@ import {
   sqlServerQualifiesSqlWithTabSchema,
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, frontendQueryTimeoutDelayMs, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
-import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
+import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts, sqlServerQueryResultNames } from "@/lib/sql/queryResultSource";
 import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
 import { prepareBatchQueryPagination, type BatchQueryPaginationPlan } from "@/lib/query/batchQueryPagination";
@@ -142,7 +142,7 @@ import { appendIndexedResultCells, remapIndexedResultCells, appendLargeValueCell
 import { simpleDataGridOrderByReferencesMissingColumn, sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
-import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
@@ -491,6 +491,8 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
   return markQueryResultRowsRaw({
     ...segment,
     statement_index: previous.statement_index ?? segment.statement_index,
+    sourceExecutionTarget: previous.sourceExecutionTarget ?? segment.sourceExecutionTarget,
+    batchExecutionTarget: previous.batchExecutionTarget ?? segment.batchExecutionTarget,
     sqlPage: segment.sqlPage ? { ...segment.sqlPage, limit: previous.sqlPage?.limit ?? segment.sqlPage.limit, offset: previous.sqlPage?.offset ?? segment.sqlPage.offset } : undefined,
     appended_from_row_count: previous.rows.length,
     rows: [...previous.rows, ...segment.rows.slice(0, appendedRowCount)],
@@ -579,25 +581,72 @@ function findSourceDocumentStatement(statements: ReturnType<typeof splitSqlState
   return statement && statement.from <= sourceFrom ? statement : undefined;
 }
 
-function annotateQueryResultSources(results: QueryResult[], sql: string, database: string | undefined, databaseType?: DatabaseType, sourceOffset?: number, parameterOptions?: SqlParameterOptions, executedSql?: string, sourceDocumentSql?: string): { results: QueryResult[]; useDatabase?: string } {
-  const statements = splitSqlStatementRanges(sql, databaseType, parameterOptions);
+function annotateQueryResultSources(
+  results: QueryResult[],
+  sql: string,
+  database: string | undefined,
+  databaseType?: DatabaseType,
+  sourceOffset?: number,
+  parameterOptions?: SqlParameterOptions,
+  executedSql?: string,
+  sourceDocumentSql?: string,
+  sqlServerBatch?: ReturnType<typeof sqlServerResultBatchRanges>,
+  executionTarget?: MultiDbExecutionTarget,
+): { results: QueryResult[]; useDatabase?: string } {
+  if (executionTarget && results.length > 1) results[0]!.batchExecutionTarget = executionTarget;
+  let sourceDatabase = database;
+  let useDatabase: string | undefined;
+  const implicitBatch = sqlServerBatch?.hasImplicitBoundary === true;
+  const sqlServerStatements = sqlServerBatch?.statements;
+  if (implicitBatch && !sqlServerStatements) return { results };
+  let sqlServerUseDatabase: string | undefined;
+  let sqlServerSources = sqlServerStatements
+    ? (() => {
+        let batchDatabase = database;
+        return sqlServerStatements.flatMap((statement) => {
+          if (statement.keyword === "SELECT") return [{ ...statement, database: batchDatabase }];
+          if (statement.keyword === "USE") {
+            const switchedDatabase = useDatabaseFromStatement(statement.sql, databaseType);
+            if (switchedDatabase) batchDatabase = sqlServerUseDatabase = switchedDatabase;
+          }
+          return [];
+        });
+      })()
+    : undefined;
+  let dataResults = sqlServerSources ? results.filter((result) => !result.server_message) : results;
+  // Messages do not consume a SELECT. Extra or missing data and errors make
+  // positional mapping unsafe. Explicit batches still have their usual mapping.
+  if (sqlServerSources && (dataResults.length !== sqlServerSources.length || dataResults.some((result) => result.columns.length === 0 || result.execution_error))) {
+    if (implicitBatch) return { results };
+    sqlServerSources = undefined;
+    sqlServerUseDatabase = undefined;
+    dataResults = results;
+  }
+  if (sqlServerSources) {
+    useDatabase = sqlServerUseDatabase;
+  }
+  const statements = sqlServerSources ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
   // each statement's executed text so the error mapper can project the position
   // back onto `sourceStatement`.
   const executedStatements = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
   const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
-  const documentStatements = sourceDocumentSql && sourceOffset !== undefined ? splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions) : [];
+  const implicitNames = implicitBatch ? sqlServerQueryResultNames(sourceDocumentSql ?? sql) : undefined;
+  const documentStatements = !implicitBatch && sourceDocumentSql && sourceOffset !== undefined ? (sourceOffset === 0 && sourceDocumentSql === sql ? statements : splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions)) : [];
   let statementIndex = 0;
-  let sourceDatabase = database;
-  let useDatabase: string | undefined;
-  for (const result of results) {
+  for (const result of dataResults) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
-    const sourceIndex = explicitIndex ?? statementIndex;
+    const sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
     const statement = statements[sourceIndex];
     if (!statement) continue;
-    annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });
+    const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
+    const targetDatabase = statementDatabase ?? executionTarget?.database;
+    if (executionTarget && targetDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
+      result.sourceExecutionTarget = targetDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: targetDatabase };
+    }
+    annotateQueryResultSource(result, statement.sql, statementDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });
     const executedStatement = alignedExecutedStatements?.[sourceIndex]?.sql;
     if (executedStatement && executedStatement !== statement.sql) {
       result.executedStatement = executedStatement;
@@ -611,16 +660,21 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
         });
       }
     }
-    const documentStatement = sourceOffset === undefined ? undefined : findSourceDocumentStatement(documentStatements, sourceOffset + statement.from);
-    const preamble = documentStatement ? sourceDocumentSql!.slice(documentStatement.hitFrom, documentStatement.from) : sql.slice(statement.hitFrom, statement.from);
-    const customName = queryResultNameFromPreamble(preamble, { databaseType });
+    let customName: string | undefined;
+    if (implicitNames) {
+      customName = implicitNames.get(statement.from + (sourceDocumentSql ? (sourceOffset ?? 0) : 0));
+    } else {
+      const documentStatement = sourceOffset === undefined ? undefined : findSourceDocumentStatement(documentStatements, sourceOffset + statement.from);
+      const preamble = documentStatement ? sourceDocumentSql!.slice(documentStatement.hitFrom, documentStatement.from) : sql.slice(statement.hitFrom, statement.from);
+      customName = queryResultNameFromPreamble(preamble, { databaseType });
+    }
     if (customName) {
       result.sourceLabel = customName;
       result.sourceLabelKind = "comment";
       // 保留结构化来源，方便“来源表名”模式在注释存在时仍显示表名。
       // “注释”模式通过 sourceLabelKind 选择这个自定义名称。
     }
-    const successfulUseDatabase = result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
+    const successfulUseDatabase = !sqlServerSources && result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
     if (successfulUseDatabase) {
       sourceDatabase = successfulUseDatabase;
       useDatabase = successfulUseDatabase;
@@ -1965,11 +2019,20 @@ export const useQueryStore = defineStore("query", () => {
     return findExecutionTab(id);
   }
 
-  function activeResultExecutionTarget(id: string): MultiDbExecutionTarget | undefined {
-    const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab?.activeResultRunId) return undefined;
+  function resultRunExecutionTarget(tab: QueryTab): MultiDbExecutionTarget | undefined {
+    if (!tab.activeResultRunId) return undefined;
     const run = tab.resultRuns?.find((candidate) => candidate.id === tab.activeResultRunId);
     return run?.multiDbExecution?.kind === "multi-db" ? run.multiDbExecution.target : undefined;
+  }
+
+  function activeResultExecutionTarget(id: string): MultiDbExecutionTarget | undefined {
+    const tab = findExecutionTab(id);
+    return tab && (tab.result?.sourceExecutionTarget ?? resultRunExecutionTarget(tab));
+  }
+
+  function activeBatchExecutionTarget(id: string): MultiDbExecutionTarget | undefined {
+    const tab = findExecutionTab(id);
+    return tab && (tab.results?.[0]?.batchExecutionTarget ?? resultRunExecutionTarget(tab));
   }
 
   /**
@@ -1991,12 +2054,13 @@ export const useQueryStore = defineStore("query", () => {
     return captured ? captured.schema : queryExecutionSchemaForTab(tab);
   }
 
-  function queryResultExecutionLocation(tab: QueryTab) {
-    const target = activeResultExecutionTarget(tab.id);
+  function queryResultExecutionLocation(tab: QueryTab, result = tab.result): MultiDbExecutionTarget {
+    if (result?.sourceExecutionTarget) return { ...result.sourceExecutionTarget };
+    const target = resultRunExecutionTarget(tab);
     return {
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
-      schema: target?.schema ?? queryResultSchema(tab),
+      schema: target?.schema ?? queryResultSchema(tab, result),
       catalog: target?.catalog ?? tab.catalog,
     };
   }
@@ -8779,17 +8843,21 @@ export const useQueryStore = defineStore("query", () => {
       };
       // Metadata requests outlive the displayed result when another query starts
       // or a retained run is selected. Analyze this result, not the live tab.
+      const target = result.sourceExecutionTarget;
+      const sourceDatabase = target?.database ?? executionDatabase;
+      const sourceConnection = target ? (useConnectionStore().getConfig(target.connectionId) ?? connection) : connection;
+      const sourceDatabaseType = effectiveDatabaseTypeForConnection(sourceConnection) ?? databaseType;
       const schema = queryResultSchema(tab, result);
-      const pending = buildQueryMetadataPatch({ ...tab, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
+      const pending = buildQueryMetadataPatch({ ...tab, ...target, ...(databaseType === "dameng" && { schema }), result }, sql, sourceDatabase, traceId, elapsed, hiddenPrimaryKeys, sourceConnection, applyDisplayReady);
       pendingQueryMetadata.set(result, pending);
       try {
         const patch = await pending;
-        if (patch?.queryAnalysis && hasHiddenPhysicalRowKey(databaseType, hiddenPrimaryKeys)) {
+        if (patch?.queryAnalysis && hasHiddenPhysicalRowKey(sourceDatabaseType, hiddenPrimaryKeys)) {
           patch.queryAnalysis = { ...patch.queryAnalysis, allowInsert: false };
         }
         const current = tabs.value.find((t) => t.id === tabId);
         if (patch && current?.result === result) {
-          applyQueryMetadataPatch(current, patch, databaseType, executionDatabase);
+          applyQueryMetadataPatch(current, patch, sourceDatabaseType, sourceDatabase);
           if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
           queryExecutionLog("info", "metadata:done", { traceId, elapsed: elapsed() });
         } else {
@@ -9298,9 +9366,12 @@ export const useQueryStore = defineStore("query", () => {
       };
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
       const queryTimeoutSecs = options?.timeoutSecsOverride ?? queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
+      const sqlServerBatch = tab.mode === "query" && effectiveDbType === "sqlserver" && sqlToExecute === queryBaseSql ? sqlServerResultBatchRanges(queryBaseSql, sqlStatementParameterOptions) : undefined;
+      const leadingUseScript = tab.mode === "query" && effectiveDbType === "sqlserver" && sqlToExecute === queryBaseSql && (!sqlServerBatch?.hasImplicitBoundary || sqlServerBatch.hasOnlyLeadingUse) ? sqlServerLeadingUseScript(queryBaseSql) : undefined;
+      const implicitSqlServerBatch = sqlServerBatch?.hasImplicitBoundary === true && !leadingUseScript;
       if (!batchResume) {
         const statementExecution =
-          tab.mode === "query"
+          tab.mode === "query" && !implicitSqlServerBatch
             ? createBatchSqlExecution(
                 executionId,
                 tab.sql,
@@ -9993,7 +10064,9 @@ export const useQueryStore = defineStore("query", () => {
 
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows)) : undefined;
 
-      if (tab.mode === "query") {
+      // An implicit T-SQL batch uses the regular query limit. A leading USE
+      // script can paginate its separately identified final SELECT.
+      if (tab.mode === "query" && !implicitSqlServerBatch) {
         const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed);
         sqlToExecute = prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
@@ -10024,7 +10097,7 @@ export const useQueryStore = defineStore("query", () => {
         // planning; append runs and Agent cursor sessions still apply the cap.
         const pagination = options?.appendResult ? limitQueryPagination(requestedPagination, queryResultMaxRows) : requestedPagination;
         const sqlBeforePagination = sqlToExecute;
-        const sqlServerUseScript = effectiveDbType === "sqlserver" && sqlToExecute === queryBaseSql ? sqlServerLeadingUseScript(sqlToExecute) : undefined;
+        const sqlServerUseScript = sqlToExecute === queryBaseSql ? leadingUseScript : undefined;
         const plan = await api.prepareQueryPaginationExecutionPlan({
           sql: sqlServerUseScript?.querySql ?? sqlToExecute,
           queryBaseSql: sqlServerUseScript?.querySql ?? queryBaseSql,
@@ -10084,21 +10157,6 @@ export const useQueryStore = defineStore("query", () => {
             pageOffset = pagination.offset;
           }
         }
-        const hasBoundedPagination = batchPagination || (typeof pageLimit === "number" && typeof pageOffset === "number");
-        if (options?.appendResult && !hasBoundedPagination && !useAgentResultSession) {
-          const current = findExecutionTab(id);
-          if (current?.executionId === executionId && current.result) {
-            current.result.has_more = false;
-            const activeResultIndex = current.activeResultIndex;
-            if (Array.isArray(current.results) && typeof activeResultIndex === "number" && activeResultIndex >= 0 && activeResultIndex < current.results.length) {
-              current.results[activeResultIndex]!.has_more = false;
-            }
-            touchResult(current);
-            syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
-          }
-          queryExecutionLog("info", "append-result:pagination-unsupported", { traceId, elapsed: elapsed() });
-          return false;
-        }
       } else if (tab.mode === "data") {
         const requestedPagination = {
           limit: options?.pagination?.limit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
@@ -10131,6 +10189,22 @@ export const useQueryStore = defineStore("query", () => {
             }
           }
         }
+      }
+
+      const hasBoundedPagination = batchPagination || (typeof pageLimit === "number" && typeof pageOffset === "number");
+      if (tab.mode === "query" && options?.appendResult && !hasBoundedPagination && !useAgentResultSession) {
+        const current = findExecutionTab(id);
+        if (current?.executionId === executionId && current.result) {
+          current.result.has_more = false;
+          const activeResultIndex = current.activeResultIndex;
+          if (Array.isArray(current.results) && typeof activeResultIndex === "number" && activeResultIndex >= 0 && activeResultIndex < current.results.length) {
+            current.results[activeResultIndex]!.has_more = false;
+          }
+          touchResult(current);
+          syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
+        }
+        queryExecutionLog("info", "append-result:pagination-unsupported", { traceId, elapsed: elapsed() });
+        return false;
       }
 
       errorLocateContext = {
@@ -10490,7 +10564,19 @@ export const useQueryStore = defineStore("query", () => {
         responseResults[0]!.timing_page_count ??= 1;
       }
       const resultProcessingStartedAt = performance.now();
-      const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      const resultExecutionTarget = tab.mode === "query" && (effectiveDbType === "sqlserver" || effectiveDbType === "mysql") ? { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog } : undefined;
+      const annotatedResults = annotateQueryResultSources(
+        markQueryResultsRowsRaw(responseResults),
+        queryBaseSql,
+        sourceLabelDatabase,
+        effectiveDbType,
+        options?.sourceOffset,
+        sqlStatementParameterOptions,
+        sqlToExecute,
+        options?.sourceOffset === undefined ? undefined : tab.sql,
+        sqlServerBatch,
+        resultExecutionTarget,
+      );
       if (previousResultComments.size > 0) {
         annotatedResults.results.forEach((result, index) => {
           const previous = previousResultComments.get(result.statement_index ?? index);
@@ -10703,7 +10789,10 @@ export const useQueryStore = defineStore("query", () => {
           }
           current.result = appendedResult;
         } else if (shouldReplaceActiveResultInGroup) {
-          results[0]!.statement_index = current.result?.statement_index ?? results[0]!.statement_index;
+          const previousResult = activeGroupResults[activeGroupIndex];
+          results[0]!.statement_index = previousResult?.statement_index ?? results[0]!.statement_index;
+          results[0]!.sourceExecutionTarget ??= previousResult?.sourceExecutionTarget;
+          results[0]!.batchExecutionTarget = previousResult?.batchExecutionTarget;
           current.results = activeGroupResults.slice();
           current.results[activeGroupIndex] = results[0];
           current.result = results[0];
@@ -10854,10 +10943,7 @@ export const useQueryStore = defineStore("query", () => {
         if (!batchPagination && !options?.appendResult && !resultLimitReached && !totalRowCountResolved && (current.mode === "query" || current.mode === "data") && current.result) {
           countQueryTotalRowsInBackground({
             tabId: id,
-            connectionId: executionConnectionId,
-            database: executionDatabase,
-            schema: executionSchema,
-            catalog: executionCatalog,
+            ...(current.result.sourceExecutionTarget ?? { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog }),
             countSql,
             countSqlTarget: dataCountTarget
               ? async () => ({
@@ -10967,6 +11053,10 @@ export const useQueryStore = defineStore("query", () => {
         const previousDisplayedResults = [current.result, ...(current.results ?? [])];
         const shouldReplaceActiveResultInGroup = options?.replaceActiveResultInGroup === true && Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length;
         if (shouldReplaceActiveResultInGroup) {
+          const previousResult = activeGroupResults[activeGroupIndex];
+          errorResult.statement_index = previousResult?.statement_index;
+          errorResult.sourceExecutionTarget = previousResult?.sourceExecutionTarget;
+          errorResult.batchExecutionTarget = previousResult?.batchExecutionTarget;
           current.results = activeGroupResults.slice();
           current.results[activeGroupIndex] = errorResult;
           current.result = errorResult;
@@ -11671,7 +11761,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!tab || !result.sourceStatement) return undefined;
     // Resolve on a detached context: checking a non-active result must never
     // replace the visible grid or apply its metadata to another result.
-    const location = queryResultExecutionLocation(tab);
+    const location = queryResultExecutionLocation(tab, result);
     const connection = useConnectionStore().getConfig(location.connectionId);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
     const damengSchema = damengResultSchemas.get(toRaw(result));
@@ -11715,13 +11805,15 @@ export const useQueryStore = defineStore("query", () => {
         tableMeta,
       };
     }
-    const statements = splitSqlStatementRanges(tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql, databaseType);
-    const resultIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index! : Math.max(0, tab.results?.indexOf(result) ?? 0);
-    for (const [index, statement] of statements.entries()) {
-      if (index >= resultIndex) break;
-      const statementResult = tab.results?.find((candidate, fallbackIndex) => (candidate.statement_index ?? fallbackIndex) === index);
-      if (statementResult?.execution_error) continue;
-      location.database = useDatabaseFromStatement(statement.sql, databaseType) ?? location.database;
+    if (!result.sourceExecutionTarget) {
+      const statements = splitSqlStatementRanges(tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql, databaseType);
+      const resultIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index! : Math.max(0, tab.results?.indexOf(result) ?? 0);
+      for (const [index, statement] of statements.entries()) {
+        if (index >= resultIndex) break;
+        const statementResult = tab.results?.find((candidate, fallbackIndex) => (candidate.statement_index ?? fallbackIndex) === index);
+        if (statementResult?.execution_error) continue;
+        location.database = useDatabaseFromStatement(statement.sql, databaseType) ?? location.database;
+      }
     }
     // Batch actions can also be invoked from data/table tabs. Metadata
     // resolution is read-only and uses the same query parser, so provide the
@@ -12987,6 +13079,7 @@ export const useQueryStore = defineStore("query", () => {
     dismissBatchSqlRecovery,
     resumeBatchSql,
     activeResultExecutionTarget,
+    activeBatchExecutionTarget,
     getExecutionTab,
     createMultiDbExecutionWorker,
     captureMultiDbExecutionWorkerResult,

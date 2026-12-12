@@ -1,3 +1,19 @@
+export function findBlockCommentEnd(sql: string, from: number, allowNesting = false): number {
+  if (!allowNesting) return sql.indexOf("*/", from + 2);
+  let depth = 1;
+  for (let index = from + 2; index < sql.length - 1; index += 1) {
+    if (sql[index] === "/" && sql[index + 1] === "*") {
+      depth += 1;
+      index += 1;
+    } else if (sql[index] === "*" && sql[index + 1] === "/") {
+      depth -= 1;
+      if (depth === 0) return index;
+      index += 1;
+    }
+  }
+  return -1;
+}
+
 export interface StatementDelimiterDocument {
   readonly length: number;
   sliceString(from: number, to: number): string;

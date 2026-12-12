@@ -127,6 +127,69 @@ pub async fn redis_scan_keys_batch_core(
     result
 }
 
+/// Execute an MCP Redis command, using the cursor session for Redis Cluster SCAN.
+pub async fn redis_execute_mcp_command_core(
+    state: &AppState,
+    connection_id: &str,
+    db: u32,
+    command: &str,
+    skip_safety_check: bool,
+) -> Result<RedisCommandResult, String> {
+    let argv = redis_driver::parse_command_argv(command)?;
+    if !argv.first().is_some_and(|name| name.eq_ignore_ascii_case(b"SCAN")) {
+        return redis_execute_command_core(state, connection_id, db, command, skip_safety_check).await;
+    }
+
+    ensure_redis_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
+    let PoolKind::Redis(redis) = &pool else {
+        return Err("Not a Redis connection".to_string());
+    };
+    let RedisConnection::Cluster(_) = redis.as_ref() else {
+        return redis_execute_command_core(state, connection_id, db, command, skip_safety_check).await;
+    };
+
+    let (cursor, pattern, count) = parse_mcp_cluster_scan(&argv)?;
+    let result = redis_scan_keys_batch_core(state, connection_id, db, cursor, &pattern, count, 1, false).await?;
+    let keys = result.keys.into_iter().map(|key| key.key_display).collect::<Vec<_>>();
+    Ok(RedisCommandResult {
+        command: "SCAN".to_string(),
+        safety: redis_driver::RedisCommandSafety::Allowed,
+        value: serde_json::json!([result.cursor.to_string(), keys]),
+    })
+}
+
+fn parse_mcp_cluster_scan(argv: &[Vec<u8>]) -> Result<(u64, String, usize), String> {
+    let cursor = argv
+        .get(1)
+        .ok_or_else(|| "SCAN requires a cursor".to_string())
+        .and_then(|value| std::str::from_utf8(value).map_err(|_| "Invalid SCAN cursor".to_string()))?
+        .parse::<u64>()
+        .map_err(|_| "Invalid SCAN cursor".to_string())?;
+    let mut pattern = "*".to_string();
+    let mut count = 10usize;
+    let mut index = 2;
+    while index < argv.len() {
+        let option = argv[index].as_slice();
+        index += 1;
+        let value = argv.get(index).ok_or_else(|| "SCAN option requires a value".to_string())?;
+        index += 1;
+        if option.eq_ignore_ascii_case(b"MATCH") {
+            pattern =
+                String::from_utf8(value.clone()).map_err(|_| "SCAN MATCH requires a UTF-8 pattern".to_string())?;
+        } else if option.eq_ignore_ascii_case(b"COUNT") {
+            count = std::str::from_utf8(value)
+                .map_err(|_| "Invalid SCAN COUNT".to_string())?
+                .parse::<usize>()
+                .map_err(|_| "Invalid SCAN COUNT".to_string())?
+                .clamp(1, 200);
+        } else {
+            return Err(format!("Unsupported Redis Cluster SCAN option: {}", String::from_utf8_lossy(option)));
+        }
+    }
+    Ok((cursor, pattern, count))
+}
+
 /// Reads TYPE and TTL for an explicit list of keys.
 ///
 /// The key browser lists key names without metadata when it loads a whole
@@ -1571,6 +1634,30 @@ mod cluster_database_tests {
         }
         assert_eq!(super::cluster_console_argv("GET key").unwrap(), [b"GET".to_vec(), b"key".to_vec()]);
         assert!(super::cluster_console_argv("\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod mcp_cluster_scan_tests {
+    use super::{parse_mcp_cluster_scan, redis_driver};
+
+    #[test]
+    fn parses_cluster_scan_options_and_opaque_cursor() {
+        let argv = dbx_core_test_scan_argv("SCAN 184467 MATCH \"order:*\" COUNT 50");
+        assert_eq!(parse_mcp_cluster_scan(&argv).unwrap(), (184467, "order:*".to_string(), 50));
+    }
+
+    #[test]
+    fn defaults_match_and_count_and_rejects_unsupported_options() {
+        assert_eq!(parse_mcp_cluster_scan(&dbx_core_test_scan_argv("SCAN 0")).unwrap(), (0, "*".into(), 10));
+        assert_eq!(parse_mcp_cluster_scan(&dbx_core_test_scan_argv("SCAN 0 COUNT 5000")).unwrap().2, 200);
+        assert!(parse_mcp_cluster_scan(&dbx_core_test_scan_argv("SCAN 0 TYPE string")).is_err());
+        assert!(parse_mcp_cluster_scan(&dbx_core_test_scan_argv("SCAN 0 MATCH")).is_err());
+        assert!(parse_mcp_cluster_scan(&dbx_core_test_scan_argv("SCAN x")).is_err());
+    }
+
+    fn dbx_core_test_scan_argv(command: &str) -> Vec<Vec<u8>> {
+        redis_driver::parse_command_argv(command).unwrap()
     }
 }
 

@@ -6115,6 +6115,7 @@ export default withEnglishFallback({
     loadMorePending: "Daha çox gözləyən qeyd yüklə",
     noExpiry: "müddətsiz",
     noExpiryOnly: "Yalnız müddətsizlər",
+    compactKeyTree: "Yığcam ağac",
     noExpiryOnlyTitle: "Yüklənmiş nəticələrdə yalnız TTL-i olmayan açarları göstər",
     noExpiryKeysEmpty: "Yüklənmiş nəticələrdə müddətsiz açar yoxdur",
     ttlCountdownTitle: "Yükləmə anındakı TTL-dən yerli geri sayım",

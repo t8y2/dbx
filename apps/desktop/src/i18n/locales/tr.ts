@@ -6012,6 +6012,7 @@ export default withEnglishFallback({
     loadMorePending: "Daha fazla bekleyen girdi yükle",
     noExpiry: "sona erme yok",
     noExpiryOnly: "Yalnızca sona ermeyenler",
+    compactKeyTree: "Kompakt ağaç",
     noExpiryOnlyTitle: "Yüklenen sonuçlarda yalnızca TTL'i olmayan anahtarları göster",
     noExpiryKeysEmpty: "Yüklenen sonuçlarda sona ermeyen anahtar yok",
     ttlCountdownTitle: "Yükleme anındaki TTL'den yerel geri sayım",

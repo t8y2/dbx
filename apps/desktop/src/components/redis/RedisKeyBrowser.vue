@@ -28,6 +28,7 @@ import RedisGroupedKeyList from "./RedisGroupedKeyList.vue";
 import RedisKeyGroupingDialog from "./RedisKeyGroupingDialog.vue";
 import { defaultRedisKeyGrouping, type RedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
 import * as api from "@/lib/backend/api";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import type { RedisKeyInfo, RedisKeyMetadata, RedisScanResult, RedisValue, HistoryEntry } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -191,6 +192,8 @@ const searchHistoryListboxId = `redis-key-search-history-${uuid()}`;
 let keyTemplateBlurTimer: ReturnType<typeof setTimeout> | null = null;
 const selectedKeyRaw = ref<string | null>(null);
 const hasMore = ref(false);
+const compactPathsStorageKey = "dbx-redis-compact-key-tree";
+const compactPaths = ref(safeLocalStorageGet(compactPathsStorageKey) === "true");
 const scanCursor = ref(0);
 const expandedGroupIds = ref<Set<string>>(new Set());
 const checkedKeys = ref<Set<string>>(new Set());
@@ -649,7 +652,8 @@ const regularVisibleRows = computed(() => {
   // ignores them would otherwise synchronously re-map/flatten the keyspace.
   if (showCustomGrouping.value || fetchAllVisibleRowsActive.value) return [];
   if (useFlatKeySearchRows.value && localKeySearchActive.value) return localFlatSearchRows.value;
-  return useFlatKeySearchRows.value ? filteredFlatKeys.value.map((key) => redisKeyToFlatTreeRow(key, props.db)) : flattenVisibleRedisKeyTree(filteredTreeKeys.value, expandedGroupIds.value);
+  const compactSeparator = compactPaths.value && !hasMore.value ? redisKeySeparator.value : undefined;
+  return useFlatKeySearchRows.value ? filteredFlatKeys.value.map((key) => redisKeyToFlatTreeRow(key, props.db)) : flattenVisibleRedisKeyTree(filteredTreeKeys.value, expandedGroupIds.value, 0, compactSeparator);
 });
 let fetchAllVisibleRowsSource: readonly RedisKeyTreeRow[] = [];
 
@@ -1913,6 +1917,7 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
     expandedGroupIds: expandedGroupIds.value,
     noExpiryOnly: noExpiryOnly.value,
     keyTypeFilter: keyTypeFilter.value,
+    compactPaths: false,
   };
   fetchAllPublicationRollback = {
     flatKeys: initialFlatKeys,
@@ -1994,6 +1999,7 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
           snapshotConfig.expandAll = false;
           snapshotConfig.expandedGroupIds = expandedGroupIds.value;
           snapshotConfig.noExpiryOnly = noExpiryOnly.value;
+          snapshotConfig.compactPaths = compactPaths.value && completed;
           activateFetchAllVisibleRows();
           const snapshot = await buildRedisKeySnapshotCooperatively(seedBatches, snapshotConfig, {
             shouldContinue: () => requestId === searchRequestId && redisBrowserIsActive && !fetchAllStopRequested.value,
@@ -3482,6 +3488,13 @@ function toggleFuzzyKeySearch() {
   if (searchMode.value === "key") submitSearch();
 }
 
+function toggleCompactPaths() {
+  if (selectionBusy.value || legacyGroupingPreparing.value) return;
+  compactPaths.value = !compactPaths.value;
+  safeLocalStorageSet(compactPathsStorageKey, String(compactPaths.value));
+  deactivateFetchAllVisibleRows();
+}
+
 function toggleNoExpiryOnly() {
   if (isFetchingAll.value) return;
   deactivateFetchAllVisibleRows();
@@ -3996,6 +4009,7 @@ async function prepareLegacyGroupingView() {
       expandedGroupIds: legacyExpandedBeforeGrouping,
       noExpiryOnly: noExpiryOnly.value,
       keyTypeFilter: keyTypeFilter.value,
+      compactPaths: compactPaths.value && !hasMore.value,
     },
     { workChunkSize: 512, shouldContinue: current, yieldControl: yieldView },
   );
@@ -4255,6 +4269,18 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             <Button v-if="customGrouping.enabled" variant="ghost" size="sm" class="h-6 text-xs" :disabled="groupingSaving" @click="saveGrouping({ ...customGrouping, inner_view: customGrouping.inner_view === 'list' ? 'tree' : 'list' })">{{
               t(customGrouping.inner_view === "list" ? "redisGrouping.list" : "redisGrouping.tree")
             }}</Button>
+            <Button
+              v-if="!customGrouping.enabled && !useFlatKeySearchRows && redisKeySeparator"
+              variant="ghost"
+              size="sm"
+              class="h-6 text-xs"
+              :class="compactPaths ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground'"
+              :aria-pressed="compactPaths"
+              :disabled="selectionBusy || hasMore || legacyGroupingPreparing"
+              data-redis-compact-tree
+              @click="toggleCompactPaths"
+              >{{ t("redis.compactKeyTree") }}</Button
+            >
             <Button variant="ghost" size="sm" class="h-6 text-xs" @click="groupingDialogOpen = true">{{ t("redisGrouping.settings") }}</Button>
             <span v-if="groupingError" role="alert" class="text-xs text-destructive">{{ groupingError }}</span>
           </div>
@@ -4331,7 +4357,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                       />
                       <component :is="expandedGroupIds.has(row.node.id) ? ChevronDown : ChevronRight" class="w-3 h-3 shrink-0 text-muted-foreground" />
                       <component :is="expandedGroupIds.has(row.node.id) ? FolderOpen : FolderClosed" class="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                      <span class="dbx-editor-font-family truncate">{{ row.node.label }}</span>
+                      <span class="dbx-editor-font-family truncate">{{ row.displayLabel ?? row.node.label }}</span>
                       <span class="text-muted-foreground ml-1" :title="isFilteredHierarchyView ? t('redis.loadedMatchingKeys', { count: row.node.loadedLeafCount }) : hasMore ? t('redis.loadedGroupKeysPartial', { count: row.node.loadedLeafCount }) : undefined"
                         >({{ row.node.loadedLeafCount }}{{ !isFilteredHierarchyView && hasMore ? "+" : "" }})</span
                       >
@@ -4349,7 +4375,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                           @click="toggleNodeCheck(row.node, $event)"
                         />
                       </span>
-                      <span class="dbx-editor-font-family truncate">{{ row.node.label }}</span>
+                      <span class="dbx-editor-font-family truncate">{{ row.displayLabel ?? row.node.label }}</span>
                     </template>
                   </div>
                   <div class="flex shrink-0 items-center justify-end gap-1">

@@ -6807,6 +6807,7 @@ export default withEnglishFallback({
     loadMorePending: "Wczytaj więcej oczekujących wpisów",
     noExpiry: "brak wygasania",
     noExpiryOnly: "Tylko bez wygasania",
+    compactKeyTree: "Zwarte drzewo",
     noExpiryOnlyTitle: "Pokaż tylko klucze bez TTL w załadowanych wynikach",
     noExpiryKeysEmpty: "Brak kluczy bez wygasania w załadowanych wynikach",
     ttlCountdownTitle: "Lokalne odliczanie z wartości TTL w momencie wczytania",

@@ -68,6 +68,7 @@ export interface RedisKeyTreeRow {
   id: string;
   node: RedisKeyTreeNode;
   depth: number;
+  displayLabel?: string;
 }
 
 export interface RedisKeyTreeIndex {
@@ -297,7 +298,17 @@ async function sortRedisTreeLevelCooperatively(nodes: RedisKeyTreeNode[], contro
   return controller.isActive();
 }
 
-async function flattenVisibleRedisKeyTreeCooperatively(nodes: RedisKeyTreeNode[], expandedGroupIds: ReadonlySet<string>, controller: CooperativeWorkController): Promise<RedisKeyTreeRow[] | null> {
+function keyTreeRow(node: RedisKeyTreeNode, depth: number, compactSeparator?: string): RedisKeyTreeRow {
+  const start = node.pathSegments.length - 1;
+  if (compactSeparator) {
+    // Use the terminal node for identity and actions; only the displayed label is shortened to this row's span.
+    while (node.kind === "group" && node.children.length === 1) node = node.children[0]!;
+  }
+  const displayLabel = compactSeparator && node.pathSegments.length > start + 1 ? node.pathSegments.slice(start).join(compactSeparator) : undefined;
+  return { id: node.id, node, depth, ...(displayLabel !== undefined ? { displayLabel } : {}) };
+}
+
+async function flattenVisibleRedisKeyTreeCooperatively(nodes: RedisKeyTreeNode[], expandedGroupIds: ReadonlySet<string>, controller: CooperativeWorkController, compactSeparator?: string): Promise<RedisKeyTreeRow[] | null> {
   const rows: RedisKeyTreeRow[] = [];
   const stack: Array<{ nodes: RedisKeyTreeNode[]; nextIndex: number; depth: number }> = [{ nodes, nextIndex: 0, depth: 0 }];
 
@@ -311,8 +322,9 @@ async function flattenVisibleRedisKeyTreeCooperatively(nodes: RedisKeyTreeNode[]
         stack.pop();
         continue;
       }
-      const node = frame.nodes[frame.nextIndex++];
-      rows.push({ id: node.id, node, depth: frame.depth });
+      const row = keyTreeRow(frame.nodes[frame.nextIndex++]!, frame.depth, compactSeparator);
+      const { node } = row;
+      rows.push(row);
       if (node.kind === "group" && expandedGroupIds.has(node.id) && node.children.length > 0) {
         // Keep only a cursor for the child collection. Pushing every child of
         // one expanded million-key group would itself be an unbounded O(N)
@@ -340,6 +352,7 @@ export async function buildRedisKeySnapshotCooperatively(
     expandedGroupIds: ReadonlySet<string>;
     noExpiryOnly?: boolean;
     keyTypeFilter?: RedisKeyTypeFilter;
+    compactPaths?: boolean;
   },
   options: CooperativeRedisKeySnapshotOptions = {},
 ): Promise<RedisKeySnapshot | null> {
@@ -437,7 +450,7 @@ export async function buildRedisKeySnapshotCooperatively(
     }
   } else {
     const visibleTree = filteredTreeState?.index.root ?? treeIndex?.root ?? [];
-    const rows = await flattenVisibleRedisKeyTreeCooperatively(visibleTree, expandedGroupIds, controller);
+    const rows = await flattenVisibleRedisKeyTreeCooperatively(visibleTree, expandedGroupIds, controller, config.compactPaths ? separator : undefined);
     if (!rows) return null;
     visibleRows = rows;
   }
@@ -560,12 +573,12 @@ export function collectRedisGroupKeyRaws(group: RedisKeyTreeGroupNode): string[]
   return keyRaws;
 }
 
-export function flattenVisibleRedisKeyTree(nodes: RedisKeyTreeNode[], expandedGroupIds: ReadonlySet<string>, depth = 0): RedisKeyTreeRow[] {
+export function flattenVisibleRedisKeyTree(nodes: RedisKeyTreeNode[], expandedGroupIds: ReadonlySet<string>, depth = 0, compactSeparator?: string): RedisKeyTreeRow[] {
   const rows: RedisKeyTreeRow[] = [];
   const stack: RedisKeyTreeRow[] = [];
 
   for (let index = nodes.length - 1; index >= 0; index--) {
-    stack.push({ id: nodes[index].id, node: nodes[index], depth });
+    stack.push(keyTreeRow(nodes[index]!, depth, compactSeparator));
   }
 
   while (stack.length > 0) {
@@ -576,8 +589,7 @@ export function flattenVisibleRedisKeyTree(nodes: RedisKeyTreeNode[], expandedGr
 
     const childDepth = row.depth + 1;
     for (let index = row.node.children.length - 1; index >= 0; index--) {
-      const child = row.node.children[index];
-      stack.push({ id: child.id, node: child, depth: childDepth });
+      stack.push(keyTreeRow(row.node.children[index]!, childDepth, compactSeparator));
     }
   }
 

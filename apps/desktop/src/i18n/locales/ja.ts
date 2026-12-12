@@ -7919,6 +7919,7 @@ export default withEnglishFallback({
     loadMorePending: "保留中のエントリをさらに読み込む",
     noExpiry: "期限なし",
     noExpiryOnly: "期限なしのみ",
+    compactKeyTree: "コンパクトなツリー",
     noExpiryOnlyTitle: "読み込み済みの結果から期限なし（TTL = -1）のキーのみ表示",
     noExpiryKeysEmpty: "読み込み済みの結果に期限なしのキーはありません",
     filterKeyType: "キーを種類で絞り込む",

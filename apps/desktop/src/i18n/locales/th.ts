@@ -9092,6 +9092,7 @@ export default withEnglishFallback({
     loadMorePending: "โหลด Entries ที่รอดำเนินการเพิ่ม",
     noExpiry: "ไม่มี Expiry",
     noExpiryOnly: "เฉพาะที่ไม่มี Expiry",
+    compactKeyTree: "ต้นไม้แบบย่อ",
     noExpiryOnlyTitle: "แสดงเฉพาะ Key ที่ไม่มี TTL ในผลลัพธ์ที่โหลด",
     noExpiryKeysEmpty: "ไม่มี Key ที่ไม่มี Expiry ในผลลัพธ์ที่โหลด",
     filterKeyType: "กรองคีย์ตามประเภท",

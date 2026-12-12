@@ -8834,6 +8834,7 @@ export default withEnglishFallback({
     loadMorePending: "Загрузить ещё ожидающие записи",
     noExpiry: "без срока действия",
     noExpiryOnly: "Только без срока действия",
+    compactKeyTree: "Компактное дерево",
     noExpiryOnlyTitle: "Показывать только ключи без TTL в загруженных результатах",
     noExpiryKeysEmpty: "В загруженных результатах нет ключей без срока действия",
     filterKeyType: "Фильтровать ключи по типу",

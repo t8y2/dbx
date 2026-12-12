@@ -43,7 +43,7 @@ pub struct EditableQueryColumn {
     #[serde(default, skip_serializing_if = "is_false")]
     pub star: bool,
     pub result_name: String,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default)]
     pub result_name_quoted: bool,
     pub expression: String,
 }
@@ -1926,7 +1926,7 @@ mod tests {
             ]
         );
         let serialized = serde_json::to_value(&mixed_analysis.columns[0]).unwrap();
-        assert!(serialized.get("resultNameQuoted").is_none());
+        assert_eq!(serialized["resultNameQuoted"], serde_json::json!(false));
 
         let quoted = analyze_editable_query_editability(
             r#"select "column1", column1 as c1, column1 as "c1", "column1" as c2, 1 + 1 as "total" from table_name"#,
@@ -1944,7 +1944,11 @@ mod tests {
             ]
         );
         assert_eq!(serde_json::to_value(&quoted_columns[0]).unwrap()["resultNameQuoted"], serde_json::json!(true));
-        assert!(serde_json::to_value(&quoted_columns[3]).unwrap().get("resultNameQuoted").is_none());
+        let same_name = analyze_editable_query_editability(r#"select "column1" as column1, t.* from t"#);
+        let columns = same_name.analysis.unwrap().columns;
+        assert!(columns[0].source_name_quoted);
+        assert_eq!(columns[0].source_name.as_deref(), Some(columns[0].result_name.as_str()));
+        assert_eq!(serde_json::to_value(&columns[0]).unwrap()["resultNameQuoted"], serde_json::json!(false));
     }
 
     #[test]

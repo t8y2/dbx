@@ -90,6 +90,11 @@ describe("single-source star projection column mapping", () => {
     expect(sourceColumnsForResult(analysis, ["COLUMN1", "ID", "COLUMN1", "COLUMN2"], "table_name:0", databaseType, ["ID"])).toEqual(["COLUMN1", "ID", "COLUMN1", "COLUMN2"]);
   });
 
+  it("tracks an unquoted alias with the same spelling as its quoted source", () => {
+    const result = analyzeEditableQueryEditability('select "column1" as column1, t.* from t');
+    expect(result.analysis?.columns[0]).toMatchObject({ sourceName: "column1", sourceNameQuoted: true, resultName: "column1", resultNameQuoted: false });
+  });
+
   it("keeps quoted case-sensitive identifiers distinct from folded identifiers in Oracle (#16690)", () => {
     const quotedTableAnalysis: EditableQueryInfo = {
       schema: "APP",

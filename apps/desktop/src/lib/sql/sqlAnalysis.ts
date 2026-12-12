@@ -482,7 +482,7 @@ function parseSelectColumn(col: string, sources?: EditableQuerySource[]): Editab
     ...(qualifier ? { sourceQualifier: qualifier } : {}),
     ...(sourceKey ? { sourceKey } : {}),
     resultName: alias ? alias.value : sourceName,
-    ...(resultNameQuoted ? { resultNameQuoted: true } : {}),
+    ...(resultNameQuoted || (sourceNameQuoted && alias) ? { resultNameQuoted } : {}),
     expression: col.slice(0, source.end).trim(),
   };
 }

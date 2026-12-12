@@ -45,15 +45,16 @@ export function resolveDataGridAlterTargetColumns(options: ResolveDataGridAlterT
   if (!options.contextHeaderColumn || !options.tableColumns?.length) return [];
 
   const byExactName = new Map<string, ColumnInfo>();
-  const byLowerName = new Map<string, ColumnInfo>();
+  const byLowerName = new Map<string, ColumnInfo | null>();
   for (const column of options.tableColumns) {
     if (!byExactName.has(column.name)) byExactName.set(column.name, column);
     const lower = column.name.toLowerCase();
-    if (!byLowerName.has(lower)) byLowerName.set(lower, column);
+    // Case-sensitive engines can have multiple physical columns with the same folded name.
+    byLowerName.set(lower, byLowerName.has(lower) ? null : column);
   }
   const findColumn = (name: string | undefined): ColumnInfo | undefined => {
     if (!name) return undefined;
-    return byExactName.get(name) ?? byLowerName.get(name.toLowerCase());
+    return byExactName.get(name) ?? byLowerName.get(name.toLowerCase()) ?? undefined;
   };
 
   const hasMultiSelectionOnContext = options.contextHeaderVisibleColIdx !== null && options.selectedVisibleColumnIndexes.has(options.contextHeaderVisibleColIdx) && options.selectedVisibleColumnIndexes.size > 1;

@@ -122,6 +122,20 @@ describe("dataGridCopyAlterSql", () => {
       expect(targets).toEqual([upperCol, lowerCol]);
     });
 
+    it("does not choose a physical column when only ambiguous case variants match", () => {
+      const targets = resolveDataGridAlterTargetColumns({
+        contextHeaderColumn: "NAME",
+        contextHeaderColumnIndex: 0,
+        contextHeaderVisibleColIdx: 0,
+        selectedVisibleColumnIndexes: new Set([0, 1]),
+        visibleColumnIndexes: [0, 1],
+        resultColumns: ["NAME", "email"],
+        tableColumns: [makeColumn("Name"), makeColumn("name"), emailCol],
+      });
+
+      expect(targets).toEqual([emailCol]);
+    });
+
     it("falls back to case-insensitive lookup when casing differs", () => {
       const targets = resolveDataGridAlterTargetColumns({
         contextHeaderColumn: "EMAIL",

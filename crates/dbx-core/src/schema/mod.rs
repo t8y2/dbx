@@ -3733,6 +3733,14 @@ pub(in crate::schema) fn is_mycat_config(config: &ConnectionConfig) -> bool {
         || config.database_info.as_ref().and_then(|info| info.server_comment.as_deref()).is_some_and(is_mycat_version)
 }
 
+fn is_shardingsphere_proxy_config(config: &ConnectionConfig) -> bool {
+    config
+        .database_info
+        .as_ref()
+        .and_then(|info| info.product_version.as_deref())
+        .is_some_and(is_shardingsphere_proxy_version)
+}
+
 /// MySQL 8+ resolves `TABLE_COMMENT` from the data dictionary, so the browser's
 /// lightweight table list can select it without the per-table open that 5.x-era
 /// servers pay for `.frm` metadata (the #14139 budget). MariaDB and proxy forks
@@ -3755,10 +3763,7 @@ fn mysql_lightweight_comment_for_config(config: Option<&ConnectionConfig>) -> bo
 fn mysql_table_list_source_for_config(config: Option<&ConnectionConfig>) -> MysqlTableListSource {
     if config.is_some_and(db::tdsql_mysql::is_config)
         || config.is_some_and(is_mycat_config)
-        || config
-            .and_then(|config| config.database_info.as_ref())
-            .and_then(|info| info.product_version.as_deref())
-            .is_some_and(is_shardingsphere_proxy_version)
+        || config.is_some_and(is_shardingsphere_proxy_config)
     {
         MysqlTableListSource::ShowFullTables
     } else {
@@ -6406,6 +6411,41 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn mysql_table_partitions_policy_allows_native_mysql_and_tdsql_only() {
+        assert!(super::supports_mysql_table_partitions(&test_connection_config(DatabaseType::Mysql)));
+        for profile in ["", " ", "mysql", " MYSQL ", "tdsql", "TDSQL", " tdsql "] {
+            let mut config = test_connection_config(DatabaseType::Mysql);
+            config.driver_profile = Some(profile.to_string());
+            assert!(super::supports_mysql_table_partitions(&config), "expected partition support for {profile:?}");
+        }
+        // TDSQL must remain outside the lightweight browser loading path.
+        let mut tdsql = test_connection_config(DatabaseType::Mysql);
+        tdsql.driver_profile = Some("tdsql".to_string());
+        assert!(!super::is_native_mysql_browser_config(&tdsql));
+
+        for dialect in [DatabaseType::Postgres, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc] {
+            assert!(!super::supports_mysql_table_partitions(&test_connection_config(dialect)));
+        }
+        for profile in ["tidb", "dolt", "oceanbase-mysql", "starrocks", "doris", "selectdb"] {
+            let mut config = test_connection_config(DatabaseType::Mysql);
+            config.driver_profile = Some(profile.to_string());
+            assert!(!super::supports_mysql_table_partitions(&config), "unexpected partition support for {profile:?}");
+        }
+        for (profile, version) in [
+            (None, "5.6.29-mycat-1.6"),
+            (None, "8.0.36-MySQL Community Server - ShardingSphere-Proxy 5.5.2"),
+            (Some("tdsql"), "5.6.29-mycat-1.6"),
+            (Some("tdsql"), "5.7-ShardingSphere-Proxy"),
+        ] {
+            let mut proxy = test_connection_config(DatabaseType::Mysql);
+            proxy.driver_profile = profile.map(str::to_string);
+            proxy.database_info =
+                Some(DatabaseConnectionInfo { product_version: Some(version.to_string()), ..Default::default() });
+            assert!(!super::supports_mysql_table_partitions(&proxy), "proxy must stay excluded: {version}");
+        }
+    }
+
+    #[test]
     fn filter_object_infos_applies_sql_like_name_filter() {
         let objects = vec![
             test_object_info("fn_get_user", "FUNCTION"),
@@ -8541,6 +8581,18 @@ fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
         && !db::mysql_compatible::uses_show_metadata(config)
         && !is_mycat_config(config)
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
+}
+
+/// Keep in sync with frontend `supportsMysqlTablePartitions`.
+/// TDSQL uses `SHOW FULL TABLES` for logical table listing (so it stays off
+/// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
+/// `information_schema.PARTITIONS` metadata.
+fn supports_mysql_table_partitions(config: &ConnectionConfig) -> bool {
+    is_native_mysql_browser_config(config)
+        || (db::tdsql_mysql::is_config(config)
+            && !db::mysql_compatible::uses_show_metadata(config)
+            && !is_mycat_config(config)
+            && !is_shardingsphere_proxy_config(config))
 }
 
 /// Optional browser loading policy; omission retains the existing metadata contract.
@@ -11087,7 +11139,7 @@ pub async fn list_partitions_core(
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
         if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
-            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(supports_mysql_table_partitions) {
                 return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
             }
         }
@@ -13646,18 +13698,18 @@ fn postgres_object_source_sql_inner(
                 return opengauss_sequence_object_source_sql(schema, name, true);
             }
             // `pg_sequence` (and `CREATE SEQUENCE ... AS`) are PostgreSQL 10
-            // additions; legacy servers get the plain pre-10 DDL instead
-            // (found while verifying #11161 on a real 9.6 server).
+            // additions, and `concat_ws()` arrived in PostgreSQL 9.1 (#16819);
+            // legacy servers get the plain pre-10 DDL joined without
+            // `concat_ws()` (found while verifying #11161 on a real 9.6 server).
             if !caps.has_pg_sequence {
                 return format!(
-                    "SELECT concat_ws(E'\\n\\n', \
-                   '-- auto-generated definition' || E'\\n' || \
-                   'create sequence ' || quote_ident(c.relname) || ';', \
-                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';', \
+                    "SELECT '-- auto-generated definition' || E'\\n' || \
+                   'create sequence ' || quote_ident(c.relname) || ';' || E'\\n\\n' || \
+                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';' || \
                    CASE WHEN owned.relname IS NOT NULL AND a.attname IS NOT NULL \
-                     THEN 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     THEN E'\\n\\n' || 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     ELSE '' \
                    END \
-                 ) \
                  FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  LEFT JOIN pg_catalog.pg_depend d \
@@ -16189,8 +16241,8 @@ mod object_source_tests {
         assert!(modern.contains("JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid"));
         assert!(modern.contains("'    as ' || pg_catalog.format_type(s.seqtypid, NULL)"));
 
-        // PostgreSQL 9.6 has neither the pg_sequence catalog view nor the
-        // CREATE SEQUENCE ... AS syntax (#11161).
+        // PostgreSQL 9.0–9.6 have neither pg_sequence nor CREATE SEQUENCE ... AS
+        // (#11161), and PostgreSQL 9.0 also predates concat_ws() (#16819).
         let legacy = postgres_object_source_sql_inner(
             "public",
             "order_id_seq",
@@ -16203,9 +16255,12 @@ mod object_source_tests {
         );
         assert!(!legacy.contains("pg_sequence"));
         assert!(!legacy.contains("seqtypid"));
+        assert!(!legacy.contains("concat_ws("), "PostgreSQL 9.0 has no concat_ws(): {legacy}");
+        assert!(!legacy.contains("concat("), "PostgreSQL 9.0 has no concat(): {legacy}");
         assert!(legacy.contains("'create sequence ' || quote_ident(c.relname) || ';'"));
         assert!(legacy.contains("pg_get_userbyid(c.relowner)"));
         assert!(legacy.contains("owned by ' || quote_ident(owned.relname)"));
+        assert!(legacy.contains("ELSE '' END"), "{legacy}");
     }
 
     #[test]

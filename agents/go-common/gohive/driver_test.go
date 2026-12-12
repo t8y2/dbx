@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/beltran/gohive/v2/hiveserver"
+	"github.com/beltran/gohive/hiveserver"
 )
 
 func TestWithFetchSize(t *testing.T) {

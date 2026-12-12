@@ -54,6 +54,16 @@ export function oracleCompileTarget(objectType: string): OracleCompileTarget | n
 }
 
 /**
+ * `ALL_ERRORS.TYPE` for an object kind: the body kinds are a separate dictionary
+ * entry (`PACKAGE BODY`, `TYPE BODY`), everything else keeps the compile keyword.
+ */
+export function oracleDictionaryErrorType(objectType: string): string | null {
+  const target = oracleCompileTarget(objectType);
+  if (!target) return null;
+  return target.body ? `${target.keyword} BODY` : target.keyword;
+}
+
+/**
  * `ALTER <kind> <schema>.<name> COMPILE[ BODY];`, or null for a kind Oracle cannot
  * recompile or a blank name. Identifiers are quoted with embedded quotes doubled, so a
  * mixed-case or oddly named object is addressed exactly as the dictionary spells it.
@@ -72,15 +82,20 @@ export function buildOracleCompileSql(input: OracleCompileSqlInput): string | nu
  *
  * `NAME` is compared exactly, not upper-cased: the caller passes the dictionary name from
  * the tree, and upper-casing would merge an object created with a quoted lower-case name
- * with a different upper-case object. Only the object's owner and name are filtered, so a
- * package returns the errors of its body whichever part was compiled.
+ * with a different upper-case object.
+ *
+ * `objectType` narrows the read-back to one compilation unit. Without it a package body
+ * look-up also returns the specification's diagnostics, whose line numbers belong to a
+ * different source text.
  */
-export function buildOracleCompileErrorsSql(input: { schema?: string; name: string }): string | null {
+export function buildOracleCompileErrorsSql(input: { schema?: string; name: string; objectType?: string }): string | null {
   const name = input.name.trim();
   if (!name) return null;
   const owner = input.schema?.trim();
   const ownerPredicate = owner ? `OWNER = ${oracleStringLiteral(owner)} AND ` : "";
-  return `SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE ${ownerPredicate}NAME = ${oracleStringLiteral(name)} ORDER BY SEQUENCE`;
+  const errorType = input.objectType ? oracleDictionaryErrorType(input.objectType) : null;
+  const typePredicate = errorType ? ` AND TYPE = ${oracleStringLiteral(errorType)}` : "";
+  return `SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE ${ownerPredicate}NAME = ${oracleStringLiteral(name)}${typePredicate} ORDER BY SEQUENCE`;
 }
 
 /**
@@ -110,3 +125,6 @@ function quoteOracleIdentifier(name: string): string {
 function oracleStringLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
+
+/** Oracle string literal with quotes doubled, for dictionary lookups built in the caller. */
+export { oracleStringLiteral };

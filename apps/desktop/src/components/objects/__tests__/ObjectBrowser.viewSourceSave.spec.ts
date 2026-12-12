@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   invalidObjectType: "PROCEDURE",
   deleteSchemaCachePrefix: vi.fn(),
   refreshObjectListTreeNode: vi.fn(),
+  setObjectNodeValidity: vi.fn(),
   createTab: vi.fn(),
   updateSql: vi.fn(),
 }));
@@ -55,6 +56,7 @@ vi.mock("@/stores/connectionStore", () => ({
     tableNameFilterForScope: () => undefined,
     orderByPinnedTreeNodes: (rows: unknown[]) => rows,
     refreshObjectListTreeNode: mocks.refreshObjectListTreeNode,
+    setObjectNodeValidity: mocks.setObjectNodeValidity,
   }),
 }));
 vi.mock("@/stores/queryStore", async () => {

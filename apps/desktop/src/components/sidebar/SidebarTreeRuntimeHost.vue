@@ -155,6 +155,8 @@ import {
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
+import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
+import { oracleCompileTarget } from "@/lib/database/oracleCompileSql";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
 import { sidebarObjectTemplateForGroup } from "@/lib/sidebar/databaseObjectTemplates";
@@ -3658,6 +3660,101 @@ async function compileDamengView() {
     routeTreeItemDialogController();
     showCompileErrorDialog.value = true;
   }
+}
+
+/**
+ * Oracle answers `ALTER … COMPILE` with success even when the object stays INVALID,
+ * so the result is whatever `ALL_ERRORS` says afterwards -- the same action the
+ * object browser runs, only with the tree node as its SQL channel.
+ */
+async function compileOracleObjectFromTree(node: TreeNode) {
+  const databaseType = databaseTypeForNode(node);
+  if ((databaseType !== "oracle" && databaseType !== "oceanbase-oracle") || !node.connectionId || !node.database) return;
+  const owner = node.schema || node.database;
+  await connectionStore.ensureConnected(node.connectionId);
+  const outcome = await runOracleCompileAction({
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: owner,
+    owner,
+    name: node.objectName || node.label,
+    objectType: node.type,
+    runQuery: async ({ sql, schema, stage }) => {
+      // The read-back is only a SELECT and must not be stopped by the production guard.
+      if (stage === "errors") return api.executeQuery(node.connectionId!, node.database!, sql, schema ?? undefined);
+      return executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database!, schema: schema ?? node.schema });
+    },
+  });
+  switch (outcome.status) {
+    case "unsupported":
+    case "blocked":
+      return;
+    case "failed":
+      toast(t("contextMenu.tableOperationFailed", { message: outcome.message }), { persistent: true });
+      return;
+    case "success":
+      toast(t("contextMenu.compileObjectSuccess", { name: node.label }), 3000);
+      clearTreeObjectCompileErrors(node, owner);
+      markCompiledObjectValidity(node, owner, true);
+      return;
+    case "invalid":
+      // Not the view-compile wording: this dialog reports whatever kind was recompiled.
+      compileErrorTitle.value = t("contextMenu.recompileObjectFailedTitle");
+      compileErrorMessage.value = t("contextMenu.recompileObjectFailedMessage", { name: node.label, message: outcome.message });
+      claimTreeItemDialogOwnership();
+      routeTreeItemDialogController();
+      showCompileErrorDialog.value = true;
+      markCompiledObjectValidity(node, owner, false);
+      return;
+  }
+}
+
+/**
+ * Updates only the compiled object's own badge. The compile already reported its
+ * validity, so re-listing the schema would cost a query and drop the user's
+ * scroll position for information we have in hand.
+ */
+function markCompiledObjectValidity(node: TreeNode, owner: string, valid: boolean) {
+  if (!node.connectionId || !node.database) return;
+  // The menu was built from the rendered node, so this is the row the user is
+  // looking at; the store call also covers other copies of the same object.
+  node.valid = valid;
+  connectionStore.setObjectNodeValidity({
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: owner,
+    objectType: node.type,
+    name: node.objectName || node.label,
+    valid,
+  });
+  // The object panel is a list of its own; refresh it without touching the tree.
+  window.dispatchEvent(
+    new CustomEvent("dbx-refresh-object-browser", {
+      detail: { connectionId: node.connectionId, database: node.database, schema: owner, catalog: node.catalog },
+    }),
+  );
+}
+
+/** Drops diagnostics an open source tab still shows for a just-recompiled object. */
+function clearTreeObjectCompileErrors(node: TreeNode, owner: string) {
+  const name = node.objectName || node.label;
+  for (const tab of queryStore.tabs) {
+    if (tab.objectSource?.name !== name) continue;
+    if ((tab.objectSource.schema || tab.schema || tab.database) !== owner) continue;
+    queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+  }
+}
+
+/**
+ * 「重新编译」 on a tree node: `ALTER … COMPILE` plus the `ALL_ERRORS` read-back.
+ * Available for every kind Oracle can recompile, INVALID or not -- confirming that
+ * a restored dependency now compiles is the other half of the use.
+ */
+function oracleRecompileMenuItem(node: TreeNode): ContextMenuItem[] {
+  const databaseType = databaseTypeForNode(node);
+  if ((databaseType !== "oracle" && databaseType !== "oceanbase-oracle") || !node.connectionId || !node.database) return [];
+  if (!oracleCompileTarget(node.type)) return [];
+  return [{ label: t("contextMenu.recompileObject"), action: () => void compileOracleObjectFromTree(node), icon: Wrench }];
 }
 
 async function executeXuguSchedulerJobAction(action: XuguSchedulerJobAction) {
@@ -9016,6 +9113,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       if (node.type === "view" && currentDatabaseType() === "dameng" && buildDamengCompileViewSql({ schema: node.schema, name: node.objectName || node.label })) {
         items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileDamengView, icon: Wrench });
       }
+      items.push(...oracleRecompileMenuItem(node));
       items.push({
         sidebarActionId: "contextMenu.viewDdl",
         label: t("contextMenu.viewDdl"),
@@ -9166,6 +9264,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     items.push(...triggerToggleMenuItems(node));
     if (!oracleCompileUnsupportedReason(exactTrigger.engine === "dm" ? "dameng" : exactTrigger.engine, "TRIGGER", { triggerProfile: exactTrigger })) items.push({ label: t("processList.oracleInvalidObjects.compile"), action: () => runExactTriggerNodeAction(node, "compile"), icon: Wrench });
+    items.push(...oracleRecompileMenuItem(node));
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     if (exactTrigger.parent)
       items.push({
@@ -9225,6 +9324,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
+    items.push(...oracleRecompileMenuItem(node));
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) {
       items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     }
@@ -9281,6 +9381,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
+    // A package member is compiled through its package, not on its own.
+    if (!isPackageMember) items.push(...oracleRecompileMenuItem(node));
     if (!isPackageMember) {
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
@@ -9379,6 +9481,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
+    items.push(...oracleRecompileMenuItem(node));
     if (node.type === "package" || node.type === "package-body") {
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
@@ -9410,6 +9513,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   if (node.type === "type" || node.type === "type-body") {
     if (supportsTypeObjectSource(currentDatabaseType())) {
       items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+      items.push(...oracleRecompileMenuItem(node));
       if (supportsOracleFamilyTypeManagement(currentDatabaseType())) {
         items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
         items.push({ label: deleteMenuLabel(t("contextMenu.dropObject")), action: deleteMenuAction(requestDropObject), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" });

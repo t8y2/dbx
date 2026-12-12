@@ -1342,6 +1342,13 @@ fn build_data_compare_select_sql(
             let offset_sql = if offset > 0 { format!(" OFFSET {offset} ROWS") } else { String::new() };
             format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} FETCH FIRST {row_limit} ROWS ONLY")
         }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset_sql = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
+            format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} LIMIT {row_limit}")
+        }
         TablePaginationStrategy::Rownum => build_rownum_data_compare_select_sql(
             database_type,
             &table,

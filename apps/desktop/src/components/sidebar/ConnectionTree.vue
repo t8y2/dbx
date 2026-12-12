@@ -143,6 +143,7 @@ import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLa
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
 import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
+import { captureSidebarTreeScrollSnapshot, isSidebarVirtualScrollerReady, resolveSidebarTreeRestoredScrollTop, type SidebarTreeScrollSnapshot } from "@/lib/sidebar/sidebarTreeScrollAnchor";
 import { createSidebarLayoutMonitor, type SidebarExpandedConnectionInfo } from "@/lib/sidebar/sidebarLayoutMonitor";
 import { disconnectSidebarConnections } from "@/lib/sidebar/sidebarConnectionDisconnect";
 import { compileSearchRegex } from "@/lib/common/searchPattern";
@@ -1270,15 +1271,64 @@ const useVirtualTree = computed(() => treeVirtualizationArmed.value);
 
 // The plain and virtual branches mount separate scroller elements; keep the
 // scroll position when the renderer flips so crossing the threshold does not
-// jump the user back to the top.
+// jump the viewport. RecycleScroller mounts in prerender mode (totalSize=0)
+// and only applies its full virtual height once `.ready` patches in, so wait
+// until it is ready before writing scrollTop and refreshing its view pool.
+let rendererSwitchScrollRestoreToken = 0;
+let rendererSwitchScrollRestoreInFlight = false;
+let pendingRendererSwitchScrollSnapshot: SidebarTreeScrollSnapshot | null = null;
+
+async function restoreSidebarTreeScrollAfterRendererSwitch(virtual: boolean, snapshot: SidebarTreeScrollSnapshot, token: number) {
+  const applyScroll = (next: HTMLElement) => {
+    next.scrollTop = resolveSidebarTreeRestoredScrollTop(snapshot, {
+      virtual,
+      scroller: next,
+      rowHeight: sidebarTreeRowHeight.value,
+      getNodeIndex: (nodeId) => flatTreeIndex.value.flatNodeIndexById.get(nodeId),
+    });
+    if (snapshot.scrollLeft > 0) next.scrollLeft = snapshot.scrollLeft;
+    if (virtual) treeScrollerRef.value?.updateVisibleItems(true);
+    updateSidebarScrollMetrics();
+  };
+
+  rendererSwitchScrollRestoreInFlight = true;
+  pendingRendererSwitchScrollSnapshot = snapshot;
+  try {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await nextTick();
+      if (token !== rendererSwitchScrollRestoreToken || useVirtualTree.value !== virtual) return;
+      const next = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
+      if (next && (!virtual || isSidebarVirtualScrollerReady(next))) {
+        applyScroll(next);
+        return;
+      }
+    }
+    if (token !== rendererSwitchScrollRestoreToken || useVirtualTree.value !== virtual) return;
+    const fallback = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
+    if (fallback) applyScroll(fallback);
+  } finally {
+    if (token === rendererSwitchScrollRestoreToken) {
+      rendererSwitchScrollRestoreInFlight = false;
+      pendingRendererSwitchScrollSnapshot = null;
+    }
+  }
+}
+
 watch(useVirtualTree, (virtual, wasVirtual) => {
+  const token = ++rendererSwitchScrollRestoreToken;
   const previous = (wasVirtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-  const savedScrollTop = previous?.scrollTop ?? 0;
-  if (!savedScrollTop) return;
-  void nextTick(() => {
-    const next = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-    if (next) next.scrollTop = savedScrollTop;
-  });
+  const snapshot =
+    pendingRendererSwitchScrollSnapshot ??
+    captureSidebarTreeScrollSnapshot(previous, {
+      selectedNodeId: store.selectedTreeNodeId,
+      hasNode: (nodeId) => flatTreeIndex.value.flatNodeIndexById.has(nodeId),
+    });
+  if (!snapshot.scrollTop && !snapshot.scrollLeft) {
+    rendererSwitchScrollRestoreInFlight = false;
+    pendingRendererSwitchScrollSnapshot = null;
+    return;
+  }
+  void restoreSidebarTreeScrollAfterRendererSwitch(virtual, snapshot, token);
 });
 const activeTab = computed(() => queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId));
 const hasTreeMultiSelection = computed(() => store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1);
@@ -1632,9 +1682,11 @@ watch(flatNodes, (nodes, previousNodes) => {
     const scroller = treeScrollerRef.value;
     if (!scroller) return;
     const el = scroller.$el as HTMLElement | undefined;
-    if (!el) return;
-    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (el.scrollTop > maxScrollTop) el.scrollTop = maxScrollTop;
+    if (!el || rendererSwitchScrollRestoreInFlight || !isSidebarVirtualScrollerReady(el)) return;
+    if (el.scrollHeight > 0) {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollTop > maxScrollTop) el.scrollTop = maxScrollTop;
+    }
     scroller.updateVisibleItems(true);
   });
 });
@@ -3415,6 +3467,9 @@ onUnmounted(() => {
   window.clearTimeout(sidebarScrollingTimer);
   if (sidebarCommentMeasureFrame) window.cancelAnimationFrame(sidebarCommentMeasureFrame);
   if (sidebarTreeContentMeasureFrame) window.cancelAnimationFrame(sidebarTreeContentMeasureFrame);
+  rendererSwitchScrollRestoreToken += 1;
+  rendererSwitchScrollRestoreInFlight = false;
+  pendingRendererSwitchScrollSnapshot = null;
 });
 
 defineExpose({

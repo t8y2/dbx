@@ -354,6 +354,12 @@ mod tests {
             self.disconnects.fetch_add(1, Ordering::SeqCst);
             Ok(true)
         }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
+        }
         async fn duplicate_connection_for_mcp(
             &self,
             _source_id: &str,

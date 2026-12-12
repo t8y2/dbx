@@ -75,9 +75,10 @@ interface SqlCompletionOptions {
   setDatabaseCompatibilityModesFromDatabases: (id: string, databases: readonly { name: string; compatibility_mode?: string | null }[]) => void;
   isSchemaAwareDatabase: (id: string) => boolean;
   metadataQuerySchema: (id: string, database: string, schema?: string) => string;
+  schemaNeedsExactIdentity: (connectionId: string | undefined, schema: string | undefined) => boolean;
 }
 
-export function createSqlCompletion({ invalidateMetadataCaches, getConfig, connectedIds, ensureConnected, treeNodes, findConnectionNode, setDatabaseCompatibilityModesFromDatabases, isSchemaAwareDatabase, metadataQuerySchema }: SqlCompletionOptions) {
+export function createSqlCompletion({ invalidateMetadataCaches, getConfig, connectedIds, ensureConnected, treeNodes, findConnectionNode, setDatabaseCompatibilityModesFromDatabases, isSchemaAwareDatabase, metadataQuerySchema, schemaNeedsExactIdentity }: SqlCompletionOptions) {
   const completionTablesCache = ref<Record<string, SqlCompletionTable[]>>({});
   const completionObjectsCache = ref<Record<string, SqlCompletionObject[]>>({});
   const completionColumnsCache = ref<Record<string, ColumnInfo[]>>({});
@@ -1007,7 +1008,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return tableMatchScore(tableLike, filter, preferredSchema);
   }
 
-  function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string) {
+  function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string, options?: { replaceScope?: boolean }) {
     const groups = new Map<string, SqlCompletionTable[]>();
     for (const table of tables) {
       const tableSchema = table.schema ?? schema;
@@ -1018,9 +1019,13 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       groups.set(key, list);
     }
     for (const [key, group] of groups) {
-      const previous = completionTableIndex.get(key)?.tables ?? [];
+      const exactSchemas = group.some((table) => schemaNeedsExactIdentity(connectionId, table.schema));
+      // The first page of a reload replaces the scope: an entry cached by an older, non-exact
+      // read (the uppercase sibling objects) must not survive and shadow the dictionary objects
+      // this load just returned (#16504).
+      const previous = options?.replaceScope ? [] : (completionTableIndex.get(key)?.tables ?? []);
       touchCompletionIndex(completionTableIndex, key, {
-        tables: dedupeCompletionTables([...previous, ...group]),
+        tables: dedupeCompletionTables([...group, ...previous], { preserveSchemaCase: exactSchemas }),
       });
     }
   }
@@ -1037,7 +1042,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     for (const [key, group] of groups) {
       const previous = completionObjectIndex.get(key)?.objects ?? [];
       touchCompletionIndex(completionObjectIndex, key, {
-        objects: dedupeCompletionObjects([...previous, ...group]),
+        objects: dedupeCompletionObjects([...group, ...previous]),
       });
     }
   }
@@ -1123,8 +1128,15 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase });
     // The tree snapshot already has distinct catalog/schema/name keys. Only merged
     // sources need another pass to reconcile duplicates and navigation types.
-    if (!indexedTables.length) return rankCompletionTables(treeTables, filter, limit ?? 200, { schema, unique: true });
-    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, { schema });
+    // Scopes fold the schema case, so a quoted lowercase / mixed-case owner shares its scope with
+    // the uppercase sibling. Keep the exact spelling and drop the sibling objects (#16504).
+    const candidates = indexedTables.concat(treeTables);
+    const exactSchema = schema && schemaNeedsExactIdentity(connectionId, schema) ? schema : undefined;
+    const exactCandidates = exactSchema ? candidates.filter((table) => table.schema === undefined || table.schema === exactSchema) : candidates;
+    // Fall back when nothing matches the exact spelling: an unquoted lowercase qualifier names the
+    // uppercase schema, so the case-insensitive match is still the right object (#16504).
+    if (!indexedTables.length) return rankCompletionTables(exactCandidates.length ? exactCandidates : treeTables, filter, limit ?? 200, { schema, unique: true });
+    return rankCompletionTables(exactCandidates.length ? exactCandidates : candidates, filter, limit ?? 200, { schema });
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, options: { schema?: string; unique?: boolean } = {}): SqlCompletionTable[] {
@@ -1146,9 +1158,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
     const normalized = filter.trim().toLowerCase();
     const preferredSchema = schema?.toLowerCase();
-    const ranked = scopes
-      .flatMap((entry) => entry?.objects ?? [])
-      .filter((object) => getConfig(connectionId)?.db_type !== "oceanbase-oracle" || !schema || object.schema === schema)
+    const exactSchema = schema && (getConfig(connectionId)?.db_type === "oceanbase-oracle" || schemaNeedsExactIdentity(connectionId, schema)) ? schema : undefined;
+    const objects = scopes.flatMap((entry) => entry?.objects ?? []);
+    const exactObjects = exactSchema ? objects.filter((object) => object.schema === exactSchema) : objects;
+    const ranked = (exactObjects.length ? exactObjects : objects)
       .map((object) => ({ object, score: objectMatchScore(object, normalized, preferredSchema) }))
       .filter((entry) => entry.score >= 0)
       .sort((a, b) => b.score - a.score || a.object.name.localeCompare(b.object.name));
@@ -1854,11 +1867,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return Math.min(Math.max(limit * 3, limit), 1000);
   }
 
-  function dedupeCompletionTables(tables: SqlCompletionTable[]): SqlCompletionTable[] {
+  function dedupeCompletionTables(tables: SqlCompletionTable[], options?: { preserveSchemaCase?: boolean }): SqlCompletionTable[] {
     const indexByKey = new Map<string, number>();
     const deduped: SqlCompletionTable[] = [];
     for (const table of tables) {
-      const key = `${table.catalog ?? ""}.${table.schema ?? ""}.${table.name}`.toLowerCase();
+      // Folding the schema merges a quoted lowercase owner with its uppercase sibling. They are
+      // different Oracle schemas, so case-sensitive callers keep the spelling in the key (#16504).
+      const schemaPart = table.schema ?? "";
+      const key = `${(table.catalog ?? "").toLowerCase()}.${options?.preserveSchemaCase ? schemaPart : schemaPart.toLowerCase()}.${table.name.toLowerCase()}`;
       const existingIndex = indexByKey.get(key);
       if (existingIndex != null) {
         const existing = deduped[existingIndex];

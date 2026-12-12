@@ -151,7 +151,7 @@ function shouldPersistTabSql(tab: QueryTab) {
 // its request is in flight would restore an empty source tab after restart,
 // because the request itself is intentionally not durable.
 function shouldPersistOpenTab(tab: QueryTab): boolean {
-  return !tab.sourceLoad || !!tab.typeManagementDraft;
+  return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
 function restoredOriginalSql(tab: SavedOpenTab, mode: QueryTab["mode"], sql: string) {
@@ -337,6 +337,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       const mode = tab.mode ?? "query";
       const recovery = restoreOracleTypeManagementDraft(tab.typeManagementDraft);
       const unfinishedTypeChange = !!recovery && recovery.state !== "complete";
+      if (mode === "pl-routine") return false;
       if (options.queryOnly && mode !== "query") return false;
       if (options.filter === "pinned" && !tab.pinned && !unfinishedTypeChange) return false;
       if (options.filter === "recovery" && !unfinishedTypeChange) return false;

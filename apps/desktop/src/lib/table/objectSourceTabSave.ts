@@ -10,7 +10,7 @@ import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
-  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "markTabClean" | "runOracleTriggerSourceAction" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
+  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "recordTabSavedSql" | "runOracleTriggerSourceAction" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
   t: (key: string, values?: Record<string, unknown>) => string;
   toast: (message: string, duration?: number) => void;
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
@@ -24,7 +24,9 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
   if (!connection || !source) return false;
   const { connectionId, database, sql } = tab;
   const schema = source.schema || tab.schema || database;
+  const editorRevision = tab.objectSourceEditorRevision ?? 0;
   const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
+  const editorIsCurrent = () => targetIsCurrent() && tab.sql === sql && (tab.objectSourceEditorRevision ?? 0) === editorRevision;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
 
   try {
@@ -57,7 +59,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;
     const execute = async () => {
-      if (!targetIsCurrent()) return;
+      if (!editorIsCurrent()) return;
       const release = beginSourceSave(identity);
       // The production guard may hold the draft at a confirmation dialog, so the
       // executing phase starts here rather than before it.
@@ -76,17 +78,20 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (executableSql.trim()) result = await executeWithProductionSqlGuard({ connection, database, sql: executableSql, source: t("production.sourceObjectSource"), execute });
     else result = await execute();
     if (!result || !targetIsCurrent()) return false;
-    if (tab.sql === sql) queryStore.markTabClean(tab);
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
-    return true;
+    queryStore.recordTabSavedSql(tab, sql);
+    return editorIsCurrent();
   } catch (error: unknown) {
     // Oracle accepts the DDL and then reports compilation errors with line/column
     // numbers. They used to survive only as one line of toast text; keeping them on
     // the tab lets the editor list them, jump to the offending line and hand them to AI.
-    if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
+    if (error instanceof OracleRoutineWriteError && error.operation && editorIsCurrent()) {
       const readback = error.operation.readback;
-      const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
-      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      const reported = [readback, readback?.packageCompanion].find((item) => item?.identity.owner === schema && item.identity.name === source.name && item.identity.kind === source.objectType);
+      const messages = reported?.compilerMessages ?? [];
+      if (messages.length) {
+        queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, editorRevision, messages });
+      }
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
     toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);

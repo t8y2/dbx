@@ -983,6 +983,10 @@ const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dat
 const editDataGridCrosshairHighlight = ref(settingsStore.editorSettings.dataGridCrosshairHighlight);
 const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCrosshairRowBg);
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
+const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled);
+const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
+const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
+const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -1527,6 +1531,10 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridCrosshairHighlight: editDataGridCrosshairHighlight.value,
     dataGridCrosshairRowBg: editDataGridCrosshairRowBg.value,
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
+    dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled.value,
+    dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
+    dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
+    dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
@@ -2395,6 +2403,10 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridCrosshairHighlight.value = settingsStore.editorSettings.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = settingsStore.editorSettings.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
@@ -2602,6 +2614,10 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridCrosshairHighlight: editDataGridCrosshairHighlight,
   dataGridCrosshairRowBg: editDataGridCrosshairRowBg,
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
+  dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled,
+  dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
+  dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
+  dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -3374,6 +3390,10 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3533,6 +3553,10 @@ function resetAllDefaults() {
   editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -11783,6 +11807,48 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <Switch id="data-grid-crosshair-highlight" v-model="editDataGridCrosshairHighlight" />
+                  </div>
+                </div>
+                <div data-settings-search-id="data-grid-structural-column-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-primary-key-column-color-enabled">
+                      {{ t("settings.dataGridStructuralColumnColors") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridStructuralColumnColorsDescription") }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col items-end gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridPrimaryKeyColumnColorEnabled"
+                        id="data-grid-primary-key-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridPrimaryKeyColumnColor || '#eab308'"
+                        @input="editDataGridPrimaryKeyColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridPrimaryKeyColumnColorEnabled && editDataGridPrimaryKeyColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridPrimaryKeyColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-primary-key-column-color-enabled" v-model="editDataGridPrimaryKeyColumnColorEnabled" />
+                    </div>
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridNotNullColumnColorEnabled"
+                        id="data-grid-not-null-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridNotNullColumnColor || '#6b7280'"
+                        @input="editDataGridNotNullColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridNotNullColumnColorEnabled && editDataGridNotNullColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridNotNullColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-not-null-column-color-enabled" v-model="editDataGridNotNullColumnColorEnabled" />
+                    </div>
                   </div>
                 </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
 import { STRUCTURE_PEEK_MAX_Z_INDEX, STRUCTURE_PEEK_MIN_HEIGHT, STRUCTURE_PEEK_MIN_WIDTH, centeredStructurePeekRect, clampStructurePeekRect, defaultStructurePeekSize, resizeStructurePeekRect, type StructurePeekResizeEdge } from "@/lib/editor/structurePeekPanel";
-import { shouldPreserveEditorFocusOnPeekPointerDown } from "@/lib/editor/focusedQueryEditorView";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { filterObjectBrowserTableColumns, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import type { ColumnInfo } from "@/types/database";
@@ -155,8 +154,15 @@ function insertTitle(value: string | null | undefined): string | undefined {
   return insertableColumn(value) ? t("editor.structurePeek.doubleClickInsert") : undefined;
 }
 
-function onCellDblClick(value: string | null | undefined, kind: TableStructurePeekInsertKind) {
+/**
+ * Double-click belongs to the browser here: it selects the word under the
+ * pointer so the value can be copied (⌘/Ctrl+C). Inserting moved to
+ * ⌘/Ctrl+double-click so both gestures stay available on the same cell.
+ */
+function onCellDblClick(event: MouseEvent, value: string | null | undefined, kind: TableStructurePeekInsertKind) {
   if (!insertEnabled.value) return;
+  if (!event.metaKey && !event.ctrlKey) return;
+  event.preventDefault();
   insertValue(value, kind);
 }
 
@@ -263,12 +269,14 @@ function startResize(event: PointerEvent, edge: StructurePeekResizeEdge) {
   beginInteraction(event, "resize", edge);
 }
 
-function onPanelActivate(event?: PointerEvent) {
+/**
+ * Raise the panel to the front and nothing else: pointerdown must keep its
+ * default action, otherwise the browser cannot start (or double-click extend) a
+ * native text selection and panel text can never be copied. Inserting does not
+ * need focus to stay in the editor — it resolves the last focused view.
+ */
+function onPanelActivate() {
   emit("activate");
-  // Keep the focused editor's caret so dblclick can insert across editors.
-  if (event && !props.ddl && shouldPreserveEditorFocusOnPeekPointerDown(event.target)) {
-    event.preventDefault();
-  }
 }
 
 function onWindowResize() {
@@ -347,8 +355,8 @@ watch(
         <Input v-model="searchQuery" class="h-8 text-xs" :placeholder="t('structureEditor.searchColumns')" :disabled="props.loading" />
       </div>
 
-      <div v-show="!collapsed" data-no-drag class="min-h-0 flex-1 overflow-auto" @pointerdown.stop="onPanelActivate">
-        <pre v-if="props.ddl" class="m-0 px-4 py-3 font-mono text-xs leading-relaxed">{{ props.ddl }}</pre>
+      <div v-show="!collapsed" data-no-drag class="dbx-structure-peek-body min-h-0 flex-1 overflow-auto" @pointerdown.stop="onPanelActivate">
+        <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed">{{ props.ddl }}</pre>
         <div v-else-if="props.loading" class="flex h-40 items-center justify-center">
           <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
         </div>
@@ -385,23 +393,29 @@ watch(
           </thead>
           <tbody>
             <tr v-for="(column, index) in sortedColumns" :key="column.name" class="border-b hover:bg-muted/40">
-              <td class="w-8 px-3 py-2 text-muted-foreground">{{ index + 1 }}</td>
-              <td class="px-3 py-2 font-medium" :class="{ 'cursor-pointer': insertableColumn(column.name) }" :title="insertTitle(column.name)" @dblclick.stop="onCellDblClick(column.name, 'identifier')">
+              <td class="w-8 cursor-text select-text px-3 py-2 text-muted-foreground">{{ index + 1 }}</td>
+              <td data-structure-peek-cell="name" class="cursor-text select-text px-3 py-2 font-medium" :title="insertTitle(column.name)" @dblclick.stop="onCellDblClick($event, column.name, 'identifier')">
                 <span class="inline-flex items-center gap-1.5">
                   <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
                   {{ column.name }}
                 </span>
               </td>
-              <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground" :class="{ 'cursor-pointer': insertableColumn(formatColumnType(column)) }" :title="insertTitle(formatColumnType(column))" @dblclick.stop="onCellDblClick(formatColumnType(column), 'raw')">
+              <td data-structure-peek-cell="dataType" class="cursor-text select-text px-3 py-2 font-mono text-[11px] text-muted-foreground" :title="insertTitle(formatColumnType(column))" @dblclick.stop="onCellDblClick($event, formatColumnType(column), 'raw')">
                 {{ formatColumnType(column) }}
               </td>
-              <td class="px-3 py-2" :class="{ 'cursor-pointer': insertEnabled }" :title="insertEnabled ? t('editor.structurePeek.doubleClickInsert') : undefined" @dblclick.stop="onCellDblClick(column.is_nullable ? 'YES' : 'NO', 'raw')">
+              <td data-structure-peek-cell="nullable" class="cursor-text select-text px-3 py-2" :title="insertTitle(column.is_nullable ? 'YES' : 'NO')" @dblclick.stop="onCellDblClick($event, column.is_nullable ? 'YES' : 'NO', 'raw')">
                 {{ column.is_nullable ? "YES" : "NO" }}
               </td>
-              <td class="max-w-48 px-3 py-2 font-mono text-[11px]" :class="insertableColumn(column.column_default) ? 'cursor-pointer' : 'text-muted-foreground/70'" :title="insertTitle(column.column_default)" @dblclick.stop="onCellDblClick(column.column_default, 'raw')">
+              <td
+                data-structure-peek-cell="defaultValue"
+                class="max-w-48 cursor-text select-text px-3 py-2 font-mono text-[11px]"
+                :class="{ 'text-muted-foreground/70': !insertableColumn(column.column_default) }"
+                :title="insertTitle(column.column_default)"
+                @dblclick.stop="onCellDblClick($event, column.column_default, 'raw')"
+              >
                 <span class="block truncate">{{ tableColumnDefaultDisplayValue(column.column_default) }}</span>
               </td>
-              <td class="max-w-56 px-3 py-2 text-muted-foreground" :class="{ 'cursor-pointer': insertableColumn(column.comment) }" :title="insertTitle(column.comment)" @dblclick.stop="onCellDblClick(column.comment, 'raw')">
+              <td data-structure-peek-cell="comment" class="max-w-56 cursor-text select-text px-3 py-2 text-muted-foreground" :title="insertTitle(column.comment)" @dblclick.stop="onCellDblClick($event, column.comment, 'raw')">
                 <span class="block truncate">{{ column.comment || "—" }}</span>
               </td>
             </tr>
@@ -417,6 +431,14 @@ watch(
 <style scoped>
 .dbx-structure-peek-panel.is-dragging {
   user-select: none;
+}
+
+/* Panel content is read-only text: double-click must select the word and
+   drag-select must work so column names, default values and comments can be
+   copied. The dragging rule above still wins while the panel is moved. */
+.dbx-structure-peek-body {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .dbx-structure-peek-drag-handle {

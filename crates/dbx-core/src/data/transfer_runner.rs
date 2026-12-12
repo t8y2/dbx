@@ -76,6 +76,7 @@ fn cancelled_table_counts(
     if matches!((source, target), (DatabaseType::Mysql, DatabaseType::Mysql))
         || super::transfer::mysql_xugu::is_pair(source, target)
         || super::transfer::oracle_xugu::is_pair(source, target)
+        || super::transfer::postgres_xugu::is_pair(source, target)
     {
         (moved_rows.unwrap_or(0), source_rows)
     } else {
@@ -88,10 +89,11 @@ fn preflight_terminal_progress(
     target: &DatabaseType,
     mut progress: TransferProgress,
 ) -> TransferProgress {
-    // Oracle's pair-local source scan can be cancelled before any table work.
-    // Do not turn that cancellation into a schema-object failure, or change
-    // existing preflight error handling for other transfer pairs.
-    if super::transfer::oracle_xugu::is_pair(source, target) && progress.error.as_deref() == Some("Cancelled") {
+    // These adapters can be cancelled during their source preflight scans.
+    if (super::transfer::oracle_xugu::is_pair(source, target)
+        || super::transfer::postgres_xugu::is_pair(source, target))
+        && progress.error.as_deref() == Some("Cancelled")
+    {
         progress.status = TransferStatus::Cancelled;
         progress.error = None;
     }
@@ -127,6 +129,9 @@ where
         }
         if super::transfer::oracle_xugu::is_pair(&source_db_type, &target_db_type) {
             super::transfer::oracle_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
+        }
+        if super::transfer::postgres_xugu::is_pair(&source_db_type, &target_db_type) {
+            super::transfer::postgres_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
         }
         let routine = crate::schema::oracle_routines::capture_routine_transfer_context(
             &state,
@@ -923,7 +928,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn oracle_xugu_preflight_cancellation_is_not_a_schema_error() {
+    fn oracle_and_postgres_xugu_preflight_cancellation_is_not_a_schema_error() {
         let progress = |message: &str| TransferProgress {
             oracle_package_approval: None,
             oracle_package_preflight: None,
@@ -938,15 +943,16 @@ mod tests {
             error: Some(message.into()),
             terminal: true,
         };
-        let cancelled = preflight_terminal_progress(&DatabaseType::Oracle, &DatabaseType::Xugu, progress("Cancelled"));
-        assert!(matches!(cancelled.status, TransferStatus::Cancelled));
-        assert!(cancelled.error.is_none());
-        assert_eq!(cancelled.rows_transferred, 0);
-        assert!(cancelled.terminal);
-        let failed =
-            preflight_terminal_progress(&DatabaseType::Oracle, &DatabaseType::Xugu, progress("permission denied"));
-        assert!(matches!(failed.status, TransferStatus::Error));
-        assert_eq!(failed.error.as_deref(), Some("permission denied"));
+        for source in [DatabaseType::Oracle, DatabaseType::Postgres] {
+            let cancelled = preflight_terminal_progress(&source, &DatabaseType::Xugu, progress("Cancelled"));
+            assert!(matches!(cancelled.status, TransferStatus::Cancelled));
+            assert!(cancelled.error.is_none());
+            assert_eq!(cancelled.rows_transferred, 0);
+            assert!(cancelled.terminal);
+            let failed = preflight_terminal_progress(&source, &DatabaseType::Xugu, progress("permission denied"));
+            assert!(matches!(failed.status, TransferStatus::Error));
+            assert_eq!(failed.error.as_deref(), Some("permission denied"));
+        }
         for (source, target) in [
             (DatabaseType::Mysql, DatabaseType::Xugu),
             (DatabaseType::Xugu, DatabaseType::Xugu),
@@ -977,7 +983,11 @@ mod tests {
             cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Mysql, Some(1_000), Some(160_000)),
             (1_000, Some(160_000))
         );
-        for (source, target) in [(DatabaseType::Xugu, DatabaseType::Xugu), (DatabaseType::Postgres, DatabaseType::Xugu)]
+        assert_eq!(
+            cancelled_table_counts(&DatabaseType::Postgres, &DatabaseType::Xugu, Some(413), Some(10_000)),
+            (413, Some(10_000))
+        );
+        for (source, target) in [(DatabaseType::Xugu, DatabaseType::Xugu), (DatabaseType::Kingbase, DatabaseType::Xugu)]
         {
             assert_eq!(cancelled_table_counts(&source, &target, Some(413), Some(10_000)), (0, None));
         }

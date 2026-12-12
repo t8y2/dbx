@@ -34,7 +34,9 @@ export function isSameTransferFamily(a?: DatabaseType, b?: DatabaseType): boolea
 /** Cross-engine Xugu transfers are table-only and use dedicated pair adapters. */
 export function isTransferPairSupported(source?: DatabaseType, target?: DatabaseType): boolean {
   if (!source || !target) return true;
-  if (source === "xugu" || target === "xugu") return target === "xugu" && (source === "xugu" || source === "mysql" || source === "oracle");
+  if (source === "xugu" || target === "xugu") {
+    return target === "xugu" && ["xugu", "mysql", "oracle", "postgres"].includes(source);
+  }
   return true;
 }
 
